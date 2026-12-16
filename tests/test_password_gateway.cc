@@ -189,13 +189,13 @@ TEST(password_gateway, native_binding_and_close_cleanup) {
     CHECK(verify_password_for_request(connection, lit_str("password"), kRecord, 1000).status ==
           PasswordRequestStatus::Unavailable);
     {
-        PasswordHandlerScope scope(&gateway, connection);
+        PasswordHandlerScope scope(&gateway, *loop, *connection);
         CHECK(verify_password_for_request(nullptr, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Unavailable);
         CHECK(verify_password_for_request(connection, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Pending);
         {
-            PasswordHandlerScope nested(nullptr, connection);
+            PasswordHandlerScope nested(nullptr, *loop, *connection);
             CHECK(verify_password_for_request(connection, lit_str("password"), kRecord, 1000)
                       .status == PasswordRequestStatus::Unavailable);
         }
@@ -216,6 +216,53 @@ TEST(password_gateway, native_binding_and_close_cleanup) {
     loop->close_conn(*connection);
     CHECK(gateway.active_requests() == 0);
     loop->password_gateway = nullptr;
+}
+
+TEST(password_gateway, scope_rejects_recycled_connection_and_restores_outer_errors) {
+    auto loop = rut::make_mapped<SmallLoop>();
+    loop->setup();
+    PasswordGateway gateway;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = 42;
+    conn->handler_gen = 1;
+    conn->transition_to_exec_handler_wait();
+    {
+        PasswordHandlerScope outer(&gateway, *loop, *conn);
+        net_set_error_for_request(conn, -2);
+        auto other_loop = rut::make_mapped<SmallLoop>();
+        other_loop->setup();
+        auto* other = other_loop->alloc_conn();
+        REQUIRE(other != nullptr);
+        other->fd = 43;
+        other->handler_gen = 1;
+        other->transition_to_exec_handler_wait();
+        REQUIRE(loop->conn_handle_of(*conn) == other_loop->conn_handle_of(*other));
+        CHECK_EQ(net_error_for_request(other), -4);
+        {
+            PasswordHandlerScope nested(&gateway, *other_loop, *other);
+            CHECK_EQ(net_error_for_request(conn), -4);
+            CHECK_EQ(net_error_for_request(other), 0);
+            net_set_error_for_request(other, -3);
+        }
+        other_loop->free_conn(*other);
+        CHECK_EQ(net_error_for_request(conn), -2);
+        conn->handler_gen = 2;
+        CHECK_EQ(net_error_for_request(conn), -4);
+        loop->free_conn(*conn);
+        auto* reused = loop->alloc_conn();
+        REQUIRE(reused == conn);
+        reused->fd = 42;
+        reused->handler_gen = 1;
+        reused->transition_to_exec_handler_wait();
+        CHECK_EQ(net_error_for_request(reused), -4);
+        {
+            PasswordHandlerScope fresh(&gateway, *loop, *reused);
+            CHECK_EQ(net_error_for_request(reused), 0);
+        }
+        CHECK_EQ(net_error_for_request(reused), -4);
+    }
+    loop->free_conn(*conn);
 }
 
 TEST(password_gateway, timer_failure_cancels_before_response) {
@@ -239,7 +286,7 @@ TEST(password_gateway, timer_failure_cancels_before_response) {
                                       reinterpret_cast<const u8*>(kRequest),
                                       sizeof(kRequest) - 1,
                                       nullptr,
-                                      &gateway);
+                                      loop.get());
     REQUIRE(outcome.kind == JitDispatchOutcome::Kind::TimerYield);
     CHECK(gateway.active_requests() == 1);
     // Force the mock wheel's out-of-range scheduling failure. It must retire
@@ -264,7 +311,7 @@ TEST(password_gateway, terminal_handler_abandons_pending_task) {
     conn->handler_gen = 1;
     conn->transition_to_exec_handler_wait();
     {
-        PasswordHandlerScope scope(&gateway, conn);
+        PasswordHandlerScope scope(&gateway, *loop, *conn);
         CHECK(verify_password_for_request(conn, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Pending);
     }
@@ -456,20 +503,23 @@ TEST(password_gateway, h2_stream_binding_busy_context_and_reset_isolation) {
     ctx->store_slot<u64>(0, 123456);
     CHECK(password_h2_generation(1) != 1u);
     {
-        PasswordHandlerScope unbound(&gateway, conn, 0);
-        unbound.bind_h2(h2.get());
+        PasswordHandlerScope original(&gateway, *loop, *conn, 1);
+        CHECK_EQ(net_error_for_request(conn), 0);
+        loop->bind_h2(*conn, h2.get());
+        CHECK_EQ(net_error_for_request(conn), -4);
+    }
+    {
+        PasswordHandlerScope unbound(&gateway, *loop, *conn, 0);
         CHECK(verify_password_for_request(conn, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Unavailable);
     }
     {
-        PasswordHandlerScope scope(&gateway, conn, 1);
-        scope.bind_h2(h2.get());
+        PasswordHandlerScope scope(&gateway, *loop, *conn, 1);
         CHECK(verify_password_for_request(conn, lit_str("password"), kRecord, 1000).status ==
               PasswordRequestStatus::Pending);
         h2->async_stream = 1;
         {
-            PasswordHandlerScope other(&gateway, conn, 3);
-            other.bind_h2(h2.get());
+            PasswordHandlerScope other(&gateway, *loop, *conn, 3);
             CHECK(verify_password_for_request(conn, lit_str("wrong"), kRecord, 1000).status ==
                   PasswordRequestStatus::Unavailable);
         }

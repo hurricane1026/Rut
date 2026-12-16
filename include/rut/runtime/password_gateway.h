@@ -3,6 +3,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/forward_auth.h"
+#include "rut/runtime/http2_frame.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jwt_sign_gateway.h"
 #include "rut/runtime/net_client.h"
@@ -82,24 +83,70 @@ PasswordGateway* request_password_gateway(Loop* loop) {
 
 struct Http2Conn;
 
-// Invocation-local binding, restored on every exit (including nested calls).
-// This binds an existing native HandlerFn without extending its ABI or storing
-// request context in shared global state. POD TLS pointers have no heap/dtor.
-class PasswordHandlerScope {
+namespace detail {
+// One frame per synchronous native call. Only the active frame is in TLS.
+// The owning loop outlives the invocation and resolves both generations.
+struct PasswordBinding {
+    using NetStatus = decltype(NetReply::status);  // RUT_32BIT: ABI net_error_for_request result
+    using Resolver = ConnectionBase* (*)(ConnHandle, H2Handle, Http2Conn**);
+    PasswordBinding* previous = nullptr;
+    PasswordGateway* gateway;
+    Resolver resolve;
+    Http2WireStreamId stream;
+    u64 handler_generation;
+    ConnHandle connection = ConnHandle::invalid();
+    H2Handle h2_handle = H2Handle::invalid();
+    NetStatus net_error = 0;
+    bool pending = false;
+    bool engaged = false;
+
+    void enter();
+    void leave();
+    [[nodiscard]] u64 generation(const ConnectionBase& conn, Http2Conn* h2) const;
+};
+}  // namespace detail
+
+template <typename Loop>
+class PasswordHandlerScope final {
+    // Each loop type supplies its own typed resolver. Nested invocations may
+    // use a different loop, even when both loops have identical slot numbers.
+    static inline thread_local Loop* active_loop_ = nullptr;
+    Loop* previous_loop_;
+    detail::PasswordBinding binding_;
+
+    [[nodiscard]] static ConnectionBase* lookup(ConnHandle handle,
+                                                H2Handle h2_handle,
+                                                Http2Conn** h2) {
+        if (!handle.valid() || !active_loop_) return nullptr;
+        auto* conn = active_loop_->resolve_conn(handle);
+        if (!conn || conn->h2.handle() != h2_handle) return nullptr;
+        if constexpr (requires { active_loop_->resolve_h2(h2_handle); }) {
+            if (h2_handle.valid()) *h2 = active_loop_->resolve_h2(h2_handle);
+        }
+        return conn;
+    }
+
 public:
-    PasswordHandlerScope(PasswordGateway* gateway, void* connection, u32 stream_id = 0);
-    ~PasswordHandlerScope();
-    void bind_h2(Http2Conn* h2);
+    PasswordHandlerScope(PasswordGateway* service,
+                         Loop& loop RUT_LIFETIMEBOUND,
+                         ConnectionBase& conn,
+                         Http2WireStreamId stream_id = 0)
+        : previous_loop_(active_loop_),
+          binding_{nullptr, service, lookup, stream_id, conn.handler_gen} {
+        const auto handle = loop.conn_handle_of(conn);
+        if (handle.valid() && loop.resolve_conn(handle) == &conn) {
+            binding_.connection = handle;
+            binding_.h2_handle = conn.h2.handle();
+        }
+        active_loop_ = &loop;
+        binding_.enter();
+    }
+    ~PasswordHandlerScope() {
+        binding_.leave();
+        active_loop_ = previous_loop_;
+    }
     PasswordHandlerScope(const PasswordHandlerScope&) = delete;
     PasswordHandlerScope& operator=(const PasswordHandlerScope&) = delete;
-
-private:
-    PasswordGateway* previous_gateway;
-    u32 previous_stream = 0;
-    bool engaged = false;
-    bool previous_pending = false;
-    bool pushed_scope = false;
-    i32 previous_net_error = 0;
 };
 
 // Authenticated request/stream binding; returns explicit denial/unavailable or a

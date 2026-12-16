@@ -3,6 +3,7 @@
 #include "fixtures/integer_literals.h"
 #include "fixtures/ip_parse.h"
 #include "fixtures/jwt_lifetime.h"
+#include "fixtures/password_loop.h"
 #include "fixtures/query_all.h"
 #include "fixtures/signed_request.h"
 #include "fixtures/string_find.h"
@@ -517,7 +518,8 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
     REQUIRE(owner.p->config.requires_password_gateway());
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
-    ConnectionBase conn{};
+    rut::test::PasswordLoop password_loop;
+    auto& conn = password_loop.connection;
     conn.reset();
     conn.fd = 42;
     conn.id = 1;
@@ -528,7 +530,7 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
     const u64 deadline = monotonic_us() + 10000000;
     bool suspended = false;
     for (;;) {
-        PasswordHandlerScope binding(&gateway, &conn);
+        PasswordHandlerScope binding(&gateway, password_loop, conn);
         const auto result = jit::HandlerResult::unpack(owner.p->config.routes[0].fn(
             &conn, &ctx, reinterpret_cast<const u8*>(request), sizeof(request) - 1, nullptr));
         if (result.action != jit::HandlerAction::Yield) {

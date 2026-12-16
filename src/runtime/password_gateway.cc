@@ -21,69 +21,39 @@
 
 namespace rut {
 namespace {
-constexpr i64 kMaxPasswordH2ScopeDepth = 16;
-thread_local PasswordGateway* current_gateway = nullptr;
-thread_local void* current_connection = nullptr;
-thread_local u32 current_stream = 0;
-thread_local Http2Conn* current_h2 = nullptr;
-thread_local void* saved_connection_stack[kMaxPasswordH2ScopeDepth]{};
-thread_local Http2Conn* saved_h2_stack[kMaxPasswordH2ScopeDepth]{};
-thread_local range_int<0, kMaxPasswordH2ScopeDepth + 1> saved_scope_depth;
-thread_local bool current_pending = false;
-thread_local i32 current_net_error = 0;
+constexpr i64 kMaxPasswordScopeDepth = 16;
+thread_local detail::PasswordBinding* current_scope = nullptr;
+thread_local i64 scope_depth = 0;
 }  // namespace
-static u64 auth_request_generation(void* connection);
-PasswordHandlerScope::PasswordHandlerScope(PasswordGateway* gateway,
-                                           void* connection,
-                                           u32 stream_id)
-    : previous_gateway(current_gateway), previous_stream(current_stream) {
-    if (!gateway && !current_gateway) return;
-    range_int<0, kMaxPasswordH2ScopeDepth> slot;
-    if (!slot.try_set(saved_scope_depth.value()))
+
+void detail::PasswordBinding::enter() {
+    if (!gateway && !current_scope) return;
+    if (scope_depth >= kMaxPasswordScopeDepth)
         RUT_TRAP("PasswordHandlerScope nesting depth exceeded");
+    previous = current_scope;
+    current_scope = this;
+    ++scope_depth;
     engaged = true;
-    previous_pending = current_pending;
-    previous_net_error = current_net_error;
-    slot.at(saved_connection_stack) = current_connection;
-    slot.at(saved_h2_stack) = current_h2;
-    saved_scope_depth = slot + range_constant<1>();
-    pushed_scope = true;
-    current_pending = false;
-    current_net_error = 0;
-    current_gateway = gateway;
-    current_connection = connection;
-    current_stream = stream_id;
-    current_h2 = nullptr;
 }
-void PasswordHandlerScope::bind_h2(Http2Conn* h2) {
-    if (engaged) current_h2 = h2;
-}
-PasswordHandlerScope::~PasswordHandlerScope() {
+
+void detail::PasswordBinding::leave() {
     if (!engaged) return;
-    if (!current_pending && current_gateway && current_connection) {
-        const auto generation = auth_request_generation(current_connection);
-        if (generation) {
-            const auto id = reinterpret_cast<ConnectionBase*>(current_connection)->id;
-            current_gateway->net_clients.cancel(id, generation);
-            if (auto* signing = current_gateway->signing_gateway()) signing->cancel(id, generation);
+    if (current_scope != this || scope_depth <= 0)
+        RUT_TRAP("PasswordHandlerScope exited out of order");
+    if (!pending && gateway) {
+        Http2Conn* h2 = nullptr;
+        const auto* conn = resolve(connection, h2_handle, &h2);
+        const auto request = conn ? generation(*conn, h2) : 0;
+        if (request) {
+            const auto id = conn->id;
+            gateway->net_clients.cancel(id, request);
+            if (auto* signing = gateway->signing_gateway()) signing->cancel(id, request);
         }
     }
-    current_pending = previous_pending;
-    current_net_error = previous_net_error;
-    current_gateway = previous_gateway;
-    current_stream = previous_stream;
-    if (pushed_scope && saved_scope_depth > 0) {
-        const auto slot = saved_scope_depth.max(range_constant<1>()) - range_constant<1>();
-        saved_scope_depth = slot;
-        current_connection = slot.at(saved_connection_stack);
-        slot.at(saved_connection_stack) = nullptr;
-        current_h2 = slot.at(saved_h2_stack);
-        slot.at(saved_h2_stack) = nullptr;
-    } else if (pushed_scope) {
-        current_connection = nullptr;
-        current_h2 = nullptr;
-    }
+    current_scope = previous;
+    --scope_depth;
 }
+
 core::Expected<void, Error> PasswordGateway::start() {
     auto result = worker.start();
     if (!result) return result;
@@ -227,27 +197,31 @@ u32 PasswordGateway::active_requests() const {
     found->active = false;
     return {kResult, 0};
 }
-static u64 auth_request_generation(void* connection) {
-    if (!connection || !current_gateway || connection != current_connection) return 0;
-    auto& conn = *static_cast<ConnectionBase*>(connection);
+u64 detail::PasswordBinding::generation(const ConnectionBase& conn, Http2Conn* h2) const {
     if (conn.fd < 0) return 0;
-    u64 generation = 0;
     if (conn.protocol == ConnProtocol::Http11) {
-        if (current_stream != 0 || conn.state != ConnState::ExecHandler || conn.handler_gen == 0)
+        if (stream != 0 || conn.state != ConnState::ExecHandler ||
+            conn.handler_gen != handler_generation)
             return 0;
-        generation = conn.handler_gen;
-    } else if (conn.protocol == ConnProtocol::Http2) {
-        if (conn.h2.empty() || !current_h2 || current_stream == 0 || (current_stream & 1u) == 0 ||
-            current_stream > 0x7fffffffu ||
-            (current_h2->async_stream != 0 && current_h2->async_stream != current_stream))
-            return 0;
-        const auto* stream = current_h2->find_stream(current_stream);
-        if (!stream || stream->state == Http2StreamState::Closed) return 0;
-        generation = password_h2_generation(current_stream);
-    } else
+        return handler_generation;
+    }
+    if (conn.protocol != ConnProtocol::Http2 || !h2 || stream == 0 || (stream & 1u) == 0 ||
+        stream > 0x7fffffffu || (h2->async_stream != 0 && h2->async_stream != stream))
         return 0;
-    return generation;
+    const auto* active = h2->find_stream(stream);
+    if (!active || active->state == Http2StreamState::Closed) return 0;
+    return password_h2_generation(stream);
 }
+
+[[nodiscard]] static u64 auth_request_generation(void* connection) {
+    if (!connection || !current_scope || !current_scope->gateway) return 0;
+    Http2Conn* h2 = nullptr;
+    const auto* conn =
+        current_scope->resolve(current_scope->connection, current_scope->h2_handle, &h2);
+    if (conn != connection) return 0;
+    return current_scope->generation(*conn, h2);
+}
+
 [[nodiscard]] static JwtRs256IssueStatus finish_jwt_sign(JwtRs256IssueStatus status,
                                                          JwtSignGateway& signing,
                                                          char* output,
@@ -283,26 +257,26 @@ JwtRs256IssueStatus jwt_issue_for_request(void* connection,
     const u64 generation = auth_request_generation(connection);
     const u64 now_ms = monotonic_us() / 1000;
     timespec realtime{};
-    if (!generation || !now_ms || !current_gateway->signing_gateway() ||
+    if (!generation || !now_ms || !current_scope->gateway->signing_gateway() ||
         clock_gettime(CLOCK_REALTIME, &realtime) != 0 || realtime.tv_sec <= 0 ||
         realtime.tv_nsec < 0 || realtime.tv_nsec >= 1000000000)
         return JwtRs256IssueStatus::Failed;
     auto& conn = *reinterpret_cast<ConnectionBase*>(connection);
-    const auto status = current_gateway->signing_gateway()->issue(conn.id,
-                                                                  generation,
-                                                                  policy,
-                                                                  subject,
-                                                                  realtime.tv_sec,
-                                                                  now_ms,
-                                                                  timeout_ms,
-                                                                  output,
-                                                                  capacity,
-                                                                  length);
+    const auto status = current_scope->gateway->signing_gateway()->issue(conn.id,
+                                                                         generation,
+                                                                         policy,
+                                                                         subject,
+                                                                         realtime.tv_sec,
+                                                                         now_ms,
+                                                                         timeout_ms,
+                                                                         output,
+                                                                         capacity,
+                                                                         length);
     if (status == JwtRs256IssueStatus::Pending) {
-        current_pending = true;
-        if (retry_ms) *retry_ms = current_gateway->signing_gateway()->last_retry_ms();
+        current_scope->pending = true;
+        if (retry_ms) *retry_ms = current_scope->gateway->signing_gateway()->last_retry_ms();
     }
-    return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
+    return finish_jwt_sign(status, *current_scope->gateway->signing_gateway(), output, length);
 }
 JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
                                             Rs256Policies& sources,
@@ -321,29 +295,29 @@ JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
     const u64 generation = auth_request_generation(connection);
     const u64 now_ms = monotonic_us() / 1000;
     timespec realtime{};
-    if (!generation || !now_ms || !current_gateway->signing_gateway() ||
+    if (!generation || !now_ms || !current_scope->gateway->signing_gateway() ||
         clock_gettime(CLOCK_REALTIME, &realtime) != 0 || realtime.tv_sec <= 0 ||
         realtime.tv_nsec < 0 || realtime.tv_nsec >= 1000000000)
         return JwtRs256IssueStatus::Failed;
     auto& conn = *reinterpret_cast<ConnectionBase*>(connection);
-    const auto status = current_gateway->signing_gateway()->reissue(conn.id,
-                                                                    generation,
-                                                                    sources,
-                                                                    shard,
-                                                                    token,
-                                                                    source_configuration,
-                                                                    policy,
-                                                                    realtime.tv_sec,
-                                                                    now_ms,
-                                                                    timeout_ms,
-                                                                    output,
-                                                                    capacity,
-                                                                    length);
+    const auto status = current_scope->gateway->signing_gateway()->reissue(conn.id,
+                                                                           generation,
+                                                                           sources,
+                                                                           shard,
+                                                                           token,
+                                                                           source_configuration,
+                                                                           policy,
+                                                                           realtime.tv_sec,
+                                                                           now_ms,
+                                                                           timeout_ms,
+                                                                           output,
+                                                                           capacity,
+                                                                           length);
     if (status == JwtRs256IssueStatus::Pending) {
-        current_pending = true;
-        if (retry_ms) *retry_ms = current_gateway->signing_gateway()->last_retry_ms();
+        current_scope->pending = true;
+        if (retry_ms) *retry_ms = current_scope->gateway->signing_gateway()->last_retry_ms();
     }
-    return finish_jwt_sign(status, *current_gateway->signing_gateway(), output, length);
+    return finish_jwt_sign(status, *current_scope->gateway->signing_gateway(), output, length);
 }
 ForwardAuthReply forward_auth_for_request(void* connection,
                                           Str header,
@@ -355,15 +329,15 @@ ForwardAuthReply forward_auth_for_request(void* connection,
     const auto kGeneration = auth_request_generation(connection);
     if (!kGeneration) return {};
     const auto& conn = *static_cast<ConnectionBase*>(connection);
-    return current_gateway->forward_auth.authorize(conn.id,
-                                                   kGeneration,
-                                                   header,
-                                                   policy,
-                                                   credential,
-                                                   method,
-                                                   target,
-                                                   monotonic_us() / 1000,
-                                                   timeout_ms);
+    return current_scope->gateway->forward_auth.authorize(conn.id,
+                                                          kGeneration,
+                                                          header,
+                                                          policy,
+                                                          credential,
+                                                          method,
+                                                          target,
+                                                          monotonic_us() / 1000,
+                                                          timeout_ms);
 }
 PasswordGatewayReply verify_password_for_request(void* connection,
                                                  Str password,
@@ -372,7 +346,7 @@ PasswordGatewayReply verify_password_for_request(void* connection,
     const auto kGeneration = auth_request_generation(connection);
     if (!kGeneration) return {};
     auto& conn = *static_cast<ConnectionBase*>(connection);
-    return current_gateway->verify(
+    return current_scope->gateway->verify(
         conn.id, kGeneration, password, record, bounded_quotient<1000>(monotonic_us()), timeout_ms);
 }
 HttpCallReply http_call_for_request(void* connection,
@@ -385,9 +359,9 @@ HttpCallReply http_call_for_request(void* connection,
     HttpCallWorker::ConnectionId connection_id;
     HttpCallWorker::TimeoutMs timeout;
     if (!connection_id.try_set(conn.id) || !timeout.try_set(timeout_ms)) return {};
-    auto reply = current_gateway->http_calls.call(
+    auto reply = current_scope->gateway->http_calls.call(
         connection_id, generation, endpoint, request, monotonic_us() / 1000, timeout);
-    if (reply.status == NetReply::kPending) current_pending = true;
+    if (reply.status == NetReply::kPending) current_scope->pending = true;
     return reply;
 }
 [[nodiscard]] static bool try_remaining_budget_ms(u64 now_ms,
@@ -424,17 +398,17 @@ HttpCallReply http_call_for_request(void* connection,
     }
     const u64 now_ms = jwt_monotonic_ms();
     if (!frame.race_active()) {
-        auto& next_epoch = current_gateway->next_race_epoch;
+        auto& next_epoch = current_scope->gateway->next_race_epoch;
         const auto epoch = next_epoch == 0 ? u64{1} : next_epoch;
         next_epoch = wrap_seq<GenerationSeqTag>(epoch).next().raw();
         auto reservation =
-            current_gateway->http_calls.reserve_batch(connection_id, generation, epoch);
+            current_scope->gateway->http_calls.reserve_batch(connection_id, generation, epoch);
         if (!reservation.valid()) {
             out.outcome = 2;
             out.reply.status = -3;
             return out;
         }
-        if (!current_gateway->http_calls.publish_batch(
+        if (!current_scope->gateway->http_calls.publish_batch(
                 reservation, endpoints, requests, now_ms, timeouts)) {
             out.outcome = 2;
             out.reply.status = -4;
@@ -445,7 +419,7 @@ HttpCallReply http_call_for_request(void* connection,
         frame.set_race_active(reservation.slots[0], reservation.slots[1]);
     }
     HttpCallWorker::BatchReservation reservation{};
-    reservation.owner = &current_gateway->http_calls;
+    reservation.owner = &current_scope->gateway->http_calls;
     reservation.connection_id = connection_id;
     reservation.generation = generation;
     reservation.race_epoch = frame.race_epoch;
@@ -454,7 +428,8 @@ HttpCallReply http_call_for_request(void* connection,
     reservation.slots[1] = frame.race_slot1();
     u8 winner = 0xff;
     HttpCallReply reply{};
-    const auto poll = current_gateway->http_calls.poll_race(reservation, now_ms, &winner, reply);
+    const auto poll =
+        current_scope->gateway->http_calls.poll_race(reservation, now_ms, &winner, reply);
     if (poll == HttpCallWorker::BatchPoll::Pending) {
         const auto min_timeout = timeouts[0].min(timeouts[1]);
         i64 remaining = 0;
@@ -463,7 +438,7 @@ HttpCallReply http_call_for_request(void* connection,
             retry_ms = remaining < 10 ? (remaining == 0 ? 1 : remaining) : 10;
         out.pending = true;
         out.retry_ms = retry_ms;
-        current_pending = true;
+        current_scope->pending = true;
         return out;
     }
     frame.clear_race();
@@ -525,14 +500,14 @@ HttpCallReply http_call_for_request(void* connection,
     const bool timer_expired =
         !try_remaining_budget_ms(now_ms, frame.race_started_ms, timer_budget, &rem_timer);
     if (timer_arm == 0 && timer_expired) {
-        current_gateway->http_calls.cancel(connection_id, generation);
+        current_scope->gateway->http_calls.cancel(connection_id, generation);
         frame.clear_race();
         out.outcome = 0;
         out.winner = 0;
         out.timer_won = true;
         return out;
     }
-    auto reply = current_gateway->http_calls.call(
+    auto reply = current_scope->gateway->http_calls.call(
         connection_id, generation, endpoint, request, now_ms, timeout);
     if (reply.status != NetReply::kPending) {
         frame.clear_race();
@@ -542,7 +517,7 @@ HttpCallReply http_call_for_request(void* connection,
         return out;
     }
     if (timer_expired) {
-        current_gateway->http_calls.cancel(connection_id, generation);
+        current_scope->gateway->http_calls.cancel(connection_id, generation);
         frame.clear_race();
         out.outcome = 0;
         out.winner = timer_arm;
@@ -554,7 +529,7 @@ HttpCallReply http_call_for_request(void* connection,
     if (retry > 10) retry = 10;
     out.pending = true;
     out.retry_ms = retry;
-    current_pending = true;
+    current_scope->pending = true;
     return out;
 }
 NetReply net_call_for_request(void* connection,
@@ -566,30 +541,30 @@ NetReply net_call_for_request(void* connection,
                               u32 timeout_ms) {
     const auto generation = auth_request_generation(connection);
     if (!generation) {
-        current_net_error = -4;
+        if (current_scope) current_scope->net_error = -4;
         return {};
     }
     auto* const conn = reinterpret_cast<ConnectionBase*>(connection);
-    auto reply = current_gateway->net_clients.call(conn->id,
-                                                   generation,
-                                                   operation,
-                                                   handle,
-                                                   endpoint,
-                                                   bytes,
-                                                   amount,
-                                                   monotonic_us() / 1000,
-                                                   timeout_ms,
-                                                   conn->request_config.config_ptr());
+    auto reply = current_scope->gateway->net_clients.call(conn->id,
+                                                          generation,
+                                                          operation,
+                                                          handle,
+                                                          endpoint,
+                                                          bytes,
+                                                          amount,
+                                                          monotonic_us() / 1000,
+                                                          timeout_ms,
+                                                          conn->request_config.config_ptr());
     if (reply.status == NetReply::kPending)
-        current_pending = true;
+        current_scope->pending = true;
     else
-        current_net_error = reply.status;
+        current_scope->net_error = reply.status;
     return reply;
 }
 i32 net_error_for_request(void* connection) {
-    return auth_request_generation(connection) ? current_net_error : -4;
+    return auth_request_generation(connection) ? current_scope->net_error : -4;
 }
 void net_set_error_for_request(void* connection, i32 status) {
-    if (auth_request_generation(connection)) current_net_error = status;
+    if (auth_request_generation(connection)) current_scope->net_error = status;
 }
 }  // namespace rut
