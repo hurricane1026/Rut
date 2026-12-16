@@ -573,10 +573,13 @@ bool load_native_program(const char* source,
     };
     const u64 routes_size = (range_constant<sizeof(RouteEntry)>() * route_count).to_u64();
     const u8* routes = take(routes_size);
-    const u8* metadata = take((h.metadata_size + 7u) & ~7u);
-    const u8* reloc_data = take(sizeof(native::Relocation) * h.relocation_count);
-    const u8* symbol_data = take(sizeof(native::Symbol) * h.symbol_count);
-    const u8* regex_data = take(sizeof(native::Regex) * h.regex_count);
+    const u8* metadata = take(align_up<8>(range_int{h.metadata_size}).to_u64());
+    const u8* reloc_data =
+        take(range_int{h.relocation_count}.scaled_by<sizeof(native::Relocation)>().to_u64());
+    const u8* symbol_data =
+        take(range_int{h.symbol_count}.scaled_by<sizeof(native::Symbol)>().to_u64());
+    const u8* regex_data =
+        take(range_int{h.regex_count}.scaled_by<sizeof(native::Regex)>().to_u64());
     const u8* ebpf_data = take(h.ebpf_plan_size);
     if (!routes || !metadata || !reloc_data || !symbol_data || !regex_data || !ebpf_data)
         return fail("truncated native configuration");

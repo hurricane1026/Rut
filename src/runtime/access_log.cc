@@ -904,8 +904,11 @@ void* AccessLogFlusher::thread_entry(void* arg) {
     auto* self = static_cast<AccessLogFlusher*>(arg);
 
     struct timespec sleep_ts;
-    sleep_ts.tv_sec = self->flush_interval_ms / 1000;
-    sleep_ts.tv_nsec = range_int{self->flush_interval_ms % 1000}.to<i64>() * 1000000L;
+    const auto interval = range_int{self->flush_interval_ms};
+    sleep_ts.tv_sec = interval.divided_by<1000>().to<decltype(sleep_ts.tv_sec)>();
+    sleep_ts.tv_nsec = bounded_remainder<1000>(interval.to_u64())
+                           .scaled_by<1'000'000>()
+                           .to<decltype(sleep_ts.tv_nsec)>();
 
     while (self->running.load(std::memory_order_acquire)) {
         self->flush_once();

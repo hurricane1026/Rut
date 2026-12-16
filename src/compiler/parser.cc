@@ -6053,29 +6053,28 @@ struct Parser {
     // Convert a DurLit token ("500ms"/"5s"/"2m"/"1h") to whole seconds, rounding
     // up sub-second values to 1. Returns 0 on a malformed literal.
     static u32 dur_lit_to_seconds(Str t) {
-        u64 digits = 0;
+        range_int<0, __int128_t{UINT32_MAX} + 1> digits;
         i64 i = 0;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> digit;
             if (!digit.try_set(t.ptr[i] - '0')) break;
-            digits = digits * 10 + digit.to_u64();
-            if (digits > 0xffffffffull) return 0;
+            if (!digits.try_set((digits.scaled_by<10>() + digit).value())) return 0;
         }
         const Str kUnit{t.ptr + i, t.len.value() - i};
-        u64 secs = 0;
+        decltype(digits.scaled_by<3600>()) secs;
         if (kUnit.eq({"ms", 2}))
-            secs = (digits + 999) / 1000;  // round sub-second up to 1s
+            secs =
+                (digits + range_constant<999>()).divided_by<1000>();  // round sub-second up to 1s
         else if (kUnit.eq({"s", 1}))
             secs = digits;
         else if (kUnit.eq({"m", 1}))
-            secs = digits * 60;
+            secs = digits.scaled_by<60>();
         else if (kUnit.eq({"h", 1}))
-            secs = digits * 3600;
+            secs = digits.scaled_by<3600>();
         else
             return 0;
-        if (secs == 0 && digits > 0) secs = 1;  // e.g. 1ms → 1s
-        range_int<0, __int128_t{UINT32_MAX} + 1> seconds;
-        return seconds.try_set(secs) ? seconds.to<u32>() : UINT32_MAX;
+        if (secs == 0 && digits > 0) secs = range_constant<1>();  // e.g. 1ms → 1s
+        return secs.min(range_constant<UINT32_MAX>()).to<decltype(dur_lit_to_seconds(t))>();
     }
 
     // Rate-limit windows are stored exactly as u32 seconds. Unlike throttle's

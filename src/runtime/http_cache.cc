@@ -228,7 +228,8 @@ using HttpDateSeconds = range_int<0, 1LL << 40>;
         range_int(kDaysBeforeMonth[month]) + range_int(u8{month > 1 && kLeap}) + day - kOne;
     const auto days = (year_days + leap_days + month_days).max(kZero);
     constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
-    if (!Str{p, 3}.eq({kWeekdays + ((days.value() + 4) % 7) * 3, 3})) return false;
+    const auto weekday = bounded_remainder<7>((days + range_constant<4>()).to_u64()).scaled_by<3>();
+    if (!Str{p, 3}.eq({kWeekdays + weekday.index(), 3})) return false;
     *seconds = days.scaled_by<86400>() + hour.scaled_by<3600>() + minute.scaled_by<60>() + second;
     return true;
 }

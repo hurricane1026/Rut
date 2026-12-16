@@ -23,11 +23,10 @@ static void set_regex_compile_error(const char* msg) {
         set_regex_compile_error("missing regex pattern");
         return nullptr;
     }
-    // `checked_length` proves this conversion and the seven-byte wrapper
-    // addition remain within the fixed external regex input bound.
-    const size_t pattern_size = checked_length.to_u64();
-    const size_t size = pattern_size + 7;
-    char* nul_pattern = reinterpret_cast<char*>(malloc(size));
+    constexpr auto kPrefix = range_constant<4>();
+    const auto suffix = checked_length + kPrefix;
+    const auto size = suffix + range_constant<3>();
+    char* nul_pattern = reinterpret_cast<char*>(malloc(size.to_u64()));
     if (!nul_pattern) {
         set_regex_compile_error("out of memory while preparing regex pattern");
         return nullptr;
@@ -36,10 +35,10 @@ static void set_regex_compile_error(const char* msg) {
     nul_pattern[1] = '(';
     nul_pattern[2] = '?';
     nul_pattern[3] = ':';
-    memcpy(nul_pattern + 4, pattern, pattern_size);
-    nul_pattern[pattern_size + 4] = ')';
-    nul_pattern[pattern_size + 5] = '$';
-    nul_pattern[pattern_size + 6] = '\0';
+    memcpy(nul_pattern + kPrefix.index(), pattern, checked_length.to_u64());
+    nul_pattern[suffix.index()] = ')';
+    nul_pattern[(suffix + range_constant<1>()).index()] = '$';
+    nul_pattern[(suffix + range_constant<2>()).index()] = '\0';
 
     hs_database_t* db = nullptr;
     hs_compile_error_t* compile_error = nullptr;
