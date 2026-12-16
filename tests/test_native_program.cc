@@ -4601,7 +4601,7 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
     rut::MappedArray<u8> metadata_bytes;
     range_int<1, __int128_t{UINT32_MAX} + 1> checked_size;
     REQUIRE(checked_size.try_set(metadata_len));
-    REQUIRE(metadata_bytes.init(checked_size.to<u32>()));
+    REQUIRE(metadata_bytes.init(checked_size.to<decltype(metadata_bytes.size())>()));
     __builtin_memset(route_bytes.data(), 0, sizeof(RouteEntry));
     __builtin_memset(metadata_bytes.data(), 0, metadata_len);
     auto* metadata_dest = reinterpret_cast<u8*>(config.get()) + native::metadata_offset(*config);
