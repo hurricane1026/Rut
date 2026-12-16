@@ -5243,7 +5243,10 @@ static void checked_arith_value_range(const HirModule* mod,
         case HirExprKind::TupleSlot: {
             if (expr.int_value != 0 || expr.lhs == nullptr) return result;
             if (expr.lhs->kind == HirExprKind::LocalRef) {
-                for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                for (auto remaining_locals = range_int{local_count}.max(range_constant<0>());
+                     remaining_locals > 0;) {
+                    const auto i = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+                    remaining_locals = i;
                     const HirLocal& local = locals[i.index()];
                     if (local.ref_index == expr.lhs->local_index && !local.is_mutable) {
                         if (local.integer_range_known)
@@ -5314,7 +5317,10 @@ static void checked_arith_value_range(const HirModule* mod,
             return result.known ? interval_intersect(merged, result) : merged;
         }
         case HirExprKind::LocalRef:
-            for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+            for (auto remaining_locals = range_int{local_count}.max(range_constant<0>());
+                 remaining_locals > 0;) {
+                const auto i = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+                remaining_locals = i;
                 const HirLocal& local = locals[i.index()];
                 if (local.ref_index == expr.local_index && !local.is_mutable) {
                     if (local.integer_range_known)
@@ -5350,7 +5356,10 @@ static void checked_arith_value_range(const HirModule* mod,
             for (i64 hops = depth; source && source->kind == HirExprKind::LocalRef && hops < 16;
                  ++hops) {
                 const HirExpr* initializer = nullptr;
-                for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                for (auto remaining_locals = range_int{local_count}.max(range_constant<0>());
+                     remaining_locals > 0;) {
+                    const auto i = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+                    remaining_locals = i;
                     const HirLocal& local = locals[i.index()];
                     if (local.ref_index == source->local_index && !local.is_mutable) {
                         initializer = &local.init;
@@ -5405,7 +5414,10 @@ static void checked_arith_value_range(const HirModule* mod,
             if (!binding || !binding->subject) return {};
             const HirExpr* subject = binding->subject;
             if (subject->kind == HirExprKind::LocalRef) {
-                for (auto i = range_int{local_count}.max(range_constant<0>()); i.try_decrement();) {
+                for (auto remaining_locals = range_int{local_count}.max(range_constant<0>());
+                     remaining_locals > 0;) {
+                    const auto i = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+                    remaining_locals = i;
                     const HirLocal& local = locals[i.index()];
                     if (local.ref_index == subject->local_index && !local.is_mutable) {
                         subject = &local.init;
@@ -6988,7 +7000,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 timer_name |= mod.routes[i].is_timer && mod.routes[i].path.eq(expr.lhs->name);
         }
         const HirLocal* handle_local = nullptr;
-        for (auto i = range_int{local_count}; i.try_decrement();) {
+        for (auto remaining_locals = range_int{local_count}; remaining_locals > 0;) {
+            const auto i = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+            remaining_locals = i;
             if (!locals[i.index()].name.eq(expr.lhs->name)) continue;
             if (locals[i.index()].type == HirTypeKind::TimerHandle)
                 handle_local = &locals[i.index()];
@@ -7357,7 +7371,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         !magic_req_receiver(*expr.lhs, mod, locals, local_count, binding)) {
         const HirLocal* response = nullptr;
-        for (auto li = range_int{local_count}; li.try_decrement();) {
+        for (auto remaining_locals = range_int{local_count}; remaining_locals > 0;) {
+            const auto li = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+            remaining_locals = li;
             if (!locals[li.index()].name.eq(expr.lhs->name)) continue;
             if (locals[li.index()].init.kind == HirExprKind::ResponseInit)
                 response = &locals[li.index()];
@@ -11459,10 +11475,13 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     u32 response_index = cur_local_count;
                     bool receiver_is_local = false;
                     for (auto li = range_int{cur_local_count}; li.try_decrement();) {
-                        if (!cur_locals[li.index()].name.eq(inner.expr.lhs->name)) continue;
+                        range_int<0, HirRoute::kMaxLocals> slot;
+                        if (!slot.try_set(li.value()))
+                            return frontend_error(FrontendError::TooManyItems, inner.span);
+                        if (!cur_locals[slot.index()].name.eq(inner.expr.lhs->name)) continue;
                         receiver_is_local = true;
-                        if (cur_locals[li.index()].type == HirTypeKind::Response)
-                            response_index = li.to<decltype(response_index)>();
+                        if (cur_locals[slot.index()].type == HirTypeKind::Response)
+                            response_index = slot.to<decltype(response_index)>();
                         break;
                     }
                     if (response_index == cur_local_count) {
@@ -11528,9 +11547,11 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                         if (local.init.kind != HirExprKind::LocalRef) return false;
                         if (local.init.local_index == local.ref_index) return true;
                         for (auto li = range_int{cur_local_count}; li.try_decrement();) {
-                            if (cur_locals[li.index()].ref_index == local.init.local_index)
+                            range_int<0, HirRoute::kMaxLocals> slot;
+                            if (!slot.try_set(li.value())) return false;
+                            if (cur_locals[slot.index()].ref_index == local.init.local_index)
                                 return self(
-                                    self, li.index(), (depth + range_constant<1>()).value());
+                                    self, slot.index(), (depth + range_constant<1>()).value());
                         }
                         return false;
                     };
@@ -11604,8 +11625,11 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
 
                     const u32 response_ref = next_locals[response_index].ref_index;
                     for (auto li = range_int{scratch->locals.len}; li.try_decrement();) {
-                        if (scratch->locals[li.index()].ref_index != response_ref) continue;
-                        scratch->locals[li.index()].init = next_locals[response_index].init;
+                        range_int<0, HirRoute::kMaxLocals> slot;
+                        if (!slot.try_set(li.value()))
+                            return frontend_error(FrontendError::TooManyItems, inner.span);
+                        if (scratch->locals[slot.index()].ref_index != response_ref) continue;
+                        scratch->locals[slot.index()].init = next_locals[response_index].init;
                         break;
                     }
                     return self(
@@ -15438,8 +15462,12 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                         }
                     }
                     if (!proven && expr.lhs != nullptr && expr.lhs->kind == AstExprKind::Ident) {
-                        for (auto li = range_int{local_count}.max(range_constant<0>());
-                             li.try_decrement();) {
+                        for (auto remaining_locals =
+                                 range_int{local_count}.max(range_constant<0>());
+                             remaining_locals > 0;) {
+                            const auto li =
+                                remaining_locals.max(range_constant<1>()) - range_constant<1>();
+                            remaining_locals = li;
                             const auto& local = locals[li.index()];
                             if (!local.name.eq(expr.lhs->name)) continue;
                             proven = local.init.checked_arithmetic &&
@@ -15497,7 +15525,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (expr.lhs->kind == AstExprKind::Ident &&
             (expr.name.eq(lit_str("scheduled")) || expr.name.eq(lit_str("error")))) {
             const HirLocal* local = nullptr;
-            for (auto i = range_int{local_count}; i.try_decrement();) {
+            for (auto remaining_locals = range_int{local_count}; remaining_locals > 0;) {
+                const auto i = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+                remaining_locals = i;
                 if (!locals[i.index()].name.eq(expr.lhs->name)) continue;
                 local = &locals[i.index()];
                 break;
@@ -17273,7 +17303,9 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         return analyze_arith_expr(expr, route, mod, locals, local_count, binding);
     // Scan newest-first so a same-name rebinding (e.g. the `guard let x`
     // shorthand's narrowed local) shadows the earlier binding.
-    for (auto ri = range_int{local_count}; ri.try_decrement();) {
+    for (auto remaining_locals = range_int{local_count}; remaining_locals > 0;) {
+        const auto ri = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+        remaining_locals = ri;
         const auto i = ri.to<decltype(local_count)>();
         if (locals[i].name.eq(expr.name)) {
             if (locals[i].type == HirTypeKind::Tuple && !locals[i].is_runtime_synthetic &&
@@ -20544,7 +20576,9 @@ static FrontendResult<HirTerminator> analyze_response_local_term(const AstStatem
                                                                  const HirLocal* locals,
                                                                  u32 local_count) {
     const HirLocal* response = nullptr;
-    for (auto li = range_int{local_count}; li.try_decrement();) {
+    for (auto remaining_locals = range_int{local_count}; remaining_locals > 0;) {
+        const auto li = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+        remaining_locals = li;
         if (locals[li.index()].name.eq(stmt.name)) {
             response = &locals[li.index()];
             break;
@@ -21073,7 +21107,10 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
                                                        i64 depth = 0) {
     if (depth > 128) return true;
     if (expr.kind == HirExprKind::LocalRef) {
-        for (auto ri = range_int{local_count}.max(range_constant<0>()); ri.try_decrement();) {
+        for (auto remaining_locals = range_int{local_count}.max(range_constant<0>());
+             remaining_locals > 0;) {
+            const auto ri = remaining_locals.max(range_constant<1>()) - range_constant<1>();
+            remaining_locals = ri;
             const HirLocal& local = locals[ri.index()];
             if (local.ref_index == expr.local_index) return local.is_mutable;
         }
@@ -24226,8 +24263,11 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
     if (stmt.response_body_local.len.value() != 0) {
         const HirLocal* body = nullptr;
         for (auto i = range_int{route->locals.len}; i.try_decrement();) {
-            if (route->locals[i.index()].name.eq(stmt.response_body_local)) {
-                body = &route->locals[i.index()];
+            range_int<0, HirRoute::kMaxLocals> slot;
+            if (!slot.try_set(i.value()))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            if (route->locals[slot.index()].name.eq(stmt.response_body_local)) {
+                body = &route->locals[slot.index()];
                 break;
             }
         }
@@ -26475,7 +26515,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
         const HirExpr* array = &fl.iter_expr;
         if (array->kind == HirExprKind::LocalRef) {
             for (auto li = range_int{route->locals.len}; li.try_decrement();) {
-                const HirLocal& local = route->locals[li.index()];
+                range_int<0, HirRoute::kMaxLocals> slot;
+                if (!slot.try_set(li.value()))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                const HirLocal& local = route->locals[slot.index()];
                 if (local.ref_index == array->local_index &&
                     local.init.kind == HirExprKind::ArrayLit) {
                     array = &local.init;
@@ -26553,7 +26596,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     lit_str("static for-loop body cannot continue after a route terminator"));
             const HirLocal* target = nullptr;
             for (auto li = range_int{route->locals.len}; li.try_decrement();) {
-                const auto& local = route->locals[li.index()];
+                range_int<0, HirRoute::kMaxLocals> slot;
+                if (!slot.try_set(li.value()))
+                    return frontend_error(FrontendError::TooManyItems, bstmt.span);
+                const auto& local = route->locals[slot.index()];
                 if (local.name.len != 0 && local.name.eq(bstmt.name)) {
                     target = &local;
                     break;
@@ -27258,7 +27304,10 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                              i64* out_index) -> FrontendResult<void> {
                 const HirLocal* target = nullptr;
                 for (auto li = range_int{route->locals.len}; li.try_decrement();) {
-                    const auto& local = route->locals[li.index()];
+                    range_int<0, HirRoute::kMaxLocals> slot;
+                    if (!slot.try_set(li.value()))
+                        return frontend_error(FrontendError::TooManyItems, branch.span);
+                    const auto& local = route->locals[slot.index()];
                     if (local.name.len != 0 && local.name.eq(branch.name)) {
                         target = &local;
                         break;
@@ -33065,8 +33114,11 @@ static FrontendResult<HirModule*> analyze_file_internal(
                  stmt.expr.name.eq(lit_str("reschedule")))) {
                 bool handle_receiver = false;
                 for (auto i = range_int{route.locals.len}; i.try_decrement();) {
-                    if (!route.locals[i.index()].name.eq(stmt.expr.lhs->name)) continue;
-                    handle_receiver = route.locals[i.index()].type == HirTypeKind::TimerHandle;
+                    range_int<0, HirRoute::kMaxLocals> slot;
+                    if (!slot.try_set(i.value()))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    if (!route.locals[slot.index()].name.eq(stmt.expr.lhs->name)) continue;
+                    handle_receiver = route.locals[slot.index()].type == HirTypeKind::TimerHandle;
                     break;
                 }
                 if (handle_receiver) {
@@ -33192,9 +33244,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     stmt.expr.lhs->kind == AstExprKind::Ident) {
                     u32 response_local = route.locals.len;
                     for (auto li = range_int{route.locals.len}; li.try_decrement();) {
-                        if (!route.locals[li.index()].name.eq(stmt.expr.lhs->name)) continue;
-                        if (route.locals[li.index()].init.kind == HirExprKind::ResponseInit)
-                            response_local = li.to<decltype(response_local)>();
+                        range_int<0, HirRoute::kMaxLocals> slot;
+                        if (!slot.try_set(li.value()))
+                            return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        if (!route.locals[slot.index()].name.eq(stmt.expr.lhs->name)) continue;
+                        if (route.locals[slot.index()].init.kind == HirExprKind::ResponseInit)
+                            response_local = slot.to<decltype(response_local)>();
                         break;
                     }
                     if (response_local != route.locals.len) {
@@ -33790,7 +33845,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (stmt.kind == AstStmtKind::Assign) {
                 const HirLocal* target = nullptr;
                 for (auto li = range_int{route.locals.len}; li.try_decrement();) {
-                    const auto& local = route.locals[li.index()];
+                    range_int<0, HirRoute::kMaxLocals> slot;
+                    if (!slot.try_set(li.value()))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    const auto& local = route.locals[slot.index()];
                     if (local.name.len != 0 && local.name.eq(stmt.name)) {
                         target = &local;
                         break;
