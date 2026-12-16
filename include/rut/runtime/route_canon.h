@@ -69,7 +69,10 @@ namespace rut {
         if (ptr[slot.index()] != '/') break;
         hi = slot;
     }
-    return {ptr + lo.index(), (hi - lo).max(range_constant<0>())};
+    const auto length = (hi - lo).max(range_constant<0>());
+    range_int<0, INT64_MAX> origin;
+    if (origin.try_set(lo.value())) return {ptr + origin.index(), length};
+    return {ptr + lo.index(), 0};
 }
 
 // Canonicalize a raw URI: scan for first '?'/'#' to find the canon-end
