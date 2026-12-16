@@ -85,8 +85,9 @@ inline bool route_host_pattern_valid(Str host) {
     if (!pattern_length.try_set(pattern.len.value()) || host.len.value() <= 0) return 0;
     const auto kFixedLength = pattern_length - range_int<1, 2>{};
     if (pattern.ptr[0] == '*') {
+        if (kFixedLength == 0) return 0;
         Str suffix{pattern.ptr + 1, kFixedLength.value()};
-        range_int<1> offset;
+        range_int<1, INT64_MAX> offset;
         if (host.len.value() > suffix.len.value() &&
             offset.try_set(host.len.value() - suffix.len.value()) &&
             route_host_equal({host.ptr + offset.index(), suffix.len.value()}, suffix))

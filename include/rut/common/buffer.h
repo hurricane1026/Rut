@@ -115,6 +115,7 @@ struct BasicBuffer {
 
 private:
     using Length = BufferLength<Size>;
+    static constexpr i64 kLastByte = __is_same(Size, i64) ? INT64_MAX - 1 : UINT32_MAX - 1LL;
 
 public:
     BasicBuffer() noexcept = default;
@@ -245,8 +246,12 @@ public:
         const Length current{len_};
         if (!current.try_positive_min(n, &consumed)) return;
         const auto kRemaining = (current - consumed).max(range_int<0, 1>{});
-        if (kRemaining.value())
-            __builtin_memmove(ptr_, ptr_ + consumed.index(), kRemaining.to_u64());
+        if (kRemaining.value()) {
+            range_int<0, __int128_t{kLastByte} + 1> start;
+            if (!start.try_set(consumed.value()))
+                RUT_TRAP("Buffer::consume: positive suffix starts at endpoint");
+            __builtin_memmove(ptr_, ptr_ + start.index(), kRemaining.to_u64());
+        }
         len_ = kRemaining;
     }
 
@@ -297,7 +302,10 @@ private:
         const auto kAvailable = available();
         Length written;
         if (!kAvailable.try_positive_min(n, &written)) return;
-        __builtin_memmove(ptr_ + Length{len_}.index(), src, written.to_u64());
+        range_int<0, __int128_t{kLastByte} + 1> start;
+        if (!start.try_set(len_.value()))
+            RUT_TRAP("Buffer::append_up_to_capacity: positive write starts at endpoint");
+        __builtin_memmove(ptr_ + start.index(), src, written.to_u64());
         advance(kAvailable, written);
         if (copied) *copied = written;
     }
