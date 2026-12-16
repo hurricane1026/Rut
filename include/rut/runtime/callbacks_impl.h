@@ -7989,8 +7989,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
     if (!buf || header < 4 || header > conn.recv_buf.len()) return false;
     constexpr auto one = range_constant<1>();
     constexpr auto two = range_constant<2>();
-    Http1BufferExtent first;
-    while (first < header.value() && buf[first.index()] != '\n') first = (first + one).min(header);
+    auto first = detail::find_header_byte(buf, Http1BufferExtent{}, header, '\n');
     if (!first.try_set_at_most(first + one, header - two)) return false;
 
     static_assert(Connection::kMaxReqHeaderOverrides == 16);
