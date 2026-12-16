@@ -7955,9 +7955,10 @@ struct RequestField {
             const auto* lf =
                 reinterpret_cast<const u8*>(__builtin_memchr(line, '\n', remaining.to_u64()));
             if (!lf || !end.try_set(lf - data)) return false;
-            const auto colon = start + name_length;
             end = (end + one).min(limit);
-            if (colon < end.value() && data[colon.index()] == ':' &&
+            range_int<0, UINT32_MAX> colon;
+            if (colon.try_set_at_most(start + name_length, end - one) &&
+                data[colon.index()] == ':' &&
                 http_header_name_eq_ci(reinterpret_cast<const char*>(line),
                                        name.len.value(),
                                        name.ptr,
