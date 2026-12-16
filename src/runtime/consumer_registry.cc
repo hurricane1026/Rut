@@ -702,7 +702,11 @@ static bool authenticate_fields(json::Document& document,
         const auto query_start = separator_body + kOne;
         Cursor query_length;
         if (!query_length.try_set((input_length - query_start).value())) return false;
-        input = {input.ptr + query_start.index(), query_length.value()};
+        BodyCursor query_body;
+        const char* query_data = query_body.try_set(query_start.value())
+                                     ? input.ptr + query_body.index()
+                                     : input.ptr + query_start.index();
+        input = {query_data, query_length.value()};
         input_length = query_length;
     }
     char names[64][64]{};
