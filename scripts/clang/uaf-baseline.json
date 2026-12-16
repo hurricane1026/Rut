@@ -12,7 +12,5 @@
     "src/runtime/arena.cc": 3
   },
   "heap": {},
-  "pointer": {
-    "include/rut/runtime/crypto_c.h": 1
-  }
+  "pointer": {}
 }
