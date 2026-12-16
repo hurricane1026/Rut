@@ -794,8 +794,15 @@ void DynamicTable::init(i64 settings_max) {
                 if (!length.try_set(name.len.value()) || start + length > out_cap ||
                     !used.try_set((start + length).value()))
                     return false;
-                u8* dest = out_buf ? out_buf + start.index() : nullptr;
-                if (length != 0) __builtin_memcpy(dest, name.ptr, length.to_u64());
+                u8* dest = out_buf;
+                if (length != 0) {
+                    WireIndex destination;
+                    if (!destination.try_set(start.value())) return false;
+                    dest = out_buf + destination.index();
+                    __builtin_memcpy(dest, name.ptr, length.to_u64());
+                } else if (out_buf) {
+                    dest = out_buf + start.index();
+                }
                 name = {reinterpret_cast<const char*>(dest), length};
             }
             if (!dyn_add(dyn, name, value)) return false;

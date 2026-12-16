@@ -579,6 +579,7 @@ bool ws_connection_list_contains(Str value, Str name) {
                                           Str required_subprotocol) {
     constexpr i64 kSliceCapacity = SlicePool::kSliceSize;
     using Count = range_int<0, kSliceCapacity + 1>;
+    using SliceSlot = range_int<0, kSliceCapacity>;
     range_int<1, kSliceCapacity + 1> required_len;
     range_int<4, kSliceCapacity + 1> header_size;
     Count total;
@@ -594,9 +595,11 @@ bool ws_connection_list_contains(Str value, Str name) {
     while (read < header_size.value()) {
         auto end = read;
         while (end < last.value()) {
+            SliceSlot start;
+            if (!start.try_set(end.value())) return 0;
             const auto remaining = (last - end).max(range_constant<0>());
             const auto* carriage_return = reinterpret_cast<const u8*>(
-                __builtin_memchr(request + end.index(), '\r', remaining.to_u64()));
+                __builtin_memchr(request + start.index(), '\r', remaining.to_u64()));
             if (!carriage_return) return 0;
             range_int<0, kSliceCapacity - 1> position;
             if (!position.try_set(carriage_return - request)) return 0;
@@ -610,8 +613,10 @@ bool ws_connection_list_contains(Str value, Str name) {
         Count next;
         if (!next.try_set_at_most(end + range_constant<2>(), header_size)) return 0;
         const auto line_size = (end - read).max(range_constant<0>());
+        SliceSlot line_start;
+        if (!line_start.try_set(read.value())) return 0;
         const auto* separator = reinterpret_cast<const u8*>(
-            __builtin_memchr(request + read.index(), ':', line_size.to_u64()));
+            __builtin_memchr(request + line_start.index(), ':', line_size.to_u64()));
         Count colon = end;
         if (separator && !colon.try_set(separator - request)) return 0;
         const bool is_protocol =
@@ -622,9 +627,11 @@ bool ws_connection_list_contains(Str value, Str name) {
             Count start;
             if (!start.try_set_at_most(colon + range_constant<1>(), end)) return 0;
             while (start < end.value()) {
+                SliceSlot token_start;
+                if (!token_start.try_set(start.value())) return 0;
                 const auto remaining = (end - start).max(range_constant<0>());
                 const auto* comma = reinterpret_cast<const u8*>(
-                    __builtin_memchr(request + start.index(), ',', remaining.to_u64()));
+                    __builtin_memchr(request + token_start.index(), ',', remaining.to_u64()));
                 Count stop = end;
                 if (comma && !stop.try_set(comma - request)) return 0;
                 contains |=
@@ -641,20 +648,26 @@ bool ws_connection_list_contains(Str value, Str name) {
                 const auto terminator = token_begin + required_len;
                 range_int<2, kSliceCapacity + 1> output_end;
                 if (!output_end.try_set_at_most(terminator + range_constant<2>(), next)) return 0;
+                SliceSlot field_slot, token_slot;
+                if (!field_slot.try_set(write.value()) || !token_slot.try_set(token_begin.value()))
+                    return 0;
                 const auto crlf = output_end - range_constant<2>();
-                __builtin_memcpy(request + write.index(), kHeader, sizeof(kHeader) - 1);
+                __builtin_memcpy(request + field_slot.index(), kHeader, sizeof(kHeader) - 1);
                 __builtin_memcpy(
-                    request + token_begin.index(), required_subprotocol.ptr, required_len.to_u64());
+                    request + token_slot.index(), required_subprotocol.ptr, required_len.to_u64());
                 request[crlf.index()] = '\r';
                 request[(crlf + range_constant<1>()).index()] = '\n';
                 write = output_end;
                 selected = true;
             }
         } else {
-            const auto destination = write;
+            SliceSlot destination, source;
             const auto line = (next - read).max(range_constant<0>());
-            if (!write.try_set_at_most(write + line, next)) return 0;
-            __builtin_memmove(request + destination.index(), request + read.index(), line.to_u64());
+            if (!destination.try_set(write.value()) || !source.try_set(read.value()) ||
+                !write.try_set_at_most(write + line, next))
+                return 0;
+            __builtin_memmove(
+                request + destination.index(), request + source.index(), line.to_u64());
         }
         read = next;
     }
@@ -662,7 +675,12 @@ bool ws_connection_list_contains(Str value, Str name) {
     const auto trailing = (total - header_size).max(range_constant<0>());
     Count final_total;
     if (!final_total.try_set_at_most(write + trailing, total)) return 0;
-    __builtin_memmove(request + write.index(), request + header_size.index(), trailing.to_u64());
+    if (trailing > 0) {
+        SliceSlot destination, source;
+        if (!destination.try_set(write.value()) || !source.try_set(header_size.value())) return 0;
+        __builtin_memmove(
+            request + destination.index(), request + source.index(), trailing.to_u64());
+    }
     return write.value();
 }
 
