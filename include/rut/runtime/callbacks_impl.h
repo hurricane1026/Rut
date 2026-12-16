@@ -15580,8 +15580,12 @@ namespace detail {
     StrLength start;
     auto end = raw.len;
     constexpr auto one = range_constant<1>();
-    while (start < end.value() && header_ows(byte_value(raw.ptr[start.index()])))
-        start = start.min(end.max(one) - one) + one;
+    const auto last_byte = end.max(one) - one;
+    while (start <= last_byte.value()) {
+        const auto index = start.min(last_byte);
+        if (!header_ows(byte_value(raw.ptr[index.index()]))) break;
+        start = index + one;
+    }
     while (trim_trailing && end > start.value()) {
         const auto last = end.max(one) - one;
         if (!header_ows(byte_value(raw.ptr[last.index()]))) break;
