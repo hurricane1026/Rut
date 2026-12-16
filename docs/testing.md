@@ -56,6 +56,30 @@ of four configurations. New tests change these counts. This substantially
 reduces work and runner contention, but a ten-minute end-to-end duration
 remains a target pending remote measurement, not a guaranteed timeout.
 
+## Runtime merge checks
+
+The GitHub Actions check `CI scope and policy checks` aggregates the plan,
+native test matrix, runtime model and sanitizer. Each selected job must
+succeed. A skipped job is accepted only when the plan excludes it.
+Runtime and memory changes selected by [plan_ci.py](../scripts/plan_ci.py)
+run both the runtime model and Clang 22 ASan/UBSan tests.
+The native Clang job runs the AST checks and their self-tests. Models cover
+their specified transitions and sanitizers cover the exercised code paths.
+
+The [Linux UAF baseline](../scripts/clang/uaf-baseline.json) supplies file
+exceptions for Clang and counts findings by category and path. Counts are
+diagnostics, not confirmed bugs. Linux Clang Debug is the reference build.
+When removing findings, reduce the corresponding count in the same PR.
+Remove the path when it reaches zero. CI rejects increases relative to the
+PR target, including transfers to another file. Counts do not distinguish
+replacements within one file. Keep the changed-line checks enabled.
+
+To compare a downloaded `runtime-arithmetic-Debug` artifact with the baseline,
+extract the four JSONL reports into one directory and run
+`python3 scripts/check_uaf_inventory.py --base origin/main --reports DIRECTORY`.
+Review mismatches before editing the baseline. Release and macOS results
+are checked separately and do not set these counts.
+
 ## Performance measurements
 
 `.github/workflows/benchmarks.yml` runs nightly at 02:23 UTC and can be started
