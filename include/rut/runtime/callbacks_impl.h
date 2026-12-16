@@ -14633,25 +14633,27 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     // Complete-tuple validation caps server.len at 64, so this addition cannot
     // overflow u32.
     range_int<0, 65> server_len;
-    u32 required = 0;
+    using Extent = range_int<0, 98 + 64 + 1>;
+    Extent required;
     if (!server_len.try_set(policy.server.len.value()) ||
-        !(range_int{keep_alive ? 98u : 93u} + server_len).to(&required))
+        !required.try_set((range_int{keep_alive ? 98u : 93u} + server_len).value()))
         return false;
-    if (out_cap < required) return false;
+    if (range_int{out_cap} < required.value()) return false;
 
     char date[32];
     const u32 date_len = strict_response_date(date, realtime_us());
     if (date_len != 29u) return false;
 
-    u32 pos = 0;
+    Extent pos;
     auto put = [&](const void* data, u32 len) {
-        if ((data == nullptr && len != 0) || pos > required ||
-            range_int{len}.template to<i64>() >
-                range_int{required}.template to<i64>() - range_int{pos}.template to<i64>())
+        Extent next;
+        if ((data == nullptr && len != 0) || !next.try_set_at_most(pos + range_int{len}, required))
             return false;
-        const auto* bytes = static_cast<const u8*>(data);
-        if (len != 0) __builtin_memmove(out + range_int{pos}.template to<i64>(), bytes, len);
-        pos = wrapping_add(range_int{pos}.template to<u32>(), range_int{len}.template to<u32>());
+        if (len != 0) {
+            constexpr auto last_byte = range_constant<98 + 64 - 1>();
+            __builtin_memmove(out + pos.min(last_byte).index(), data, len);
+        }
+        pos = next;
         return true;
     };
     auto put_lit = [&](const char* text) {
@@ -14660,10 +14662,9 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     if (!put_lit("HTTP/1.1 204 No Content\r\nServer: ") ||
         !put(policy.server.ptr, server_len.to<u32>()) || !put_lit("\r\nDate: ") ||
         !put(date, date_len) || !put_lit("\r\nConnection: ") ||
-        !put_lit(keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n") || pos != required)
+        !put_lit(keep_alive ? "keep-alive\r\n\r\n" : "close\r\n\r\n") || pos != required.value())
         return false;
-    *out_len = pos;
-    return true;
+    return pos.to(out_len);
 }
 
 }  // namespace detail

@@ -1731,7 +1731,10 @@ template <typename Loop>
                 filtered_n = 0;
                 break;
             }
-            char* name = inspected_names + range_int{inspected_name_bytes}.template to<i64>();
+            range_int<0, sizeof(inspected_names)> start;
+            char* name = start.try_set(inspected_name_bytes)
+                             ? inspected_names + start.index()
+                             : inspected_names + range_int{inspected_name_bytes}.index();
             for (i64 j = 0; j < header.name.len.value(); ++j) {
                 char ch = header.name.ptr[j];
                 range_int<'A', 'Z' + 1> upper;
@@ -2380,14 +2383,17 @@ template <typename Loop>
         if (n >= Http2Conn::kMaxHeadersPerReq || !name_length.try_set(header.name.len.value()) ||
             !(range_int{used} + name_length).to(&name_end) || name_end > sizeof(names))
             return false;
-        for (i64 j = 0; j < header.name.len.value(); j++) {
-            char c = header.name.ptr[j];
-            names[range_int{used}.template to<i64>() + j] =
-                c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
+        range_int<0, sizeof(names)> start;
+        auto* name = start.try_set(used) ? names + start.index() : names + range_int{used}.index();
+        for (range_int<0, sizeof(names)> j; j < name_length.value();) {
+            const u8 byte = byte_value(header.name.ptr[j.index()]);
+            range_int<'A', 'Z' + 1> upper;
+            name[j.index()] = upper.try_set(byte)
+                                  ? (upper + range_constant<'a' - 'A'>()).template to<u8>()
+                                  : byte;
+            if (!j.try_set((j + range_constant<1>()).value())) break;
         }
-        hs[n] = {{reinterpret_cast<const char*>(names + range_int{used}.template to<i64>()),
-                  header.name.len.value()},
-                 header.value};
+        hs[n] = {{reinterpret_cast<const char*>(name), header.name.len.value()}, header.value};
         n = wrapping_add(range_int{n}.template to<u32>(), u32{1});
         used = name_end;
     }
