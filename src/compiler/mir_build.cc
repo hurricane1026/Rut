@@ -3764,7 +3764,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                 source_owned[bind.ref_index] = true;
                                 if (!bi.try_set((bi + range_constant<1>()).value())) break;
                             }
-                            for (i64 phase = 0; phase <= child.guards.len; ++phase) {
+                            for (range_int<0, HirMatchArm::kMaxPreludeGuards + 1> phase;;) {
                                 range_int<0, HirMatchArm::kMaxScopedBinds + 1> bind_cursor;
                                 while (bind_cursor < child.scoped_binds.len) {
                                     range_int<0, HirMatchArm::kMaxScopedBinds> bind_index;
@@ -3797,7 +3797,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                         &source_route.exprs[bind.expr_index];
                                 }
                                 if (phase == child.guards.len) break;
-                                const i64 gi = phase;
+                                range_int<0, HirMatchArm::kMaxPreludeGuards> guard_index;
+                                if (!guard_index.try_set(phase.value())) return false;
+                                const auto gi = guard_index.index();
+                                phase = guard_index + range_constant<1>();
                                 const auto& guard = child.guards[gi];
                                 const bool expr_empty =
                                     guard.success_bind_expr_index == kLocalSentinel;
@@ -5721,12 +5724,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             auto body_match_next_guard = [&](const HirForLoopMatchArm& arm, Span after) -> i64 {
                 i64 result = -1;
                 i64 result_start = 0x7fffffffffffffffLL;
-                for (i64 gi = 0; gi < arm.prelude_guard_count(); gi++) {
-                    if (arm.guards[gi].span.start > after.start &&
-                        arm.guards[gi].span.start < result_start) {
-                        result = gi;
-                        result_start = arm.guards[gi].span.start;
+                for (range_int<0, HirForLoopMatchArm::kMaxPreludeGuards> gi;
+                     gi < arm.prelude_guard_count();) {
+                    const auto guard_start = range_int{arm.guards[gi.index()].span.start};
+                    if (guard_start > after.start && guard_start < result_start) {
+                        result = gi.value();
+                        result_start = guard_start.value();
                     }
+                    if (!gi.try_set((gi + range_constant<1>()).value())) break;
                 }
                 if (arm.has_arm_guard && arm.arm_guard.span.start > after.start &&
                     arm.arm_guard.span.start < result_start)
@@ -5797,19 +5802,21 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             return frontend_error(FrontendError::TooManyItems, local.span);
                         local_block.term.kind = MirTerminatorKind::Branch;
                         local_block.term.span = local.span;
-                        const auto current_local = li;
                         local_block.term.then_block = [&]() {
                             const i64 next_guard = body_match_next_guard(arm, local.span);
-                            i64 next_local = (current_local + range_constant<1>()).index();
-                            while (next_local < arm.locals.len &&
-                                   !body_match_arm_local_needs_block[ai][next_local])
-                                next_local++;
-                            if (next_local < arm.locals.len &&
-                                (next_guard < 0 || arm.locals[next_local].span.start <
-                                                       (next_guard < arm.prelude_guard_count()
-                                                            ? arm.guards[next_guard].span.start
-                                                            : arm.arm_guard.span.start)))
-                                return body_match_arm_local_index[ai][next_local];
+                            auto next_local = li;
+                            while (next_local.try_set((next_local + range_constant<1>()).value()) &&
+                                   next_local < arm.locals.len) {
+                                const auto index = next_local.index();
+                                if (!body_match_arm_local_needs_block[ai][index]) continue;
+                                if (next_guard < 0 ||
+                                    arm.locals[index].span.start <
+                                        (next_guard < range_int{arm.prelude_guard_count()}.value()
+                                             ? arm.guards[next_guard].span.start
+                                             : arm.arm_guard.span.start))
+                                    return body_match_arm_local_index[ai][index];
+                                break;
+                            }
                             if (next_guard >= 0)
                                 return next_guard < arm.prelude_guard_count()
                                            ? body_match_prelude_guard_index[ai][next_guard]
