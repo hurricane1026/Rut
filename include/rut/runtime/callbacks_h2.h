@@ -381,7 +381,9 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     if (n == 0) return 0;
     range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> payload;
     u32 next_offset;
-    if (!payload.try_set(n) || !(offset + payload).to(&next_offset)) {
+    range_int<0, UINT32_MAX> source_offset;
+    if (!payload.try_set(n) || !(offset + payload).to(&next_offset) ||
+        !source_offset.try_set(offset.value())) {
         *status = H2PumpStatus::Invalid;
         return 0;
     }
@@ -391,7 +393,7 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     frame.flags = (n == kRemaining) ? http2_flag::kEndStream : 0;
     frame.stream_id = h2.outbound_stream;
     if (write_frame_header(out, frame) != kFrameHeaderSize) return 0;
-    __builtin_memcpy(out + kHeader, outbound_body + offset.index(), payload.to_u64());
+    __builtin_memcpy(out + kHeader, outbound_body + source_offset.index(), payload.to_u64());
     h2.outbound_body_offset = next_offset;
     h2.conn_send_window =
         (range_int{h2.conn_send_window}.max(range_constant<0>()) - payload).value();

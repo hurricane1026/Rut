@@ -14466,7 +14466,11 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
             !next.try_set_at_most(pos + size, capacity))
             return false;
         // Borrowed views may overlap the output.
-        if (size != 0) __builtin_memmove(out + pos.index(), data, size.to_u64());
+        if (size != 0) {
+            const auto destination =
+                (next - size.max(range_constant<1>())).max(range_constant<0>());
+            __builtin_memmove(out + destination.index(), data, size.to_u64());
+        }
         pos = next;
         return true;
     };
