@@ -1975,7 +1975,7 @@ public:
         }
         if (backend.add_recv(c.fd, c.id)) {
             if constexpr (Backend::kAsyncIo) {
-                c.pending_ops++;
+                c.record_submitted_op();
                 c.recv_armed = true;
             }
             return true;
@@ -1992,7 +1992,7 @@ public:
         }
         if (backend.add_send(c.fd, c.id, buf, len)) {
             if constexpr (Backend::kAsyncIo) {
-                c.pending_ops++;
+                c.record_submitted_op();
                 c.send_armed = true;
             }
             return true;
@@ -2011,7 +2011,7 @@ public:
             }
         }();
         if (submitted) {
-            if constexpr (Backend::kAsyncIo) c.pending_ops++;
+            if constexpr (Backend::kAsyncIo) c.record_submitted_op();
             return true;
         }
         return false;
@@ -2029,7 +2029,7 @@ public:
         }();
         if (submitted) {
             if constexpr (Backend::kAsyncIo) {
-                c.pending_ops++;
+                c.record_submitted_op();
                 c.upstream_send_armed = true;
             }
             return true;
@@ -2061,7 +2061,7 @@ public:
         }();
         if (submitted) {
             if constexpr (Backend::kAsyncIo) {
-                c.pending_ops++;
+                c.record_submitted_op();
                 c.upstream_recv_armed = true;
             }
             return true;

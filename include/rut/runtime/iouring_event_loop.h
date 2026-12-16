@@ -116,7 +116,8 @@ struct SyncSendCompletionGuard {
     operator bool() const { return depth != 0; }
     SyncSendCompletionGuard& operator=(bool active) {
         if (active) {
-            depth++;
+            if (!(range_int{depth} + range_constant<1>()).to(&depth))
+                RUT_TRAP("synchronous send completion nesting exceeds its count range");
             if (depth > max_depth) max_depth = depth;
         } else if (depth != 0) {
             depth--;
@@ -326,11 +327,7 @@ private:
     // Each initialized slot can own one retry for each of connect, send, and recv.
     using UpstreamRetirementRetryCount = range_int<0, __int128_t{3} * kMaxConnectionCapacity + 1>;
 
-    static void record_submitted_op(Connection& c) {
-        const auto next = range_int{c.pending_ops} + range_constant<1>();
-        if (!next.to(&c.pending_ops))
-            RUT_TRAP("pending operation count overflow for connection %u", c.id);
-    }
+    static void record_submitted_op(Connection& c) { c.record_submitted_op(); }
 
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
