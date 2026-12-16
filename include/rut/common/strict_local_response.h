@@ -305,18 +305,19 @@ namespace detail {
     }
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
-    i64 reference_count = 0;
+    range_int<0, kStrictLocalResponseMethodSlots + 1> reference_count;
     for (i64 slot = 0; slot < method_slot_count; slot++) {
         const u16 id = method_policy_ids[slot];
         if (id == 0) continue;
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
         if (!policy_id.try_set(id) || id > policy_count) return false;
         const auto kIndex = policy_id - range_int<1, 2>{};
-        if (kIndex.at(referenced)) return false;
+        if (kIndex.at(referenced) ||
+            !reference_count.try_set((reference_count + range_constant<1>()).value()))
+            return false;
         kIndex.at(referenced) = true;
-        reference_count++;
     }
-    if (reference_count != policy_count) return false;
+    if (reference_count.value() != policy_count) return false;
     for (i64 i = 0; i < policy_count; i++)
         if (!referenced[i]) return false;
     return true;
