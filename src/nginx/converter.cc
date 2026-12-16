@@ -123,8 +123,8 @@ constexpr bool span_position_is_coherent(const Span& outer, const Span& inner) {
         inner.line < outer.line)
         return false;
     if (inner.line != outer.line) return true;
-    const u32 offset = inner.start - outer.start;
-    return offset <= 0xFFFFFFFFu - outer.col && inner.col == outer.col + offset;
+    const auto offset = range_int{inner.start} - range_int{outer.start};
+    return range_int{outer.col} + offset == inner.col;
 }
 
 bool source_borrow_is_coherent(Str text, const Span& span, uintptr_t source_base) {
@@ -886,21 +886,23 @@ FrontendResult<bool> validate_exact_absolute_redirect(const Server& server) {
         return unsupported(
             is_valid_span(response.target_span) ? response.target_span : response.span,
             lit_str("invalid exact absolute redirect target span"));
+    const auto target_start = range_int{response.target_span.start};
+    const auto target_column = range_int{response.target_span.col};
     if (!span_position_is_coherent(response.target_span, response.authority_span) ||
-        response.authority_span.start != response.target_span.start + kAuthorityOffset ||
-        response.authority_span.end != response.target_span.start + kPathOffset ||
+        response.authority_span.start != target_start + range_constant<kAuthorityOffset>() ||
+        response.authority_span.end != target_start + range_constant<kPathOffset>() ||
         response.authority_span.end - response.authority_span.start != kAuthorityLen ||
         response.authority_span.line != response.target_span.line ||
-        response.authority_span.col != response.target_span.col + kAuthorityOffset)
+        response.authority_span.col != target_column + range_constant<kAuthorityOffset>())
         return unsupported(
             is_valid_span(response.authority_span) ? response.authority_span : response.target_span,
             lit_str("invalid exact absolute redirect authority span"));
     if (!span_position_is_coherent(response.target_span, response.path_span) ||
-        response.path_span.start != response.target_span.start + kPathOffset ||
+        response.path_span.start != target_start + range_constant<kPathOffset>() ||
         response.path_span.end != response.target_span.end ||
         response.path_span.end - response.path_span.start != 4 ||
         response.path_span.line != response.target_span.line ||
-        response.path_span.col != response.target_span.col + kPathOffset)
+        response.path_span.col != target_column + range_constant<kPathOffset>())
         return unsupported(
             is_valid_span(response.path_span) ? response.path_span : response.target_span,
             lit_str("invalid exact absolute redirect target path span"));
@@ -1354,28 +1356,17 @@ FrontendResult<bool> validate_proxy_read_timeout(const Server& server) {
     }
 
     const Location& location = server.location;
-    const u32 path_offset = location.path_span.start - location.span.start;
-    const bool same_line_path_consistent =
-        location.path_span.line != location.span.line ||
-        (path_offset <= 0xFFFFFFFFu - location.span.col &&
-         location.path_span.col == location.span.col + path_offset);
-    if (!eq(location.path, "/", 1) || !is_valid_span(location.span) ||
-        !is_valid_span(location.path_span) || !span_contains(location.span, location.path_span) ||
-        location.path_span.end - location.path_span.start != 1 ||
-        location.path_span.line < location.span.line || !same_line_path_consistent) {
+    if (!eq(location.path, "/", 1) ||
+        !span_position_is_coherent(location.span, location.path_span) ||
+        range_int{location.path_span.end} - range_int{location.path_span.start} != 1) {
         const Span span =
             is_valid_span(location.path_span) ? location.path_span : model_span(server);
         return unsupported(span, lit_str("invalid proxy_read_timeout location model"));
     }
 
-    const u32 value_offset = timeout.value_span.start - timeout.span.start;
-    const bool same_line_consistent = timeout.value_span.line != timeout.span.line ||
-                                      (value_offset <= 0xFFFFFFFFu - timeout.span.col &&
-                                       timeout.value_span.col == timeout.span.col + value_offset);
-    if (!is_valid_span(server.location.span) || !is_valid_span(timeout.span) ||
-        !is_valid_span(timeout.value_span) || !span_contains(server.location.span, timeout.span) ||
-        !span_contains(timeout.span, timeout.value_span) ||
-        timeout.value_span.line < timeout.span.line || !same_line_consistent) {
+    if (!is_valid_span(location.span) ||
+        !span_position_is_coherent(timeout.span, timeout.value_span) ||
+        !span_contains(location.span, timeout.span)) {
         return unsupported(model_span(server), lit_str("invalid proxy_read_timeout spans"));
     }
     if (timeout.milliseconds < 1000 || timeout.milliseconds > 63000 ||
@@ -1555,28 +1546,36 @@ FrontendResult<bool> validate_proxy_hide_header(const Server& server,
     // All bytes below are in the already-proven common source. Sort the complete
     // modeled location inventory so every byte between the braces is accounted
     // for independently of nginx directive order.
-    ProxyLocationDirective directives[4]{};
-    u32 directive_count = 0u;
-    directives[directive_count++] = {proxy.span, ProxyLocationDirectiveKind::ProxyPass};
-    directives[directive_count++] = {header.span, ProxyLocationDirectiveKind::ProxyHideHeader};
-    if (timeout.present)
-        directives[directive_count++] = {timeout.span,
-                                         ProxyLocationDirectiveKind::ProxyReadTimeout};
-    if (buffering.present)
-        directives[directive_count++] = {buffering.span,
-                                         ProxyLocationDirectiveKind::ProxyBuffering};
-    for (u32 i = 1u; i < directive_count; i++) {
-        const ProxyLocationDirective value = directives[i];
-        u32 pos = i;
-        while (pos != 0u && value.span.start < directives[pos - 1u].span.start) {
-            directives[pos] = directives[pos - 1u];
-            pos--;
+    constexpr i64 kDirectiveCapacity = 4;
+    FixedVec<ProxyLocationDirective, kDirectiveCapacity> directives{};
+    if (!directives.push({proxy.span, ProxyLocationDirectiveKind::ProxyPass}) ||
+        !directives.push({header.span, ProxyLocationDirectiveKind::ProxyHideHeader}) ||
+        (timeout.present &&
+         !directives.push({timeout.span, ProxyLocationDirectiveKind::ProxyReadTimeout})) ||
+        (buffering.present &&
+         !directives.push({buffering.span, ProxyLocationDirectiveKind::ProxyBuffering})))
+        return unsupported(fallback, lit_str("invalid proxy_hide_header spans"));
+
+    range_int<2, kDirectiveCapacity + 1> directive_count;
+    if (!directive_count.try_set(directives.len))
+        return unsupported(fallback, lit_str("invalid proxy_hide_header spans"));
+    for (range_int<1, kDirectiveCapacity> i; i.value() < directive_count.value();) {
+        const auto value = i.at(directives.data);
+        range_int<0, kDirectiveCapacity> position = i;
+        while (position > 0) {
+            const auto previous = (position - range_constant<1>()).max(range_constant<0>());
+            if (value.span.start >= previous.at(directives.data).span.start) break;
+            position.at(directives.data) = previous.at(directives.data);
+            position = previous;
         }
-        directives[pos] = value;
+        position.at(directives.data) = value;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
-    for (u32 i = 1u; i < directive_count; i++) {
-        if (directives[i - 1u].span.end > directives[i].span.start)
+    for (range_int<1, kDirectiveCapacity> i; i.value() < directive_count.value();) {
+        if ((i - range_constant<1>()).at(directives.data).span.end >
+            i.at(directives.data).span.start)
             return unsupported(fallback, lit_str("invalid proxy_hide_header spans"));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
 
     if (!eq({trusted_source_at(source_base, location.span.start), 8u}, "location", 8u) ||
@@ -1584,18 +1583,28 @@ FrontendResult<bool> validate_proxy_hide_header(const Server& server,
         !trusted_source_gap_is_exact(
             source_base, location.span.start + 8u, location.path_span.start))
         return unsupported(location.span, lit_str("invalid proxy location source syntax"));
+    const auto& first = range_constant<0>().at(directives.data);
     u32 brace = location.path_span.end;
-    if (!advance_trusted_source_gap(source_base, brace, directives[0].span.start) ||
-        brace >= directives[0].span.start || *trusted_source_at(source_base, brace) != '{' ||
-        !trusted_source_gap_is_exact(source_base, brace + 1u, directives[0].span.start))
+    range_int<0, UINT32_MAX> brace_slot;
+    if (!advance_trusted_source_gap(source_base, brace, first.span.start) ||
+        brace >= first.span.start || !brace_slot.try_set(brace) ||
+        *trusted_source_at(source_base, brace) != '{' ||
+        !trusted_source_gap_is_exact(source_base,
+                                     (brace_slot + range_constant<1>()).to<decltype(brace)>(),
+                                     first.span.start))
         return unsupported(location.span, lit_str("invalid proxy location source syntax"));
-    for (u32 i = 1u; i < directive_count; i++) {
+    for (range_int<1, kDirectiveCapacity> i; i.value() < directive_count.value();) {
+        const auto& previous = (i - range_constant<1>()).at(directives.data);
         if (!trusted_source_gap_is_exact(
-                source_base, directives[i - 1u].span.end, directives[i].span.start))
+                source_base, previous.span.end, i.at(directives.data).span.start))
             return unsupported(location.span, lit_str("invalid proxy location source syntax"));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
+    const auto& last = (directive_count - range_constant<1>()).at(directives.data);
+    const auto closing_brace =
+        range_int{location.span.end}.max(range_constant<1>()) - range_constant<1>();
     if (!trusted_source_gap_is_exact(
-            source_base, directives[directive_count - 1u].span.end, location.span.end - 1u))
+            source_base, last.span.end, closing_brace.to<decltype(location.span.end)>()))
         return unsupported(location.span, lit_str("invalid proxy location source syntax"));
 
     if (!proxy_pass_source_is_coherent(source_base, proxy))
@@ -1662,8 +1671,12 @@ public:
         char digits[5];
         range_int<0, 6> pos = range_constant<5>();
         do {
-            if (!pos.try_set((pos - range_constant<1>()).value())) return false;
-            digits[pos.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+            range_int<1, sizeof(digits) + 1> remaining;
+            if (!remaining.try_set(pos.value())) return false;
+            const auto slot = remaining - range_constant<1>();
+            pos = slot;
+            digits[slot.index()] =
+                (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value = range_int{value}.divided_by<10>().to<u16>();
         } while (value != 0);
         return put(Str{digits + pos.index(), (range_constant<5>() - pos).value()});
@@ -1692,8 +1705,12 @@ private:
         char digits[3];
         range_int<0, 4> pos = range_constant<3>();
         do {
-            if (!pos.try_set((pos - range_constant<1>()).value())) return false;
-            digits[pos.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+            range_int<1, sizeof(digits) + 1> remaining;
+            if (!remaining.try_set(pos.value())) return false;
+            const auto slot = remaining - range_constant<1>();
+            pos = slot;
+            digits[slot.index()] =
+                (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
             value = range_int{value}.divided_by<10>().to<u8>();
         } while (value != 0);
         return put(Str{digits + pos.index(), (range_constant<3>() - pos).value()});
