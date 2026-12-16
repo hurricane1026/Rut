@@ -1133,9 +1133,11 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         // metadata.  Re-parse exactly its alleged body span so neither a
         // truncated terminal chunk nor successor bytes hidden beyond the real
         // terminal chunk can make a local response reusable.
-        const u8* body = conn.recv_buf.data() + range_int{conn.req_header_end}.index();
-        Http1BufferExtent length, offset;
-        if (!length.try_set(body_len.value())) return false;
+        range_int<0, UINT32_MAX> body_start;
+        if (body_len <= 0 || !body_start.try_set(conn.req_header_end)) return false;
+        const u8* body = conn.recv_buf.data() + body_start.index();
+        const auto length = body_len.max(range_constant<1>());
+        Http1BufferExtent offset;
         ChunkedParser probe;
         probe.reset();
         return scan_request_chunks(probe, body, length, &offset) == ChunkStatus::Done &&
