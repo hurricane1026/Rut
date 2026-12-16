@@ -28909,8 +28909,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
         return token == TokenType::Ident &&
                (slot == kRouteMethodConnect || slot == kRouteMethodTrace);
     };
+    using MethodItemCount = range_int<0, kStrictLocalResponseMethodSlots + 1>;
+    using ExactItemCount = range_int<0, kMaxExactStrictLocalResponseBindings + 1>;
     bool pre_route_slots_seen[kStrictLocalResponseMethodSlots]{};
-    u32 pre_route_item_count = 0;
+    MethodItemCount pre_route_item_count;
     for (u32 i = 0; i < file.items.len; i++) {
         const auto& item = file.items[i];
         if (item.kind != AstItemKind::PreRoute) continue;
@@ -28924,11 +28926,12 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (slot == kRouteMethodHead &&
             policy.head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return frontend_error(FrontendError::UnsupportedSyntax, item.pre_route.span);
+        if (!pre_route_item_count.try_set((pre_route_item_count + range_constant<1>()).value()))
+            return frontend_error(FrontendError::UnsupportedSyntax, item.pre_route.span);
         pre_route_slots_seen[slot] = true;
-        pre_route_item_count++;
     }
     bool unmatched_slots_seen[kStrictLocalResponseMethodSlots]{};
-    u32 unmatched_item_count = 0;
+    MethodItemCount unmatched_item_count;
     for (u32 i = 0; i < file.items.len; i++) {
         const auto& item = file.items[i];
         if (item.kind != AstItemKind::Unmatched) continue;
@@ -28942,10 +28945,11 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
             policy.head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return frontend_error(FrontendError::UnsupportedSyntax, item.unmatched.span);
+        if (!unmatched_item_count.try_set((unmatched_item_count + range_constant<1>()).value()))
+            return frontend_error(FrontendError::UnsupportedSyntax, item.unmatched.span);
         unmatched_slots_seen[slot] = true;
-        unmatched_item_count++;
     }
-    u32 exact_item_count = 0;
+    ExactItemCount exact_item_count;
     auto exact_ast_method_matches = [](const AstExactStrictLocalResponseDecl& decl) {
         if (decl.method_is_any) return decl.method == 0 && decl.binding.method == kRouteMethodAny;
         const TokenType method = static_cast<TokenType>(decl.method);
@@ -28965,7 +28969,9 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (exact_item_count >= file.exact_strict_local_response_bindings.len)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   item.exact_strict_local_response.span);
-        const auto& expected = file.exact_strict_local_response_bindings[exact_item_count];
+        const auto exact_slot =
+            exact_item_count.min(range_constant<kMaxExactStrictLocalResponseBindings - 1>());
+        const auto& expected = file.exact_strict_local_response_bindings[exact_slot.index()];
         const auto& actual = item.exact_strict_local_response.binding;
         bool path_equal = expected.path_len == actual.path_len;
         if (path_equal) {
@@ -28985,7 +28991,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             !exact_ast_method_matches(item.exact_strict_local_response))
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   item.exact_strict_local_response.span);
-        exact_item_count++;
+        exact_item_count = exact_slot + range_constant<1>();
     }
     if (pre_route_item_count + unmatched_item_count + exact_item_count !=
             file.strict_local_response_policies.len ||
