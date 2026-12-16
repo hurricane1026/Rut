@@ -988,28 +988,30 @@ bool Engine::init(const rir::Module& module,
 
     for (u32 i = 0; i < module.func_count; i++) {
         const auto& fn = module.functions[i];
-        if (next_route_count >= kMaxRoutes) return fail();
+        range_int<0, kMaxRoutes> route_slot;
+        if (!route_slot.try_set(next_route_count)) return fail();
         char symbol[256];
         jit::format_handler_symbol(fn.name, symbol, sizeof(symbol));
 
         void* addr = jit.lookup(symbol);
         if (!addr) return fail();
 
-        if (fn.route_pattern.len.value() >= sizeof(next_routes[0].pattern) ||
-            fn.route_host.len.value() >= sizeof(next_routes[0].host) ||
-            (fn.route_host.len.value() != 0 && !route_host_pattern_valid(fn.route_host)))
+        range_int<0, sizeof(next_routes[0].pattern)> pattern_end;
+        range_int<0, sizeof(next_routes[0].host)> host_end;
+        if (!pattern_end.try_set(fn.route_pattern.len.value()) ||
+            !host_end.try_set(fn.route_host.len.value()) ||
+            (host_end != 0 && !route_host_pattern_valid(fn.route_host)))
             return fail();
 
-        auto& route = next_routes[next_route_count++];
+        auto& route = route_slot.at(next_routes);
+        next_route_count = (route_slot + range_constant<1>()).to<decltype(next_route_count)>();
         route.method = route_method_key_from_legacy_char(fn.http_method);
-        const i64 pattern_len = fn.route_pattern.len.index();
-        if (!fn.route_pattern.len.to(&route.pattern_len)) return fail();
-        for (i64 j = 0; j < pattern_len; j++) route.pattern[j] = fn.route_pattern.ptr[j];
-        route.pattern[fn.route_pattern.len.index()] = '\0';
-        const i64 host_len = fn.route_host.len.index();
-        if (!fn.route_host.len.to(&route.host_len)) return fail();
-        for (i64 j = 0; j < host_len; j++) route.host[j] = fn.route_host.ptr[j];
-        route.host[fn.route_host.len.index()] = '\0';
+        route.pattern_len = pattern_end.to<decltype(route.pattern_len)>();
+        for (i64 j = 0; j < pattern_end.value(); j++) route.pattern[j] = fn.route_pattern.ptr[j];
+        route.pattern[pattern_end.index()] = '\0';
+        route.host_len = host_end.to<decltype(route.host_len)>();
+        for (i64 j = 0; j < host_end.value(); j++) route.host[j] = fn.route_host.ptr[j];
+        route.host[host_end.index()] = '\0';
         route.fn = reinterpret_cast<jit::HandlerFn>(addr);
         route.needs_req_body = rir_function_needs_req_body(fn);
         route.needs_uncaptured_transport_metadata =

@@ -235,8 +235,8 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         copy_harness_detail(out.harness.detail, "scenario shard id is out of range");
         return out;
     }
-    if (scenario.path.ptr == nullptr || scenario.path.len.value() == 0 ||
-        scenario.path.len.value() >= Connection::kMaxReqPathLen) {
+    range_int<1, Connection::kMaxReqPathLen> path_length;
+    if (scenario.path.ptr == nullptr || !path_length.try_set(scenario.path.len.value())) {
         out.harness.outcome = Outcome::Invalid;
         out.harness.cleanup = CleanupOutcome::Clean;
         copy_harness_detail(out.harness.detail, "scenario path is invalid or too long");
@@ -297,11 +297,11 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         return out;
     }
     connection.reset(scenario.peer_addr, scenario.peer_port, scenario.shard_id);
-    for (i64 i = 0; i < routing_path.len.value(); i++)
+    for (i64 i = 0; i < path_length.value(); i++)
         connection.connection.req_path[i] = routing_path.ptr[i];
-    connection.connection.req_path[routing_path.len.index()] = '\0';
+    connection.connection.req_path[path_length.index()] = '\0';
     connection.connection.req_path_canon =
-        canonicalize_request({connection.connection.req_path, routing_path.len.value()});
+        canonicalize_request({connection.connection.req_path, path_length.value()});
     connection.connection.req_method =
         routing_method >= kRouteMethodGet && routing_method <= kRouteMethodTrace
             ? routing_method - 1

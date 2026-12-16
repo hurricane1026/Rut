@@ -31,8 +31,9 @@ bool is_strict_byte_prefix(Str a, Str b) {
 // string. Any sibling path is a new segment under root, so it is not
 // boundary-sensitive.
 bool boundary_sensitive_after_prefix(Str shorter, Str longer) {
-    if (shorter.len.value() == 0) return false;
-    return longer.ptr[shorter.len.index()] != '/';
+    range_int<1, INT64_MAX> boundary;
+    if (!boundary.try_set(shorter.len.value())) return false;
+    return longer.ptr[boundary.index()] != '/';
 }
 
 }  // namespace
