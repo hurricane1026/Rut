@@ -13,16 +13,20 @@ void DeterministicEnvironment::reset(const DeterministicCompletion* scheduled, u
     schedule_valid = count == 0 || scheduled != nullptr;
     if (!schedule_valid) return;
 
-    bool more_completions = true;
-    for (range_int<1, __int128_t{UINT32_MAX} + 1> i; more_completions && i < count;
-         more_completions = i.try_set((i + range_constant<1>()).value())) {
-        const auto previous_index = i - range_constant<1>();
+    for (range_int<1, __int128_t{UINT32_MAX} + 1> i; i < count;) {
+        range_int<1, UINT32_MAX> slot;
+        if (!slot.try_set(i.value())) {
+            schedule_valid = false;
+            return;
+        }
+        const auto previous_index = slot - range_constant<1>();
         const auto& previous = scheduled[previous_index.index()];
-        const auto& current = scheduled[i.index()];
+        const auto& current = scheduled[slot.index()];
         if (current.at_us < previous.at_us || current.order <= previous.order) {
             schedule_valid = false;
             return;
         }
+        i = slot + range_constant<1>();
     }
 }
 
