@@ -24,6 +24,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-exceptions -fno-rtti -fno-unwind-ta
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Wswitch-enum")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wconsumed -Werror=consumed")
+    # Keep compiled C++ targets and the borrow contract tests on the same flags.
+    set(RUT_BORROW_FLAGS -Werror=thread-safety -Werror=return-stack-address)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${RUT_BORROW_FLAGS}>")
 endif()
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
 set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG")

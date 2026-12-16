@@ -1,0 +1,125 @@
+#pragma once
+
+#include "rut/common/integer_types.h"
+#include "rut/common/linear_type.h"
+#include "rut/common/trap.h"
+
+namespace rut {
+
+template <typename T, void (*Dispose)(T*) noexcept = nullptr>
+class RUT_BORROW_OWNER UniquePtr;
+
+// A scoped, read-only view. Only its owner can create one. The owner and
+// all views must stay on the same shard. Keep derived references within
+// the view's lifetime; the counter tracks guards, not raw aliases.
+template <typename T>
+class RUT_BORROW_GUARD Borrow {
+    template <typename U, void (*Dispose)(U*) noexcept>
+    friend class UniquePtr;
+
+    struct State {
+        T* ptr = nullptr;
+        mutable i64 readers = 0;
+    };
+
+    const State& state_;
+
+    template <void (*Dispose)(T*) noexcept>
+    explicit Borrow(const UniquePtr<T, Dispose>& owner) noexcept RUT_BORROW_BEGIN(owner)
+        : state_(owner.state_) {
+        if (!state_.ptr) RUT_TRAP("Borrow from empty UniquePtr");
+        if (state_.readers == INT64_MAX) RUT_TRAP("UniquePtr borrow count exhausted");
+        ++state_.readers;
+    }
+
+public:
+    Borrow(const Borrow&) = delete;
+    Borrow& operator=(const Borrow&) = delete;
+    Borrow(Borrow&&) = delete;
+    Borrow& operator=(Borrow&&) = delete;
+    ~Borrow() RUT_BORROW_END { --state_.readers; }
+
+    [[nodiscard]] const T* operator->() const& noexcept RUT_LIFETIMEBOUND { return state_.ptr; }
+    [[nodiscard]] const T& operator*() const& noexcept RUT_LIFETIMEBOUND { return *state_.ptr; }
+    const T* operator->() const&& = delete;
+    const T& operator*() const&& = delete;
+};
+
+// Single-object owner. No allocation, control block, raw release or implicit
+// pointer conversion. Empty owners can be moved, reset and destroyed.
+template <typename T, void (*Dispose)(T*) noexcept>
+class UniquePtr {
+    friend class Borrow<T>;
+    typename Borrow<T>::State state_{};
+
+    explicit UniquePtr(T* ptr) noexcept : state_{ptr} {}
+
+    void require_unborrowed() const noexcept {
+        if (state_.readers != 0) RUT_TRAP("UniquePtr has outstanding borrows");
+    }
+
+    [[nodiscard]] T* detach() noexcept {
+        require_unborrowed();
+        T* ptr = state_.ptr;
+        state_.ptr = nullptr;
+        return ptr;
+    }
+
+public:
+    UniquePtr() noexcept = default;
+    UniquePtr(const UniquePtr&) = delete;
+    UniquePtr(UniquePtr&& other) noexcept RUT_UNBORROWED(other) : state_{other.detach()} {}
+    // A named source passes through the checked move constructor. A prvalue
+    // constructs the parameter directly and cannot have existing readers.
+    UniquePtr& operator=(UniquePtr other) noexcept RUT_UNBORROWED(this) {
+        UniquePtr previous(detach());
+        state_.ptr = other.detach();
+        return *this;
+    }
+    ~UniquePtr() RUT_UNBORROWED(this) { reset(); }
+
+    // Transfer sole ownership of a placement-constructed object. Only its
+    // destructor runs. The backing arena must outlive the owner and borrows.
+    template <typename U>
+        requires(Dispose == nullptr && __is_same(T, U))
+    [[nodiscard]] static UniquePtr adopt_in_place(U* ptr) noexcept {
+        return UniquePtr(ptr);
+    }
+
+    // Dispose must perform all cleanup, including any required destruction.
+    template <typename U>
+        requires(Dispose != nullptr && __is_same(T, U))
+    [[nodiscard]] static UniquePtr adopt(U* ptr) noexcept {
+        return UniquePtr(ptr);
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept { return state_.ptr != nullptr; }
+
+    [[nodiscard]] Borrow<T> borrow() const& noexcept RUT_LIFETIMEBOUND RUT_BORROW_BEGIN(this) {
+        return Borrow<T>(*this);
+    }
+    Borrow<T> borrow() const&& = delete;
+
+    [[nodiscard]] T* operator->() & noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
+        require_unborrowed();
+        if (!state_.ptr) RUT_TRAP("Access to empty UniquePtr");
+        return state_.ptr;
+    }
+
+    [[nodiscard]] T& operator*() & noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
+        return *operator->();
+    }
+
+    [[nodiscard]] UniquePtr take() & noexcept RUT_UNBORROWED(this) { return UniquePtr(detach()); }
+
+    void reset() noexcept RUT_UNBORROWED(this) {
+        T* ptr = detach();
+        if (!ptr) return;
+        if constexpr (Dispose != nullptr)
+            Dispose(ptr);
+        else
+            ptr->~T();
+    }
+};
+
+}  // namespace rut

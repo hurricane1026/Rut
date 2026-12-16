@@ -18,6 +18,7 @@ file(MAKE_DIRECTORY "${test_dir}")
 set(src_file "${test_dir}/cases.cc")
 
 file(WRITE "${src_file}" [=[
+#include "rut/common/unique_ptr.h"
 #include "rut/runtime/epoch_pin.h"
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slab_pool.h"
@@ -137,6 +138,11 @@ void bad_case(SlabPool<SampleObj, 4>& pool, bool c) {
     if (c) return;
     lease.release(pool);
 }
+#elif defined(BAD_RETURN_LOCAL_BORROW)
+Borrow<i64> bad_case(i64* value) {
+    auto owner = UniquePtr<i64>::adopt_in_place(value);
+    return owner.borrow();
+}
 #elif defined(BAD_HANDLE_CROSS_TYPE)
 void accept_h2(H2Handle);
 void bad_case(ConnHandle conn) {
@@ -203,6 +209,17 @@ execute_process(
 )
 if(type_rc EQUAL 0)
     message(FATAL_ERROR "Negative case BAD_HANDLE_CROSS_TYPE unexpectedly compiled!")
+endif()
+
+# 4. A borrow must not be returned from a local owner.
+execute_process(
+    COMMAND "${CXX_COMPILER}" ${common_flags} -Werror=return-stack-address
+            -DBAD_RETURN_LOCAL_BORROW "${src_file}"
+    RESULT_VARIABLE borrow_rc
+    ERROR_VARIABLE borrow_err
+)
+if(borrow_rc EQUAL 0 OR NOT borrow_err MATCHES "-Wreturn-stack-address")
+    message(FATAL_ERROR "Expected a local borrow lifetime diagnostic:\n${borrow_err}")
 endif()
 
 file(REMOVE_RECURSE "${test_dir}")
