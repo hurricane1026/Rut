@@ -547,10 +547,11 @@ void capture_request_metadata(Connection& conn) {
 }
 
 [[nodiscard]] i64 pipeline_leftover(const Connection& conn) {
-    const i64 kReqEnd = conn.req_initial_send_len;
-    const i64 kBufLen = conn.recv_buf.len();
-    if (kReqEnd <= 0 || kReqEnd >= kBufLen) return 0;
-    return kBufLen - kReqEnd;
+    const auto length = range_int{conn.recv_buf.len()};
+    const auto offset = range_int{conn.req_initial_send_len}.max(range_constant<0>());
+    range_int<0, UINT32_MAX> request_end;
+    if (offset == 0 || !request_end.try_set_at_most(offset, length - range_constant<1>())) return 0;
+    return (length - request_end).value();
 }
 
 PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
@@ -562,7 +563,9 @@ PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
 PipelineTransitionResult pipeline_advance(Connection& conn) {
     const PipelineTransitionResult kTransition = pipeline_transition_status(conn);
     if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
-    conn.pipeline_depth++;
+    const auto depth =
+        range_int{conn.pipeline_depth}.min(range_constant<Connection::kMaxPipelineDepth - 1>());
+    conn.pipeline_depth = (depth + range_constant<1>()).template to<u16>();
     return PipelineTransitionResult::Advanced;
 }
 
@@ -573,7 +576,10 @@ PipelineTransitionResult pipeline_shift(Connection& conn) {
     if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
     const PipelineTransitionResult kTransition = pipeline_advance(conn);
     if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
-    const u8* src = conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
+    const auto start = range_int{conn.req_initial_send_len}
+                           .max(range_constant<1>())
+                           .min(range_constant<UINT32_MAX - 1>());
+    const u8* src = conn.recv_buf.data() + start.index();
     conn.reset_request_receive_buffer();
     u8* dst = conn.recv_buf.write_ptr();
     __builtin_memmove(dst, src, kLeftover);
@@ -594,47 +600,55 @@ bool pipeline_stash(Connection& conn) {
         conn.pipeline_stash_len = 0;
         return false;
     }
-    const u8* src = conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
+    const auto start = range_int{conn.req_initial_send_len}
+                           .max(range_constant<1>())
+                           .min(range_constant<UINT32_MAX - 1>());
+    const u8* src = conn.recv_buf.data() + start.index();
     conn.send_buf.append_up_to_capacity(src, kLeftover);
     return true;
 }
 
 PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transition) {
-    const u16 kStashLen = conn.pipeline_stash_len;
-    if (kStashLen == 0) return PipelineTransitionResult::NoSuccessor;
+    range_int<1, __int128_t{UINT16_MAX} + 1> stashed;
+    if (!stashed.try_set(conn.pipeline_stash_len)) return PipelineTransitionResult::NoSuccessor;
     if (count_transition) {
         const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
         if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
     }
-    const u32 kStashOff = conn.retry_req_send_len;
-    const u8* src = conn.send_buf.data() + range_int{kStashOff}.template to<i64>();
-    const i64 kExisting = conn.recv_buf.len();
-    const i64 kStashed = kStashLen;
-    const i64 kTotal = kExisting + kStashed;
-    if (kTotal > conn.recv_buf.capacity()) return PipelineTransitionResult::LimitExceeded;
+    const u8* stash = conn.send_buf.data();
+    range_int<0, UINT32_MAX> stash_start;
+    if (!stash_start.try_set_at_most(range_int{conn.retry_req_send_len},
+                                     range_int{conn.send_buf.len()} - stashed))
+        return PipelineTransitionResult::LimitExceeded;
+    const u8* src = stash + stash_start.index();
+    const auto capacity = range_int{conn.recv_buf.capacity_u32()};
+    range_int<0, UINT32_MAX> existing;
+    if (!existing.try_set_at_most(range_int{conn.recv_buf.len()}, capacity - stashed))
+        return PipelineTransitionResult::LimitExceeded;
+    const auto total = existing + stashed;
     if (count_transition) {
         const PipelineTransitionResult kTransition = pipeline_advance(conn);
         if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
     }
     conn.pipeline_stash_len = 0;
     conn.retry_req_send_len = 0;
-    if (kExisting == 0) {
+    if (existing == 0) {
         // HTTP/1 pipeline path (and the common WS case): recv_buf is empty, just
         // restore the stash.
         conn.reset_request_receive_buffer();
         u8* dst = conn.recv_buf.write_ptr();
-        __builtin_memmove(dst, src, kStashLen);
-        conn.recv_buf.commit(kStashLen);
+        __builtin_memmove(dst, src, stashed.to_u64());
+        conn.recv_buf.commit(stashed.value());
     } else {
         // Bytes already read into recv_buf (client frames that raced in before
         // tunnel install while an io_uring multishot recv stayed armed) came
         // AFTER the stash, so they must follow it — not be dropped. Shift them up
-        // by kStashLen and prepend the stash. base == recv_buf.data().
-        u8* base = conn.recv_buf.write_ptr() - kExisting;
+        // by the stash length and prepend the stash. base == recv_buf.data().
+        u8* base = conn.recv_buf.write_ptr() - existing.index();
         conn.clear_raw_request_target_witness();
-        __builtin_memmove(base + range_int{kStashLen}.template to<i64>(), base, kExisting);
-        __builtin_memmove(base, src, kStashLen);
-        conn.recv_buf.set_len(kTotal);
+        __builtin_memmove(base + stashed.index(), base, existing.to_u64());
+        __builtin_memmove(base, src, stashed.to_u64());
+        conn.recv_buf.set_len(total.value());
     }
     conn.send_buf.reset();
     return PipelineTransitionResult::Advanced;
