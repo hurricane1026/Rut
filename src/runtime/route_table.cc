@@ -829,15 +829,21 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
     range_int<0, sizeof(up.hc_host)> host_end;
     if (!sni_end.try_set(https_sni.len.value()) || !host_end.try_set(host.len.value()))
         return false;
+    const auto copy_field = []<size_t Capacity>(char (&destination)[Capacity],
+                                                const char* source,
+                                                range_int<0, __int128_t{Capacity}> end) {
+        checked_index_range<Capacity - 1> slots;
+        if (!decltype(slots)::try_make(end.value(), &slots))
+            RUT_TRAP("Health check copy length invariant violated");
+        for (const auto slot : slots) slot.at(destination) = source[slot.index()];
+        end.at(destination) = '\0';
+    };
     up.hc_headers = headers;
-    for (i64 i = 0; i < sni_end.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
-    up.hc_https_sni[sni_end.index()] = 0;
+    copy_field(up.hc_https_sni, https_sni.ptr, sni_end);
     up.hc_https_sni_len = sni_end.to<decltype(up.hc_https_sni_len)>();
-    for (i64 i = 0; i < host_end.value(); ++i) up.hc_host[i] = host.ptr[i];
-    up.hc_host[host_end.index()] = '\0';
+    copy_field(up.hc_host, host.ptr, host_end);
     up.hc_host_len = host_end.to<decltype(up.hc_host_len)>();
-    for (i64 i = 0; i < path_end.value(); i++) up.hc_path[i] = path[i];
-    up.hc_path[path_end.index()] = '\0';
+    copy_field(up.hc_path, path, path_end);
     up.hc_path_len = path_len;
     up.hc_interval_ms = interval_ms;
     up.hc_unhealthy_interval_ms = unhealthy_interval_ms;
