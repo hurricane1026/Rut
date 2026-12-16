@@ -123,9 +123,10 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     out->header_count = 0;
     range_int<0, __int128_t{kMaxHeaders} + 1> count;
     auto append = [&] [[nodiscard]] (const Header& header) {
-        const auto slot = count;
-        if (!count.try_set((slot + range_constant<1>()).value())) return false;
-        out->headers[slot.index()] = header;
+        range_int<0, kMaxHeaders> slot;
+        if (!slot.try_set(count.value())) return false;
+        count = slot + range_constant<1>();
+        slot.at(out->headers) = header;
         out->header_count = count.to<decltype(out->header_count)>();
         return true;
     };
