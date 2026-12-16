@@ -5334,14 +5334,16 @@ void handle_jit_outcome(Loop* loop,
                 conn.local_response_size =
                     wrapping_add(range_int{conn.send_buf.len()}.template to<u32>(),
                                  range_int{body.len}.template to<u32>());
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(body.data),
-                                                    prefix.value());
+                const auto* body_bytes = reinterpret_cast<const u8*>(body.data);
+                conn.send_buf.append_up_to_capacity(body_bytes, prefix.value());
                 const auto remaining = (body_length - prefix).max(range_constant<0>());
-                conn.local_body_cursor = View::Borrowed::from(
-                    reinterpret_cast<const u8*>(body.data) + prefix.index(), remaining.value());
+                range_int<0, UINT32_MAX> start;
+                const auto* cursor =
+                    start.try_set(prefix.value()) ? body_bytes + start.index()
+                                                  : body_bytes + prefix.index();
+                conn.local_body_cursor = View::Borrowed::from(cursor, remaining.value());
                 conn.local_body_remaining = remaining.template to<u32>();
-                conn.local_body_base =
-                    View::Borrowed::from(reinterpret_cast<const u8*>(body.data), body.len);
+                conn.local_body_base = View::Borrowed::from(body_bytes, body.len);
                 conn.local_body_file_fd = body.file_fd();
             }
             release_completed_jit_json(conn);
