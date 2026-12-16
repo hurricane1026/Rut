@@ -20,8 +20,10 @@ inline bool grpc_content_type(Str value) {
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
         if (c != prefix.ptr[i]) return false;
     }
-    return value.len.value() == prefix.len.value() || value.ptr[prefix.len.index()] == '+' ||
-           value.ptr[prefix.len.index()] == ';';
+    if (value.len.value() == prefix.len.value()) return true;
+    const auto suffix = range_constant<prefix.len.value()>();
+    const char delimiter = value.ptr[suffix.index()];
+    return delimiter == '+' || delimiter == ';';
 }
 inline bool grpc_request(const ParsedRequest& req) {
     for (u32 i = 0; i < req.header_count; i++)

@@ -356,7 +356,8 @@ template <bool Response, typename Message, typename End>
         const auto* value_ptr = buf + start.index();
         const auto slot = count;
         if (LIKELY(count.try_set((slot + range_constant<1>()).value()))) {
-            msg->headers[slot.index()] = {
+            const auto header_slot = slot.min(range_constant<kMaxHeaders - 1>());
+            msg->headers[header_slot.index()] = {
                 {reinterpret_cast<const char*>(name_ptr), name_len.value()},
                 {reinterpret_cast<const char*>(value_ptr), value_len},
                 {reinterpret_cast<const char*>(buf + raw.index()), (cr - raw).value()}};

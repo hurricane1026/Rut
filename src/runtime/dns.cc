@@ -142,10 +142,10 @@ bool dns_hostname(char* name) {
         range_int<1, 64> label;
         if (!label.try_set((index - source_start).value())) return 0;
         const u8 kN = label.to<u8>();
-        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        range_int<0, UINT32_MAX> cursor;
         if (!cursor.try_set(at)) return 0;
         const auto label_start = cursor + range_int<1, 2>{};
-        auto end = cursor;
+        decltype(bounded_capacity) end;
         const i64 label_end = (label_start + label).value();
         if (label_end < 0 || label_end > limit || !end.try_set(label_end)) return 0;
         p[cursor.index()] = kN;
