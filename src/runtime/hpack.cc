@@ -419,7 +419,9 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     if (!header.try_set(encode_integer(out, len, 7, 0x00))) return 0;
     u8* const data = out + header.index();
     for (WireLength cursor; cursor < length.value();) {
-        data[cursor.index()] = src[cursor.index()];
+        range_int<0, UINT32_MAX> index;
+        if (!index.try_set(cursor.value())) RUT_TRAP("HPACK literal copy cursor is not an index");
+        data[index.index()] = src[index.index()];
         if (!cursor.try_set_at_most(cursor + range_constant<1>(), length))
             RUT_TRAP("HPACK literal copy cursor exceeded its length");
     }
