@@ -369,7 +369,8 @@ struct Parser {
         const Token& prefix = consume().at(toks->tokens.data);
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
-        if (literal.value()->start != prefix.end + 1)
+        const auto body_start = range_int{prefix.end} + range_constant<1>();
+        if (body_start != literal.value()->start)
             return frontend_error(
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
 
@@ -439,7 +440,8 @@ struct Parser {
         const Token& prefix = consume().at(toks->tokens.data);
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
-        if (literal.value()->start != prefix.end + 1)
+        const auto body_start = range_int{prefix.end} + range_constant<1>();
+        if (body_start != literal.value()->start)
             return frontend_error(
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
 
@@ -514,7 +516,8 @@ struct Parser {
         const Token& prefix = consume().at(toks->tokens.data);
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
-        if (literal.value()->start != prefix.end + 1)
+        const auto body_start = range_int{prefix.end} + range_constant<1>();
+        if (body_start != literal.value()->start)
             return frontend_error(
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
 
@@ -584,7 +587,8 @@ struct Parser {
         const Token& prefix = consume().at(toks->tokens.data);
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
-        if (literal.value()->start != prefix.end + 1)
+        const auto body_start = range_int{prefix.end} + range_constant<1>();
+        if (body_start != literal.value()->start)
             return frontend_error(
                 FrontendError::UnexpectedToken, span_from(*literal.value()), literal.value()->text);
         u8 decoded[kMaxRedirectBodyLen];
