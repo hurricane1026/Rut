@@ -26,10 +26,13 @@ Str auth_payload(Str authorization, Str scheme) {
         return {nullptr, 0};
     range_int<0, kI64ExclusiveEnd> begin;
     if (!begin.try_set((scheme_length + range_constant<1>()).value())) return {nullptr, 0};
-    while (begin.value() < authorization_length.value()) {
-        range_int<0, INT64_MAX> body;
-        if (!body.try_set(begin.value())) return {nullptr, 0};
-        if (authorization.ptr[body.index()] != ' ') break;
+    range_int<0, INT64_MAX> body;
+    const auto last = authorization_length - range_constant<1>();
+    while (body.try_set_at_most(begin, last)) {
+        if (authorization.ptr[body.index()] != ' ') {
+            const auto payload_length = authorization_length - body;
+            return {authorization.ptr + body.index(), payload_length.value()};
+        }
         const auto next = body + range_constant<1>();
         if (next.value() == authorization_length.value()) {
             begin = authorization_length;
@@ -37,8 +40,7 @@ Str auth_payload(Str authorization, Str scheme) {
         }
         if (!begin.try_set(next.value())) return {nullptr, 0};
     }
-    const auto payload_length = authorization_length - begin;
-    return {authorization.ptr + begin.index(), payload_length.value()};
+    return {authorization.ptr + begin.index(), 0};
 }
 
 }  // namespace
