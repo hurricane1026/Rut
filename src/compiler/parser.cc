@@ -4962,19 +4962,27 @@ struct Parser {
         auto rbrace = expect(TokenType::RBrace);
         if (!rbrace) return core::make_unexpected(rbrace.error());
 
+        const Span path_span = span_from(*path.value());
+        range_int<1, __int128_t{UINT32_MAX} + 1> path_start, path_col;
+        range_int<0, UINT32_MAX> path_end;
+        if (!path_start.try_set(path_span.start) || !path_col.try_set(path_span.col) ||
+            !path_end.try_set(path_span.end))
+            return frontend_error(FrontendError::UnexpectedToken, path_span, path.value()->text);
+        const Span quoted_path{(path_start - range_constant<1>()).to<decltype(path_span.start)>(),
+                               (path_end + range_constant<1>()).to<decltype(path_span.end)>(),
+                               path_span.line,
+                               (path_col - range_constant<1>()).to<decltype(path_span.col)>()};
+
         AstItem item{};
         item.kind = AstItemKind::AccessLog;
         item.access_log.span =
             Span{kw.value()->start, rbrace.value()->end, kw.value()->line, kw.value()->col};
         item.access_log.path_field_span = Span{path_field.value()->start,
-                                               path.value()->end + 1u,
+                                               quoted_path.end,
                                                path_field.value()->line,
                                                path_field.value()->col};
-        item.access_log.path_token_span = Span{path.value()->start - 1u,
-                                               path.value()->end + 1u,
-                                               path.value()->line,
-                                               path.value()->col - 1u};
-        item.access_log.path_span = span_from(*path.value());
+        item.access_log.path_token_span = quoted_path;
+        item.access_log.path_span = path_span;
         item.access_log.path = path.value()->text;
         item.access_log.format_field_span = Span{format_field.value()->start,
                                                  format.value()->end,
