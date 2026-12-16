@@ -80,7 +80,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python3 scripts/check_uaf_inventory.py --base "$BASE_SHA"
+          python3 scripts/check_uaf_inventory.py
           if [[ -n "$BASE_SHA" ]]; then
             python3 scripts/plan_ci.py --base "$BASE_SHA" --output "$GITHUB_OUTPUT"
           else
@@ -352,8 +352,7 @@ jobs:
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-22
-          python3 scripts/check_uaf_inventory.py --print-args > build/uaf-args.txt
-          mapfile -t audit_args < build/uaf-args.txt
+          audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
               git fetch --unshallow --no-tags origin

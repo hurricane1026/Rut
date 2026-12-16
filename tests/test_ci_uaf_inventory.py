@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -15,18 +16,35 @@ spec.loader.exec_module(gate)
 
 
 class InventoryTests(unittest.TestCase):
-    def setUp(self):
-        self.base = {name: {} for name in gate.REPORTS}
-        self.base['pointer'] = {'a.h': 2, 'b.h': 1}
+    def test_only_empty_sections_allowed(self):
+        empty = {name: {} for name in gate.REPORTS}
+        gate.validate(empty)
+        for name in gate.REPORTS:
+            for counts in ({'a.h': 1}, {'a.h': 0}, {'a.h': True}, [], None):
+                with self.subTest(gate=name, counts=counts), self.assertRaises(ValueError):
+                    gate.validate({**empty, name: counts})
 
-    def test_removal_and_reduction(self):
-        gate.validate(self.base, self.base)
-        gate.validate(dict(self.base, pointer={'a.h': 1}), self.base)
-
-    def test_no_transfers_or_unused_exceptions(self):
-        for counts in ({'b.h': 2}, {'c.h': 1}, {'a.h': 0}, {'a.h': True}):
+    def test_missing_and_unknown_sections_rejected(self):
+        empty = {name: {} for name in gate.REPORTS}
+        for invalid in ({}, dict(empty, unknown={})):
             with self.assertRaises(ValueError):
-                gate.validate(dict(self.base, pointer=counts), self.base)
+                gate.validate(invalid)
+
+    def test_cli_rejects_findings_even_when_marked_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for name in gate.REPORTS.values():
+                (directory / name).touch()
+            cmd = [sys.executable, gate.__file__, '--reports', tmp]
+            subprocess.run(cmd, cwd=ROOT, capture_output=True, check=True)
+            for category, name in gate.REPORTS.items():
+                with self.subTest(gate=category):
+                    report = directory / name
+                    report.write_text(json.dumps(dict(path='a.h', rejected=False)) + '\n')
+                    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('a.h', result.stderr)
+                    report.write_text('')
 
     def test_reports_required_even_when_empty(self):
         with tempfile.TemporaryDirectory() as tmp:

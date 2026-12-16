@@ -1,7 +1,5 @@
 {
-  "cfg": {
-    "include/rut/runtime/iouring_event_loop.h": 39
-  },
+  "cfg": {},
   "escape": {},
   "heap": {},
   "pointer": {}

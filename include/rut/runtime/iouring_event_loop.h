@@ -7113,6 +7113,7 @@ public:
                     response_read_deadline_expiry_pending = true;
                 } else if (!rearm_precise_response_read_timer(c, now_ns)) {
                     if (c.fd >= 0) close_conn(c);
+                    continue;
                 } else {
                     c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
                 }
@@ -7710,12 +7711,12 @@ public:
             c.idle_return_fd = -1;
             // The pin is consumed with the fd: left set, the connection would look
             // non-neutral to every later request (successor-neutrality predicates).
-            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
-            c.idle_return_config = {};
             // A reload landed while the cancel drained: the pinned config no longer
             // matches the live one, so poll_command's pool drain already ran and this
             // fd's (uid, bidx) may now map to a different backend — close, don't pool.
-            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
+            const bool kConfigStale =
+                !config_ptr || config_ptr->config_ptr() != c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             // Stale bytes the backend wrote after the framed response were copied into
             // upstream_recv_buf while the cancel drained (on_upstream_recv was cleared,
             // so they were silently consumed off the socket). take_idle's MSG_PEEK can't
@@ -8062,12 +8063,12 @@ public:
             const i32 completed = c.idle_return_completed_requests;
             c.idle_return_completed_requests = 0;
             c.idle_return_fd = -1;
-            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
-            c.idle_return_config = {};
             // Same refusals as the deferred drain in try_deferred_upstream_rearm: a
             // config swap (poll_command drained the pool) or surplus bytes copied into
             // upstream_recv_buf both desync reuse — close rather than pool.
-            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
+            const bool kConfigStale =
+                !config_ptr || config_ptr->config_ptr() != c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             const bool kStaleBytes =
                 c.buffered_response_len() != 0 || c.upstream_recv_idle_stale_bytes;
             const bool kDraining = is_draining();
@@ -8893,16 +8894,12 @@ public:
                                 conn.recv_pause_target_inflight = false;
                         }
                         if (ev.result <= 0) {
-                            // EOF/error terminates the parked boundary. Clear the
-                            // rendezvous before teardown and again after deferred
-                            // free bookkeeping so no late retirement CQE can publish it.
+                            // Cancel the boundary before callbacks run. Teardown
+                            // may reclaim the slot before close_conn returns.
                             conn.http1_boundary_deferred = false;
                             conn.http1_boundary_ready = false;
                             conn.http1_boundary_successor_episode = 0;
                             this->close_conn(conn);
-                            conn.http1_boundary_deferred = false;
-                            conn.http1_boundary_ready = false;
-                            conn.http1_boundary_successor_episode = 0;
                             break;
                         }
                         if (!ev.more) {
@@ -8991,7 +8988,10 @@ public:
                                 defer_response_read_deadline_body_pump(conn);
                             break;
                         }
-                        if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                        if (!this->try_deferred_upstream_rearm(conn)) {
+                            this->close_conn(conn);
+                            break;
+                        }
                         if (conn.fd >= 0 &&
                             conn.response_read_deadline_post_commit_terminal_pending &&
                             !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
@@ -9054,7 +9054,10 @@ public:
                                 defer_response_read_deadline_body_pump(conn);
                             break;
                         }
-                        if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                        if (!this->try_deferred_upstream_rearm(conn)) {
+                            this->close_conn(conn);
+                            break;
+                        }
                         if (conn.fd >= 0 &&
                             conn.response_read_deadline_post_commit_terminal_pending &&
                             !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
@@ -9140,7 +9143,10 @@ public:
                                     defer_response_read_deadline_body_pump(conn);
                                 break;
                             }
-                            if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                            if (!this->try_deferred_upstream_rearm(conn)) {
+                                this->close_conn(conn);
+                                break;
+                            }
                             if (conn.fd >= 0 &&
                                 conn.response_read_deadline_post_commit_terminal_pending &&
                                 !conn.upstream_recv_pause_cancel_pending && !conn.send_armed &&

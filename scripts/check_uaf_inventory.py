@@ -1,10 +1,9 @@
-"""Keep Linux Clang Debug UAF inventories and their file exceptions in sync."""
+"""Require empty Linux Clang Debug UAF inventories without file exceptions."""
 
 import argparse
 from collections import Counter
 import json
 from pathlib import Path
-import subprocess
 import sys
 
 BASELINE = Path('scripts/clang/uaf-baseline.json')
@@ -29,43 +28,26 @@ def inventory(directory):
     return result
 
 
-def validate(current, previous):
+def validate(current):
     if current.keys() != REPORTS.keys():
         raise ValueError('expected one section per UAF gate')
-    for gate in ('pointer', 'escape'):
-        if current[gate] != {}:
-            raise ValueError(f'{gate} permits no file exceptions')
     for gate, counts in current.items():
-        for path, count in counts.items():
-            if type(count) is not int or count <= 0:
-                raise ValueError(f'{gate} {path}: remove empty or invalid entries')
-            if count > previous[gate].get(path, 0):
-                raise ValueError(f'{gate} {path}: UAF exception count increased')
+        if counts != {}:
+            raise ValueError(f'{gate} permits no file exceptions')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base')
     parser.add_argument('--reports', type=Path)
-    parser.add_argument('--print-args', action='store_true')
     args = parser.parse_args()
     current = json.loads(BASELINE.read_text())
-    previous = current
-    if args.base:
-        # The initial rollout has no baseline on the target branch.
-        if subprocess.check_output(['git', 'ls-tree', args.base, '--', str(BASELINE)]):
-            previous = json.loads(subprocess.check_output(['git', 'show', f'{args.base}:{BASELINE}']))
-    validate(current, previous)
-    if args.print_args:
-        for gate, counts in current.items():
-            for path in counts:
-                print(f'--allow-uaf-{gate}-in={path}')
+    validate(current)
     if args.reports:
         actual = inventory(args.reports)
         for gate, counts in actual.items():
             print(f'UAF {gate}: {sum(counts.values())} findings across {len(counts)} files')
         if actual != current:
-            print('Expected exact UAF counts. Review the observed inventory:', file=sys.stderr)
+            print('Expected empty UAF inventories. Review the observed inventory:', file=sys.stderr)
             print(json.dumps(actual, sort_keys=True, indent=2), file=sys.stderr)
             return 1
     return 0
