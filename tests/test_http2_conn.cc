@@ -74,36 +74,45 @@ struct WsH2Fixture {
         ws_h2_seen = {};
     }
     bool start(bool compress = false) {
-        x->ws = ws_h2_create(pool, route, *down);
-        if (!x->ws) return false;
+        if (!ws_h2_create(pool, *x, route, *down)) return false;
         ParsedRequest req{}, normalized{};
         req.headers[req.header_count++] = {lit_str("sec-websocket-protocol"), lit_str("chat"), {}};
         if (compress)
             req.headers[req.header_count++] = {
                 lit_str("sec-websocket-extensions"), kWsDeflateOffer, {}};
         const Header selected[] = {{lit_str("sec-websocket-protocol"), lit_str("chat"), {}}};
-        return ws_h2_prepare_request(*x->ws, req, &normalized) &&
-               ws_h2_accept(*x->ws, pool, selected, 1);
+        return ws_h2_prepare_request(*x->ws(), req, &normalized) &&
+               ws_h2_accept(*x->ws(), pool, selected, 1);
     }
-    void destroy() {
-        ws_h2_destroy(pool, x->ws);
-        x->ws = nullptr;
-    }
+    void destroy() { ws_h2_destroy(pool, *x); }
     ~WsH2Fixture() {
         destroy();
         pool.destroy();
     }
 };
 
+TEST(http2_websocket, session_cannot_be_overwritten_and_releases_once) {
+    WsH2Fixture f;
+    const auto in_use = f.pool.in_use();
+    REQUIRE(ws_h2_create(f.pool, *f.x, f.route, *f.down));
+    auto* session = f.x->ws();
+    CHECK_FALSE(ws_h2_create(f.pool, *f.x, f.route, *f.down));
+    CHECK(f.x->ws() == session);
+    f.destroy();
+    CHECK(!f.x->ws());
+    f.destroy();
+    CHECK_EQ(f.pool.in_use(), in_use);
+}
+
 TEST(http2_websocket, accept_rejects_invalid_header_count_without_allocation) {
     WsH2Fixture f;
-    f.x->ws = ws_h2_create(f.pool, f.route, *f.down);
-    REQUIRE(f.x->ws != nullptr);
+    REQUIRE(ws_h2_create(f.pool, *f.x, f.route, *f.down));
+    REQUIRE(f.x->ws() != nullptr);
     const auto available = f.pool.available();
-    CHECK_FALSE(ws_h2_accept(*f.x->ws, f.pool, nullptr, -1));
+    CHECK_FALSE(ws_h2_accept(*f.x->ws(), f.pool, nullptr, -1));
     CHECK_FALSE(ws_h2_accept(
-        *f.x->ws, f.pool, nullptr, (range_int{UINT32_MAX} + range_constant<1>()).value()));
-    CHECK_FALSE(f.x->ws->ready);
+        *f.x->ws(), f.pool, nullptr, (range_int{UINT32_MAX} + range_constant<1>()).value()));
+    CHECK_FALSE(f.x->ws()->ready);
     CHECK_EQ(f.pool.available(), available);
 }
 
@@ -159,7 +168,7 @@ TEST(http2_websocket, large_messages_release_input_before_output_and_copy_dynami
     ws_unmask(decoded, 9, frame.mask_key);
     CHECK(__builtin_memcmp(decoded, "rewritten", 9) == 0);
     REQUIRE(ws_h2_consume_output(*f.x, true, length));
-    CHECK_EQ(f.x->ws->output_length[0], 0u);
+    CHECK_EQ(f.x->ws()->output_length[0], 0u);
 }
 
 TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stream_window) {
@@ -198,7 +207,7 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
         const i64 amount = length < 4000 ? length : 4000;
         REQUIRE(ws_h2_consume_output(*f.x, true, amount));
         output = ws_h2_output(*f.x, true, &length);
-        if (length) CHECK_EQ(output, f.x->ws->callback.ws_c2u_out.data() + total - length);
+        if (length) CHECK_EQ(output, f.x->ws()->callback.ws_c2u_out.data() + total - length);
     }
     CHECK_EQ(ws_h2_seen.messages, 1u);
 }
@@ -206,7 +215,7 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
 TEST(http2_websocket, output_cursor_rejects_out_of_range_lengths) {
     WsH2Fixture f;
     REQUIRE(f.start());
-    auto& session = *f.x->ws;
+    auto& session = *f.x->ws();
     session.output_length[0] = 4;
     session.output_offset[0] = 2;
 
@@ -222,9 +231,9 @@ TEST(http2_websocket, output_cursor_rejects_out_of_range_lengths) {
 
 TEST(http2_websocket, output_before_allocation_allows_only_empty_ledger) {
     WsH2Fixture f;
-    f.x->ws = ws_h2_create(f.pool, f.route, *f.down);
-    REQUIRE(f.x->ws != nullptr);
-    CHECK_EQ(f.x->ws->output_capacity(), 0u);
+    REQUIRE(ws_h2_create(f.pool, *f.x, f.route, *f.down));
+    REQUIRE(f.x->ws() != nullptr);
+    CHECK_EQ(f.x->ws()->output_capacity(), 0u);
     for (bool from_client : {false, true}) {
         i64 length = 99;
         CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
@@ -232,12 +241,12 @@ TEST(http2_websocket, output_before_allocation_allows_only_empty_ledger) {
         CHECK_EQ(f.x->failure, 0u);
         CHECK(ws_h2_consume_output(*f.x, from_client, 0));
         const u32 index = from_client ? 0 : 1;
-        f.x->ws->output_length[index] = 1;
+        f.x->ws()->output_length[index] = 1;
         CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
         CHECK_EQ(length, 0);
         CHECK_EQ(f.x->failure, 13u);
         CHECK_FALSE(ws_h2_consume_output(*f.x, from_client, 0));
-        f.x->ws->output_length[index] = 0;
+        f.x->ws()->output_length[index] = 0;
         f.x->failure = 0;
     }
 }
@@ -284,10 +293,10 @@ TEST(http2_websocket, accepted_message_limit_cannot_be_enlarged_after_allocation
         f.route.ws_max_message_size = 128;
         REQUIRE(f.start());
         REQUIRE(ws_h2_open(*f.x));
-        CHECK_EQ(f.x->ws->message_capacity(), 128);
-        f.x->ws->callback.ws_max_message_size = kWsMaxMessageCapacity;
-        u8* message =
-            from_client ? f.x->ws->callback.ws_c2u_msg.data() : f.x->ws->callback.ws_u2c_msg.data();
+        CHECK_EQ(f.x->ws()->message_capacity(), 128);
+        f.x->ws()->callback.ws_max_message_size = kWsMaxMessageCapacity;
+        u8* message = from_client ? f.x->ws()->callback.ws_c2u_msg.data()
+                                  : f.x->ws()->callback.ws_u2c_msg.data();
         u8* input = from_client ? f.x->upload : f.x->download;
         i64& input_length = from_client ? f.x->upload_len : f.x->download_len;
         const u32 index = from_client ? 0 : 1;
@@ -300,9 +309,9 @@ TEST(http2_websocket, accepted_message_limit_cannot_be_enlarged_after_allocation
         CHECK_FALSE(ws_h2_process(*f.x, from_client));
         CHECK_EQ(ws_h2_seen.messages, 0u);
         CHECK_EQ(message[0], 0xa5);
-        CHECK_EQ(f.x->ws->output_length[index], 0);
-        CHECK_EQ(f.x->ws->output_offset[index], 0);
-        CHECK_EQ(f.x->ws->message_capacity(), 128);
+        CHECK_EQ(f.x->ws()->output_length[index], 0);
+        CHECK_EQ(f.x->ws()->output_offset[index], 0);
+        CHECK_EQ(f.x->ws()->message_capacity(), 128);
     }
 }
 
@@ -310,7 +319,7 @@ TEST(http2_websocket, output_ledgers_reject_invalid_spans_and_preserve_close_sta
     WsH2Fixture f;
     f.route.ws_max_message_size = 128;
     REQUIRE(f.start());
-    auto& session = *f.x->ws;
+    auto& session = *f.x->ws();
     REQUIRE_EQ(session.output_capacity(), SlicePool::kSliceSize);
     // Changing the logical setting cannot enlarge the already allocated slices.
     session.callback.ws_max_message_size = kWsMaxMessageCapacity;
@@ -366,14 +375,14 @@ TEST(http2_websocket, close_acknowledgements_wait_for_send_completions_and_close
     f.x->upload_len =
         ws_emit_close_frame(f.x->upload, sizeof(f.x->upload), true, rng, 1000, lit_str("done"));
     REQUIRE(ws_h2_process(*f.x, true));
-    CHECK(f.x->ws->callback.ws_close_client_received);
+    CHECK(f.x->ws()->callback.ws_close_client_received);
     CHECK(f.x->deadline_us != 0);
     const u64 deadline = f.x->deadline_us;
     i64 length = 0;
     REQUIRE(ws_h2_output(*f.x, true, &length) != nullptr);
     REQUIRE(ws_h2_consume_output(*f.x, true, length));
     CHECK(!f.x->request_end);
-    CHECK(!f.x->ws->callback.ws_close_upstream_sent);
+    CHECK(!f.x->ws()->callback.ws_close_upstream_sent);
     ws_h2_sent(*f.x, true);
     REQUIRE(ws_h2_output(*f.x, false, &length) != nullptr);
     REQUIRE(ws_h2_consume_output(*f.x, false, length));
@@ -395,8 +404,8 @@ TEST(http2_websocket, close_acknowledgements_wait_for_send_completions_and_close
 TEST(http2_websocket, compression_is_negotiated_per_leg_and_resources_roll_back) {
     WsH2Fixture f;
     REQUIRE(f.start(true));
-    CHECK(f.x->ws->callback.ws_downstream_codec != nullptr);
-    CHECK(f.x->ws->callback.ws_upstream_codec == nullptr);
+    CHECK(f.x->ws()->callback.ws_downstream_codec != nullptr);
+    CHECK(f.x->ws()->callback.ws_upstream_codec == nullptr);
     CHECK_EQ(ws_h2_seen.opened, 0u);
     f.destroy();
     CHECK_EQ(ws_h2_seen.closed, 0u);

@@ -1288,7 +1288,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // +32), borrowed byte-slice (5 View::Borrowed, +40), and slice ownership
     // (12 SliceSlot, +96) pointers adds 168 bytes in either build without
     // adding alignment padding.
-    CHECK_EQ(sizeof(Connection), 6944u);
+    // Removing persistent aliases from the connection and its nested state
+    // saves 120 bytes in both WebSocket build configurations.
+    CHECK_EQ(sizeof(Connection), 6824u);
 }
 
 TEST(iouring_idle_trim,

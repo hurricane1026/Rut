@@ -6,6 +6,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slice_lease.h"
 
 #include <errno.h>
@@ -42,6 +43,12 @@ namespace rut {
 //   pool.destroy();
 
 struct SlicePool {
+    struct PublishedBulk {
+        SliceSlot storage;
+        i64 generation;
+    };
+    using BulkHandle = PoolHandle<PublishedBulk>;
+
     static u32 parse_study_bulk_cache_limit(const char* value) {
         if (value == nullptr) return 64u;
         const int saved_errno = errno;
@@ -262,6 +269,11 @@ struct SlicePool {
                 return core::make_unexpected(err);
             }
             bulk_in_use = static_cast<u64*>(bulk_in_use_mem);
+            auto slots = published_.init(bulk_max_count);
+            if (!slots) {
+                destroy();
+                return core::make_unexpected(slots.error());
+            }
         }
 
         // Pre-commit requested slices (0 = fully lazy).
@@ -443,6 +455,7 @@ struct SlicePool {
 
     // Release all mmap'd memory.
     void destroy() {
+        published_.destroy();
         if (bulk_base) {
             munmap(bulk_base, range_int{bulk_max_count}.scaled_by<kBulkSliceSize>().to_u64());
             bulk_base = nullptr;
@@ -501,7 +514,39 @@ struct SlicePool {
         if (bulk_cached_count <= study_bulk_cache_limit) study_bulk_burst = false;
     }
 
+    // A published slice has one pool-owned lease and may be referenced by both
+    // ends of a proxy stream. Taking the lease invalidates every handle first.
+    [[nodiscard]] BulkHandle alloc_published_bulk() {
+        SliceLease lease = alloc_bulk_lease();
+        if (!lease) return {};
+        SliceIndex index;
+        i64 generation = 0;
+        if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, lease.data(), &index) ||
+            !advance_pool_generation(&next_generation_, &generation)) {
+            lease.release(*this);
+            return {};
+        }
+        auto& entry = published_.data()[index.index()];
+        entry.storage.store_into_empty(lease.transfer());
+        entry.generation = generation;
+        return {index.value(), generation};
+    }
+
+    [[nodiscard]] const SliceSlot* resolve_bulk(BulkHandle handle) const RUT_LIFETIMEBOUND {
+        if (!handle || handle.index >= range_int{published_.size()}.value()) return nullptr;
+        const auto& entry = published_.data()[handle.index];
+        return entry.generation == handle.gen && entry.storage ? &entry.storage : nullptr;
+    }
+
+    [[nodiscard]] SliceLease take_bulk(BulkHandle handle) {
+        if (!resolve_bulk(handle)) return SliceLease{nullptr, 0};
+        return published_.data()[handle.index].storage.take();
+    }
+
 private:
+    MappedArray<PublishedBulk> published_;
+    i64 next_generation_ = 0;  // Preserve across destroy/init on the same pool.
+
     friend struct ResponseBodyChain;
     // A cached body slot may retain bytes outside its next logical prefix.
     // This tag is private to the chain; ordinary bulk loans scrub it first.
@@ -622,6 +667,7 @@ private:
         BulkDirtyExtent dirty = bounded_dirty.to<BulkDirtyExtent>();
         SliceIndex idx;
         if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, ptr, &idx)) return;
+        if (published_.data()[idx.index()].storage) RUT_TRAP("published bulk slice still owned");
         u64& word = bulk_in_use[idx.divided_by<64>().index()];
         const u64 bit = u64{1} << bounded_remainder<64>(idx.to_u64()).value();
         if ((word & bit) == 0) return;  // double-free detection

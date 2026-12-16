@@ -3,7 +3,6 @@
     "include/rut/runtime/iouring_event_loop.h": 39
   },
   "escape": {
-    "include/rut/runtime/callbacks_grpc.h": 2,
     "include/rut/runtime/connection_base.h": 1,
     "include/rut/runtime/epoll_event_loop.h": 1,
     "include/rut/runtime/event_loop.h": 1,
@@ -11,13 +10,11 @@
     "include/rut/runtime/receive_headroom.h": 1,
     "include/rut/runtime/response_body_chain.h": 2,
     "src/runtime/arena.cc": 3,
-    "src/runtime/ws_deflate.cc": 2,
-    "src/runtime/ws_h2.cc": 2
+    "src/runtime/ws_deflate.cc": 2
   },
   "heap": {},
   "pointer": {
     "include/rut/runtime/connection_base.h": 5,
-    "include/rut/runtime/crypto_c.h": 1,
-    "include/rut/runtime/grpc_proxy_state.h": 2
+    "include/rut/runtime/crypto_c.h": 1
   }
 }

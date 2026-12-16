@@ -78,15 +78,16 @@ bool fill_closes(WsH2Session& session) {
 }
 }  // namespace
 
-[[nodiscard]] WsH2Session* ws_h2_create(SlicePool& pool,
-                                        const RouteEntry& route,
-                                        const Connection& down) {
-    if (!route.ws_terminate || !route.ws_frame_handler ||
+[[nodiscard]] bool ws_h2_create(SlicePool& pool,
+                                GrpcExchange& exchange,
+                                const RouteEntry& route,
+                                const Connection& down) {
+    if (exchange.ws() || !route.ws_terminate || !route.ws_frame_handler ||
         !ws_valid_message_capacity(route.ws_max_message_size))
-        return nullptr;
+        return false;
     static_assert(sizeof(WsH2Session) <= SlicePool::kSliceSize);
     SliceLease storage = pool.alloc_lease();
-    if (!storage) return nullptr;
+    if (!storage) return false;
     auto* session = ::new (storage.data()) WsH2Session{};
     auto& c = session->callback;
     c.reset();
@@ -108,11 +109,14 @@ bool fill_closes(WsH2Session& session) {
     c.ws_forward_text = route.ws_forward_text;
     c.ws_forward_texts = route.ws_forward_texts;
     c.ws_forward_text_count = route.ws_forward_text_count;
-    return storage.release_ownership_as<WsH2Session>();
+    exchange.ws_storage.store_into_empty(storage.transfer());
+    return true;
 }
 
-void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
-    if (!session) return;
+void ws_h2_destroy(SlicePool& pool, GrpcExchange& exchange) {
+    SliceLease storage = exchange.ws_storage.take();
+    if (!storage) return;
+    auto* session = storage.as<WsH2Session>();
     auto& c = session->callback;
     if (c.ws_session_started && !c.ws_session_close_notified) {
         c.ws_session_close_notified = true;
@@ -126,8 +130,7 @@ void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
     c.ws_u2c_out.release(pool);
     c.response_header_slice.release(pool);
     session->~WsH2Session();
-    SliceLease lease = SliceLease::adopt_raw(reinterpret_cast<u8*>(session), SlicePool::kSliceSize);
-    if (lease) lease.release(pool);
+    storage.release(pool);
 }
 
 bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, ParsedRequest* out) {
@@ -204,7 +207,7 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
 }
 
 void ws_h2_update_end(GrpcExchange& exchange) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     if (!c.ws_closing) return;
     exchange.deadline_us = session.close_deadline_us;
@@ -217,7 +220,7 @@ void ws_h2_update_end(GrpcExchange& exchange) {
 }
 
 bool ws_h2_open(GrpcExchange& exchange) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     if (!session.ready || c.ws_session_started) return session.ready;
     c.ws_session_started = true;
@@ -257,7 +260,7 @@ bool ws_h2_open(GrpcExchange& exchange) {
 }
 
 bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1)) return false;
     auto& length = from_client ? exchange.upload_len : exchange.download_len;
@@ -346,7 +349,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
 }
 
 void ws_h2_eof(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     (from_client ? c.ws_client_eof : c.ws_upstream_eof) = true;
     if (!c.ws_session_started) return;
@@ -356,7 +359,7 @@ void ws_h2_eof(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2) {
 const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
     if (!length) return nullptr;
     *length = 0;
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     const u32 kIndex = from_client ? 0 : 1;
     if (!ws_h2_valid_output(session, kIndex)) {
         exchange.failure = 13;
@@ -376,7 +379,7 @@ const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
 }
 
 bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, i64 length) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     const u32 kIndex = from_client ? 0 : 1;
     if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1) || length < 0 ||
         length > session.output_length[kIndex] - session.output_offset[kIndex])
@@ -397,7 +400,7 @@ bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, i64 length) 
 }
 
 void ws_h2_sent(GrpcExchange& exchange, bool from_client) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     const u32 kIndex = from_client ? 0 : 1;
     if (!session.close_staged[kIndex]) return;
     session.close_staged[kIndex] = false;

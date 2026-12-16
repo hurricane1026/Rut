@@ -23,8 +23,9 @@ void h2ws_open_sessions(Loop* loop, Connection& down) {
         auto& g = down_h2->grpc;
         const bool kBusy = g.busy;
         g.busy = true;
-        for (auto* x : g.streams) {
-            if (!x || !x->ws || !x->ws_accepted || !x->response_headers_sent || x->failure)
+        for (auto handle : g.streams) {
+            GrpcExchange* x = grpc_resolve_exchange(loop->pool, handle);
+            if (!x || !x->ws() || !x->ws_accepted || !x->response_headers_sent || x->failure)
                 continue;
             ws_h2_sent(*x, false);
             Connection* up = grpc_resolve_conn(loop, x->upstream);
@@ -60,7 +61,7 @@ bool h2ws_h1_tls_finished(Loop* loop, Connection& c) {
     c.on_send = nullptr;
     if (::shutdown(c.fd, SHUT_WR) != 0) return false;
     if (Http2Conn* h2 = resolve_h2(loop, c)) {
-        if (auto* x = grpc_find(*h2, 1)) {
+        if (GrpcExchange* x = grpc_find(loop->pool, *h2, 1)) {
             if (h2->grpc.websocket_http1_downstream)
                 x->response_end_sent = true;
             else
@@ -88,7 +89,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     if (!h2) return;
     auto& g = h2->grpc;
     if (g.busy) return;
-    auto* x = grpc_find(*h2, 1);
+    GrpcExchange* x = grpc_find(loop->pool, *h2, 1);
     if (!x) {
         loop->close_conn(c);
         return;
@@ -252,7 +253,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
     if (!h2) return;
     auto& g = h2->grpc;
     if (g.connecting || g.busy) return;
-    auto* x = grpc_find(*h2, 1);
+    GrpcExchange* x = grpc_find(loop->pool, *h2, 1);
     if (!x) {
         loop->close_conn(c);
         return;
@@ -381,7 +382,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                              c.recv_buf.data() + start_bytes.index(),
                              produced_bytes.to_u64());
         x->download_len = buffered.value();
-        if (x->ws && x->ws_accepted && !ws_h2_process(*x, false, h2)) x->failure = 13;
+        if (x->ws() && x->ws_accepted && !ws_h2_process(*x, false, h2)) x->failure = 13;
         c.consume_request_receive_buffer(consumed);
         if (!x->ws_accepted && c.resp_body_mode == BodyMode::ContentLength &&
             !c.resp_body_remaining)
@@ -395,7 +396,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
               (c.resp_body_mode == BodyMode::Chunked &&
                c.resp_chunk_parser.state != ChunkedParser::State::Complete))))
             x->failure = 13;
-        if (x->ws && x->ws_accepted)
+        if (x->ws() && x->ws_accepted)
             ws_h2_eof(*x, false, h2);
         else
             x->response_end = true;

@@ -218,7 +218,7 @@ struct H2Dispatch {
     [[nodiscard]] i64 resp_cap() const { return resp_buf.capacity(); }
 };
 
-[[nodiscard]] inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
+[[nodiscard]] inline GrpcExchange* grpc_find(SlicePool&, Http2Conn&, Http2WireStreamId);
 template <typename Loop>
 [[nodiscard]] bool grpc_start(Loop*,
                               Connection&,
@@ -2385,7 +2385,7 @@ void h2_on_data_cb(void* ctx,
                       d->loop->grpc_upstreams;
                       d->loop->pool.alloc_bulk_lease();
                   }) {
-        if (auto* x = grpc_find(c, stream_id)) {
+        if (GrpcExchange* x = grpc_find(d->loop->pool, c, stream_id)) {
             if (Connection* conn = d->conn())
                 grpc_request_data(d->loop, *conn, *x, data, len, end_stream);
             return;
@@ -2448,7 +2448,8 @@ void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_i
                       d->loop->grpc_upstreams;
                       d->loop->pool.alloc_bulk_lease();
                   }) {
-        if (auto* x = grpc_find(c, stream_id)) grpc_release(d->loop, x, true);
+        if (GrpcExchange* x = grpc_find(d->loop->pool, c, stream_id))
+            grpc_release(d->loop, x, true);
     }
     const bool kOutboundOwner = c.outbound_stream == stream_id;
     if (d->close_after_process) return;

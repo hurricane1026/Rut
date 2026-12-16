@@ -103,12 +103,12 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
     c.send_progress = 0;
     c.send_buf.reset();
     Http2Conn* h2 = resolve_h2(loop, c);
-    auto* x = h2 ? grpc_find(*h2, 1) : nullptr;
+    auto* x = h2 ? grpc_find(loop->pool, *h2, 1) : nullptr;
     if (x && x->ws_accepted && !x->failure) {
         c.is_ws_tunnel = true;
         c.resp_status = 101;
         h1ws_h2_complete_http(loop, c, *x);
-        if (x->ws) {
+        if (x->ws()) {
             ws_h2_sent(*x, false);
             if (!ws_h2_open(*x)) x->failure = 13;
         }
@@ -131,7 +131,7 @@ template <typename Loop>
 void h1ws_h2_drive(Loop* loop, Connection& c) {
     Http2Conn* h2 = resolve_h2(loop, c);
     if (!h2 || h2->grpc.busy || c.on_send) return;
-    auto* x = grpc_find(*h2, 1);
+    GrpcExchange* x = grpc_find(loop->pool, *h2, 1);
     if (!x || (x->failure && x->response_headers_sent)) {
         loop->close_conn(c);
         return;
@@ -243,7 +243,7 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
     auto& g = h2->grpc;
     if (ev.result == 0) g.websocket_http1_eof = true;
     if (g.busy) return;
-    auto* x = grpc_find(*h2, 1);
+    GrpcExchange* x = grpc_find(loop->pool, *h2, 1);
     if (!x || ev.result < 0) {
         loop->close_conn(c);
         return;
@@ -261,16 +261,18 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
         const bool kEnd = g.websocket_http1_eof && length == c.recv_buf.len();
         const H2Handle h2_handle = c.h2.handle();
         const u32 handler_gen = c.handler_gen;
+        const auto exchange_handle = x->handle;
         grpc_request_data(loop, c, *x, c.recv_buf.data(), length.to<u32>(), kEnd);
         // A timer-arm failure may synchronously close an H1 WebSocket bridge
         // with a response send pending. Its close callback releases the
         // exchange and clears c.h2, so do not touch either afterward.
         Http2Conn* const live_h2 = resolve_h2(loop, h2_handle);
         if (c.h2.handle() != h2_handle || !live_h2 || c.handler_gen != handler_gen) return;
-        if (grpc_find(*live_h2, 1) != x) return;
+        x = grpc_find(loop->pool, *live_h2, 1);
+        if (!x || x->handle != exchange_handle) return;
         c.consume_request_receive_buffer(length.value());
     } else if (g.websocket_http1_eof && !c.recv_buf.len()) {
-        if (x->ws)
+        if (x->ws())
             ws_h2_eof(*x, true, h2);
         else
             x->request_end = true;
