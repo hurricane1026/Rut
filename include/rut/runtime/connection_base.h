@@ -406,7 +406,12 @@ struct ConnectionBase {
     u32* backend_active = nullptr;
     void release_backend_active() {
         if (backend_active) {
-            --*backend_active;
+            auto current = *backend_active;
+            range_int<1, __int128_t{UINT32_MAX} + 1> active;
+            if (active.try_set(current)) {
+                const auto remaining = active - range_constant<1>();
+                *backend_active = remaining.to<decltype(current)>();
+            }
             backend_active = nullptr;
         }
     }

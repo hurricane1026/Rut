@@ -75,7 +75,12 @@ inline u32 select_forward_backend(
     const RouteConfig*, u32, ForwardLoadBalance, u16, u32, u64, u8 = 0);
 inline void grpc_release_backend_active(GrpcExchange& x) {
     if (x.backend_active) {
-        --*x.backend_active;
+        auto current = *x.backend_active;
+        range_int<1, __int128_t{UINT32_MAX} + 1> active;
+        if (active.try_set(current)) {
+            const auto remaining = active - range_constant<1>();
+            *x.backend_active = remaining.to<decltype(current)>();
+        }
         x.backend_active = nullptr;
     }
 }
@@ -110,10 +115,12 @@ void h1ws_h2_received(void*, Connection&, IoEvent);
     return nullptr;
 }
 inline bool grpc_attach(Http2Conn& h, GrpcExchange* x) {
+    GrpcProxyState::Slot active;
+    if (!x || !active.try_set(h.grpc.active)) return false;
     for (auto& entry : h.grpc.streams) {
         if (entry) continue;
         entry = x;
-        h.grpc.active++;
+        h.grpc.active = (active + range_constant<1>()).to<decltype(h.grpc.active)>();
         return true;
     }
     return false;
@@ -158,10 +165,13 @@ inline void grpc_flush_pending_cancels(Http2Conn& h) {
     }
 }
 inline void grpc_detach(Http2Conn& h, GrpcExchange* x) {
+    if (!x) return;
     for (auto& entry : h.grpc.streams) {
         if (entry != x) continue;
         entry = nullptr;
-        h.grpc.active--;
+        range_int<1, GrpcProxyState::kStreamSlots + 1> active;
+        if (active.try_set(h.grpc.active))
+            h.grpc.active = (active - range_constant<1>()).to<decltype(h.grpc.active)>();
         if (!h.grpc.active) h.grpc.idle_since_us = monotonic_us();
         return;
     }
@@ -1778,7 +1788,7 @@ template <typename Loop>
         x->slot_held = true;
     }
     x->backend_active = &cfg->backend_selection[down.shard_id].active[uid][backend];
-    ++*x->backend_active;
+    if (!try_add_to(x->backend_active, 1)) x->backend_active = nullptr;
     x->started_us = now;
     x->observed = !kWebsocket;
     if (!kWebsocket && loop->metrics) loop->metrics->on_grpc_start();
