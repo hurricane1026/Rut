@@ -640,19 +640,22 @@ extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
     *scalar = reply.scalar;
     if (reply.length) {
         auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
-        if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
-            arena.space_used() > 262144 - reply.length) {
+        range_int<1, sizeof(reply.bytes) + 1> reply_size;
+        if (!reply_size.try_set(reply.length) || !arena.backend.pool ||
+            (!arena.current && !arena.init(arena.backend.pool)) ||
+            arena.space_used() > (range_constant<262144>() - reply_size).to_u64()) {
             net_set_error_for_request(connection, -3);
             return 0;
         }
-        auto* storage = static_cast<char*>(arena.alloc(reply.length));
+        auto* storage =
+            reinterpret_cast<char*>(arena.alloc(reply_size.to<decltype(reply.length)>()));
         if (!storage) {
             net_set_error_for_request(connection, -3);
             return 0;
         }
-        __builtin_memcpy(storage, reply.bytes, reply.length);
+        __builtin_memcpy(storage, reply.bytes, reply_size.to_u64());
         *out = storage;
-        *length = reply.length;
+        *length = reply_size.to<decltype(reply.length)>();
     } else
         *out = "";
     *has = 1;
@@ -1180,7 +1183,7 @@ void rut_helper_req_set_owned_body(void* conn, const char* body, i64 len) {
     const u32 narrowed = body_size.to<u32>();
     auto& arena = connection.json_arena;
     if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - narrowed) {
+        arena.space_used() > (range_constant<262144>() - body_size).to_u64()) {
         connection.req_body_override_failed = true;
         return;
     }
@@ -1221,7 +1224,7 @@ void rut_helper_req_set_owned_path(void* conn, const char* path, i64 len) {
     const u32 narrowed = path_size.to<u32>();
     auto& arena = c.json_arena;
     if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - narrowed)
+        arena.space_used() > (range_constant<262144>() - path_size).to_u64())
         return;
     auto* copy = reinterpret_cast<char*>(arena.alloc(narrowed));
     if (copy == nullptr) return;
@@ -4347,7 +4350,8 @@ void oauth_string_result(json::Op op,
     if (!arena) return;
     auto* storage = arena;
     range_int<0, 262145> output_size;
-    if (!output_size.try_set(output.len) || storage->space_used() > 262144 - output_size.to_u64())
+    if (!output_size.try_set(output.len) ||
+        storage->space_used() > (range_constant<262144>() - output_size).to_u64())
         return;
     void* raw_storage = storage->alloc(output_size.to<u32>());
     if (!raw_storage) return;
@@ -4588,8 +4592,10 @@ extern "C" void rut_helper_json(void* conn,
         range_int<1, __int128_t{kMaxJsonResultBytes} + 1> requested_bytes;
         if (!requested_bytes.try_set(writer.len ? writer.len : 1)) return;
         const u64 charged_bytes = align_up<8>(requested_bytes).to_u64();
-        const u64 arena_used = arena->space_used();
-        if (arena_used > 262144 || charged_bytes > 262144 - arena_used) return;
+        range_int<0, 262145> arena_used;
+        if (!arena_used.try_set(arena->space_used()) ||
+            charged_bytes > (range_constant<262144>() - arena_used).to_u64())
+            return;
         // Large retained JSON values can use one request-owned bulk pool block.
         // Keep the per-result bound below its usable payload after the Arena header.
         // Allocate a byte even for empty strings so nullptr remains failure.
