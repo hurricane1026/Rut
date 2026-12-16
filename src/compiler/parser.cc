@@ -6086,72 +6086,46 @@ struct Parser {
         return secs.min(range_constant<UINT32_MAX>()).to<decltype(dur_lit_to_seconds(t))>();
     }
 
-    // Rate-limit windows are stored exactly as u32 seconds. Unlike throttle's
-    // legacy conversion, never saturate an out-of-range duration: silently
-    // shortening a request-rate window changes its policy.
-    static bool dur_lit_to_rate_limit_seconds(Str t, u32* out) {
+    // Cache lifetimes and rate-limit windows are checked against their
+    // respective destination widths. Milliseconds round up to whole seconds.
+    template <typename Seconds>
+    [[nodiscard]] static bool dur_lit_to_rate_limit_seconds(Str t, Seconds* out) {
         if (out == nullptr) return false;
         u64 digits = 0;
-        i64 i = 0;
-        for (; i < t.len.value(); i++) {
-            range_int<0, 10> parsed_digit;
-            if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
-            const u64 digit = parsed_digit.to_u64();
-            if (digits > (0xffffffffffffffffull - digit) / 10ull) return false;
-            digits = digits * 10ull + digit;
+        StrLength cursor;
+        while (cursor < t.len.value()) {
+            range_int<0, INT64_MAX> slot;
+            if (!slot.try_set(cursor.value())) return false;
+            range_int<0, 10> digit;
+            const auto decimal = range_int{t.ptr[slot.index()]} - range_constant<'0'>();
+            if (!digit.try_set(decimal.value())) break;
+            u64 shifted;
+            if (mul_overflow(digits, u64{10}, &shifted) ||
+                add_overflow(shifted, digit.to_u64(), &digits))
+                return false;
+            cursor = slot + range_constant<1>();
         }
-        const Str unit{t.ptr + i, t.len.value() - i};
-        u64 seconds = 0;
-        if (unit.eq({"ms", 2})) {
-            seconds = digits / 1000ull + (digits % 1000ull != 0 ? 1ull : 0ull);
-        } else if (unit.eq({"s", 1})) {
-            seconds = digits;
-        } else if (unit.eq({"m", 1})) {
-            if (digits > 0xffffffffffffffffull / 60ull) return false;
-            seconds = digits * 60ull;
-        } else if (unit.eq({"h", 1})) {
-            if (digits > 0xffffffffffffffffull / 3600ull) return false;
-            seconds = digits * 3600ull;
-        } else {
+        range_int<0, INT64_MAX> unit_slot;
+        if (digits == 0 || cursor >= t.len.value() || !unit_slot.try_set(cursor.value()))
             return false;
-        }
-        range_int<1, __int128_t{UINT32_MAX} + 1> checked;
-        if (!checked.try_set(seconds)) return false;
-        *out = checked.to<u32>();
-        return true;
-    }
-
-    [[nodiscard]] static bool dur_lit_to_rate_limit_seconds_i64(Str t, i64* out) {
-        if (out == nullptr) return false;
-        u64 digits = 0;
-        i64 i = 0;
-        for (; i < t.len.value(); i++) {
-            range_int<0, 10> parsed_digit;
-            if (!parsed_digit.try_set(t.ptr[i] - '0')) break;
-            const u64 digit = parsed_digit.to_u64();
-            if (digits > (UINT64_MAX - digit) / 10) return false;
-            digits = digits * 10 + digit;
-        }
-        if (i == 0 || digits == 0) return false;
-        const Str unit{t.ptr + i, t.len.value() - i};
-        u64 seconds = 0;
+        const Str unit{t.ptr + unit_slot.index(), (t.len - unit_slot).max(range_constant<0>())};
         if (unit.eq({"ms", 2})) {
-            seconds = digits / 1000 + (digits % 1000 != 0 ? 1 : 0);
-        } else if (unit.eq({"s", 1})) {
-            seconds = digits;
-        } else if (unit.eq({"m", 1})) {
-            if (digits > UINT64_MAX / 60) return false;
-            seconds = digits * 60;
-        } else if (unit.eq({"h", 1})) {
-            if (digits > UINT64_MAX / 3600) return false;
-            seconds = digits * 3600;
-        } else {
-            return false;
+            const auto round_up = bounded_remainder<1000>(digits).min(range_constant<1>());
+            return (bounded_quotient<1000>(digits) + round_up).to(out);
         }
-        range_int<0, __int128_t{INT64_MAX} + 1> checked;
-        if (!checked.try_set(seconds)) return false;
-        *out = checked.to<i64>();
-        return true;
+        if (unit.eq({"s", 1})) {
+            range_int<1, __int128_t{INT64_MAX} + 1> seconds;
+            return seconds.try_set(digits) && seconds.to(out);
+        }
+        if (unit.eq({"m", 1})) {
+            range_int<1, INT64_MAX / 60 + 1> minutes;
+            return minutes.try_set(digits) && minutes.scaled_by<60>().to(out);
+        }
+        if (unit.eq({"h", 1})) {
+            range_int<1, INT64_MAX / 3600 + 1> hours;
+            return hours.try_set(digits) && hours.scaled_by<3600>().to(out);
+        }
+        return false;
     }
 
     // Convert a duration literal to the exact whole-second representation used
@@ -6297,7 +6271,7 @@ struct Parser {
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       span_from(*lim.value()),
                                       lit_str("rate-limit limit must be greater than zero"));
-            if (!dur_lit_to_rate_limit_seconds_i64(dur.value()->text, &kWin))
+            if (!dur_lit_to_rate_limit_seconds(dur.value()->text, &kWin))
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       span_from(*dur.value()),
                                       lit_str("rate-limit window must round up to between 1 and "
