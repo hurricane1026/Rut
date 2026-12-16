@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/ast.h"
 #include "rut/compiler/hir.h"
 
@@ -19,12 +20,14 @@ struct SourceBudget {
 // made lazy; exceeding it is diagnosed at the offending import, never by overflow.
 inline constexpr u32 kMaxImportNestingDepth = 2;
 
-FrontendResult<HirModule*> analyze_file(const AstFile& file);
-FrontendResult<HirModule*> analyze_file(const AstFile& file, Str source_path);
-FrontendResult<HirModule*> analyze_file(const AstFile& file,
-                                        Str source_path,
-                                        SourceBudget* source_budget);
-FrontendResult<HirModule*> analyze_file_for_internal_propagation(const AstFile& file);
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file(const AstFile& file);
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file(const AstFile& file,
+                                                                   Str source_path);
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file(const AstFile& file,
+                                                                   Str source_path,
+                                                                   SourceBudget* source_budget);
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file_for_internal_propagation(
+    const AstFile& file);
 void reset_import_analysis_counter();
 u32 get_import_analysis_counter();
 

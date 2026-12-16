@@ -437,24 +437,12 @@ TEST(jwt_group_policies, jit_authenticates_before_group_union_and_intersection) 
     REQUIRE(tokens);
     auto ast = parse_file(tokens.value());
     REQUIRE(ast);
-    struct AstOwner {
-        AstFile* p;
-        ~AstOwner() { delete p; }
-    } const kAstOwner{ast.value()};
     const auto kSourcePath = sibling("../jwt-group-policies.rut");
     REQUIRE(kSourcePath.good());
     auto hir = analyze_file(*ast.value(), {kSourcePath.data(), kSourcePath.size()});
     REQUIRE(hir);
-    struct HirOwner {
-        HirModule* p;
-        ~HirOwner() { delete p; }
-    } const kHirOwner{hir.value()};
     auto mir = build_mir(*hir.value());
     REQUIRE(mir);
-    struct MirOwner {
-        MirModule* p;
-        ~MirOwner() { delete p; }
-    } const kMirOwner{mir.value()};
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir.value(), rir));
     const RirGuard kRirGuard{&rir};

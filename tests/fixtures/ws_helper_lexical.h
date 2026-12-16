@@ -1,9 +1,9 @@
 #pragma once
+#include "rut/common/mapped_unique.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/slice_pool.h"
-#include <memory>
 #endif
 
 namespace rut::test::ws_helper_lexical {
@@ -67,7 +67,7 @@ void check(const Config& config, TestCase* _tc) {
     REQUIRE_EQ(config.route_count, 7u);
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto conn = std::make_unique<ConnectionBase>();
+    auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const Str hash = lit_str("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     for (u32 route = 0; route < 7; ++route) {

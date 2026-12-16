@@ -3,6 +3,7 @@
 #include "fixtures/jwt_lifetime.h"
 #include "fixtures/signed_request.h"
 #include "rs256_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -18,9 +19,9 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
+#include "rut/runtime/mapped_array.h"
 #include "test.h"
 #include "test_helpers.h"
-#include <memory>
 #include <string>
 #include <utility>
 
@@ -49,14 +50,14 @@ static Str cstr(const char* value) {
 }
 
 struct JsonProgram {
-    std::unique_ptr<AstFile> ast;
-    std::unique_ptr<HirModule> hir;
-    std::unique_ptr<MirModule> mir;
+    rut::MappedUnique<AstFile> ast;
+    rut::MappedUnique<HirModule> hir;
+    rut::MappedUnique<MirModule> mir;
     FrontendRirModule rir{};
     jit::JitEngine engine;
     Rs256Policies rs256;
     Es256Policies es256;
-    std::unique_ptr<RouteConfig> config = std::make_unique<RouteConfig>();
+    rut::MappedUnique<RouteConfig> config = rut::make_mapped<RouteConfig>();
     bool init(const char* custom_source = nullptr, const char* source_path = nullptr) {
         const Str source = custom_source != nullptr ? cstr(custom_source) : lit_str(R"rut(
 route POST "/json" {
@@ -68,14 +69,14 @@ route POST "/json" {
         if (!tokens) return false;
         auto a = parse_file(tokens.value());
         if (!a) return false;
-        ast.reset(a.value());
+        ast = a.value().take();
         auto h =
             source_path != nullptr ? analyze_file(*ast, cstr(source_path)) : analyze_file(*ast);
         if (!h) return false;
-        hir.reset(h.value());
+        hir = h.value().take();
         auto m = build_mir(*hir);
         if (!m) return false;
-        mir.reset(m.value());
+        mir = m.value().take();
         if (!lower_to_rir(*mir, rir)) return false;
         auto cg = jit::codegen(rir.module);
         if (!cg.ok || !engine.init() || !engine.compile(cg.mod, cg.ctx)) return false;
@@ -102,7 +103,7 @@ route POST "/json" {
 TEST(json_network, http1_json_body_head_and_keepalive) {
     JsonProgram program;
     REQUIRE(program.init());
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(32));
@@ -145,14 +146,14 @@ TEST(json_network, http1_json_body_head_and_keepalive) {
 TEST(json_network, http2_response_owns_body_before_next_handler) {
     JsonProgram program;
     REQUIRE(program.init());
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
     SlicePool pool;
     REQUIRE(pool.init(32));
     conn->json_arena.backend.pool = &pool;
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop->bind_h2(*conn, h2.get());
     conn->epoch_held = true;
@@ -214,7 +215,7 @@ TEST(json_network, http2_response_owns_body_before_next_handler) {
 }
 
 TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(4));
@@ -222,7 +223,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     REQUIRE(conn != nullptr);
     conn->json_arena.backend.pool = &pool;
     conn->epoch_held = true;
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop->bind_h2(*conn, h2.get());
     h2->nstreams = 1;
@@ -248,7 +249,8 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     CHECK(slice_is_in_use(pool, owned_slice));
     __builtin_memset(source, 0, sizeof(source));
 
-    std::unique_ptr<u8[]> received = std::make_unique<u8[]>(kBodySize);
+    rut::MappedArray<u8> received;
+    REQUIRE(received.init(kBodySize));
     u32 received_len = 0;
     H2PumpStatus status{};
     CHECK_EQ(h2_pump_outbound(*h2, response, sizeof(response), &status), 0u);
@@ -263,7 +265,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
                               (static_cast<u32>(response[1]) << 8) | response[2];
         REQUIRE_EQ(written, kFrameHeaderSize + frame_len);
         REQUIRE(received_len + frame_len <= kBodySize);
-        __builtin_memcpy(received.get() + received_len, response + kFrameHeaderSize, frame_len);
+        __builtin_memcpy(received.data() + received_len, response + kFrameHeaderSize, frame_len);
         received_len += frame_len;
         if (h2->outbound_final_staged) {
             CHECK(status == H2PumpStatus::Produced);
@@ -297,7 +299,7 @@ route POST "/echo" {
         "POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: " + std::to_string(kBodySize) +
         "\r\n\r\n" + body;
 
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(8));
@@ -328,7 +330,7 @@ route POST "/echo" {
     conn->bind_request_receive_buffer(original_recv_slice, original_recv_capacity);
     conn->send_buf.bind(original_send_slice, original_send_capacity);
 
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop->bind_h2(*conn, h2.get());
     conn->epoch_held = true;
@@ -363,7 +365,7 @@ route POST "/echo" {
 }
 
 TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(1));
@@ -373,7 +375,7 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
     REQUIRE(conn != nullptr);
     conn->json_arena.backend.pool = &pool;
     conn->epoch_held = true;
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop->bind_h2(*conn, h2.get());
     h2->nstreams = 1;
@@ -483,7 +485,7 @@ TEST(json_network, dynamic_response_helper_clears_invalid_metadata) {
 }
 
 TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(4));
@@ -491,7 +493,7 @@ TEST(json_network, queued_large_dynamic_body_transfers_slice_ownership) {
     REQUIRE(conn != nullptr);
     conn->json_arena.backend.pool = &pool;
     conn->epoch_held = true;
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop->bind_h2(*conn, h2.get());
     h2->nstreams = 2;
@@ -548,7 +550,7 @@ route GET "/custom" {
 )rut";
     JsonProgram program;
     REQUIRE(program.init(source));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(32));
@@ -588,7 +590,7 @@ route GET "/custom" {
         auto* conn = loop->alloc_conn();
         REQUIRE(conn);
         conn->json_arena.backend.pool = &pool;
-        auto h2 = std::make_unique<Http2Conn>();
+        auto h2 = rut::make_mapped<Http2Conn>();
         h2->init();
         loop->bind_h2(*conn, h2.get());
         conn->epoch_held = true;
@@ -660,7 +662,7 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
     REQUIRE(program.init(
         "route GET \"/id\" { let pending = uuid() guard let id = pending else { return 503 } "
         "return response(200, body: id) }"));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(8));
@@ -689,7 +691,7 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
         CHECK(wire.ends_with(body));
         conn->json_arena.destroy();
     }
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop->bind_h2(*conn, h2.get());
     conn->epoch_held = true;
@@ -1292,7 +1294,7 @@ route POST "/validate" {
     conn->send_buf.reset();
     conn->recv_buf.reset();
     conn->protocol = ConnProtocol::Http2;
-    auto h2 = std::make_unique<Http2Conn>();
+    auto h2 = rut::make_mapped<Http2Conn>();
     h2->init();
     loop.bind_h2(*conn, h2.get());
     conn->epoch_held = true;
@@ -1316,7 +1318,8 @@ route POST "/validate" {
     CHECK(h2->outbound_body_len > 100u);
     const u32 expected_h2_token_len = h2->outbound_body_len;
     conn->json_arena.destroy();
-    std::unique_ptr<char[]> h2_token = std::make_unique<char[]>(expected_h2_token_len);
+    rut::MappedArray<char> h2_token;
+    REQUIRE(h2_token.init(expected_h2_token_len));
     u32 h2_token_len = 0;
     H2PumpStatus status{};
     h2->conn_send_window = 65535;
@@ -1328,14 +1331,14 @@ route POST "/validate" {
             const u32 frame_len =
                 (static_cast<u32>(wire[0]) << 16) | (static_cast<u32>(wire[1]) << 8) | wire[2];
             REQUIRE(h2_token_len + frame_len <= expected_h2_token_len);
-            __builtin_memcpy(h2_token.get() + h2_token_len, wire + kFrameHeaderSize, frame_len);
+            __builtin_memcpy(h2_token.data() + h2_token_len, wire + kFrameHeaderSize, frame_len);
             h2_token_len += frame_len;
         }
         if (h2->outbound_final_staged) h2_clear_primary_outbound(*h2);
     }
     CHECK_EQ(h2_token_len, expected_h2_token_len);
     REQUIRE(verify_arena.init(&pool));
-    verify_token({h2_token.get(), h2_token_len}, verify_arena, 204);
+    verify_token({h2_token.data(), h2_token_len}, verify_arena, 204);
     verify_arena.destroy();
     loop.unbind_h2(*conn);
     loop.free_conn(*conn);
@@ -1574,7 +1577,7 @@ route POST "/jwt" {
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
         "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ."
         "AL_nmexgcwawKDK5uJ0RtfAxT1GguksdPuaahEACpHc";
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     SlicePool pool;
     REQUIRE(pool.init(32));
@@ -1696,7 +1699,7 @@ route GET "/identity" {
              &length);
         return message + "." + encode(std::string(reinterpret_cast<const char*>(digest), length));
     };
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -1874,7 +1877,7 @@ route GET "/bad-config" {
 )rut",
                          source_path.c_str()));
     REQUIRE_EQ(program.config->route_count, 6u);
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -2004,7 +2007,7 @@ TEST(json_network, jwt_algorithm_middleware_rejects_empty_secret) {
             "let doc = auth." +
             std::string(helper) + "(req.authorization.or(\"\"), \"\") return 200 }";
         REQUIRE(program.init(source.c_str(), source_path.c_str()));
-        auto loop = std::make_unique<SmallLoop>();
+        auto loop = rut::make_mapped<SmallLoop>();
         loop->setup();
         auto* conn = loop->alloc_conn();
         REQUIRE(conn);
@@ -2048,7 +2051,7 @@ route GET "/rs256" {
 )rut",
                          source_path.c_str()));
     CHECK_EQ(program.config->rs256_configuration_count, 1u);
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -2259,7 +2262,7 @@ route "/empty-config" {
     REQUIRE_EQ(program.config->route_count, 2u);
     CHECK(program.config->routes[0].needs_req_body);
 
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -2577,7 +2580,7 @@ route "/partial" {
     for (u32 i = 0; i < program.config->route_count; ++i)
         CHECK(program.config->routes[i].needs_req_body);
 
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -2771,7 +2774,7 @@ route GET "/" {
     JsonProgram program;
     REQUIRE(program.init(source, source_path.c_str()));
     REQUIRE(program.config->activate_rs256(0));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -2858,7 +2861,7 @@ route GET "/" {
     JsonProgram program;
     REQUIRE(program.init(source, source_path.c_str()));
     REQUIRE(program.config->activate_es256(0));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -2943,7 +2946,7 @@ route GET "/" {
     JsonProgram program;
     REQUIRE(program.init(source, source_path.c_str()));
     REQUIRE(program.config->activate_rs256(0));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -3029,7 +3032,7 @@ TEST(json_network, jwt_client_binding_requires_signed_client_claim_and_preserves
     const std::string source_path =
         file.substr(0, file.rfind("/tests/")) + "/examples/jwt-client-auth.rut";
     REQUIRE(program.init(source.c_str(), source_path.c_str()));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -3166,7 +3169,7 @@ TEST(json_network, mtls_consumer_mapping_rejects_ambiguous_ownership_and_compose
         file.substr(0, file.rfind("/tests/")) + "/examples/mtls-consumers-auth.rut";
     JsonProgram program;
     REQUIRE(program.init(source.c_str(), source_path.c_str()));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);
@@ -3273,7 +3276,7 @@ TEST(json_network, rotating_mtls_pins_validate_configuration_and_map_only_verifi
         file.substr(0, file.rfind("/tests/")) + "/examples/mtls-rotating-auth.rut";
     JsonProgram program;
     REQUIRE(program.init(source.c_str(), source_path.c_str()));
-    auto loop = std::make_unique<SmallLoop>();
+    auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
     auto* conn = loop->alloc_conn();
     REQUIRE(conn);

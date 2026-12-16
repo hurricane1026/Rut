@@ -1,3 +1,4 @@
+#include "rut/common/mapped_unique.h"
 #include "rut/common/unique_ptr.h"
 #include "rut/runtime/arena.h"
 #include "test.h"
@@ -83,6 +84,54 @@ TEST(unique_ptr, transfer_reset_and_replacement) {
     CHECK(!owner);
 }
 
+TEST(unique_ptr, mapped_move_replaces_and_destroys_once) {
+    struct Counted {
+        i64* count;
+        ~Counted() { ++*count; }
+    };
+    i64 count = 0;
+    {
+        auto make = [&] { return Counted{&count}; };
+        auto first = make_mapped<Counted>(make);
+        auto second = make_mapped<Counted>(make);
+        REQUIRE(first && second);
+        CHECK_EQ(count, 0);
+        auto* address = first.get();
+        second = first.take();
+        CHECK(first == nullptr);
+        CHECK(second.get() == address);
+        CHECK_EQ(count, 1);
+    }
+    CHECK_EQ(count, 2);
+}
+
+TEST(unique_ptr, mapped_storage_is_reinitialized_and_thread_local) {
+    auto first = make_mapped<Slot>();
+    REQUIRE(first);
+    first->value = 42;
+    auto concurrent = make_mapped<Slot>();
+    REQUIRE(concurrent);
+    CHECK(first.get() != concurrent.get());
+    first.reset();
+    auto replacement = make_mapped<Slot>();
+    REQUIRE(replacement);
+    CHECK_EQ(replacement->value, 7);
+    replacement->value = 33;
+    replacement.reset();
+
+    bool initialized = false;
+    pthread_t thread{};
+    auto worker = [](void* data) -> void* {
+        auto slot = make_mapped<Slot>();
+        *reinterpret_cast<bool*>(data) = slot && slot->value == 7;
+        return nullptr;
+    };
+    REQUIRE_EQ(pthread_create(&thread, nullptr, worker, &initialized), 0);
+    REQUIRE_EQ(pthread_join(thread, nullptr), 0);
+    CHECK(initialized);
+    CHECK_EQ(concurrent->value, 7);
+}
+
 TEST(unique_ptr, nested_readers) {
     Slot slot;
     {
@@ -124,14 +173,15 @@ TEST(unique_ptr, rejects_conflicts) {
         const auto second = owner.borrow();
         CHECK_EQ(second->value, 7);
     }
+    CHECK(traps([&] { [[maybe_unused]] auto result = owner.get(); }));
     CHECK(traps([&] { owner.reset(); }));
-    CHECK(traps([&] { (void)owner.take(); }));
+    CHECK(traps([&] { [[maybe_unused]] auto result = owner.take(); }));
     CHECK(traps([&] { owner = Owner{}; }));
     CHECK(traps([&] { owner->value = 8; }));
     CHECK(traps([&] { owner.~Owner(); }));
     CHECK(traps([] {
         Owner empty;
-        (void)empty.borrow();
+        [[maybe_unused]] auto result = empty.borrow();
     }));
     CHECK_EQ(first->value, 7);
 }

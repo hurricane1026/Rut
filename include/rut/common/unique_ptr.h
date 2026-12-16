@@ -27,22 +27,24 @@ class RUT_BORROW_GUARD Borrow {
     template <void (*Dispose)(T*) noexcept>
     explicit Borrow(const UniquePtr<T, Dispose>& owner) noexcept RUT_BORROW_BEGIN(owner)
         : state_(owner.state_) {
-        if (!state_.ptr) RUT_TRAP("Borrow from empty UniquePtr");
-        if (state_.readers == INT64_MAX) RUT_TRAP("UniquePtr borrow count exhausted");
+        if (!state_.ptr) [[unlikely]]
+            RUT_TRAP("Borrow from empty UniquePtr");
+        if (state_.readers == INT64_MAX) [[unlikely]]
+            RUT_TRAP("UniquePtr borrow count exhausted");
         ++state_.readers;
     }
 
 public:
     Borrow(const Borrow&) = delete;
-    Borrow& operator=(const Borrow&) = delete;
+    [[nodiscard]] Borrow& operator=(const Borrow&) = delete;
     Borrow(Borrow&&) = delete;
-    Borrow& operator=(Borrow&&) = delete;
+    [[nodiscard]] Borrow& operator=(Borrow&&) = delete;
     ~Borrow() RUT_BORROW_END { --state_.readers; }
 
     [[nodiscard]] const T* operator->() const& noexcept RUT_LIFETIMEBOUND { return state_.ptr; }
     [[nodiscard]] const T& operator*() const& noexcept RUT_LIFETIMEBOUND { return *state_.ptr; }
-    const T* operator->() const&& = delete;
-    const T& operator*() const&& = delete;
+    [[nodiscard]] const T* operator->() const&& = delete;
+    [[nodiscard]] const T& operator*() const&& = delete;
 };
 
 // Single-object owner. No allocation, control block, raw release or implicit
@@ -55,7 +57,8 @@ class UniquePtr {
     explicit UniquePtr(T* ptr) noexcept : state_{ptr} {}
 
     void require_unborrowed() const noexcept {
-        if (state_.readers != 0) RUT_TRAP("UniquePtr has outstanding borrows");
+        if (state_.readers != 0) [[unlikely]]
+            RUT_TRAP("UniquePtr has outstanding borrows");
     }
 
     [[nodiscard]] T* detach() noexcept {
@@ -71,10 +74,11 @@ public:
     UniquePtr(UniquePtr&& other) noexcept RUT_UNBORROWED(other) : state_{other.detach()} {}
     // A named source passes through the checked move constructor. A prvalue
     // constructs the parameter directly and cannot have existing readers.
-    UniquePtr& operator=(UniquePtr other) noexcept RUT_UNBORROWED(this) {
-        UniquePtr previous(detach());
-        state_.ptr = other.detach();
-        return *this;
+    void operator=(UniquePtr other) noexcept RUT_UNBORROWED(this) {
+        require_unborrowed();
+        T* previous = state_.ptr;
+        state_.ptr = other.state_.ptr;
+        other.state_.ptr = previous;
     }
     ~UniquePtr() RUT_UNBORROWED(this) { reset(); }
 
@@ -98,15 +102,28 @@ public:
     [[nodiscard]] Borrow<T> borrow() const& noexcept RUT_LIFETIMEBOUND RUT_BORROW_BEGIN(this) {
         return Borrow<T>(*this);
     }
-    Borrow<T> borrow() const&& = delete;
+    [[nodiscard]] Borrow<T> borrow() const&& = delete;
 
-    [[nodiscard]] T* operator->() & noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
+    [[nodiscard]] bool operator==(decltype(nullptr)) const noexcept { return !state_.ptr; }
+
+    // Synchronous interoperability with pointer-taking APIs. No ownership
+    // transfer. Use borrow() for scoped read access.
+    [[nodiscard]] T* get() const& noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
         require_unborrowed();
-        if (!state_.ptr) RUT_TRAP("Access to empty UniquePtr");
+        return state_.ptr;
+    }
+    [[nodiscard]] T* get() const&& = delete;
+
+    [[nodiscard]] T* operator->() const& noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
+        require_unborrowed();
+        if (!state_.ptr) [[unlikely]]
+            RUT_TRAP("Access to empty UniquePtr");
         return state_.ptr;
     }
 
-    [[nodiscard]] T& operator*() & noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
+    [[nodiscard]] T* operator->() const&& = delete;
+    [[nodiscard]] T& operator*() const&& = delete;
+    [[nodiscard]] T& operator*() const& noexcept RUT_LIFETIMEBOUND RUT_UNBORROWED(this) {
         return *operator->();
     }
 

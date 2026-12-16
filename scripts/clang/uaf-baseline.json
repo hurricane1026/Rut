@@ -15,7 +15,6 @@
     "src/runtime/ws_h2.cc": 2
   },
   "heap": {
-    "include/rut/runtime/compile_to_config.h": 9,
     "include/rut/runtime/route_table.h": 6,
     "src/runtime/tls.cc": 2
   },

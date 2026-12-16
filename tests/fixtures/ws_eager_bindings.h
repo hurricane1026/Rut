@@ -1,12 +1,12 @@
 #pragma once
 
+#include "rut/common/mapped_unique.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_terminate.h"
 #include <initializer_list>
-#include <memory>
 #endif
 
 namespace rut::test::ws_eager_bindings {
@@ -49,7 +49,7 @@ void check(const Config& config, TestCase* _tc) {
     CHECK(unused(nullptr, WsOpcode::Text, nullptr, 0, true) == WsFrameAction::Forward);
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto connection = std::make_unique<ConnectionBase>();
+    auto connection = rut::make_mapped<ConnectionBase>();
     REQUIRE(connection->json_arena.init(&pool));
     for (bool client : {false, true}) {
         CHECK(distinct(connection.get(), WsOpcode::Text, nullptr, 0, client) ==

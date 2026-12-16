@@ -37,6 +37,8 @@ void conflicting_access(Owner& owner, bool branch) {
     }
     // expected-error@+1 {{cannot call function 'take' while borrow 'owner' is held}}
     (void)owner.take();
+    // expected-error@+1 {{cannot call function 'get' while borrow 'owner' is held}}
+    [[maybe_unused]] auto pointer = owner.get();
     // expected-error@+1 {{cannot call function 'operator->' while borrow 'owner' is held}}
     owner->value = 2;
     // expected-error@+1 {{cannot call function 'operator*' while borrow 'owner' is held}}

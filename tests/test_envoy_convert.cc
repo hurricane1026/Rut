@@ -18,7 +18,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -3219,15 +3218,15 @@ TEST(envoy_convert, golden_compiles) {
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
     REQUIRE(ast);
-    std::unique_ptr<AstFile> ast_owned(ast.value());
+    auto& ast_owned = ast.value();
 
     auto hir = analyze_file(*ast_owned);
     REQUIRE(hir);
-    std::unique_ptr<HirModule> hir_owned(hir.value());
+    auto& hir_owned = hir.value();
 
     auto mir = build_mir(*hir_owned);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
+    auto& mir_owned = mir.value();
 
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(*mir_owned, rir));
@@ -3255,13 +3254,13 @@ TEST(envoy_convert, ordered_route_goldens_compile_through_rut) {
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
         REQUIRE(hir);
-        std::unique_ptr<HirModule> hir_owned(hir.value());
+        auto& hir_owned = hir.value();
         auto mir = build_mir(*hir_owned);
         REQUIRE(mir);
-        std::unique_ptr<MirModule> mir_owned(mir.value());
+        auto& mir_owned = mir.value();
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(*mir_owned, rir));
         REQUIRE(rir::verify_module(rir.module).ok);

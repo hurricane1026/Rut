@@ -1,3 +1,4 @@
+#include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -5,7 +6,6 @@
 #include "rut/compiler/parser.h"
 #include "rut/compiler/verifier.h"
 #include "test.h"
-#include <memory>
 #include <string>
 #include <utility>
 
@@ -65,7 +65,7 @@ void check_hooks(test::TestCase* _tc, const HirModule& module, u32 route_count =
     const WsCallbackPhase phases[] = {WsCallbackPhase::Open, WsCallbackPhase::Close};
     for (u32 i = 0; i < 2; ++i) {
         REQUIRE(roots[i] < route.exprs.len);
-        auto callback = std::make_unique<HirRoute>();
+        auto callback = rut::make_mapped<HirRoute>();
         callback->is_ws_callback = true;
         callback->ws_callback_phase = phases[i];
         HirLocal result{};
@@ -78,27 +78,27 @@ void check_hooks(test::TestCase* _tc, const HirModule& module, u32 route_count =
         callback->control.direct_term.kind = HirTerminatorKind::ReturnStatus;
         callback->control.direct_term.source_kind = HirTerminatorSourceKind::LocalRef;
         callback->control.direct_term.local_ref_index = 0;
-        auto copy = std::make_unique<HirRoute>(*callback);
+        auto copy = rut::make_mapped<HirRoute>([&] { return HirRoute(*callback); });
         callback.reset();
-        auto assigned = std::make_unique<HirRoute>();
+        auto assigned = rut::make_mapped<HirRoute>();
         *assigned = *copy;
         copy.reset();
-        auto moved = std::make_unique<HirRoute>(std::move(*assigned));
+        auto moved = rut::make_mapped<HirRoute>([&] { return HirRoute(std::move(*assigned)); });
         assigned.reset();
-        copy = std::make_unique<HirRoute>();
+        copy = rut::make_mapped<HirRoute>();
         *copy = std::move(*moved);
         moved.reset();
         REQUIRE(copy->ws_callback_phase == phases[i]);
         auto built = build_mir_route(module, *copy);
         REQUIRE(built);
-        std::unique_ptr<MirModule> mir(built.value());
+        auto& mir = built.value();
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(*mir, rir));
         CHECK(rir::verify_module(rir.module).ok);
         rir.destroy();
         copy->ws_callback_phase = WsCallbackPhase::Message;
         auto forged = build_mir_route(module, *copy);
-        if (forged) delete forged.value();
+        if (forged) forged.value().reset();
         CHECK_FALSE(forged);
     }
 }
@@ -109,22 +109,22 @@ TEST(ws_lifecycle, callback_roots_survive_all_ast_ownership_transfers) {
     REQUIRE(tokens);
     auto parsed = parse_file(tokens.value());
     REQUIRE(parsed);
-    auto source = std::unique_ptr<AstFile>(parsed.value());
-    auto copied = std::make_unique<AstFile>(*source);
+    auto source = parsed.value().take();
+    auto copied = rut::make_mapped<AstFile>([&] { return AstFile(*source); });
     source.reset();
-    auto assigned = std::make_unique<AstFile>();
+    auto assigned = rut::make_mapped<AstFile>();
     *assigned = *copied;
     copied.reset();
-    auto moved = std::make_unique<AstFile>(std::move(*assigned));
+    auto moved = rut::make_mapped<AstFile>([&] { return AstFile(std::move(*assigned)); });
     assigned.reset();
-    auto final = std::make_unique<AstFile>();
+    auto final = rut::make_mapped<AstFile>();
     *final = std::move(*moved);
     moved.reset();
     auto analyzed = analyze_file(*final);
     REQUIRE(analyzed);
-    std::unique_ptr<HirModule> hir(analyzed.value());
+    auto& hir = analyzed.value();
     final.reset();
-    auto owned_hir = std::make_unique<HirModule>(*hir);
+    auto owned_hir = rut::make_mapped<HirModule>([&] { return HirModule(*hir); });
     hir.reset();
     check_hooks(_tc, *owned_hir);
 }
@@ -142,10 +142,10 @@ TEST(ws_lifecycle, sequential_conditions_keep_bounded_shared_control_flow) {
     REQUIRE(tokens);
     auto parsed = parse_file(tokens.value());
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     auto result = analyze_file(*ast);
     REQUIRE(result);
-    std::unique_ptr<HirModule> module(result.value());
+    auto& module = result.value();
     CHECK(module->routes[0].exprs.len < 4096u);
     CHECK(module->routes[0].ws_handler.open_body_expr < module->routes[0].exprs.len);
     check_hooks(_tc, *module, 1);
@@ -173,9 +173,9 @@ TEST(ws_lifecycle, phase_and_lifetime_errors_are_rejected) {
         REQUIRE(tokens);
         auto parsed = parse_file(tokens.value());
         if (!parsed) continue;
-        std::unique_ptr<AstFile> ast(parsed.value());
+        auto& ast = parsed.value();
         auto result = analyze_file(*ast);
-        if (result) delete result.value();
+        if (result) result.value().reset();
         CHECK_FALSE(result);
     }
 }

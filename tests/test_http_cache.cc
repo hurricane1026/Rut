@@ -1,9 +1,9 @@
 #include "rut/common/checked_index_range.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/runtime/http_cache.h"
 #include "test.h"
 #include <cstdio>
 #include <cstring>
-#include <memory>
 #include <string>
 
 using namespace rut;
@@ -62,7 +62,7 @@ HttpCache::Result lookup(HttpResponseCache<Store>& cache,
 }  // namespace
 
 TEST(http_cache, hit_age_expiry_and_owned_copy) {
-    auto cache = std::make_unique<HttpCache>();
+    auto cache = rut::make_mapped<HttpCache>();
     auto request = key();
     REQUIRE(request.eligible);
     REQUIRE(store(*cache, request, response()));
@@ -95,7 +95,7 @@ TEST(http_cache, credentials_ranges_conditionals_and_controls_bypass) {
     for (const char* headers : denied) CHECK(!key(headers).eligible);
 }
 TEST(http_cache, cache_control_age_date_and_vary_are_not_ignored) {
-    auto cache = std::make_unique<HttpCache>();
+    auto cache = rut::make_mapped<HttpCache>();
     const char* denied[] = {"Cache-Control: private\r\n",
                             "Content-Length: 4\r\n",
                             "Transfer-Encoding: identity\r\n",
@@ -145,7 +145,7 @@ TEST(http_cache, cache_control_max_age_saturates_without_narrowing_wrap) {
     CHECK_EQ(long_over.max_age.value(), UINT32_MAX);
 }
 TEST(http_cache, variants_hosts_queries_routes_and_configurations_are_isolated) {
-    auto cache = std::make_unique<HttpCache>();
+    auto cache = rut::make_mapped<HttpCache>();
     auto first = key("Accept-Language: en\r\n");
     REQUIRE(store(*cache, first, response("Vary: Accept-Language\r\n")));
     CHECK(lookup(*cache, first, 1000000) == HttpCache::Result::Hit);
@@ -160,7 +160,7 @@ TEST(http_cache, variants_hosts_queries_routes_and_configurations_are_isolated) 
     CHECK(lookup(*cache, collision, 1000000) == HttpCache::Result::Miss);
 }
 TEST(http_cache, request_freshness_and_only_if_cached) {
-    auto cache = std::make_unique<HttpCache>();
+    auto cache = rut::make_mapped<HttpCache>();
     REQUIRE(store(*cache, key(), response()));
     CHECK(lookup(*cache, key("Cache-Control: max-age=1\r\n"), 2000001) == HttpCache::Result::Miss);
     CHECK(lookup(*cache, key("Cache-Control: min-fresh=60\r\n"), 1000001) ==
@@ -171,7 +171,7 @@ TEST(http_cache, request_freshness_and_only_if_cached) {
           HttpCache::Result::OnlyCachedMiss);
 }
 TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publish) {
-    auto cache = std::make_unique<HttpCache>();
+    auto cache = rut::make_mapped<HttpCache>();
     u8 out[HttpCache::kMaxResponse];
     i64 written;
     HttpCache::Token token;
@@ -201,7 +201,7 @@ TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publi
     CHECK(!cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size(), 1, kWall));
 }
 TEST(http_cache, response_delay_ttl_cap_and_overflow) {
-    auto cache = std::make_unique<HttpCache>();
+    auto cache = rut::make_mapped<HttpCache>();
     auto request = key();
     u8 out[HttpCache::kMaxResponse];
     i64 written;
@@ -382,12 +382,12 @@ TEST(http_cache, invalid_storage_records_cannot_read_past_the_payload) {
         key(), record, 100, true, output, sizeof(output), &written));
 }
 TEST(http_cache, rejected_storage_write_cannot_leave_a_published_response) {
-    auto cache = std::make_unique<HttpResponseCache<RejectingStore>>();
+    auto cache = rut::make_mapped<HttpResponseCache<RejectingStore>>();
     CHECK(!store(*cache, key(), response()));
     CHECK(lookup(*cache, key(), 1000000) == HttpCache::Result::Miss);
 }
 TEST(http_cache, storage_owns_bytes_and_rejects_stale_operations) {
-    auto storage = std::make_unique<MemoryHttpCacheStore>();
+    auto storage = rut::make_mapped<MemoryHttpCacheStore>();
     char bytes[] = "key";
     HttpCacheStorage::KeyView view{bytes, 3, 42, 1, 2};
     CHECK_EQ(storage->reserve(view, -1, 100).generation, 0u);

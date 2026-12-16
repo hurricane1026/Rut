@@ -7,7 +7,6 @@
 #include "rut/runtime/ws_terminate.h"
 #include "test.h"
 #include <cstring>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -212,10 +211,10 @@ TEST(ws_bulk, compiler_accepts_bulk_limits_and_keeps_the_default_output_limit) {
         REQUIRE(tokens);
         auto parsed = parse_file(tokens.value());
         REQUIRE(parsed);
-        std::unique_ptr<AstFile> ast(parsed.value());
+        auto& ast = parsed.value();
         auto result = analyze_file(*ast);
         REQUIRE(result);
-        delete result.value();
+        result.value().reset();
     }
     for (bool explicit_limit : {false, true}) {
         std::string source = "upstream ws\nroute GET \"/\" { return websocket(ws";
@@ -227,10 +226,10 @@ TEST(ws_bulk, compiler_accepts_bulk_limits_and_keeps_the_default_output_limit) {
         REQUIRE(tokens);
         auto parsed = parse_file(tokens.value());
         REQUIRE(parsed);
-        std::unique_ptr<AstFile> ast(parsed.value());
+        auto& ast = parsed.value();
         auto result = analyze_file(*ast);
         CHECK_EQ(static_cast<bool>(result), explicit_limit);
-        if (result) delete result.value();
+        if (result) result.value().reset();
     }
 }
 #endif

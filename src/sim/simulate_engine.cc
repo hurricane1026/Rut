@@ -3,6 +3,7 @@
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
+#include "core/placement_new.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
@@ -22,8 +23,6 @@
 #include "rut/runtime/sim_engine.h"
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/traffic_replay.h"
-#include <memory>
-#include <utility>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -35,8 +34,8 @@ namespace rut::sim {
 namespace {
 
 static void reset_module(rir::Module& module) {
-    std::destroy_at(&module);
-    std::construct_at(&module);
+    module.~Module();
+    ::new (&module) rir::Module();
 }
 
 template <size_t N>
