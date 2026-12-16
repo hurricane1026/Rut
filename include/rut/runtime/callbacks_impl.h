@@ -9678,8 +9678,11 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
         if (!append_lit("\r\n", 2)) return false;
 
         new_header_len = measuring ? measured_len : conn.send_buf.len();
-        if (!append(data + body_start.index(), body.value()) ||
-            !append(data + request_end.index(), suffix.value()))
+        constexpr auto last_byte = range_constant<UINT32_MAX - 1>();
+        // Only an empty append can start at the maximum buffer endpoint.
+        const auto* body_bytes = data + body_start.min(last_byte).index();
+        const auto* suffix_bytes = data + request_end.min(last_byte).index();
+        if (!append(body_bytes, body.value()) || !append(suffix_bytes, suffix.value()))
             return false;
 
         if (measuring &&
@@ -9867,7 +9870,10 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                     if (p[previous.index()] != ' ') break;
                     end = previous;
                 }
-                value = {p + begin.index(), (end - begin).max(range_constant<0>())};
+                const auto length = (end - begin).max(range_constant<0>());
+                range_int<0, UINT32_MAX> origin;
+                value = origin.try_set(begin.value()) ? Str{p + origin.index(), length}
+                                                      : Str{p + begin.index(), 0};
             }
             if (!append(key, name.value()) || !append(": ", 2) ||
                 !append(value.ptr, value.len.value()) || !append("\r\n", 2))
@@ -9884,13 +9890,19 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
         !output.try_set_at_most(initial + suffix, capacity))
         return false;
     const auto tail = (total - header).max(range_constant<0>());
-    if (tail != conn.send_buf.write(data + header.index(), tail.value()) ||
-        output != conn.send_buf.len())
+    constexpr auto last_byte = range_constant<UINT32_MAX - 1>();
+    const auto* tail_bytes = data + header.min(last_byte).index();
+    if (tail != conn.send_buf.write(tail_bytes, tail.value()) || output != conn.send_buf.len())
         return false;
-    if (coalesced_phase1 && __builtin_memcmp(conn.send_buf.data() + initial.index(),
-                                             data + request_end.index(),
-                                             suffix.to_u64()) != 0)
-        return false;
+    if (coalesced_phase1) {
+        // The coalesced window has an admitted nonempty suffix on both sides.
+        const auto send_start = initial.min(last_byte);
+        const auto recv_start = request_end.min(last_byte);
+        if (__builtin_memcmp(conn.send_buf.data() + send_start.index(),
+                             data + recv_start.index(),
+                             suffix.to_u64()) != 0)
+            return false;
+    }
     conn.reset_request_receive_buffer();
     if (output != conn.recv_buf.write(conn.send_buf.data(), output.value())) return false;
     conn.req_header_end = new_header.to<decltype(conn.req_header_end)>();
