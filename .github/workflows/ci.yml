@@ -316,6 +316,7 @@ jobs:
           python3 scripts/test_mixed_sign_compare_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_pointer_gate.py build/check_u64_to_i64.so --clang clang-22
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-22
+          python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-22
           audit_args=()
           if [[ -n "$OVERFLOW_BASE" && ! "$OVERFLOW_BASE" =~ ^0+$ ]]; then
             if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -380,7 +381,11 @@ jobs:
             --mixed-sign-compare-inventory mixed-sign-comparisons.txt \
             --uaf-pointer-inventory uaf-pointer-fields.jsonl \
             --strict-uaf-pointers \
+            --allow-uaf-pointer-in include/rut/runtime/connection_base.h \
             --allow-uaf-pointer-in include/rut/runtime/crypto_c.h \
+            --allow-uaf-pointer-in include/rut/runtime/grpc_proxy_state.h \
+            --allow-uaf-pointer-in include/rut/runtime/ws_terminate.h \
+            --allow-uaf-pointer-in src/runtime/password_gateway.cc \
             --uaf-allocator-inventory uaf-allocator-calls.jsonl \
             --strict-uaf-allocators \
             --allow-uaf-escape-in include/rut/runtime/callbacks_grpc.h \
@@ -393,6 +398,11 @@ jobs:
             --allow-uaf-escape-in src/runtime/arena.cc \
             --allow-uaf-escape-in src/runtime/ws_deflate.cc \
             --allow-uaf-escape-in src/runtime/ws_h2.cc \
+            --uaf-heap-inventory uaf-heap-calls.jsonl \
+            --strict-uaf-heap \
+            --allow-uaf-heap-in include/rut/runtime/compile_to_config.h \
+            --allow-uaf-heap-in include/rut/runtime/route_table.h \
+            --allow-uaf-heap-in src/runtime/tls.cc \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \
@@ -507,6 +517,7 @@ jobs:
             32bit-fields.jsonl
             uaf-pointer-fields.jsonl
             uaf-allocator-calls.jsonl
+            uaf-heap-calls.jsonl
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt

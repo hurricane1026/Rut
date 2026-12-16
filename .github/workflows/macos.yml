@@ -41,6 +41,10 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-allocator-gate -Xclang -verify \
             scripts/clang/uaf_allocator_gate_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
+            -Xclang -add-plugin -Xclang rut-uaf-heap-gate -Xclang -verify \
+            scripts/clang/uaf_heap_gate_cases.cc
       - name: Build and test native developer environment
         env:
           CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
@@ -79,7 +83,10 @@ jobs:
             --allow-uaf-escape-in include/rut/runtime/event_loop.h \
             --allow-uaf-escape-in include/rut/runtime/kqueue_event_loop.h \
             --allow-uaf-escape-in include/rut/runtime/receive_headroom.h \
-            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h
+            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h \
+            --uaf-heap-inventory kqueue-uaf-heap.jsonl \
+            --strict-uaf-heap \
+            --allow-uaf-heap-in include/rut/runtime/route_table.h
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -89,6 +96,7 @@ jobs:
             kqueue-fields.jsonl
             kqueue-uaf-pointers.jsonl
             kqueue-uaf-allocators.jsonl
+            kqueue-uaf-heap.jsonl
           if-no-files-found: ignore
       - name: Build and test without JIT
         run: |
