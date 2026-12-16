@@ -984,12 +984,16 @@ VerifyResult verify_module_impl(const Module& mod,
         const u16 id = mod.pre_route_policy_ids[slot];
         if (id == 0) continue;
         has_pre_route_metadata = true;
+        range_int<1, kMaxStrictLocalResponsePolicies + 1> policy_id;
         if (mod.strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
-            id > mod.strict_local_response_policy_count || pre_route_referenced[id - 1] ||
-            (slot == kRouteMethodHead && mod.strict_local_response_policies[id - 1].head_mode !=
+            !policy_id.try_set(id) || policy_id > mod.strict_local_response_policy_count)
+            return verify_fail(summary, VerifyIssueCode::InvalidPreRoutePolicyId, 0);
+        const auto index = policy_id - range_constant<1>();
+        if (index.at(pre_route_referenced) ||
+            (slot == kRouteMethodHead && index.at(mod.strict_local_response_policies).head_mode !=
                                              StrictLocalResponseHeadMode::SuppressBody))
             return verify_fail(summary, VerifyIssueCode::InvalidPreRoutePolicyId, 0);
-        pre_route_referenced[id - 1] = true;
+        index.at(pre_route_referenced) = true;
     }
     const bool unmatched_table_valid =
         internal_strict_local_response_propagation
@@ -1000,14 +1004,17 @@ VerifyResult verify_module_impl(const Module& mod,
             : strict_local_response_policy_table_valid(mod.strict_local_response_policies,
                                                        mod.strict_local_response_policy_count,
                                                        mod.unmatched_policy_ids);
+    const auto unmatched_suppresses_body = [&](u16 id) {
+        if (id == 0) return true;
+        range_int<1, kMaxStrictLocalResponsePolicies + 1> policy_id;
+        return policy_id.try_set(id) && policy_id <= mod.strict_local_response_policy_count &&
+               (policy_id - range_constant<1>()).at(mod.strict_local_response_policies).head_mode ==
+                   StrictLocalResponseHeadMode::SuppressBody;
+    };
     if (!has_pre_route_metadata && !has_exact_strict_local_response_inventory &&
         (!unmatched_table_valid ||
-         (mod.unmatched_policy_ids[kRouteMethodAny] != 0 &&
-          mod.strict_local_response_policies[mod.unmatched_policy_ids[kRouteMethodAny] - 1]
-                  .head_mode != StrictLocalResponseHeadMode::SuppressBody) ||
-         (mod.unmatched_policy_ids[kRouteMethodHead] != 0 &&
-          mod.strict_local_response_policies[mod.unmatched_policy_ids[kRouteMethodHead] - 1]
-                  .head_mode != StrictLocalResponseHeadMode::SuppressBody)))
+         !unmatched_suppresses_body(mod.unmatched_policy_ids[kRouteMethodAny]) ||
+         !unmatched_suppresses_body(mod.unmatched_policy_ids[kRouteMethodHead])))
         return verify_fail(summary, VerifyIssueCode::InvalidUnmatchedPolicyId, 0);
     const bool source_table_valid =
         internal_strict_local_response_propagation
@@ -1369,6 +1376,7 @@ VerifyResult verify_module_impl(const Module& mod,
                 branch.operand(0).id == has_content_length.result.id &&
                 branch.imm.block_targets[0].id == 1 && branch.imm.block_targets[1].id == 2 &&
                 exact_primitive_result(has_content_length, 0, 0, TypeKind::Bool);
+            const auto& preflight_bundle = (preflight - range_constant<1>()).at(mod.policy_bundles);
             auto exact_forward = [&](const Block& block,
                                      RequestPolicyId expected_policy,
                                      ForwardResponseBufferingMode expected_buffering) {
@@ -1391,22 +1399,18 @@ VerifyResult verify_module_impl(const Module& mod,
                        forward.operand(1).id == request_policy.result.id &&
                        forward.operand(2).id == bundle.result.id &&
                        (expected_buffering == ForwardResponseBufferingMode::None
-                            ? mod.policy_bundles[preflight_id - 1].response_buffering ==
+                            ? preflight_bundle.response_buffering ==
                                   ForwardResponseBufferingMode::None
                             : forward_response_buffering_uses_content_length_machinery(
-                                  mod.policy_bundles[preflight_id - 1].response_buffering)) &&
+                                  preflight_bundle.response_buffering)) &&
                        (expected_buffering == ForwardResponseBufferingMode::None ||
-                        (get_framing &&
-                         mod.policy_bundles[preflight_id - 1].response_policy_id != 0 &&
-                         mod.policy_bundles[preflight_id - 1].failure_policy_id != 0 &&
-                         mod.policy_bundles[preflight_id - 1].timeout_failure_policy_id != 0 &&
+                        (get_framing && preflight_bundle.response_policy_id != 0 &&
+                         preflight_bundle.failure_policy_id != 0 &&
+                         preflight_bundle.timeout_failure_policy_id != 0 &&
                          complete_content_length_buffering_policies_valid(
-                             mod.response_policies
-                                 [mod.policy_bundles[preflight_id - 1].response_policy_id - 1],
-                             mod.failure_policies
-                                 [mod.policy_bundles[preflight_id - 1].failure_policy_id - 1],
-                             mod.failure_policies[mod.policy_bundles[preflight_id - 1]
-                                                      .timeout_failure_policy_id -
+                             mod.response_policies[preflight_bundle.response_policy_id - 1],
+                             mod.failure_policies[preflight_bundle.failure_policy_id - 1],
+                             mod.failure_policies[preflight_bundle.timeout_failure_policy_id -
                                                   1])));
             };
             const bool exact_head =
@@ -1428,9 +1432,9 @@ VerifyResult verify_module_impl(const Module& mod,
             if (!entry_shape || (!exact_head && !exact_get) ||
                 then_block.insts[0].imm.i32_val != else_block.insts[0].imm.i32_val ||
                 (get_framing && !forward_response_buffering_uses_content_length_machinery(
-                                    mod.policy_bundles[preflight_id - 1].response_buffering)) ||
-                (head_framing && mod.policy_bundles[preflight_id - 1].response_buffering !=
-                                     ForwardResponseBufferingMode::None))
+                                    preflight_bundle.response_buffering)) ||
+                (head_framing &&
+                 preflight_bundle.response_buffering != ForwardResponseBufferingMode::None))
                 return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
         }
         if (deferred_preflight) {
@@ -1489,12 +1493,13 @@ VerifyResult verify_module_impl(const Module& mod,
                                       exact_primitive_result(upstream, 2, 0, TypeKind::I32) &&
                                       exact_primitive_result(request_policy, 2, 1, TypeKind::I32) &&
                                       exact_primitive_result(bundle, 2, 2, TypeKind::I32);
-            const i64 redirect_id = redirect.imm.i32_val;
+            range_int<1, kMaxRedirectPolicies + 1> redirect_id;
             const bool redirect_shape =
                 redirect.op == Opcode::RetRedirect && redirect.result == kNoValue &&
-                redirect.operand_count == 0 && redirect_id > 0 &&
-                static_cast<u64>(redirect_id) <= mod.redirect_policy_count &&
-                redirect_policy_spec_valid(mod.redirect_policies[redirect_id - 1]);
+                redirect.operand_count == 0 && redirect_id.try_set(redirect.imm.i32_val) &&
+                redirect_id <= mod.redirect_policy_count &&
+                redirect_policy_spec_valid(
+                    (redirect_id - range_constant<1>()).at(mod.redirect_policies));
             const bool forward_shape =
                 upstream.op == Opcode::ConstI32 && upstream.operand_count == 0 &&
                 exact_result(upstream, 2, 0) && upstream.imm.i32_val >= 0 &&
