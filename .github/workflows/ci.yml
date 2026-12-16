@@ -310,6 +310,10 @@ jobs:
             cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
           fi
 
+      - name: Verify compile-time borrow checks
+        if: matrix.compiler == 'clang' && matrix.shard == 1
+        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^test_borrow_compile$'
+
       - name: Build
         run: |
           ninja -C build
