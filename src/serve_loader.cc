@@ -1,5 +1,6 @@
 #include "rut/serve_loader.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
@@ -131,13 +132,15 @@ struct HeapIR {
 void set_load_diag(LoadError& err, const Diagnostic& diag) {
     err.has_diag = true;
     err.diag = diag;
-    i64 n = diag.detail.len.value();
-    if (n >= LoadError::kMaxDetail) n = LoadError::kMaxDetail - 1;
-    for (i64 i = 0; i < n; i++) {
-        err.detail_buf[i] = diag.detail.ptr ? diag.detail.ptr[i] : '\0';
+    const auto end = diag.detail.len.min(range_constant<LoadError::kMaxDetail - 1>());
+    checked_index_range<LoadError::kMaxDetail - 1> slots;
+    if (!decltype(slots)::try_make(end.value(), &slots))
+        RUT_TRAP("Diagnostic detail length invariant violated");
+    for (const auto slot : slots) {
+        slot.at(err.detail_buf) = diag.detail.ptr ? diag.detail.ptr[slot.index()] : '\0';
     }
-    err.detail_buf[n] = '\0';
-    err.diag.detail = Str{err.detail_buf, n};
+    end.at(err.detail_buf) = '\0';
+    err.diag.detail = Str{err.detail_buf, end};
 }
 
 bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& out) {
@@ -180,8 +183,7 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     range_int<0, sizeof(candidate.path)> terminator;
     if (!terminator.try_set(decl.path.len.value())) return false;
     candidate.path_len = terminator.to<decltype(candidate.path_len)>();
-    for (i64 i = 0; i < terminator.value(); i++) candidate.path[i] = decl.path.ptr[i];
-    candidate.path[terminator.index()] = '\0';
+    detail::copy_config_text(candidate.path, decl.path.ptr, terminator);
     if (!access_log_sink_spec_valid(candidate)) return false;
     out = candidate;
     return true;
@@ -520,8 +522,7 @@ bool load_rut_program(const char* path,
             char path[RouteEntry::kMaxPathLen];
             range_int<0, sizeof(path)> path_end;
             if (!path_end.try_set(route.path.len.value())) return false;
-            for (i64 j = 0; j < path_end.value(); j++) path[j] = route.path.ptr[j];
-            path[path_end.index()] = '\0';
+            detail::copy_config_text(path, route.path.ptr, path_end);
             const i64 max_msg = route.ws_handler.max_message_size != 0
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
@@ -531,7 +532,14 @@ bool load_rut_program(const char* path,
                 if (!length.try_set(value.len.value())) return false;
                 auto* bytes = out.rir.arena.alloc_array<char>(length + range_constant<1>());
                 if (!bytes) return false;
-                for (i64 j = 0; j < length.value(); j++) bytes[j] = value.ptr[j];
+                if (length.value() != 0) {
+                    constexpr auto kOne = range_constant<1>();
+                    const auto last = length - kOne;
+                    range_int<0, UINT32_MAX - 1> slot;
+                    do {
+                        bytes[slot.index()] = value.ptr[slot.index()];
+                    } while (slot.try_set_at_most(slot + kOne, last));
+                }
                 bytes[length.index()] = '\0';
                 result = {bytes, length.value()};
                 return true;
@@ -719,13 +727,17 @@ void append_number(char* buf, FormatPos limit, FormatPos* pos, u64 value) {
     char tmp[20];
     range_int<0, 21> n = range_constant<20>();
     do {
-        if (!n.try_set((n - range_constant<1>()).value())) return;
-        tmp[n.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+        range_int<0, sizeof(tmp)> slot;
+        if (!slot.try_set((n - range_constant<1>()).value())) return;
+        n = slot;
+        slot.at(tmp) = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
         value = bounded_quotient<10>(value).to_u64();
     } while (value > 0);
-    for (i64 i = 0; i < 20; ++i) {
-        if (i >= n.value()) append_char(buf, limit, pos, tmp[i]);
-    }
+    range_int<0, sizeof(tmp)> digit;
+    if (!digit.try_set(n.value())) return;
+    do {
+        append_char(buf, limit, pos, digit.at(tmp));
+    } while (digit.try_set((digit + range_constant<1>()).value()));
 }
 
 const char* stage_str(LoadStage stage) {

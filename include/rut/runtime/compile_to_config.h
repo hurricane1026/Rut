@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/json.h"
@@ -268,6 +269,17 @@ inline bool strict_local_response_activation_matches_for_internal_propagation(
 
 namespace detail {
 
+template <size_t Capacity>
+void copy_config_text(char (&destination)[Capacity],
+                      const char* source,
+                      range_int<0, __int128_t{Capacity}> end) {
+    checked_index_range<Capacity - 1> slots;
+    if (!decltype(slots)::try_make(end.value(), &slots))
+        RUT_TRAP("Config text copy length invariant violated");
+    for (const auto slot : slots) slot.at(destination) = source[slot.index()];
+    end.at(destination) = '\0';
+}
+
 inline bool register_verified_jit_routes(RouteConfig& cfg,
                                          const rir::Module& mod,
                                          jit::JitEngine& engine) {
@@ -327,9 +339,9 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             }
 
             char path[RouteEntry::kMaxPathLen];
-            for (i64 j = 0; j < fn.route_pattern.len.value(); j++)
-                path[j] = fn.route_pattern.ptr[j];
-            path[fn.route_pattern.len.index()] = '\0';
+            range_int<0, sizeof(path)> path_end;
+            if (!path_end.try_set(fn.route_pattern.len.value())) return false;
+            copy_config_text(path, fn.route_pattern.ptr, path_end);
 
             if (!target.add_verified_jit_handler(path,
                                                  fn.http_method,
@@ -637,18 +649,16 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // a hard limit belongs as a frontend diagnostic, not here.
             char name_buf[UpstreamTarget::kMaxUpstreamNameLen];
             if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
-            i64 copy_len = up.name.len.value();
-            if (copy_len >= sizeof(name_buf)) copy_len = sizeof(name_buf) - 1;
-            for (i64 j = 0; j < copy_len; j++) name_buf[j] = up.name.ptr[j];
-            name_buf[copy_len] = '\0';
+            const auto name_end = up.name.len.min(range_constant<sizeof(name_buf) - 1>());
+            copy_config_text(name_buf, up.name.ptr, name_end);
             auto r = cfg.add_upstream(name_buf, up.ip, up.port);
             if (!r.has_value()) return false;
             if (r.value() != i) return false;
             if (up.dns_host.len.value() != 0) {
                 auto& target = cfg.upstreams[i];
-                for (i64 j = 0; j < up.dns_host.len.value(); ++j)
-                    target.dns_host[j] = up.dns_host.ptr[j];
-                target.dns_host[up.dns_host.len.index()] = 0;
+                range_int<0, sizeof(target.dns_host)> host_end;
+                if (!host_end.try_set(up.dns_host.len.value())) return false;
+                copy_config_text(target.dns_host, up.dns_host.ptr, host_end);
                 if (!dns_hostname(target.dns_host)) return false;
                 target.dns_port = up.port;
                 target.addr_count = 0;
