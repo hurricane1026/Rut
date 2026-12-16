@@ -4114,12 +4114,12 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                 ? conn.req_header_end
                 : conn.recv_buf.len();
         auto outcome = invoke_jit_handler(route->fn,
-                                          static_cast<void*>(&conn),
+                                          &conn,
                                           *ctx,
                                           conn.recv_buf.data(),
                                           jit_request_len,
                                           /*arena=*/nullptr,
-                                          request_password_gateway(loop));
+                                          loop);
         handle_jit_outcome<Loop>(loop, conn, outcome, route->fn, kKeepAlive, route);
     } else {
         conn.resp_status = kStatusOK;
@@ -4233,12 +4233,12 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
     conn.send_buf.reset();
     auto outcome = invoke_jit_handler(route->fn,
-                                      static_cast<void*>(&conn),
+                                      &conn,
                                       *ctx,
                                       conn.recv_buf.data(),
                                       conn.recv_buf.len(),
                                       /*arena=*/nullptr,
-                                      request_password_gateway(loop));
+                                      loop);
     handle_jit_outcome<Loop>(loop, conn, outcome, route->fn, conn.keep_alive);
 }
 
@@ -6580,12 +6580,12 @@ void resume_jit_handler(Loop* loop, Connection& conn) {
     ctx->resume_event_kind = static_cast<u32>(conn.resume_event_kind);
     ctx->resume_event_result = conn.resume_event_result;
     auto outcome = invoke_jit_handler(fn,
-                                      static_cast<void*>(&conn),
+                                      &conn,
                                       *ctx,
                                       conn.recv_buf.data(),
                                       conn.recv_buf.len(),
                                       /*arena=*/nullptr,
-                                      request_password_gateway(loop));
+                                      loop);
     handle_jit_outcome<Loop>(loop, conn, outcome, fn, conn.keep_alive);
 }
 

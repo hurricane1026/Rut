@@ -1,6 +1,7 @@
 #include "es256_fixture.h"
 #include "fault_injection.h"
 #include "fixtures/jwt_lifetime.h"
+#include "fixtures/password_loop.h"
 #include "fixtures/signed_request.h"
 #include "rs256_fixture.h"
 #include "rut/common/mapped_unique.h"
@@ -3362,7 +3363,8 @@ TEST(json_network, forward_auth_jit_suspends_before_effects_and_fails_closed) {
     REQUIRE(program.config->requires_password_gateway());
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
-    ConnectionBase conn{};
+    rut::test::PasswordLoop password_loop;
+    auto& conn = password_loop.connection;
     conn.reset();
     conn.fd = 42;
     conn.id = 1;
@@ -3376,7 +3378,7 @@ TEST(json_network, forward_auth_jit_suspends_before_effects_and_fails_closed) {
     const auto deadline = monotonic_us() + 2000000;
     u32 yields = 0;
     for (;;) {
-        PasswordHandlerScope scope(&gateway, &conn);
+        PasswordHandlerScope scope(&gateway, password_loop, conn);
         const auto reply = jit::HandlerResult::unpack(handler(
             &conn, &ctx, reinterpret_cast<const u8*>(request), sizeof(request) - 1, nullptr));
         CHECK_EQ(conn.req_header_override_count, 0u);

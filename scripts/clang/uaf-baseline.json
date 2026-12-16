@@ -18,7 +18,6 @@
   "pointer": {
     "include/rut/runtime/connection_base.h": 5,
     "include/rut/runtime/crypto_c.h": 1,
-    "include/rut/runtime/grpc_proxy_state.h": 2,
-    "src/runtime/password_gateway.cc": 4
+    "include/rut/runtime/grpc_proxy_state.h": 2
   }
 }

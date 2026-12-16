@@ -2,6 +2,7 @@
 
 #include "rut/common/types.h"
 #include "rut/jit/handler_abi.h"
+#include "rut/jit/runtime_helpers.h"
 #include "rut/jit/yield_contract.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/password_gateway.h"
@@ -161,26 +162,38 @@ constexpr jit::YieldKind yield_kind_from_event(IoEventType type) {
 // a resume, `ctx` must include the 8-byte-aligned frame slots advertised by
 // `slot_count`, and the same 8-byte-aligned storage must be reused across
 // resumes. The entry call must set `ctx.state = 0`.
-inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
-                                             void* conn,
-                                             jit::HandlerCtx& ctx,
-                                             const u8* req_data,
-                                             u32 req_len,
-                                             void* arena,
-                                             PasswordGateway* password_gateway = nullptr,
-                                             u32 password_stream_id = 0) {
-    JitDispatchOutcome out{};
-    if (fn == nullptr) return out;  // Kind::Error by default
+[[nodiscard]] inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
+                                                           void* conn,
+                                                           jit::HandlerCtx& ctx,
+                                                           const u8* req_data,
+                                                           JitRequestLength req_len,
+                                                           void* arena) {
+    if (!fn) return {};
+    return decode_jit_handler_result(fn(conn, &ctx, req_data, req_len, arena));
+}
 
-    u64 packed = 0;
-    if (password_gateway != nullptr) {
-        PasswordHandlerScope password_scope(password_gateway, conn, password_stream_id);
-        packed = fn(conn, &ctx, req_data, req_len, arena);
-    } else {
-        // Ordinary handlers retain the original path without TLS binding work.
-        packed = fn(conn, &ctx, req_data, req_len, arena);
+template <typename Loop>
+[[nodiscard]] inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
+                                                           ConnectionBase* conn,
+                                                           jit::HandlerCtx& ctx,
+                                                           const u8* req_data,
+                                                           JitRequestLength req_len,
+                                                           void* arena,
+                                                           Loop* loop,
+                                                           Http2WireStreamId stream = 0) {
+    if (!fn || !conn || !loop) return {};
+    if (auto* gateway = request_password_gateway(loop)) {
+        if constexpr (requires {
+                          loop->conn_handle_of(*conn);
+                          loop->resolve_conn(ConnHandle{});
+                      }) {
+            PasswordHandlerScope scope(gateway, *loop, *conn, stream);
+            return invoke_jit_handler(fn, conn, ctx, req_data, req_len, arena);
+        } else {
+            return {};
+        }
     }
-    return decode_jit_handler_result(packed);
+    return invoke_jit_handler(fn, conn, ctx, req_data, req_len, arena);
 }
 
 [[nodiscard]] inline JitDispatchOutcome decode_jit_handler_result(u64 packed) {
@@ -229,15 +242,15 @@ inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
     return out;  // unreachable; leaves Kind::Error
 }
 
+template <typename Loop>
 [[nodiscard]] inline JitDispatchOutcome invoke_jit_handler_h2(jit::HandlerFn fn,
-                                                              void* conn,
+                                                              ConnectionBase* conn,
                                                               jit::HandlerCtx& ctx,
                                                               const u8* req_data,
                                                               i64 req_len,
                                                               void* arena,
-                                                              PasswordGateway* password_gateway,
-                                                              i64 password_stream_id,
-                                                              Http2Conn* password_h2) {
+                                                              Loop* loop,
+                                                              i64 password_stream_id) {
     JitDispatchOutcome out{};
     if (fn == nullptr) return out;
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_req_len;
@@ -245,16 +258,14 @@ inline JitDispatchOutcome invoke_jit_handler(jit::HandlerFn fn,
     if (!bounded_req_len.try_set(req_len) || !bounded_stream_id.try_set(password_stream_id))
         return out;
 
-    using AbiU32 = decltype(JitDispatchOutcome::timer_ms);
-    u64 packed = 0;
-    if (password_gateway != nullptr) {
-        PasswordHandlerScope password_scope(password_gateway, conn, bounded_stream_id.to<AbiU32>());
-        password_scope.bind_h2(password_h2);
-        packed = fn(conn, &ctx, req_data, bounded_req_len.to<AbiU32>(), arena);
-    } else {
-        packed = fn(conn, &ctx, req_data, bounded_req_len.to<AbiU32>(), arena);
-    }
-    return decode_jit_handler_result(packed);
+    return invoke_jit_handler(fn,
+                              conn,
+                              ctx,
+                              req_data,
+                              bounded_req_len.to<JitRequestLength>(),
+                              arena,
+                              loop,
+                              bounded_stream_id.to<Http2WireStreamId>());
 }
 
 }  // namespace rut

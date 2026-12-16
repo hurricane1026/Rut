@@ -1556,9 +1556,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                                                         synth,
                                                         bounded_synth.value(),
                                                         /*arena=*/nullptr,
-                                                        passwords,
-                                                        stream_id,
-                                                        h2);
+                                                        d.loop,
+                                                        stream_id);
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {
             if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
@@ -2902,9 +2901,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                                         h2->pending_synth,
                                                         h2->async_synth_len,
                                                         /*arena=*/nullptr,
-                                                        request_password_gateway(loop),
-                                                        kStreamId,
-                                                        h2);
+                                                        loop,
+                                                        kStreamId);
 
     const RouteConfig* const async_cfg = h2->async_cfg.config_ptr();
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {

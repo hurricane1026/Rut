@@ -3,6 +3,7 @@
 #include "fixtures/ip_parse.h"
 #include "fixtures/jwt_lifetime.h"
 #include "fixtures/jwt_secret_rotation.h"
+#include "fixtures/password_loop.h"
 #include "fixtures/query_all.h"
 #include "fixtures/signed_request.h"
 #include "fixtures/string_find.h"
@@ -33294,7 +33295,8 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
     CHECK(config->requires_password_gateway());
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
-    ConnectionBase conn{};
+    rut::test::PasswordLoop password_loop;
+    auto& conn = password_loop.connection;
     conn.reset();
     conn.fd = 42;
     conn.id = 1;
@@ -33307,7 +33309,7 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
             std::string("GET /login HTTP/1.1\r\nHost: localhost\r\n") + header + "\r\n";
         const u64 deadline = monotonic_us() + 10000000;
         for (;;) {
-            PasswordHandlerScope scope(&gateway, &conn);
+            PasswordHandlerScope scope(&gateway, password_loop, conn);
             auto result = HandlerResult::unpack(handler(&conn,
                                                         &ctx,
                                                         reinterpret_cast<const u8*>(request.data()),
@@ -40170,7 +40172,8 @@ TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
     REQUIRE(gateway.start());
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = rut::make_mapped<Connection>();
+    auto password_loop = rut::make_mapped<rut::test::PasswordLoop>();
+    auto* conn = &password_loop->connection;
     conn->reset();
     conn->fd = 42;
     conn->id = 1;
@@ -40181,12 +40184,9 @@ TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
     const auto request = lit_str("GET /issue HTTP/1.1\r\nHost: localhost\r\n\r\n");
     u16 status = 0;
     for (i64 attempt = 0; attempt < 1000; ++attempt) {
-        PasswordHandlerScope scope(&gateway, conn.get());
-        const auto result = HandlerResult::unpack(handler(conn.get(),
-                                                          ctx,
-                                                          reinterpret_cast<const u8*>(request.ptr),
-                                                          request.len.value(),
-                                                          nullptr));
+        PasswordHandlerScope scope(&gateway, *password_loop, *conn);
+        const auto result = HandlerResult::unpack(handler(
+            conn, ctx, reinterpret_cast<const u8*>(request.ptr), request.len.value(), nullptr));
         if (result.action != HandlerAction::Yield) {
             status = result.status_code;
             break;
