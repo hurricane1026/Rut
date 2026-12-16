@@ -1186,24 +1186,24 @@ public:
 
 private:
     static bool prebuilt_http1_header_is_complete(const Connection& c) {
-        const u32 len = c.response_header_buf.len();
         const u8* data = c.response_header_buf.data();
-        if (data == nullptr || len < 16u || __builtin_memcmp(data, "HTTP/1.1 ", 9) != 0 ||
-            data[9] < '1' || data[9] > '5' || data[10] < '0' || data[10] > '9' || data[11] < '0' ||
-            data[11] > '9' || data[12] != ' ' ||
-            data[range_int{len}.template to<i64>() - 4] != '\r' ||
-            data[range_int{len}.template to<i64>() - 3] != '\n' ||
-            data[range_int{len}.template to<i64>() - 2] != '\r' ||
-            data[range_int{len}.template to<i64>() - 1] != '\n')
+        range_int<16, __int128_t{UINT32_MAX} + 1> length;
+        if (data == nullptr || !length.try_set(c.response_header_buf.len()) ||
+            __builtin_memcmp(data, "HTTP/1.1 ", 9) != 0)
             return false;
-        range_int<0, 10> hundreds, tens, ones;
-        if (!hundreds.try_set(range_int{data[9]}.template to<i64>() - '0') ||
-            !tens.try_set(range_int{data[10]}.template to<i64>() - '0') ||
-            !ones.try_set(range_int{data[11]}.template to<i64>() - '0'))
+        range_int<'1', '5' + 1> hundreds;
+        range_int<'0', '9' + 1> tens, ones;
+        if (!hundreds.try_set(data[9]) || !tens.try_set(data[10]) || !ones.try_set(data[11]) ||
+            data[12] != ' ')
             return false;
-        const u16 status =
-            (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
-                .template to<u16>();
+        constexpr auto terminator_size = range_constant<4>();
+        const auto suffix = length - terminator_size;
+        if (__builtin_memcmp(data + suffix.index(), "\r\n\r\n", terminator_size.to_u64()) != 0)
+            return false;
+        constexpr auto zero = range_constant<'0'>();
+        const u16 status = ((hundreds - zero).template scaled_by<100>() +
+                            (tens - zero).template scaled_by<10>() + (ones - zero))
+                               .template to<u16>();
         return status == c.resp_status;
     }
 
