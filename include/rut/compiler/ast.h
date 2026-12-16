@@ -1035,19 +1035,21 @@ struct AstFile {
 private:
     u16 add_validated_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
         if (strict_local_response_policies.len >= kMaxStrictLocalResponsePolicies) return 0;
-        i64 total = 0;
+        range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total;
         for (u32 i = 0; i < strict_local_response_policies.len; i++) {
             const auto& p = strict_local_response_policies[i];
             const Str fields[] = {p.reason, p.content_type, p.server, p.body};
             for (const Str field : fields) {
-                if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-                total += field.len.value();
+                decltype(total) length;
+                if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                    return 0;
             }
         }
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-            total += field.len.value();
+            decltype(total) length;
+            if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                return 0;
         }
         if (!strict_local_response_policies.push(policy)) return 0;
         return static_cast<u16>(strict_local_response_policies.len);
@@ -1088,14 +1090,15 @@ public:
             if (redirect_policy_spec_equal(redirect_policies[i], policy) && id.try_set(i))
                 return (id + range_constant<1>()).to<u16>();
         }
-        i64 total = 0;
+        range_int<0, __int128_t{kRedirectPolicyBytes} + 1> total;
         for (u32 i = 0; i < redirect_policies.len; i++) {
             const auto& p = redirect_policies[i];
             const Str fields[] = {
                 p.reason, p.server, p.content_type, p.static_authority, p.target_path, p.body};
             for (const Str field : fields) {
-                if (field.len.value() > kRedirectPolicyBytes - total) return 0;
-                total += field.len.value();
+                decltype(total) length;
+                if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                    return 0;
             }
         }
         const Str fields[] = {policy.reason,
@@ -1105,8 +1108,9 @@ public:
                               policy.target_path,
                               policy.body};
         for (const Str field : fields) {
-            if (field.len.value() > kRedirectPolicyBytes - total) return 0;
-            total += field.len.value();
+            decltype(total) length;
+            if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                return 0;
         }
         if (!redirect_policies.push(policy)) return 0;
         return static_cast<u16>(redirect_policies.len);
