@@ -27,7 +27,9 @@ inline Str trim_ascii_string(Str text) {
     }
     StrLength length;
     if (!length.try_set((end - begin).value())) return {};
-    return {text.ptr + begin.index(), length};
+    range_int<0, INT64_MAX> origin;
+    if (origin.try_set(begin.value())) return {text.ptr + origin.index(), length};
+    return {text.ptr + begin.index(), 0};
 }
 
 // Modes 0/1: ASCII upper/lower. Mode 2: all nonoverlapping literal matches.
