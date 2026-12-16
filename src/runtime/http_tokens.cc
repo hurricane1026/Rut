@@ -54,7 +54,7 @@ bool valid_origin(Str origin) {
     OriginPosition length;
     if (!origin.ptr || !length.try_set(origin.len.value()) || length == 0) return false;
     if (origin.eq(lit_str("null"))) return true;
-    OriginPosition start;
+    range_int<0, 9> start;
     if (length.value() > 7 && Str{origin.ptr, 7}.eq(lit_str("http://")))
         start = range_constant<7>();
     if (length.value() > 8 && Str{origin.ptr, 8}.eq(lit_str("https://")))

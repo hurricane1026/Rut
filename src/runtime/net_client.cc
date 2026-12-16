@@ -524,7 +524,9 @@ bool NetClientWorker::write(Slot& s) {
     const i64 remaining_value = (length - cursor).value();
     if (remaining_value < 0 || remaining_value > length || !remaining.try_set(remaining_value))
         return failed(s);
-    const char* const pending = s.pending + cursor.index();
+    range_int<0, kMaxBytes> start;
+    const char* const pending =
+        start.try_set(cursor.value()) ? s.pending + start.index() : s.pending + cursor.index();
     i64 result;
     if (s.ssl) {
         ERR_clear_error();
@@ -591,14 +593,17 @@ bool NetClientWorker::read(Slot& s) {
         if (delivered.value() != 0) __builtin_memcpy(s.reply.bytes, s.buffer, delivered.to_u64());
         s.reply.length = delivered.to<decltype(s.reply.length)>();
         s.buffered = remaining;
-        if (remaining.value() != 0)
-            __builtin_memmove(s.buffer, s.buffer + delivered.index(), remaining.to_u64());
+        if (remaining.value() != 0) {
+            const auto start = delivered.min(range_constant<kMaxBytes - 1>());
+            __builtin_memmove(s.buffer, s.buffer + start.index(), remaining.to_u64());
+        }
         return success(s, 0);
     }
     if (s.eof || count == kMaxBytes) return failed(s);
     constexpr auto kCapacity = range_int<kMaxBytes, __int128_t{kMaxBytes} + 1>{};
     const auto available = kCapacity - buffered;
-    char* const tail = s.buffer + buffered.index();
+    const auto start = buffered.min(range_constant<kMaxBytes - 1>());
+    char* const tail = s.buffer + start.index();
     i64 result;
     if (s.ssl) {
         ERR_clear_error();

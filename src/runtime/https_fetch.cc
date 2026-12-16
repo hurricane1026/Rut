@@ -114,7 +114,10 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
     if (result_ != Result::More || (bytes.len.value() && !bytes.ptr) ||
         !appended.try_set(bytes.len.value()) || !end.try_set((cursor + appended).value()))
         return result_ = Result::Error;
-    if (bytes.len.value()) __builtin_memcpy(wire_ + cursor.index(), bytes.ptr, bytes.len.value());
+    if (bytes.len.value()) {
+        const auto start = cursor.min(range_constant<kMaxWire - 1>());
+        __builtin_memcpy(wire_ + start.index(), bytes.ptr, appended.to_u64());
+    }
     wire_len_ = end.to<u32>();
     return result_ = consume();
 }
@@ -197,7 +200,10 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
             const auto cursor = range_int{offset_};
             u32 available;
             if (!(wire_size - cursor).to(&available)) return Result::Error;
-            const char* const input = wire_ + cursor.index();
+            range_int<0, kMaxWire> input_start;
+            const char* const input = input_start.try_set(cursor.value())
+                                          ? wire_ + input_start.index()
+                                          : wire_ + cursor.index();
             i64 consumed = 0, start = 0, length = 0;
             const auto kStatus = chunks_.feed(
                 reinterpret_cast<const u8*>(input), available, &consumed, &start, &length);
@@ -218,9 +224,12 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                 next_input_value > wire_size || !next_input.try_set(next_input_value) ||
                 (length && (source_start + copied).value() > consumed))
                 return Result::Error;
-            if (length)
+            if (length) {
+                const auto destination = body_cursor.min(range_constant<kMaxBody - 1>());
+                const auto source = source_start.min(range_constant<kMaxWire - 1>());
                 __builtin_memcpy(
-                    body_ + body_cursor.index(), input + source_start.index(), copied.to_u64());
+                    body_ + destination.index(), input + source.index(), copied.to_u64());
+            }
             body_len_ = next_body.to<u32>();
             offset_ = next_input.to<u32>();
             if (kStatus == ChunkStatus::Done)
@@ -239,9 +248,11 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     const i64 next_body_value = (body_cursor + available).value();
     if (next_body_value < 0 || next_body_value > limit || !next_body.try_set(next_body_value))
         return Result::Error;
-    if (available.value() > 0)
-        __builtin_memcpy(
-            body_ + body_cursor.index(), wire_ + input_cursor.index(), available.to_u64());
+    if (available.value() > 0) {
+        const auto destination = body_cursor.min(range_constant<kMaxBody - 1>());
+        const auto source = input_cursor.min(range_constant<kMaxWire - 1>());
+        __builtin_memcpy(body_ + destination.index(), wire_ + source.index(), available.to_u64());
+    }
     body_len_ = next_body.to<u32>();
     offset_ = wire_len_;
     return sized_ && body_len_ == expected_ ? Result::Complete : Result::More;
@@ -490,7 +501,8 @@ bool HttpsFetch::write(HttpsFetch& self) {
     RequestLength remaining;
     if (!remaining.try_set((length - cursor).value()) || remaining.value() == 0) return self.fail();
     ERR_clear_error();
-    const int kResult = SSL_write(self.ssl_, self.request_ + cursor.index(), remaining.to<i32>());
+    const auto start = cursor.min(range_constant<sizeof(self.request_) - 1>());
+    const int kResult = SSL_write(self.ssl_, self.request_ + start.index(), remaining.to<int>());
     if (kResult <= 0) return retry_ssl(self.ssl_, kResult) ? false : self.fail();
     const auto end = cursor + range_int{kResult};
     RequestLength sent;
