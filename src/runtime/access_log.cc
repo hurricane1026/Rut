@@ -110,7 +110,11 @@ struct AccessLogText {
             valid = false;
             return;
         }
-        if (amount > 0) __builtin_memcpy(bytes + previous.index(), source, amount.to_u64());
+        if (amount == 0) return;
+        range_int<0, Capacity> slot;
+        if (!slot.try_set_at_most(previous, length - range_constant<1>()))
+            RUT_TRAP("access log text append destination invariant violated");
+        __builtin_memcpy(bytes + slot.index(), source, amount.to_u64());
     }
 
     template <size_t Size>
@@ -885,8 +889,9 @@ u32 AccessLogFlusher::flush_once() {
                         return total.to<decltype(ring_count)>();
                     batch_len = {};
                 }
-                const auto offset = batch_len;
-                if (!batch_len.try_set((offset + formatted_size).value()))
+                range_int<0, kBatchSize> offset;
+                if (!offset.try_set(batch_len.value()) ||
+                    !batch_len.try_set((offset + formatted_size).value()))
                     RUT_TRAP("access log line exceeds batch capacity");
                 __builtin_memcpy(batch + offset.index(), line, formatted_size.to_u64());
             }
