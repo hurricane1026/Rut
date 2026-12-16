@@ -1036,8 +1036,6 @@ route GET "/root" { return websocket(backend) { message in
     memcpy(input + 2, json_payload, sizeof(json_payload) - 1);
     WsInspector st;
     st.forward_text = route.ws_forward_text;
-    st.forward_texts = route.ws_forward_texts;
-    st.forward_text_count = route.ws_forward_text_count;
     st.max_message_size = route.ws_max_message_size;
     i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
@@ -1050,7 +1048,9 @@ route GET "/root" { return websocket(backend) { message in
                        route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       route.ws_forward_texts,
+                       route.ws_forward_text_count) == WsInspectStatus::Ok);
     const Str expected{"<x\0\xe2\x82\xac>", 7};
     REQUIRE_EQ(produced, expected.len.value() + 2);
     CHECK_EQ(output[0], 0x81u);
@@ -1116,8 +1116,6 @@ route GET "/root-number" { return websocket(backend) { message in
     memcpy(input + 2, payload, sizeof(payload) - 1);
     WsInspector st;
     st.forward_text = route.ws_forward_text;
-    st.forward_texts = route.ws_forward_texts;
-    st.forward_text_count = route.ws_forward_text_count;
     st.max_message_size = route.ws_max_message_size;
     i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
@@ -1130,7 +1128,9 @@ route GET "/root-number" { return websocket(backend) { message in
                        route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       route.ws_forward_texts,
+                       route.ws_forward_text_count) == WsInspectStatus::Ok);
     const char expected[] = "<1.2300e+999>";
     REQUIRE_EQ(produced, sizeof(expected) - 1 + 2);
     CHECK_EQ(output[0], 0x81u);
@@ -1152,7 +1152,9 @@ route GET "/root-number" { return websocket(backend) { message in
                        route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       route.ws_forward_texts,
+                       route.ws_forward_text_count) == WsInspectStatus::Ok);
     const char branch_expected[] = "[2]";
     REQUIRE_EQ(produced, sizeof(branch_expected) - 1 + 2);
     CHECK_EQ(output[0], 0x81u);
@@ -1169,8 +1171,6 @@ route GET "/root-number" { return websocket(backend) { message in
     memcpy(root_input + 2, root_payload, sizeof(root_payload) - 1);
     WsInspector root_inspector;
     root_inspector.forward_text = root_route.ws_forward_text;
-    root_inspector.forward_texts = root_route.ws_forward_texts;
-    root_inspector.forward_text_count = root_route.ws_forward_text_count;
     root_inspector.max_message_size = root_route.ws_max_message_size;
     used = 0;
     produced = 0;
@@ -1184,7 +1184,9 @@ route GET "/root-number" { return websocket(backend) { message in
                        root_route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       root_route.ws_forward_texts,
+                       root_route.ws_forward_text_count) == WsInspectStatus::Ok);
     const char root_expected[] = "(1.2300e+999)";
     REQUIRE_EQ(produced, sizeof(root_expected) - 1 + 2);
     CHECK_EQ(root_output[0], 0x81u);
@@ -1389,8 +1391,6 @@ route GET "/nested-string" { return websocket(backend) { message in
         memcpy(input + 2, payload, payload_len);
         WsInspector inspector;
         inspector.forward_text = route.ws_forward_text;
-        inspector.forward_texts = route.ws_forward_texts;
-        inspector.forward_text_count = route.ws_forward_text_count;
         inspector.max_message_size = route.ws_max_message_size;
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(inspector,
@@ -1403,7 +1403,9 @@ route GET "/nested-string" { return websocket(backend) { message in
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, payload_len + 2);
         CHECK_EQ(output[0], 0x81u);
         CHECK_EQ(output[1], strlen(expected));
@@ -1662,8 +1664,6 @@ route GET "/ws" { return websocket(backend) { message in
     for (u32 i = 0; i < 5; ++i) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[32], msg[32];
@@ -1678,7 +1678,9 @@ route GET "/ws" { return websocket(backend) { message in
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
         REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], i == 1 ? 0x81u : 0x82u);
@@ -1712,8 +1714,6 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
     for (u32 i = 0; i < 5; i++) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
@@ -1728,7 +1728,9 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], 0x81u);
         CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
@@ -1841,8 +1843,6 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
         WsInspector st;
         st.close_code = route.ws_close_code;
         st.close_reason = route.ws_close_reason;
-        st.close_policies = route.ws_close_policies;
-        st.close_policy_count = route.ws_close_policy_count;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
@@ -1856,7 +1856,11 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Close);
+                           &produced,
+                           nullptr,
+                           0,
+                           route.ws_close_policies,
+                           route.ws_close_policy_count) == WsInspectStatus::Close);
         CHECK_EQ(st.echo_close_code, codes[i]);
         CHECK(st.echo_close_reason().eq(reasons[i]));
         CHECK_EQ(produced, 4u + reasons[i].len.value());
@@ -3401,8 +3405,6 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
     for (u32 i = 0; i < 5; i++) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
@@ -3417,7 +3419,9 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
         REQUIRE_EQ(produced, 2u + texts[i].len.value());
         CHECK_EQ(out[0], 0x81u);

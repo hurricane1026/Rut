@@ -1323,8 +1323,6 @@ TEST(ws_terminate, borrowed_binary_copies_payload_for_default_and_branch_recipes
                     auto st = make_state(masked);
                     st.forward_text = {{}, {}, {}, WsTextSource::MessageBytes};
                     const WsTextRewrite branch = st.forward_text;
-                    st.forward_texts = &branch;
-                    st.forward_text_count = 1;
                     Recorder r;
                     r.verdict = action;
                     u8 in[32], out[32], msg[32], decoded[32];
@@ -1345,7 +1343,9 @@ TEST(ws_terminate, borrowed_binary_copies_payload_for_default_and_branch_recipes
                                                    record,
                                                    &r,
                                                    &used,
-                                                   &produced);
+                                                   &produced,
+                                                   &branch,
+                                                   1);
                     if (op == WsOpcode::Text && !ws_valid_text_payload(bytes)) {
                         CHECK(status == WsInspectStatus::Error);
                         CHECK_EQ(r.calls, 0);
@@ -2343,8 +2343,6 @@ TEST(ws_terminate, branch_close_policies_select_code_reason_and_echo) {
             WsInspector st = make_state(masked);
             st.close_code = 1000;
             st.close_reason = {"default", 7};
-            st.close_policies = policies;
-            st.close_policy_count = kWsMaxClosePolicies;
             Recorder r;
             r.verdict =
                 static_cast<WsFrameAction>(static_cast<u8>(WsFrameAction::ClosePolicy0) + index);
@@ -2362,7 +2360,11 @@ TEST(ws_terminate, branch_close_policies_select_code_reason_and_echo) {
                                record,
                                &r,
                                &consumed,
-                               &produced) == WsInspectStatus::Close);
+                               &produced,
+                               nullptr,
+                               0,
+                               policies,
+                               kWsMaxClosePolicies) == WsInspectStatus::Close);
             WsFrameHeader h;
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
             CHECK_EQ(h.payload_len, 2u + policies[index].reason.len.value());
@@ -2381,13 +2383,9 @@ TEST(ws_terminate, invalid_branch_close_policy_fails_without_output) {
     WsClosePolicy policies[] = {{1008, {"reason", 6}}};
     for (u32 invalid = 0; invalid < 6; invalid++) {
         WsInspector st = make_state(false);
-        st.close_policies = policies;
-        st.close_policy_count = 1;
         Recorder r;
         r.verdict = WsFrameAction::ClosePolicy0;
         if (invalid == 0) r.verdict = WsFrameAction::ClosePolicy1;
-        if (invalid == 1) st.close_policies = nullptr;
-        if (invalid == 2) st.close_policy_count = kWsMaxClosePolicies + 1;
         if (invalid == 3) policies[0].code = 1006;
         if (invalid == 4) {
             policies[0].code = 1008;
@@ -2408,7 +2406,11 @@ TEST(ws_terminate, invalid_branch_close_policy_fails_without_output) {
                          record,
                          &r,
                          &consumed,
-                         &produced) == WsInspectStatus::Error);
+                         &produced,
+                         nullptr,
+                         0,
+                         invalid == 1 ? nullptr : policies,
+                         invalid == 2 ? kWsMaxClosePolicies + 1 : 1) == WsInspectStatus::Error);
         CHECK_EQ(produced, 0u);
     }
 }
@@ -2444,8 +2446,6 @@ TEST(ws_terminate, branch_close_reason_waits_for_prior_output_drain) {
     char reason[123];
     memset(reason, 'r', sizeof(reason));
     const WsClosePolicy policies[] = {{1008, {reason, sizeof(reason)}}};
-    st.close_policies = policies;
-    st.close_policy_count = 1;
     auto handler = +[](void*, WsOpcode, const u8* p, u64, bool) {
         return p[0] == 'b' ? WsFrameAction::ClosePolicy0 : WsFrameAction::Forward;
     };
@@ -2464,7 +2464,11 @@ TEST(ws_terminate, branch_close_reason_waits_for_prior_output_drain) {
                        handler,
                        nullptr,
                        &consumed,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       nullptr,
+                       0,
+                       policies,
+                       1) == WsInspectStatus::Ok);
     CHECK_EQ(consumed, 3u);
     CHECK_EQ(produced, 3u);
     REQUIRE(ws_inspect(st,
@@ -2477,7 +2481,11 @@ TEST(ws_terminate, branch_close_reason_waits_for_prior_output_drain) {
                        handler,
                        nullptr,
                        &consumed,
-                       &produced) == WsInspectStatus::Close);
+                       &produced,
+                       nullptr,
+                       0,
+                       policies,
+                       1) == WsInspectStatus::Close);
     CHECK_EQ(produced, 127u);
 }
 
@@ -2982,18 +2990,25 @@ TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
         for (u32 i = 0; i < kWsMaxForwardTexts; i++) {
             auto st = make_state(masked);
             st.forward_text = {{"default", 7}};
-            st.forward_texts = texts;
-            st.forward_text_count = kWsMaxForwardTexts;
             Recorder r;
             r.verdict = static_cast<WsFrameAction>(8 + i);
             const u8 data[] = {'x'};
             u8 in[32], out[128], msg[32], payload[64];
             const u32 n = build(in, WsOpcode::Binary, true, masked, data, 1);
             i64 used = 0, produced = 0;
-            REQUIRE(
-                ws_inspect(
-                    st, in, n, out, sizeof(out), msg, sizeof(msg), record, &r, &used, &produced) ==
-                WsInspectStatus::Ok);
+            REQUIRE(ws_inspect(st,
+                               in,
+                               n,
+                               out,
+                               sizeof(out),
+                               msg,
+                               sizeof(msg),
+                               record,
+                               &r,
+                               &used,
+                               &produced,
+                               texts,
+                               kWsMaxForwardTexts) == WsInspectStatus::Ok);
             CHECK_EQ(used, n);
             WsFrameHeader h;
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
@@ -3005,19 +3020,48 @@ TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
     }
 }
 
+TEST(ws_terminate, branch_table_is_borrowed_for_one_inspection) {
+    auto st = make_state(false);
+    Recorder r;
+    r.verdict = WsFrameAction::ForwardTextPolicy0;
+    const u8 data[] = {'x'};
+    u8 in[32], out[128], msg[32];
+    const auto n = build(in, WsOpcode::Text, true, false, data, 1);
+    i64 used = 0, produced = 0;
+    auto inspect = [&](const WsTextRewrite* texts, i64 count) {
+        return ws_inspect(st,
+                          in,
+                          n,
+                          out,
+                          sizeof(out),
+                          msg,
+                          sizeof(msg),
+                          record,
+                          &r,
+                          &used,
+                          &produced,
+                          texts,
+                          count);
+    };
+    {
+        const WsTextRewrite texts[] = {{{"first", 5}}};
+        REQUIRE(inspect(texts, 1) == WsInspectStatus::Ok);
+        CHECK_EQ(produced, 7);
+    }
+    CHECK(inspect(nullptr, 0) == WsInspectStatus::Error);
+    CHECK_EQ(produced, 0);
+    CHECK_EQ(r.calls, 2);
+}
+
 TEST(ws_terminate, invalid_branch_text_policy_fails_without_output) {
     const char bad[] = {static_cast<char>(0xff)};
     for (u32 invalid = 0; invalid < 7; invalid++) {
         WsTextRewrite texts[] = {{{"replacement", 11}}};
         auto st = make_state(false);
-        st.forward_texts = texts;
-        st.forward_text_count = 1;
         Recorder r;
         r.verdict = WsFrameAction::ForwardTextPolicy0;
         u32 capacity = 128;
         if (invalid == 0) r.verdict = WsFrameAction::ForwardTextPolicy1;
-        if (invalid == 1) st.forward_texts = nullptr;
-        if (invalid == 2) st.forward_text_count = kWsMaxForwardTexts + 1;
         if (invalid == 3) texts[0] = {{bad, 1}};
         if (invalid == 4) texts[0] = {{nullptr, 1}};
         if (invalid == 5) st.max_message_size = 4;
@@ -3026,9 +3070,19 @@ TEST(ws_terminate, invalid_branch_text_policy_fails_without_output) {
         u8 in[32], out[128], msg[32];
         const u32 n = build(in, WsOpcode::Text, true, false, data, 1);
         i64 used = 0, produced = 0;
-        CHECK(
-            ws_inspect(st, in, n, out, capacity, msg, sizeof(msg), record, &r, &used, &produced) ==
-            WsInspectStatus::Error);
+        CHECK(ws_inspect(st,
+                         in,
+                         n,
+                         out,
+                         capacity,
+                         msg,
+                         sizeof(msg),
+                         record,
+                         &r,
+                         &used,
+                         &produced,
+                         invalid == 1 ? nullptr : texts,
+                         invalid == 2 ? kWsMaxForwardTexts + 1 : 1) == WsInspectStatus::Error);
         CHECK_EQ(produced, 0u);
     }
 }
@@ -3038,8 +3092,6 @@ TEST(ws_terminate, branch_text_waits_for_prior_output_drain) {
     char replacement[80];
     memset(replacement, 'r', sizeof(replacement));
     const WsTextRewrite texts[] = {{{replacement, sizeof(replacement)}}};
-    st.forward_texts = texts;
-    st.forward_text_count = 1;
     auto handler = +[](void*, WsOpcode, const u8* p, u64, bool) {
         return p[0] == 'b' ? WsFrameAction::ForwardTextPolicy0 : WsFrameAction::Forward;
     };
@@ -3048,10 +3100,19 @@ TEST(ws_terminate, branch_text_waits_for_prior_output_drain) {
     const u32 first = build(in, WsOpcode::Text, true, false, a, 1);
     const u32 n = first + build(in + first, WsOpcode::Text, true, false, b, 1);
     i64 used = 0, produced = 0;
-    REQUIRE(
-        ws_inspect(
-            st, in, n, out, sizeof(out), msg, sizeof(msg), handler, nullptr, &used, &produced) ==
-        WsInspectStatus::Ok);
+    REQUIRE(ws_inspect(st,
+                       in,
+                       n,
+                       out,
+                       sizeof(out),
+                       msg,
+                       sizeof(msg),
+                       handler,
+                       nullptr,
+                       &used,
+                       &produced,
+                       texts,
+                       1) == WsInspectStatus::Ok);
     CHECK_EQ(used, first);
     CHECK_EQ(produced, 3u);
     REQUIRE(ws_inspect(st,
@@ -3064,7 +3125,9 @@ TEST(ws_terminate, branch_text_waits_for_prior_output_drain) {
                        handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       texts,
+                       1) == WsInspectStatus::Ok);
     CHECK_EQ(used, n - first);
     CHECK_EQ(produced, 82u);
     CHECK(memcmp(out + 2, replacement, sizeof(replacement)) == 0);
@@ -3078,26 +3141,42 @@ TEST(ws_terminate, affix_rewrite_reassembles_preserves_control_and_masks_both_ro
     for (bool masked : kMaskDirections) {
         for (u32 i = 0; i < 3; i++) {
             auto st = make_state(masked);
-            st.forward_texts = recipes;
-            st.forward_text_count = 3;
             Recorder r;
             r.verdict = static_cast<WsFrameAction>(8 + i);
             const u8 a[] = {'a'}, b[] = {0, 'b'};
             u8 in[64], out[128], msg[64], payload[64];
             u32 n = build(in, WsOpcode::Text, false, masked, a, 1);
             i64 used = 0, produced = 0;
-            REQUIRE(
-                ws_inspect(
-                    st, in, n, out, sizeof(out), msg, sizeof(msg), record, &r, &used, &produced) ==
-                WsInspectStatus::Ok);
+            REQUIRE(ws_inspect(st,
+                               in,
+                               n,
+                               out,
+                               sizeof(out),
+                               msg,
+                               sizeof(msg),
+                               record,
+                               &r,
+                               &used,
+                               &produced,
+                               recipes,
+                               3) == WsInspectStatus::Ok);
             CHECK_EQ(produced, 0u);
             CHECK_EQ(r.calls, 0);
             n = build(in, WsOpcode::Ping, true, masked, a, 1);
             n += build(in + n, WsOpcode::Continuation, true, masked, b, 2);
-            REQUIRE(
-                ws_inspect(
-                    st, in, n, out, sizeof(out), msg, sizeof(msg), record, &r, &used, &produced) ==
-                WsInspectStatus::Ok);
+            REQUIRE(ws_inspect(st,
+                               in,
+                               n,
+                               out,
+                               sizeof(out),
+                               msg,
+                               sizeof(msg),
+                               record,
+                               &r,
+                               &used,
+                               &produced,
+                               recipes,
+                               3) == WsInspectStatus::Ok);
             WsFrameHeader h;
             const u32 ping = parse_one(out, produced, masked, &h, payload);
             REQUIRE(ping != 0);

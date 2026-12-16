@@ -369,8 +369,6 @@ TEST(ws_deflate,
                     WsInspector inspector{};
                     inspector.masked = masked;
                     inspector.max_message_size = kLimit;
-                    inspector.decoder = receive_compressed ? local_receive.codec : nullptr;
-                    inspector.encoder = send_compressed ? local_send.codec : nullptr;
                     if (dynamic) {
                         inspector.dynamic_output = &publication;
                         inspector.forward_text.source = WsTextSource::Dynamic;
@@ -398,7 +396,13 @@ TEST(ws_deflate,
                                               observe_message,
                                               &probe,
                                               &consumed,
-                                              &produced),
+                                              &produced,
+                                              nullptr,
+                                              0,
+                                              nullptr,
+                                              0,
+                                              receive_compressed ? local_receive.codec : nullptr,
+                                              send_compressed ? local_send.codec : nullptr),
                                    WsInspectStatus::Ok);
                         forwarded.insert(forwarded.end(), output.data(), output.data() + produced);
                         pending.erase(pending.begin(), pending.begin() + consumed);
@@ -457,7 +461,6 @@ TEST(ws_deflate, inspector_retains_received_history_even_when_the_first_message_
     Owner owner;
     REQUIRE(owner.init());
     WsInspector inspector{};
-    inspector.decoder = owner.codec;
     inspector.max_message_size = 32;
     const std::vector<u8> hello = {'H', 'e', 'l', 'l', 'o'};
     MessageProbe probe{&hello};
@@ -477,7 +480,12 @@ TEST(ws_deflate, inspector_retains_received_history_even_when_the_first_message_
                           observe_message,
                           &probe,
                           &consumed,
-                          &produced),
+                          &produced,
+                          nullptr,
+                          0,
+                          nullptr,
+                          0,
+                          owner.codec),
                WsInspectStatus::Ok);
     CHECK_EQ(probe.calls, 2u);
     CHECK(probe.valid);
@@ -506,7 +514,6 @@ TEST(ws_deflate, inspector_rejects_decoded_limit_and_invalid_utf8_before_applica
         const auto wire = frame(WsOpcode::Text, true, false, true, compressed, length);
         WsInspector inspector{};
         inspector.max_message_size = 32;
-        inspector.decoder = local.codec;
         MessageProbe probe{&input};
         u8 message[32]{}, output[256]{};
         i64 consumed = 0, produced = 0;
@@ -520,7 +527,12 @@ TEST(ws_deflate, inspector_rejects_decoded_limit_and_invalid_utf8_before_applica
                             observe_message,
                             &probe,
                             &consumed,
-                            &produced),
+                            &produced,
+                            nullptr,
+                            0,
+                            nullptr,
+                            0,
+                            local.codec),
                  WsInspectStatus::Error);
         CHECK_EQ(probe.calls, 0u);
         CHECK_EQ(produced, 0u);
@@ -545,7 +557,6 @@ TEST(ws_deflate, inspector_incompressible_maximum_falls_back_without_losing_owne
         WsInspector inspector{};
         inspector.masked = masked;
         inspector.max_message_size = kWsMaxMessageCapacity;
-        inspector.encoder = destination.codec;
         MessageProbe probe{&input, WsOpcode::Binary};
         i64 consumed = 0, produced = 0;
         REQUIRE_EQ(ws_inspect(inspector,
@@ -558,7 +569,13 @@ TEST(ws_deflate, inspector_incompressible_maximum_falls_back_without_losing_owne
                               observe_message,
                               &probe,
                               &consumed,
-                              &produced),
+                              &produced,
+                              nullptr,
+                              0,
+                              nullptr,
+                              0,
+                              nullptr,
+                              destination.codec),
                    WsInspectStatus::Ok);
         CHECK_EQ(probe.calls, 1u);
         CHECK(probe.valid);
@@ -577,7 +594,6 @@ TEST(ws_deflate, closing_discards_negotiated_compressed_data_without_running_the
     Owner owner;
     REQUIRE(owner.init());
     WsInspector inspector{};
-    inspector.decoder = owner.codec;
     inspector.max_message_size = 32;
     // Invalid DEFLATE is intentionally ignored after local application EOF;
     // framing and the peer's received Close remain independently validated.
@@ -590,9 +606,11 @@ TEST(ws_deflate, closing_discards_negotiated_compressed_data_without_running_the
     wire.insert(wire.end(), close.begin(), close.end());
     u8 ping[kWsMaxControlPayload]{};
     i64 ping_length = 0, consumed = 0;
+    range_int<0, 128> wire_length;
+    REQUIRE(wire_length.try_set(wire.size()));
     REQUIRE_EQ(
         ws_read_closing(
-            inspector, wire.data(), static_cast<u32>(wire.size()), ping, &ping_length, &consumed),
+            inspector, wire.data(), wire_length.value(), ping, &ping_length, &consumed, true),
         WsClosingRead::Close);
     CHECK_EQ(consumed, wire.size());
     CHECK_EQ(inspector.echo_close_code, 1000u);

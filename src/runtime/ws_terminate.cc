@@ -466,13 +466,14 @@ namespace {
 // owned output. It is then safe compression scratch even for dynamic or JSON
 // replacements. Failed size attempts retain the original uncompressed frame.
 [[nodiscard]] bool compress_emitted_message(WsInspector& st,
+                                            WsDeflateCodec* encoder,
                                             u8* out,
                                             i64 out_cap,
                                             i64 begin,
                                             i64* produced,
                                             u8* scratch,
                                             i64 scratch_capacity) {
-    if (!st.encoder || *produced == begin) return true;
+    if (!encoder || *produced == begin) return true;
     if (begin < 0 || begin > *produced) return false;
     const i64 frame_len = *produced - begin;
     WsFrameHeader header{};
@@ -487,8 +488,8 @@ namespace {
         ws_unmask(
             kPayload, range_int{payload_length}.max(range_constant<0>()).to_u64(), header.mask_key);
     i64 length = 0;
-    const auto kStatus = ws_deflate_payload(
-        *st.encoder, kPayload, payload_length, scratch, scratch_capacity, &length);
+    const auto kStatus =
+        ws_deflate_payload(*encoder, kPayload, payload_length, scratch, scratch_capacity, &length);
     if (kStatus == WsDeflateStatus::Error) return false;
     if (kStatus == WsDeflateStatus::Ok && length < payload_length) {
         range_int<0, kWsMaxMessageCapacity + 1> physical_length;
@@ -753,21 +754,27 @@ WsInspectStatus ws_inspect(WsInspector& st,
                            WsMessageHandlerFn handler,
                            void* ctx,
                            i64* consumed,
-                           i64* produced) {
+                           i64* produced,
+                           const WsTextRewrite* forward_texts,
+                           i64 forward_text_count,
+                           const WsClosePolicy* close_policies,
+                           i64 close_policy_count,
+                           WsDeflateCodec* decoder,
+                           WsDeflateCodec* encoder) {
     *consumed = 0;
     *produced = 0;
     if (in_len < 0 || out_cap < 0 || msg_cap < 0 || (!in && in_len) || (!out && out_cap) ||
         (!msg_buf && msg_cap))
         return WsInspectStatus::Error;
 #if !RUT_ENABLE_WEBSOCKET
-    if (st.decoder || st.encoder) return WsInspectStatus::Error;
+    if (decoder || encoder) return WsInspectStatus::Error;
 #endif
-    if (st.close_policy_count > kWsMaxClosePolicies ||
-        (st.close_policy_count != 0 && !st.close_policies))
+    if (close_policy_count < 0 || close_policy_count > range_int{kWsMaxClosePolicies}.value() ||
+        (close_policy_count != 0 && !close_policies))
         return WsInspectStatus::Error;
 
-    if (st.forward_text_count > kWsMaxForwardTexts ||
-        (st.forward_text_count != 0 && !st.forward_texts))
+    if (forward_text_count < 0 || forward_text_count > range_int{kWsMaxForwardTexts}.value() ||
+        (forward_text_count != 0 && !forward_texts))
         return WsInspectStatus::Error;
 
     for (;;) {
@@ -780,7 +787,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             h = st.partial_header;
         } else {
             const ParseStatus kParseStatus =
-                ws_parse_header(p, avail, st.masked, &h, st.decoder != nullptr);
+                ws_parse_header(p, avail, st.masked, &h, decoder != nullptr);
             if (kParseStatus == ParseStatus::Incomplete)
                 break;  // partial header — wait for more bytes
             if (kParseStatus == ParseStatus::Error) return WsInspectStatus::Error;
@@ -822,7 +829,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             if (kCompressed) {
                 const auto wire_limit = ws_deflate_wire_limit(kDecodedLimit);
                 WsDeflateWireBytes remaining_wire;
-                if (!st.decoder || !remaining_wire.try_set((wire_limit - frame_payload).value()) ||
+                if (!decoder || !remaining_wire.try_set((wire_limit - frame_payload).value()) ||
                     st.assembler.accumulated_len > remaining_wire.value())
                     return WsInspectStatus::Error;
             } else {
@@ -869,14 +876,14 @@ WsInspectStatus ws_inspect(WsInspector& st,
                 };
                 u64 data_size = rewritten_size(st.forward_text);
                 if (original_size.to_u64() > data_size) data_size = original_size.to_u64();
-                for (u32 i = 0; i < st.forward_text_count; i++) {
-                    const u64 size = rewritten_size(st.forward_texts[i]);
+                for (i64 i = 0; i < forward_text_count; i++) {
+                    const u64 size = rewritten_size(forward_texts[i]);
                     if (size > data_size) data_size = size;
                 }
                 i64 reason_size = st.close_reason.len.value();
-                for (u32 i = 0; i < st.close_policy_count; i++)
-                    if (st.close_policies[i].reason.len.value() > reason_size)
-                        reason_size = st.close_policies[i].reason.len.value();
+                for (i64 i = 0; i < close_policy_count; i++)
+                    if (close_policies[i].reason.len.value() > reason_size)
+                        reason_size = close_policies[i].reason.len.value();
                 constexpr i64 kCloseCodeSize = 2;
                 i64 close_size = 0;
                 if (add_overflow(reason_size, kCloseCodeSize, &close_size))
@@ -942,14 +949,14 @@ WsInspectStatus ws_inspect(WsInspector& st,
         if (!st.partial_data_frame && h.opcode != WsOpcode::Continuation) {
             st.compressed_message = kCompressed;
 #if RUT_ENABLE_WEBSOCKET
-            if (kCompressed && !ws_inflate_begin(*st.decoder, kDecodedLimit))
+            if (kCompressed && !ws_inflate_begin(*decoder, kDecodedLimit))
                 return WsInspectStatus::Error;
 #endif
         }
         if (kCompressed) {
 #if RUT_ENABLE_WEBSOCKET
             i64 decoded = 0;
-            if (ws_inflate_chunk(*st.decoder,
+            if (ws_inflate_chunk(*decoder,
                                  payload,
                                  chunk,
                                  h.fin && chunk == remain,
@@ -1025,12 +1032,12 @@ WsInspectStatus ws_inspect(WsInspector& st,
         TextPolicyIndex text_index;
         const bool policy_close = close_index.try_set(
             (action_code - range_int{std::to_underlying(WsFrameAction::ClosePolicy0)}).value());
-        if (policy_close && close_index.value() >= st.close_policy_count)
+        if (policy_close && close_index.value() >= close_policy_count)
             return WsInspectStatus::Error;
         const bool policy_forward = text_index.try_set(
             (action_code - range_int{std::to_underlying(WsFrameAction::ForwardTextPolicy0)})
                 .value());
-        if (policy_forward && text_index.value() >= st.forward_text_count)
+        if (policy_forward && text_index.value() >= forward_text_count)
             return WsInspectStatus::Error;
 #if RUT_ENABLE_WEBSOCKET
         const i64 kOutputBegin = *produced;
@@ -1067,7 +1074,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             // Input has already been reassembled and validated. Output owns a
             // separate slice, so replacement may grow without overwriting input.
             const WsTextRewrite& rewrite =
-                policy_forward ? st.forward_texts[text_index.index()] : st.forward_text;
+                policy_forward ? forward_texts[text_index.index()] : st.forward_text;
             const WsBufferedBytes payload_size =
                 rewrite.source == WsTextSource::MessageText ||
                         rewrite.source == WsTextSource::MessageBytes
@@ -1154,7 +1161,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
             const WsClosePolicy kSelected =
                 action == WsFrameAction::CloseDynamic
                     ? WsClosePolicy{published.close_code, published.payload}
-                : policy_close ? st.close_policies[close_index.index()]
+                : policy_close ? close_policies[close_index.index()]
                                : WsClosePolicy{st.close_code, st.close_reason};
             u8 cc[kWsMaxControlPayload];
             WsControlLength body;
@@ -1185,7 +1192,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
             return WsInspectStatus::Error;
         }
 #if RUT_ENABLE_WEBSOCKET
-        if (!compress_emitted_message(st, out, out_cap, kOutputBegin, produced, msg_buf, msg_cap))
+        if (!compress_emitted_message(
+                st, encoder, out, out_cap, kOutputBegin, produced, msg_buf, msg_cap))
             return WsInspectStatus::Error;
 #endif
         // Drop: emit nothing. All continuing verdicts reset for the next message.
@@ -1208,13 +1216,18 @@ WsInspectStatus ws_inspect(WsInspector& st,
     return produced;
 }
 
-WsClosingRead ws_read_closing(
-    WsInspector& st, const u8* in, i64 in_len, u8* ping_payload, i64* ping_len, i64* consumed) {
+WsClosingRead ws_read_closing(WsInspector& st,
+                              const u8* in,
+                              i64 in_len,
+                              u8* ping_payload,
+                              i64* ping_len,
+                              i64* consumed,
+                              bool allow_compressed) {
     *consumed = 0;
     *ping_len = 0;
     if (in_len < 0 || (!in && in_len)) return WsClosingRead::Error;
 #if !RUT_ENABLE_WEBSOCKET
-    if (st.decoder || st.encoder) return WsClosingRead::Error;
+    if (allow_compressed) return WsClosingRead::Error;
 #endif
     if (st.received_close) return WsClosingRead::Close;
     while (*consumed < in_len) {
@@ -1225,7 +1238,7 @@ WsClosingRead ws_read_closing(
             header = st.partial_header;
         } else {
             const ParseStatus kStatus =
-                ws_parse_header(p, kAvailable, st.masked, &header, st.decoder != nullptr);
+                ws_parse_header(p, kAvailable, st.masked, &header, allow_compressed);
             if (kStatus == ParseStatus::Incomplete) return WsClosingRead::NeedMore;
             if (kStatus == ParseStatus::Error) return WsClosingRead::Error;
         }

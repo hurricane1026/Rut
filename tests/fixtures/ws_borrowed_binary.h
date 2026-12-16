@@ -62,8 +62,6 @@ void check(TestCase* _tc, const Config& config) {
                     st.from_client = client;
                     st.max_message_size = route.ws_max_message_size;
                     st.forward_text = route.ws_forward_text;
-                    st.forward_texts = route.ws_forward_texts;
-                    st.forward_text_count = route.ws_forward_text_count;
                     u8 payload_length = 0;
                     REQUIRE(bytes.len.to(&payload_length));
                     const u8 first_byte =
@@ -84,7 +82,9 @@ void check(TestCase* _tc, const Config& config) {
                                        route.ws_frame_handler,
                                        nullptr,
                                        &used,
-                                       &produced) == WsInspectStatus::Ok);
+                                       &produced,
+                                       route.ws_forward_texts,
+                                       route.ws_forward_text_count) == WsInspectStatus::Ok);
                     CHECK_EQ(used, 2u + bytes.len.value());
                     if (!client && (i == 2 || (i == 3 && op == WsOpcode::Binary))) {
                         CHECK_EQ(produced, 0u);

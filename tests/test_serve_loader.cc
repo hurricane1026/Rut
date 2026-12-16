@@ -4808,8 +4808,6 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
     for (u32 i = 0; i < 5; ++i) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         // Both Text and Binary inputs can be replaced by either output type.
         const u8 input[] = {static_cast<u8>(i % 2 ? 0x82 : 0x81), 1, static_cast<u8>('a' + i)};
@@ -4825,7 +4823,9 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
         REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], i == 1 || i == 2 ? 0x81u : 0x82u);
@@ -4860,8 +4860,6 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
     for (u32 i = 0; i < 5; i++) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
@@ -4876,7 +4874,9 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], 0x81u);
         CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
@@ -5340,8 +5340,6 @@ route GET "/ws" { return websocket(ws) { message in
             memcpy(input + 2, payloads[i], len);
             WsInspector inspector;
             inspector.forward_text = route.ws_forward_text;
-            inspector.close_policies = route.ws_close_policies;
-            inspector.close_policy_count = route.ws_close_policy_count;
             i64 used = 0, produced = 0;
             CHECK(ws_inspect(inspector,
                              input,
@@ -5353,7 +5351,11 @@ route GET "/ws" { return websocket(ws) { message in
                              route.ws_frame_handler,
                              nullptr,
                              &used,
-                             &produced) == WsInspectStatus::Ok);
+                             &produced,
+                             nullptr,
+                             0,
+                             route.ws_close_policies,
+                             route.ws_close_policy_count) == WsInspectStatus::Ok);
             CHECK_EQ(used, len + 2);
             REQUIRE_EQ(produced, expected[i].len.value() + 2);
             CHECK_EQ(output[0], 0x81u);
@@ -5423,8 +5425,6 @@ route GET "/ws" { return websocket(backend) { message in
         if (c == 0) {
             for (const char* payload : {"{\"name\":null}", "{}"}) {
                 WsInspector st;
-                st.close_policies = route.ws_close_policies;
-                st.close_policy_count = route.ws_close_policy_count;
                 u8 frames[64], out[64], message[64];
                 const u32 size = static_cast<u32>(strlen(payload));
                 frames[0] = 0x01;
@@ -5447,7 +5447,11 @@ route GET "/ws" { return websocket(backend) { message in
                                                handler,
                                                nullptr,
                                                &consumed,
-                                               &produced);
+                                               &produced,
+                                               nullptr,
+                                               0,
+                                               route.ws_close_policies,
+                                               route.ws_close_policy_count);
                 CHECK_EQ(consumed, size + 7);
                 CHECK(out[0] == 0x89 && out[2] == 'p');
                 if (size > 2) {
@@ -5529,8 +5533,6 @@ route GET "/ws" { return websocket(backend) { message in
     CHECK_EQ(route.ws_close_policies[2].code, 1003u);
     {
         WsInspector inspector;
-        inspector.close_policies = route.ws_close_policies;
-        inspector.close_policy_count = route.ws_close_policy_count;
         const char* fragmented = R"({"type":"subscribe"})";
         const u32 size = static_cast<u32>(strlen(fragmented));
         const u32 split = size / 2;
@@ -5559,7 +5561,11 @@ route GET "/ws" { return websocket(backend) { message in
                          handler,
                          nullptr,
                          &consumed,
-                         &produced) == WsInspectStatus::Ok);
+                         &produced,
+                         nullptr,
+                         0,
+                         route.ws_close_policies,
+                         route.ws_close_policy_count) == WsInspectStatus::Ok);
         CHECK_EQ(consumed, at);
         CHECK_EQ(produced, size + 5);
         CHECK(output[0] == 0x89 && output[2] == 'p');
@@ -5893,8 +5899,6 @@ route GET "/ws" { return websocket(backend) { message in
           WsFrameAction::ClosePolicy0);
     {
         WsInspector inspector;
-        inspector.close_policies = program.config.routes[0].ws_close_policies;
-        inspector.close_policy_count = program.config.routes[0].ws_close_policy_count;
         const char* fragmented = R"({"count":42})";
         const u32 size = static_cast<u32>(strlen(fragmented));
         const u32 split = size / 2;
@@ -5923,7 +5927,11 @@ route GET "/ws" { return websocket(backend) { message in
                          handler,
                          nullptr,
                          &consumed,
-                         &produced) == WsInspectStatus::Ok);
+                         &produced,
+                         nullptr,
+                         0,
+                         program.config.routes[0].ws_close_policies,
+                         program.config.routes[0].ws_close_policy_count) == WsInspectStatus::Ok);
         CHECK_EQ(consumed, at);
         CHECK_EQ(produced, size + 5);
         CHECK(output[0] == 0x89 && output[2] == 'p');
@@ -7563,8 +7571,6 @@ TEST(serve_loader, websocket_compound_opcode_guards_reach_wire_after_reassembly)
         for (bool text : {false, true}) {
             WsInspector st;
             st.from_client = client;
-            st.close_policies = route.ws_close_policies;
-            st.close_policy_count = route.ws_close_policy_count;
             st.max_message_size = route.ws_max_message_size;
             const u8 first[] = {static_cast<u8>(text ? 0x01 : 0x02), 1, 'o'};
             const u8 last[] = {0x80, 1, 'k'};
@@ -7580,7 +7586,11 @@ TEST(serve_loader, websocket_compound_opcode_guards_reach_wire_after_reassembly)
                                route.ws_frame_handler,
                                nullptr,
                                &used,
-                               &produced) == WsInspectStatus::Ok);
+                               &produced,
+                               nullptr,
+                               0,
+                               route.ws_close_policies,
+                               route.ws_close_policy_count) == WsInspectStatus::Ok);
             CHECK_EQ(produced, 0u);
             const bool rejected = client && !text;
             REQUIRE(ws_inspect(st,
@@ -7593,7 +7603,11 @@ TEST(serve_loader, websocket_compound_opcode_guards_reach_wire_after_reassembly)
                                route.ws_frame_handler,
                                nullptr,
                                &used,
-                               &produced) ==
+                               &produced,
+                               nullptr,
+                               0,
+                               route.ws_close_policies,
+                               route.ws_close_policy_count) ==
                     (rejected ? WsInspectStatus::Close : WsInspectStatus::Ok));
             if (rejected) {
                 CHECK_EQ(st.echo_close_code, 1008u);
@@ -7880,8 +7894,6 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
             st.from_client = from_client;
             st.close_code = route.ws_close_code;
             st.close_reason = route.ws_close_reason;
-            st.close_policies = route.ws_close_policies;
-            st.close_policy_count = route.ws_close_policy_count;
             const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
             u8 out[128], msg[32];
             i64 used = 0, produced = 0;
@@ -7895,7 +7907,11 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
                                route.ws_frame_handler,
                                nullptr,
                                &used,
-                               &produced) == WsInspectStatus::Close);
+                               &produced,
+                               nullptr,
+                               0,
+                               route.ws_close_policies,
+                               route.ws_close_policy_count) == WsInspectStatus::Close);
             const u32 policy = from_client ? i : 4;
             CHECK_EQ(st.echo_close_code, codes[policy]);
             CHECK(st.echo_close_reason().eq(reasons[policy]));
@@ -7964,8 +7980,6 @@ TEST(serve_loader, websocket_guard_close_coexists_with_default_text_rewrite) {
     for (bool blocked : {false, true}) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.close_policies = route.ws_close_policies;
-        st.close_policy_count = route.ws_close_policy_count;
         const u8 input[] = {
             0x81, 3, 'b', 'a', blocked ? static_cast<u8>('d') : static_cast<u8>('r')};
         u8 out[128], msg[32];
@@ -7980,7 +7994,11 @@ TEST(serve_loader, websocket_guard_close_coexists_with_default_text_rewrite) {
                                        route.ws_frame_handler,
                                        nullptr,
                                        &used,
-                                       &produced);
+                                       &produced,
+                                       nullptr,
+                                       0,
+                                       route.ws_close_policies,
+                                       route.ws_close_policy_count);
         if (blocked) {
             CHECK(status == WsInspectStatus::Close);
             CHECK_EQ(out[0], 0x88u);
@@ -9577,8 +9595,6 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
     for (u32 i = 0; i < 5; i++) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
@@ -9593,7 +9609,9 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
         REQUIRE_EQ(produced, 2u + texts[i].len.value());
         CHECK_EQ(out[0], 0x81u);

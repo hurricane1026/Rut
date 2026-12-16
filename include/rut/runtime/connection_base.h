@@ -781,6 +781,37 @@ struct ConnectionBase {
     SliceSlot ws_u2c_msg{};  // upstream->client reassembly slice
     SliceSlot ws_c2u_out{};  // client->upstream output, retained until send completion
     SliceSlot ws_u2c_out{};  // upstream->client output, retained until send completion
+    // Resolve both legs at the call boundary. The parser retains framing
+    // state across reads, never a codec or branch table from an earlier call.
+    [[nodiscard]] WsInspectStatus ws_inspect_direction(bool from_client,
+                                                       const u8* input,
+                                                       i64 length,
+                                                       i64 output_capacity,
+                                                       i64 message_capacity,
+                                                       void* context,
+                                                       i64* consumed,
+                                                       i64* produced) {
+        return ws_inspect(from_client ? ws_c2u : ws_u2c,
+                          input,
+                          length,
+                          from_client ? ws_c2u_out.data() : ws_u2c_out.data(),
+                          output_capacity,
+                          from_client ? ws_c2u_msg.data() : ws_u2c_msg.data(),
+                          message_capacity,
+                          ws_handler,
+                          context,
+                          consumed,
+                          produced,
+                          ws_forward_texts,
+                          ws_forward_text_count,
+                          ws_close_policies,
+                          ws_close_policy_count,
+                          from_client ? ws_downstream_codec : ws_upstream_codec,
+                          from_client ? ws_upstream_codec : ws_downstream_codec);
+    }
+    [[nodiscard]] bool ws_receive_compressed(bool from_client) const {
+        return (from_client ? ws_downstream_codec : ws_upstream_codec) != nullptr;
+    }
     [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
                                                                  : SlicePool::kSliceSize;
@@ -875,10 +906,6 @@ struct ConnectionBase {
 #endif
         ws_downstream_codec = nullptr;
         ws_upstream_codec = nullptr;
-        ws_c2u.decoder = nullptr;
-        ws_c2u.encoder = nullptr;
-        ws_u2c.decoder = nullptr;
-        ws_u2c.encoder = nullptr;
     }
     i64 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
     i64 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
@@ -2399,10 +2426,6 @@ struct ConnectionBase {
         ws_handler_output = {};
         ws_c2u.dynamic_output = nullptr;
         ws_u2c.dynamic_output = nullptr;
-        ws_c2u.decoder = nullptr;
-        ws_c2u.encoder = nullptr;
-        ws_u2c.decoder = nullptr;
-        ws_u2c.encoder = nullptr;
         ws_forward_texts = nullptr;
         ws_forward_text_count = 0;
         ws_c2u.reset();

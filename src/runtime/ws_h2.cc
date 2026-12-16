@@ -190,17 +190,11 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     auto configure = [&](WsInspector& inspector, bool from_client) {
         inspector.reset();
         inspector.masked = inspector.from_client = from_client;
-        inspector.decoder = from_client ? c.ws_downstream_codec : c.ws_upstream_codec;
-        inspector.encoder = from_client ? c.ws_upstream_codec : c.ws_downstream_codec;
         inspector.max_message_size = message_cap.to_u64();
         inspector.dynamic_output = &c.ws_handler_output;
         inspector.forward_text = c.ws_forward_text;
-        inspector.forward_texts = c.ws_forward_texts;
-        inspector.forward_text_count = c.ws_forward_text_count;
         inspector.close_code = c.ws_close_code;
         inspector.close_reason = c.ws_close_reason;
-        inspector.close_policies = c.ws_close_policies;
-        inspector.close_policy_count = c.ws_close_policy_count;
     };
     configure(c.ws_c2u, true);
     configure(c.ws_u2c, false);
@@ -280,17 +274,14 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(session.message_capacity())) return false;
         i64 produced = 0;
-        const auto kStatus = ws_inspect(inspector,
-                                        input,
-                                        parser_length,
-                                        from_client ? c.ws_c2u_out.data() : c.ws_u2c_out.data(),
-                                        session.output_capacity(),
-                                        from_client ? c.ws_c2u_msg.data() : c.ws_u2c_msg.data(),
-                                        message_cap.value(),
-                                        c.ws_handler,
-                                        &c,
-                                        &consumed,
-                                        &produced);
+        const auto kStatus = c.ws_inspect_direction(from_client,
+                                                    input,
+                                                    parser_length,
+                                                    session.output_capacity(),
+                                                    message_cap.value(),
+                                                    &c,
+                                                    &consumed,
+                                                    &produced);
         if (kStatus == WsInspectStatus::Error) return false;
         session.output_length[kIndex] = produced;
         session.output_offset[kIndex] = 0;
@@ -309,8 +300,13 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
         if (session.output_length[kReply]) return true;
         u8 ping[kWsMaxControlPayload];
         i64 ping_length = 0;
-        const auto kStatus =
-            ws_read_closing(inspector, input, parser_length, ping, &ping_length, &consumed);
+        const auto kStatus = ws_read_closing(inspector,
+                                             input,
+                                             parser_length,
+                                             ping,
+                                             &ping_length,
+                                             &consumed,
+                                             c.ws_receive_compressed(from_client));
         if (kStatus == WsClosingRead::Error) return false;
         if (inspector.received_close && !c.ws_record_peer_close(from_client, inspector))
             return false;

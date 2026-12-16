@@ -12795,32 +12795,20 @@ bool ws_arm_terminate(Loop* loop, Connection& conn) {
         conn.ws_c2u.reset();
         conn.ws_c2u.masked = true;       // client->upstream is client-role on both ends → masked
         conn.ws_c2u.from_client = true;  // this leg is the client→upstream direction
-        conn.ws_c2u.decoder = conn.ws_downstream_codec;
-        conn.ws_c2u.encoder = conn.ws_upstream_codec;
         conn.ws_c2u.max_message_size = kCap;
         conn.ws_c2u.dynamic_output = &conn.ws_handler_output;
         conn.ws_c2u.forward_text = conn.ws_forward_text;
-        conn.ws_c2u.forward_texts = conn.ws_forward_texts;
-        conn.ws_c2u.forward_text_count = conn.ws_forward_text_count;
         conn.ws_c2u.close_code = conn.ws_close_code;  // message.close(code) status for this route
         conn.ws_c2u.close_reason = conn.ws_close_reason;
-        conn.ws_c2u.close_policies = conn.ws_close_policies;
-        conn.ws_c2u.close_policy_count = conn.ws_close_policy_count;
         conn.ws_c2u.reject_fragmented = false;
         conn.ws_u2c.reset();
         conn.ws_u2c.masked = false;       // upstream->client is server-role on both ends → unmasked
         conn.ws_u2c.from_client = false;  // this leg is the upstream→client direction
-        conn.ws_u2c.decoder = conn.ws_upstream_codec;
-        conn.ws_u2c.encoder = conn.ws_downstream_codec;
         conn.ws_u2c.max_message_size = kCap;
         conn.ws_u2c.dynamic_output = &conn.ws_handler_output;
         conn.ws_u2c.forward_text = conn.ws_forward_text;
-        conn.ws_u2c.forward_texts = conn.ws_forward_texts;
-        conn.ws_u2c.forward_text_count = conn.ws_forward_text_count;
         conn.ws_u2c.close_code = conn.ws_close_code;
         conn.ws_u2c.close_reason = conn.ws_close_reason;
-        conn.ws_u2c.close_policies = conn.ws_close_policies;
-        conn.ws_u2c.close_policy_count = conn.ws_close_policy_count;
         conn.ws_u2c.reject_fragmented = false;
         conn.is_ws_terminate = true;
         return true;
@@ -12978,8 +12966,13 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     if (!received && input.len() != 0) {
         u8 ping[kWsMaxControlPayload];
         i64 ping_len = 0, consumed = 0;
-        const WsClosingRead kStatus =
-            ws_read_closing(inspector, input.data(), input.len(), ping, &ping_len, &consumed);
+        const WsClosingRead kStatus = ws_read_closing(inspector,
+                                                      input.data(),
+                                                      input.len(),
+                                                      ping,
+                                                      &ping_len,
+                                                      &consumed,
+                                                      conn.ws_receive_compressed(FromClient));
         if (kStatus == WsClosingRead::Error) return false;
         consume(consumed);
         if (kStatus == WsClosingRead::Close && !conn.ws_record_peer_close(FromClient, inspector))
@@ -13158,17 +13151,14 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = ws_inspect(conn.ws_c2u,
-                                              conn.recv_buf.data(),
-                                              conn.recv_buf.len(),
-                                              conn.ws_c2u_out.data(),
-                                              conn.ws_buffer_capacity(),
-                                              conn.ws_c2u_msg.data(),
-                                              message_cap.value(),
-                                              conn.ws_handler,
-                                              &conn,
-                                              &consumed,
-                                              &produced);
+        const WsInspectStatus st = conn.ws_inspect_direction(true,
+                                                             conn.recv_buf.data(),
+                                                             conn.recv_buf.len(),
+                                                             conn.ws_buffer_capacity(),
+                                                             message_cap.value(),
+                                                             &conn,
+                                                             &consumed,
+                                                             &produced);
         if (conn.ws_c2u.received_close && !conn.ws_record_peer_close(true, conn.ws_c2u))
             return false;
         if (st == WsInspectStatus::Error) return false;  // caller closes
@@ -13252,17 +13242,14 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = ws_inspect(conn.ws_u2c,
-                                              conn.upstream_recv_buf.data(),
-                                              conn.upstream_recv_buf.len(),
-                                              conn.ws_u2c_out.data(),
-                                              conn.ws_buffer_capacity(),
-                                              conn.ws_u2c_msg.data(),
-                                              message_cap.value(),
-                                              conn.ws_handler,
-                                              &conn,
-                                              &consumed,
-                                              &produced);
+        const WsInspectStatus st = conn.ws_inspect_direction(false,
+                                                             conn.upstream_recv_buf.data(),
+                                                             conn.upstream_recv_buf.len(),
+                                                             conn.ws_buffer_capacity(),
+                                                             message_cap.value(),
+                                                             &conn,
+                                                             &consumed,
+                                                             &produced);
         if (conn.ws_u2c.received_close && !conn.ws_record_peer_close(false, conn.ws_u2c))
             return false;
         if (st == WsInspectStatus::Error) return false;
