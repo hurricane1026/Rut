@@ -642,7 +642,9 @@ private:
         while (remaining > 0) {
             const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
             const auto next = increment_count(range_int{bulk_free_top}, range_int{bulk_max_count});
-            bulk_free[range_int{bulk_free_top}.index()] = index.to<PackedSliceIndex>();
+            range_int<0, kMaxBulkSlices> slot;
+            if (!slot.try_set(bulk_free_top)) RUT_TRAP("SlicePool bulk stack index out of bounds");
+            bulk_free[slot.index()] = index.to<PackedSliceIndex>();
             bulk_free_top = next.to<decltype(bulk_free_top)>();
             remaining = index;
         }
@@ -730,7 +732,8 @@ private:
         // Add new slices to free stack
         for (auto i = range_int{count}; i < next_count;) {
             const auto next = increment_count(range_int{free_top}, range_int{next_count});
-            free_stack[range_int{free_top}.index()] = i.to<PackedSliceIndex>();
+            const auto slot = next.max(range_constant<1>()) - range_constant<1>();
+            free_stack[slot.index()] = i.to<PackedSliceIndex>();
             free_top = next.to<decltype(free_top)>();
             i = increment_count(i, range_int{next_count});
         }
