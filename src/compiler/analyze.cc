@@ -29284,6 +29284,18 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(
                     FrontendError::DuplicateUpstream, item.upstream.span, item.upstream.name);
         }
+        static_assert(AstUpstreamDecl::kMaxBackends == HirUpstream::kMaxExtraBackends + 1u);
+        static_assert(AstUpstreamDecl::kMaxBackends ==
+                      sizeof(HirUpstream::backend_weights) / sizeof(u16));
+        static_assert(AstUpstreamDecl::kMaxBackends ==
+                      sizeof(decltype(HirUpstream::failover_mask)) * CHAR_BIT);
+        using BackendSlots = checked_index_range<AstUpstreamDecl::kMaxBackends>;
+        BackendSlots backend_slots;
+        BackendSlots failover_slots;
+        if (!BackendSlots::try_make(item.upstream.backend_count, &backend_slots) ||
+            !BackendSlots::try_make(item.upstream.failover_count, &failover_slots) ||
+            item.upstream.weight_count > AstUpstreamDecl::kMaxBackends)
+            return frontend_error(FrontendError::TooManyItems, item.upstream.span);
         HirUpstream up{};
         up.span = item.upstream.span;
         up.name = item.upstream.name;
@@ -29477,6 +29489,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         up.hc_type = item.upstream.hc_type;
         up.hc_timeout_ms = item.upstream.hc_timeout_ms;
         if (item.upstream.failover_count != 0) {
+            constexpr u8 kBackendBits[] = {1, 2, 4, 8, 16, 32, 64, 128};
             for (u32 i = 0; i < item.upstream.backend_count; ++i) {
                 u32 ip = 0;
                 u16 port = 0;
@@ -29494,41 +29507,39 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                               item.upstream.backend_lits[i]);
                 }
             }
-            for (u32 f = 0; f < item.upstream.failover_count; ++f) {
+            for (const auto f : failover_slots) {
+                const Str failover = f.at(item.upstream.failover_lits);
                 u32 ip = 0;
                 u16 port = 0;
-                if (!parse_host_port(item.upstream.failover_lits[f], ip, port))
-                    return frontend_error(FrontendError::UnsupportedSyntax,
-                                          item.upstream.addr_span,
-                                          item.upstream.failover_lits[f]);
-                u32 match = item.upstream.backend_count;
-                for (u32 i = 0; i < item.upstream.backend_count; ++i) {
+                if (!parse_host_port(failover, ip, port))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, item.upstream.addr_span, failover);
+                u8 bit = 0;
+                for (const auto i : backend_slots) {
+                    const Str endpoint = i.at(item.upstream.backend_lits);
                     u32 candidate_ip = 0;
                     u16 candidate_port = 0;
-                    if (!parse_host_port(
-                            item.upstream.backend_lits[i], candidate_ip, candidate_port))
-                        return frontend_error(FrontendError::UnsupportedSyntax,
-                                              item.upstream.addr_span,
-                                              item.upstream.backend_lits[i]);
+                    if (!parse_host_port(endpoint, candidate_ip, candidate_port))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax, item.upstream.addr_span, endpoint);
                     if (candidate_ip == ip && candidate_port == port) {
-                        if (match != item.upstream.backend_count)
+                        if (bit != 0)
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   item.upstream.addr_span,
-                                                  item.upstream.failover_lits[f]);
-                        match = i;
+                                                  failover);
+                        bit = i.at(kBackendBits);
                     }
                 }
-                if (match == item.upstream.backend_count || (up.failover_mask & (1u << match)))
-                    return frontend_error(FrontendError::UnsupportedSyntax,
-                                          item.upstream.addr_span,
-                                          item.upstream.failover_lits[f]);
-                up.failover_mask |= static_cast<u8>(1u << match);
+                if (bit == 0 || (up.failover_mask & bit))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, item.upstream.addr_span, failover);
+                up.failover_mask |= bit;
             }
             bool regular = false, backup = false;
-            for (u32 i = 0; i < item.upstream.backend_count; ++i) {
-                if (item.upstream.weight_count != 0 && item.upstream.backend_weights[i] == 0)
+            for (const auto i : backend_slots) {
+                if (item.upstream.weight_count != 0 && i.at(item.upstream.backend_weights) == 0)
                     continue;
-                if (up.failover_mask & (1u << i))
+                if (up.failover_mask & i.at(kBackendBits))
                     backup = true;
                 else
                     regular = true;
