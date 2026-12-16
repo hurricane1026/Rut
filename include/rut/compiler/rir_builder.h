@@ -278,17 +278,26 @@ struct Builder {
     }
 
     VoidResult set_explicit_resume_blocks(Function* fn, const BlockId* blocks, u32 count) {
-        if (!fn || count > Function::kMaxResumeBlocks) return err(RirError::InvalidState);
-        const i64 block_count = range_int{count}.value();
-        for (i64 i = 0; i < block_count; i++) {
-            if (blocks[i].id >= fn->block_count) return err(RirError::InvalidState);
-            fn->resume_blocks[i] = blocks[i].id;
+        using ResumeCount = range_int<0, Function::kMaxResumeBlocks + 1>;
+        ResumeCount block_count;
+        if (!fn || !block_count.try_set(count)) return err(RirError::InvalidState);
+        constexpr auto kLastSlot = range_constant<Function::kMaxResumeBlocks - 1>();
+        for (ResumeCount cursor; cursor < block_count.value();) {
+            const auto i = cursor.min(kLastSlot);
+            if (blocks[i.index()].id >= fn->block_count) return err(RirError::InvalidState);
+            fn->resume_blocks[i.index()] = blocks[i.index()].id;
+            cursor = i + range_constant<1>();
         }
-        for (u32 i = count; i < Function::kMaxResumeBlocks; i++) fn->resume_blocks[i] = 0;
+        for (auto cursor = block_count; cursor < Function::kMaxResumeBlocks;) {
+            const auto i = cursor.min(kLastSlot);
+            fn->resume_blocks[i.index()] = 0;
+            cursor = i + range_constant<1>();
+        }
+        const auto last_slot = block_count.max(range_constant<1>()) - range_constant<1>();
         fn->has_explicit_resume_blocks = true;
         fn->state_zero_enters_entry = true;
         fn->state_zero_entry_block = count != 0 ? blocks[0].id : 0;
-        fn->resume_terminal_block = count != 0 ? blocks[count - 1].id : 0;
+        fn->resume_terminal_block = count != 0 ? blocks[last_slot.index()].id : 0;
         return {};
     }
 
