@@ -1169,4 +1169,175 @@ inline void explicit_void_cast_evaluates_operands(SlicePool& pool,
     (void)c.fd;
 }
 
+// Local pointer-storage aliases (`auto** out = &p;`) propagate assignments and reads back to `p`
+// while preserving safe reset/null-check patterns and keeping dangling `u8**` aliases diagnosed.
+inline void pointer_storage_aliases_propagate_bindings(SlicePool& pool,
+                                                       SlabPool<Connection>& conn_pool,
+                                                       FakeLoop& loop,
+                                                       SliceSlot& s1,
+                                                       SliceSlot& s2,
+                                                       SliceSlot& s3,
+                                                       SliceSlot& s4,
+                                                       SliceSlot& s5,
+                                                       SliceSlot& s6,
+                                                       SliceSlot& s7,
+                                                       SliceSlot& s8,
+                                                       SlabSlot<Connection>& cslot,
+                                                       bool flag) {
+    u8* p1 = nullptr;
+    u8** out1 = &p1;
+    *out1 = s1.data();
+    s1.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p1[0] = 1;
+
+    u8* p2 = nullptr;
+    u8** out2 = &p2;
+    *out2 = s2.data();
+    s2.release(pool);
+    (void)out2;
+    if (*out2 != nullptr) {
+    }
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    (*out2)[0] = 2;
+
+    u8* p3 = nullptr;
+    u8** out3 = &p3;
+    u8** out3_copy = out3;
+    out3_copy[0] = s3.data();
+    u8* q3 = *out3;
+    s3.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    q3[0] = 3;
+
+    u8* p4 = nullptr;
+    u8*& ref4 = p4;
+    u8** out4 = &ref4;
+    *out4 = s4.data();
+    s4.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p4[0] = 4;
+
+    u8* p5 = s5.data();
+    u8** out5 = &p5;
+    s5.release(pool);
+    if (*out5 != nullptr) {
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        (*out5)[0] = 5;
+    }
+    if (*out5) {
+    }
+    if (!*out5) {
+    }
+    *out5 = nullptr;
+    p5[0] = 5;
+
+    u8* p6 = nullptr;
+    u8* other6 = nullptr;
+    u8** out6 = &p6;
+    out6 = &other6;
+    *out6 = s6.data();
+    s6.release(pool);
+    consume_bytes(p6, 1);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    other6[0] = 6;
+
+    u8* p7a = nullptr;
+    u8* p7b = nullptr;
+    u8** out7 = flag ? &p7a : &p7b;
+    *out7 = s7.data();
+    s7.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p7a[0] = 7;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    p7b[0] = 8;
+
+    u8* p8 = s8.data();
+    u8** out8 = &p8;
+    u8*& ref8 = *out8;
+    s8.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    ref8[0] = 9;
+
+    Connection* conn_p = nullptr;
+    Connection** conn_out = &conn_p;
+    *conn_out = cslot.resolve(conn_pool);
+    loop.close_conn(*conn_p);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    (*conn_out)->fd = 0;
+
+    SliceLease lease_d{nullptr};
+    u8** dangling_pp = lease_d.as<u8*>();
+    lease_d.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    if (*dangling_pp != nullptr) {
+        // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+        *dangling_pp = nullptr;
+    }
+}
+
+struct ExternalHolder {
+    u8* external = nullptr;
+    u8 inline_arr[16]{};
+    i64 value = 0;
+    Connection* external_conn = nullptr;
+    ExternalHolder* ext_holder = nullptr;
+};
+
+// Loading a pointer member (`holder->external`) does not inherit the containing slab lifetime,
+// while references/addresses/decayed-arrays into `holder`'s storage remain invalidated on release.
+inline void loaded_pointer_members_do_not_inherit_enclosing_slab(SlabPool<ExternalHolder>& pool,
+                                                                 SlabSlot<ExternalHolder>& outer1,
+                                                                 SlabSlot<ExternalHolder>& outer2,
+                                                                 SlabSlot<ExternalHolder>& outer3,
+                                                                 SlabSlot<ExternalHolder>& outer4,
+                                                                 SlabSlot<ExternalHolder>& outer5,
+                                                                 u8* local_arr) {
+    ExternalHolder* h1 = outer1.resolve(pool);
+    h1->external = local_arr;
+    u8* p = h1->external;
+    u8* p_off = h1->external + 4;
+    u8* p_idx = &h1->external[0];
+    u8& ext_byte = *h1->external;
+    u8* chained_arr = h1->ext_holder->inline_arr;
+    Connection* ext_conn = h1->external_conn;
+    outer1.release(pool);
+    p[0] = 1;
+    p_off[0] = 2;
+    p_idx[0] = 3;
+    ext_byte = 4;
+    chained_arr[0] = 5;
+    ext_conn->fd = 0;
+
+    ExternalHolder* h2 = outer2.resolve(pool);
+    u8*& ext_ref = h2->external;
+    outer2.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    ext_ref = nullptr;
+
+    ExternalHolder* h3 = outer3.resolve(pool);
+    u8** ext_pp = &h3->external;
+    outer3.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    *ext_pp = nullptr;
+
+    ExternalHolder* h4 = outer4.resolve(pool);
+    u8* arr_p = h4->inline_arr;
+    u8& arr_el = h4->inline_arr[0];
+    i64* val_p = &h4->value;
+    outer4.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    arr_p[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    arr_el = 2;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    *val_p = 3;
+
+    ExternalHolder* h5 = outer5.resolve(pool);
+    outer5.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    u8* late_load = h5->external;
+    consume_bytes(late_load, 1);
+}
+
 }  // namespace rut
