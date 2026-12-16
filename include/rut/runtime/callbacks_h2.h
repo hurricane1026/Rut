@@ -937,14 +937,19 @@ template <typename Loop>
             return false;
         auto& dst = h2.pending_local_mutations[slot.index()];
         h2.pending_local_mutation_count = (slot + range_constant<1>()).to<u8>();
-        u8* storage = h2.pending_synth + range_int{h2.pending_local_mutation_bytes}.index();
+        constexpr auto last_byte = range_constant<Http2Conn::kBodySynthCap - 1>();
         dst.name_offset = name_offset;
         dst.name_len = name_len;
-        __builtin_memcpy(storage, src.name.ptr, nlen.to<u32>());
-        storage += nlen.index();
+        if (nlen != 0) {
+            const auto start = range_int{name_offset}.min(last_byte);
+            __builtin_memcpy(h2.pending_synth + start.index(), src.name.ptr, nlen.to_u64());
+        }
         dst.value_offset = value_offset;
         dst.value_len = value_len;
-        __builtin_memcpy(storage, src.value.ptr, vlen.to<u32>());
+        if (vlen != 0) {
+            const auto start = range_int{value_offset}.min(last_byte);
+            __builtin_memcpy(h2.pending_synth + start.index(), src.value.ptr, vlen.to_u64());
+        }
         h2.pending_local_mutation_bytes = value_end;
         dst.mode = static_cast<u8>(src.mode);
         if (!slot.try_set((slot + range_constant<1>()).value())) break;
@@ -2786,6 +2791,10 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     // Both pumps share the send slice with control frames. Recompute the
     // remaining space after gRPC has consumed its part.
     range_int<0, sizeof(resp) + 1> stored;
+    auto output_start = [&]() {
+        range_int<0, sizeof(resp)> origin;
+        return origin.try_set(stored.value()) ? resp + origin.index() : resp + stored.index();
+    };
     auto pump_room = [&]() {
         const auto wire =
             (range_int{conn.send_buf.capacity()}.max(range_constant<0>()) - control - stored)
@@ -2806,8 +2815,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         const auto room = pump_room();
-        const i64 produced =
-            grpc_pump_downstream(loop, conn, resp + stored.index(), room.value());
+        const i64 produced = grpc_pump_downstream(loop, conn, output_start(), room.value());
         if (!advance(produced, room.value())) {
             loop->close_conn(conn);
             return;
@@ -2833,8 +2841,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         }
         const auto room = pump_room();
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
-        const i64 written =
-            h2_pump_outbound(*h2, resp + stored.index(), room.value(), &pump_status);
+        const i64 written = h2_pump_outbound(*h2, output_start(), room.value(), &pump_status);
         if (pump_status == H2PumpStatus::Invalid || !advance(written, room.value())) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);

@@ -441,6 +441,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     x.response_mutation_count = down.resp_header_mutation_count;
     x.response_mutation_bytes = {};
     constexpr auto kStorageSize = range_constant<GrpcExchange::kHeaders>();
+    constexpr auto kLastByte = range_constant<GrpcExchange::kHeaders - 1>();
     for (i64 i = 0; i < x.response_mutation_count; i++) {
         const auto& source = down.resp_header_mutations[i];
         GrpcExchange::MutationByteCount name_len;
@@ -459,7 +460,8 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
         target.name_len = name_len;
         target.value_offset = kValueOffset.min(kStorageSize);
         target.value_len = value_len;
-        u8* name_dst = x.response_mutation_storage + target.name_offset.index();
+        const auto name_start = target.name_offset.min(kLastByte);
+        u8* name_dst = x.response_mutation_storage + name_start.index();
         for (i64 j = 0; j < name_len.value(); j++) {
             char c = source.name.ptr[j];
             range_int<'A', 'Z' + 1> upper;
@@ -467,10 +469,12 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
                 c = (upper + range_constant<'a' - 'A'>()).to<char>();
             name_dst[j] = byte_value(c);
         }
-        if (value_len != 0)
-            __builtin_memcpy(x.response_mutation_storage + target.value_offset.index(),
+        if (value_len != 0) {
+            const auto value_start = target.value_offset.min(kLastByte);
+            __builtin_memcpy(x.response_mutation_storage + value_start.index(),
                              source.value.ptr,
                              value_len.to_u64());
+        }
         x.response_mutation_bytes = kEnd.min(kStorageSize);
         target.mode = static_cast<u8>(source.mode);
     }
@@ -484,10 +488,16 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     if (*count < 0 || *count > capacity) return false;
     for (i64 mi = 0; mi < x.response_mutation_count; mi++) {
         const auto& mutation = x.response_mutations[mi];
-        const char* name = reinterpret_cast<const char*>(x.response_mutation_storage +
-                                                         mutation.name_offset.index());
-        const char* value = reinterpret_cast<const char*>(x.response_mutation_storage +
-                                                          mutation.value_offset.index());
+        const auto* storage = x.response_mutation_storage;
+        range_int<0, GrpcExchange::kHeaders> name_start, value_start;
+        const char* name =
+            reinterpret_cast<const char*>(name_start.try_set(mutation.name_offset.value())
+                                              ? storage + name_start.index()
+                                              : storage + mutation.name_offset.index());
+        const char* value =
+            reinterpret_cast<const char*>(value_start.try_set(mutation.value_offset.value())
+                                              ? storage + value_start.index()
+                                              : storage + mutation.value_offset.index());
         const bool remove =
             mutation.mode == static_cast<u8>(Connection::RespHeaderMutationMode::Remove);
         if (validate_response_header(name,
