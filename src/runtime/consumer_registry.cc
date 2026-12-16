@@ -758,7 +758,8 @@ static bool authenticate_fields(json::Document& document,
             __builtin_memcpy(credential, decoded, physical_length.to_u64());
             credential_length = decoded_length;
         } else {
-            range_int<0, 4097> part_length, used, next;
+            range_int<1, 4097> part_length;
+            Cursor used, next;
             if (!part_length.try_set((end - begin).value()) || !used.try_set(remaining_length))
                 return false;
             if (remaining_length) {
@@ -768,9 +769,12 @@ static bool authenticate_fields(json::Document& document,
                 remaining[used_body.index()] = '&';
                 used = next;
             }
-            if (!next.try_set((used + part_length).value())) return false;
+            BodyCursor destination, source;
+            if (!next.try_set((used + part_length).value()) || !destination.try_set(used.value()) ||
+                !source.try_set(begin.value()))
+                return false;
             __builtin_memcpy(
-                remaining + used.index(), input.ptr + begin.index(), part_length.to_u64());
+                remaining + destination.index(), input.ptr + source.index(), part_length.to_u64());
             remaining_length = next.value();
         }
         if (!count.try_set((count + kOne).value())) return false;

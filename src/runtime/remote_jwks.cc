@@ -1008,14 +1008,17 @@ bool JwksFetch::start(u64 now,
         QueryLength next;
         range_int<0, sizeof(query_)> label_slot;
         if (!label_slot.try_set(query_length.value())) return false;
-        const auto label_start = label_slot + range_constant<1>();
+        range_int<1, sizeof(query_)> label_start;
+        HostBytes::body_type source_start;
         if (!label.try_set((label_end - label_begin).value()) ||
+            !label_start.try_set((label_slot + range_constant<1>()).value()) ||
+            !source_start.try_set(label_begin.value()) ||
             !next.try_set((label_start + label).value()) ||
             !final_length.try_set((next + range_constant<5>()).value()))
             return false;
         label_slot.at(query_) = label.to<u8>();
         __builtin_memcpy(
-            query_ + label_start.index(), host.ptr + label_begin.index(), label.to_u64());
+            query_ + label_start.index(), host.ptr + source_start.index(), label.to_u64());
         query_length = next;
         return true;
     };
