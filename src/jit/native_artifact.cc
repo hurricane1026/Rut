@@ -99,6 +99,9 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     const auto route_extent = route_slots.size().scaled_by<sizeof(RouteEntry)>();
     const auto metadata_extent = range_int{native::metadata_size(c)};
     const auto aligned_metadata_extent = align_up<8>(metadata_extent);
+    // The checked fixed artifact extent bounds the entire relocation table.
+    constexpr auto kArtifactRelocationCap =
+        range_constant<UINT32_MAX>().divided_by<sizeof(native::Relocation)>();
     const auto reloc_extent = views.scaled_by<sizeof(native::Relocation)>();
     const auto symbol_extent = counted_symbols.scaled_by<sizeof(native::Symbol)>();
     const auto regex_extent = regex_slots.size().scaled_by<sizeof(native::Regex)>();
@@ -230,8 +233,9 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();
             if (!ptr) return true;
-            const auto index = r;
-            if (!r.try_set_at_most(index + range_constant<1>(), views)) return false;
+            range_int<0, kArtifactRelocationCap.value()> index;
+            if (!index.try_set(r.value()) || !r.try_set_at_most(index + range_constant<1>(), views))
+                return false;
             const auto offset = field(reinterpret_cast<const void*>(&ptr));
             const bool in_config = internal(ptr, len);
             const auto start = string_pos;
@@ -256,8 +260,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         return false;
     decltype(counted_symbols) s;
     auto add_symbol = [&](const void* slot, const char* name) {
-        const auto index = s;
-        if (!s.try_set_at_most(index + range_constant<1>(), counted_symbols)) return false;
+        range_int<0, kMaxSymbols.value()> index;
+        if (!index.try_set(s.value()) ||
+            !s.try_set_at_most(index + range_constant<1>(), counted_symbols))
+            return false;
         auto& sym = symbols[index.index()];
         sym.field = field(slot);
         snprintf(sym.name, sizeof(sym.name), "%s", name);
