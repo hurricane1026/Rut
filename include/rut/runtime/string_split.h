@@ -66,22 +66,23 @@ inline CollectedValues* split_string(SliceArena* arena, Str input, Str separator
             if (!input_index.try_set(cursor - data)) return nullptr;
             const auto after = input_index + range_constant<1>();
             const auto end_candidate = after - separator_size;
-            range_int<0, kMaxInput + 1> end;
-            if (!end.try_set(end_candidate.value())) return nullptr;
-            const auto field_candidate = end - start;
-            range_int<0, kMaxInput + 1> field_length;
-            if (!field_length.try_set(field_candidate.value()) ||
-                !fields.push({data + start.index(), field_length.value()}))
+            InputSlots::index_type end, field_start;
+            if (!end.try_set(end_candidate.value()) || !field_start.try_set_at_most(start, end))
                 return nullptr;
+            const auto field_length = (end - field_start).max(range_constant<0>());
+            if (!fields.push({data + field_start.index(), field_length.value()})) return nullptr;
             start = after;
             matched = range_constant<0>();
         }
     }
     const auto final_length_candidate = input_slots.size() - start;
     range_int<0, kMaxInput + 1> final_length;
-    if (!final_length.try_set(final_length_candidate.value()) ||
-        !fields.push({data + start.index(), final_length.value()}))
-        return nullptr;
+    if (!final_length.try_set(final_length_candidate.value())) return nullptr;
+    InputSlots::index_type final_start;
+    // A full input can end with an empty field at the terminal slot.
+    const char* final_field =
+        final_start.try_set(start.value()) ? data + final_start.index() : data + start.index();
+    if (!fields.push({final_field, final_length.value()})) return nullptr;
     constexpr i64 kOffset = 0;
     auto* result = CollectedValues::create(arena, sizeof(Str), fields.len, &kOffset, 1);
     if (!result) return nullptr;
