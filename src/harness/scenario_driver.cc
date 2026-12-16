@@ -1,5 +1,6 @@
 #include "rut/harness/scenario_driver.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/http_parser.h"
@@ -297,9 +298,12 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         return out;
     }
     connection.reset(scenario.peer_addr, scenario.peer_port, scenario.shard_id);
-    for (i64 i = 0; i < path_length.value(); i++)
-        connection.connection.req_path[i] = routing_path.ptr[i];
-    connection.connection.req_path[path_length.index()] = '\0';
+    checked_index_range<Connection::kMaxReqPathLen - 1> path_slots;
+    if (!decltype(path_slots)::try_make(path_length.value(), &path_slots))
+        RUT_TRAP("Scenario request path length invariant violated");
+    for (const auto slot : path_slots)
+        slot.at(connection.connection.req_path) = routing_path.ptr[slot.index()];
+    path_length.at(connection.connection.req_path) = '\0';
     connection.connection.req_path_canon =
         canonicalize_request({connection.connection.req_path, path_length.value()});
     connection.connection.req_method =

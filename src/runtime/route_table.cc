@@ -996,8 +996,12 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     if (host_end != 0 && host.ptr[0] == '[') {
         if (!route_host_from_authority(host, r.host, &r.host_len)) return false;
     } else {
-        for (i64 i = 0; i < host_end.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
-        r.host[host_end.index()] = '\0';
+        checked_index_range<sizeof(r.host) - 1> host_slots;
+        if (!decltype(host_slots)::try_make(host_end.value(), &host_slots))
+            RUT_TRAP("Route host length invariant violated");
+        for (const auto slot : host_slots)
+            slot.at(r.host) = route_host_lower(host.ptr[slot.index()]);
+        host_end.at(r.host) = '\0';
     }
     r.needs_req_body = needs_req_body;
     r.needs_password_gateway = 0;

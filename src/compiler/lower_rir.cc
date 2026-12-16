@@ -425,7 +425,14 @@ static bool copy_str(MmapArena& arena, Str src, Str* out) {
     const u32 capacity = (length + range_int<1, 2>{}).to<u32>();
     char* mem = arena.alloc_array<char>(capacity);
     if (!mem) return false;
-    for (i64 i = 0; i < length.value(); i++) mem[i] = src.ptr[i];
+    if (length.value() != 0) {
+        constexpr auto kOne = range_constant<1>();
+        const auto last = length - kOne;
+        range_int<0, UINT32_MAX - 1> slot;
+        do {
+            mem[slot.index()] = src.ptr[slot.index()];
+        } while (slot.try_set_at_most(slot + kOne, last));
+    }
     mem[length.index()] = '\0';
     out->ptr = mem;
     out->len = src.len;

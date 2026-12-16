@@ -17768,18 +17768,20 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!decoded_name) return core::make_unexpected(decoded_name.error());
         const Str name = decoded_name.value();
         char key[256];
-        range_int<1, sizeof(key)> length;
-        if (!length.try_set(name.len.value()))
+        checked_index_range<sizeof(key) - 1> name_slots;
+        if (!decltype(name_slots)::try_make(name.len.value(), &name_slots) ||
+            name_slots.size() == 0)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("invalid environment name"));
-        for (i64 i = 0; i < length.value(); ++i) {
-            if (name.ptr[i] == '\0' || name.ptr[i] == '=')
+        for (const auto slot : name_slots) {
+            const char byte = name.ptr[slot.index()];
+            if (byte == '\0' || byte == '=')
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("invalid environment name"));
-            key[i] = name.ptr[i];
+            slot.at(key) = byte;
         }
-        key[length.index()] = '\0';
+        name_slots.size().at(key) = '\0';
         const char* value = getenv(key);
         if (value == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax,

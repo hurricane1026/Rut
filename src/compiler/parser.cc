@@ -4145,13 +4145,22 @@ struct Parser {
                                                   span_from(*key.value()));
                         }
                         const Str kText = value.value()->text;
-                        range_int<1, UINT32_MAX> length;
+                        constexpr auto kFieldCapacity =
+                            range_constant<sizeof(tls.ca)>()
+                                .max(range_constant<sizeof(tls.cert)>())
+                                .max(range_constant<sizeof(tls.key)>())
+                                .max(range_constant<sizeof(tls.server_name)>());
+                        range_int<1, kFieldCapacity.value()> length;
                         if ((seen & bit) || !length.try_set(kText.len.value()) ||
                             length >= capacity)
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   span_from(*value.value()));
-                        for (i64 i = 0; i < length.value(); i++) {
-                            const u8 kByte = byte_value(kText.ptr[i]);
+                        constexpr auto kOne = range_constant<1>();
+                        const auto last = length - kOne;
+                        range_int<0, (kFieldCapacity - kOne).value()> slot;
+                        do {
+                            const char byte = kText.ptr[slot.index()];
+                            const u8 kByte = byte_value(byte);
                             if (kByte < 32 || kByte == 127 || kByte == '\\')
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       span_from(*value.value()));
@@ -4161,8 +4170,8 @@ struct Parser {
                                   (kByte >= '0' && kByte <= '9') || kByte == '.' || kByte == '-'))
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       span_from(*value.value()));
-                            dst[i] = kText.ptr[i];
-                        }
+                            dst[slot.index()] = byte;
+                        } while (slot.try_set_at_most(slot + kOne, last));
                         dst[length.index()] = 0;
                         seen |= bit;
                         if (cur().type == TokenType::RBrace) break;
