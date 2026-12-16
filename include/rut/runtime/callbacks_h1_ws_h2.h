@@ -391,10 +391,10 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         for (u32 i = 0; i < request.header_count; ++i) {
             const auto& h = request.headers[i];
             if (h1ws_h2_hop_header(request, h.name)) continue;
-            const auto slot = n;
+            range_int<6, Http2Conn::kMaxHeadersPerReq + 1> next;
             const auto start = used;
             NameBytes name_len;
-            if (!n.try_set((slot + range_constant<1>()).value()) ||
+            if (!next.try_set((n + range_constant<1>()).value()) ||
                 !name_len.try_set(h.name.len.value()) ||
                 !used.try_set((start + name_len).value())) {
                 reject(400);
@@ -409,6 +409,8 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                 name[j.index()] = ch;
                 if (!j.try_set((j + range_constant<1>()).value())) break;
             }
+            const auto slot = next - range_constant<1>();
+            n = next;
             hs[slot.index()] = {{name, name_len.value()}, h.value};
         }
         ParsedRequest translated{};
