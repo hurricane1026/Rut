@@ -13496,6 +13496,17 @@ static FrontendResult<void> analyze_ws_default_verdict(const AstExpr& call,
     return {};
 }
 
+using WsBlockSlots = checked_index_range<AstStatement::kMaxBlockStatementsCap>;
+
+[[nodiscard]] static bool ws_block_prefix(const AstStatement& body,
+                                          WsBlockSlots& prefix,
+                                          WsBlockSlots::index_type& last) {
+    range_int<1, AstStatement::kMaxBlockStatementsCap + 1> size;
+    if (!size.try_set(body.block_stmts.len)) return false;
+    last = size - range_constant<1>();
+    return WsBlockSlots::try_make(last.value(), &prefix);
+}
+
 // A terminal branch has immutable bindings followed by exactly one verdict.
 // Restore lexical scope even on failure; retained output bytes belong to the module.
 static FrontendResult<WsVerdict> analyze_ws_verdict_branch(const AstStatement& body,
@@ -13508,10 +13519,12 @@ static FrontendResult<WsVerdict> analyze_ws_verdict_branch(const AstStatement& b
     const auto kAnalyze = [&]() -> FrontendResult<WsVerdict> {
         const AstStatement* last = &body;
         if (body.kind == AstStmtKind::Block) {
-            if (body.block_stmts.len == 0)
+            WsBlockSlots prefix;
+            WsBlockSlots::index_type last_slot;
+            if (!ws_block_prefix(body, prefix, last_slot))
                 return frontend_error(FrontendError::UnsupportedSyntax, body.span);
-            for (u32 i = 0; i + 1 < body.block_stmts.len; ++i) {
-                const auto* statement = body.block_stmts[i];
+            for (const auto i : prefix) {
+                const auto* statement = body.block_stmts[i.index()];
                 if (!statement || statement->kind != AstStmtKind::Let)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
@@ -13520,7 +13533,7 @@ static FrontendResult<WsVerdict> analyze_ws_verdict_branch(const AstStatement& b
                 auto binding = analyze_ws_binding(*statement, scope, mod, documents);
                 if (!binding) return core::make_unexpected(binding.error());
             }
-            last = body.block_stmts.back();
+            last = body.block_stmts[last_slot.index()];
         }
         if (!last || last->kind != AstStmtKind::Expr)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -14351,14 +14364,18 @@ static FrontendResult<u32> analyze_ws_choice_guard(const AstStatement& stmt,
     return entry->entry;
 }
 
-static AstStatement ws_remaining_body(const AstStatement& body, u32 first) {
+[[nodiscard]] static AstStatement ws_remaining_body(const AstStatement& body,
+                                                    WsBlockSlots::count_type first,
+                                                    WsBlockSlots::index_type last) {
     AstStatement tail{};
     tail.kind = AstStmtKind::Block;
     tail.span = body.span;
-    if (first < body.block_stmts.len) {
-        tail.block_stmts.len = body.block_stmts.len - first;
-        for (u32 i = 0; i < tail.block_stmts.len; ++i)
-            tail.block_stmts[i] = body.block_stmts[first + i];
+    const auto end = last + range_constant<1>();
+    for (auto cursor = first; cursor < end.value();) {
+        WsBlockSlots::index_type slot;
+        if (!slot.try_set(cursor.value()) || !tail.block_stmts.push(body.block_stmts[slot.index()]))
+            break;
+        cursor = slot + range_constant<1>();
     }
     return tail;
 }
@@ -14443,10 +14460,12 @@ static FrontendResult<u32> analyze_ws_tree_branch(const AstStatement& body,
         };
         const AstStatement* last = &body;
         if (body.kind == AstStmtKind::Block) {
-            if (body.block_stmts.len == 0)
+            WsBlockSlots prefix;
+            WsBlockSlots::index_type last_slot;
+            if (!ws_block_prefix(body, prefix, last_slot))
                 return frontend_error(FrontendError::UnsupportedSyntax, body.span);
-            for (u32 i = 0; i + 1 < body.block_stmts.len; ++i) {
-                const auto* statement = body.block_stmts[i];
+            for (const auto i : prefix) {
+                const auto* statement = body.block_stmts[i.index()];
                 if (!statement) return frontend_error(FrontendError::UnsupportedSyntax, body.span);
                 if (statement->kind == AstStmtKind::Let) {
                     auto binding = analyze_ws_binding(*statement, scope, mod, documents);
@@ -14466,7 +14485,7 @@ static FrontendResult<u32> analyze_ws_tree_branch(const AstStatement& body,
                         analyze_ws_json_initializer(*statement, route, mod, documents, scope);
                     if (!value) return core::make_unexpected(value.error());
                     if (ws_optional_has_choices(value.value())) {
-                        auto tail = ws_remaining_body(body, i + 1);
+                        auto tail = ws_remaining_body(body, i + range_constant<1>(), last_slot);
                         auto selected = analyze_ws_choice_guard(*statement,
                                                                 value.value(),
                                                                 verdict.value(),
@@ -14501,7 +14520,7 @@ static FrontendResult<u32> analyze_ws_tree_branch(const AstStatement& body,
                 pending = control.continuation;
                 pending_fail = statement->kind == AstStmtKind::If;
             }
-            last = body.block_stmts.back();
+            last = body.block_stmts[last_slot.index()];
         }
         if (!last) return frontend_error(FrontendError::UnsupportedSyntax, body.span);
         const auto kTail = [&]() -> FrontendResult<u32> {
@@ -24068,12 +24087,12 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             } else if (body->kind == AstStmtKind::If) {
                 return analyze_ws_if(*body, *route, mod, documents, scope, true, conditional_count);
             } else if (body->kind == AstStmtKind::Block) {
-                const u32 kStmtCount = body->block_stmts.len;
-                if (kStmtCount == 0)
+                WsBlockSlots prefix;
+                WsBlockSlots::index_type last_slot;
+                if (!ws_block_prefix(*body, prefix, last_slot))
                     return frontend_error(FrontendError::UnsupportedSyntax, body->span);
-                for (u32 i = 0; i + 1 < kStmtCount;
-                     i++) {  // bindings and guards precede the verdict
-                    const AstStatement* gs = body->block_stmts[i];
+                for (const auto i : prefix) {  // bindings and guards precede the verdict
+                    const AstStatement* gs = body->block_stmts[i.index()];
                     if (gs && gs->kind == AstStmtKind::Let) {
                         auto binding = analyze_ws_binding(*gs, scope, mod, documents);
                         if (!binding) return core::make_unexpected(binding.error());
@@ -24099,7 +24118,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                             analyze_ws_json_initializer(*gs, *route, mod, documents, scope);
                         if (!value) return core::make_unexpected(value.error());
                         if (ws_optional_has_choices(value.value())) {
-                            auto tail = ws_remaining_body(*body, i + 1);
+                            auto tail =
+                                ws_remaining_body(*body, i + range_constant<1>(), last_slot);
                             auto selected = analyze_ws_choice_guard(*gs,
                                                                     value.value(),
                                                                     gv.value(),
@@ -24122,7 +24142,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                         if (!g) return core::make_unexpected(g.error());
                     }
                 }
-                const AstStatement* last = body->block_stmts[kStmtCount - 1];
+                const AstStatement* last = body->block_stmts[last_slot.index()];
                 if (last && last->kind == AstStmtKind::If)
                     return analyze_ws_if(
                         *last, *route, mod, documents, scope, true, conditional_count);
