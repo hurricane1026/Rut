@@ -962,9 +962,10 @@ struct Ctx {
                 regex_global_cap = next_cap.to<decltype(regex_global_cap)>();
             }
         }
-        range_int<0, __int128_t{UINT32_MAX} + 1> appended;
+        range_int<1, __int128_t{UINT32_MAX} + 1> appended;
         if (appended.try_set_at_most(count + range_constant<1>(), range_int{regex_global_cap})) {
-            regex_globals[count.index()] = {pattern, db_global, capture};
+            const auto slot = appended - range_constant<1>();
+            regex_globals[slot.index()] = {pattern, db_global, capture};
             regex_global_count = appended.to<decltype(regex_global_count)>();
         }
         return LLVMBuildLoad2(builder, ptr_ty, db_global, "regex.db");

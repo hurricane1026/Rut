@@ -3355,9 +3355,10 @@ static bool register_regex_handle(RegexHandle* handle) {
             g_regex_live_cap = next_cap.to<decltype(g_regex_live_cap)>();
         }
     }
-    LiveRegexCount appended;
+    range_int<1, __int128_t{UINT32_MAX} + 1> appended;
     if (appended.try_set_at_most(count + range_constant<1>(), range_int{g_regex_live_cap})) {
-        g_regex_live_handles[count.index()] = {handle, handle->generation};
+        const auto slot = appended - range_constant<1>();
+        g_regex_live_handles[slot.index()] = {handle, handle->generation};
         g_regex_live_count = appended.to<decltype(g_regex_live_count)>();
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return true;
