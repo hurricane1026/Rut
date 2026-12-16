@@ -193,13 +193,13 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             // source instruction refers to them.
             if (is_http_call(inst) || is_http_race(inst)) {
                 for (range_int<0, kCallLivenessMaxValueCount + 1> value;
-                     value < candidate_count.value();
-                     value =
-                         value.min(candidate_count - range_constant<1>()) + range_constant<1>()) {
-                    const auto kWord = value.divided_by<64>();
+                     value < candidate_count.value();) {
+                    const auto slot = value.min(range_constant<kCallLivenessMaxValueCount - 1>());
+                    const auto kWord = slot.divided_by<kCallLivenessWordBits>();
                     if (live[kWord.index()] &
-                        (u64(1) << bounded_remainder<64>(value.to_u64()).value()))
-                        saved[candidates[value.index()]] = 1;
+                        (u64(1) << bounded_remainder<kCallLivenessWordBits>(slot.to_u64()).value()))
+                        saved[candidates[slot.index()]] = 1;
+                    value = slot + range_constant<1>();
                 }
             }
         }
