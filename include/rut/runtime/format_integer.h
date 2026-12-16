@@ -50,7 +50,7 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     StrLength length;
     if (!length.try_set((end - cursor).value()))
         RUT_TRAP("u64 formatter produced an invalid nonempty length");
-    return {buffer + cursor.index(), length};
+    return {buffer + cursor.min(range_constant<kFormatIntegerBufferSize - 1>()).index(), length};
 }
 
 [[nodiscard]] inline Str format_integer_wide(__int128 value,
@@ -111,7 +111,8 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     }
     StrLength length;
     if (!length.try_set((kEnd - cursor).value())) return {};
-    return {buffer + cursor.index(), length};
+    return {buffer + cursor.min(range_constant<kWideFormatIntegerBufferSize - 1>()).index(),
+            length};
 }
 
 // Canonical signed decimal into caller-owned scratch: no allocation, NUL or
@@ -186,7 +187,7 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     StrLength length;
     range_int<0, kFormatIntegerBufferSize + 1> end;
     if (!end.try_set(sizeof(buffer)) || !length.try_set((end - cursor).value())) return {};
-    return {buffer + cursor.index(), length};
+    return {buffer + cursor.min(range_constant<kFormatIntegerBufferSize - 1>()).index(), length};
 }
 
 }  // namespace rut

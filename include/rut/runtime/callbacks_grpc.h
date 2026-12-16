@@ -1148,10 +1148,12 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
         return;
     }
     const auto available = kControlCapacity - offset;
-    if (h.conn_recv_credit && available >= 26) {
+    range_int<0, kControlCapacity.value()> start;
+    if (h.conn_recv_credit &&
+        start.try_set_at_most(offset, kControlCapacity - range_constant<26>())) {
         i64 written = 0;
         const auto result =
-            h.process(nullptr, 0, g.control + offset.index(), available.value(), &written);
+            h.process(nullptr, 0, g.control + start.index(), available.value(), &written);
         if (result.close) {
             g.busy = false;
             loop->close_conn(conn);

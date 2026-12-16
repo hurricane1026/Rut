@@ -2701,7 +2701,9 @@ extern "C" void rut_helper_random_bytes(
     ok = n == length.value();
 #else
     range_int<0, kMaxRandomBytes + 1> offset;
-    while (offset < length.value()) {
+    range_int<0, kMaxRandomBytes> start;
+    const auto last = length - range_constant<1>();
+    while (start.try_set_at_most(offset, last)) {
         RandomLength remaining;
         if (!remaining.try_set((length - offset).value())) {
             ok = false;
@@ -2710,7 +2712,7 @@ extern "C" void rut_helper_random_bytes(
         const auto chunk = remaining.min(range_constant<256>());
         decltype(offset) next;
         if (!next.try_set_at_most(offset + chunk, length) ||
-            getentropy(raw + offset.index(), chunk.to_u64()) != 0) {
+            getentropy(raw + start.index(), chunk.to_u64()) != 0) {
             ok = false;
             break;
         }
