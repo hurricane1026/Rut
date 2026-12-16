@@ -87,7 +87,7 @@ void PrintBuf::put_str(const char* s, i64 n) {
             return;
         }
         const auto offset_wide = total - remaining;
-        Length offset;
+        range_int<0, INT64_MAX> offset;
         if (!offset.try_set(offset_wide.value())) {
             overflow = true;
             return;
