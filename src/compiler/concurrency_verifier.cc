@@ -1,5 +1,6 @@
 #include "rut/compiler/concurrency_verifier.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/arena.h"
@@ -49,6 +50,11 @@ struct Explorer {
     using ActionCount = range_int<0, kMaxActions + 1>;
     using ActionIndex = range_int<0, kMaxActions>;
     using LocationCount = range_int<0, kMaxLocations + 1>;
+    using ActorSlots = checked_index_range<kMaxActors>;
+    using ActorIndex = ActorSlots::index_type;
+    using StateSlots = checked_index_range<kMaxStates>;
+    using ActionSlots = checked_index_range<kMaxActions>;
+    using InvariantSlots = checked_index_range<kMaxInvariants>;
     using StateId = decltype(Node::parent);
     using GraphId = range_int<0, __int128_t{UINT32_MAX} + 1>;
     using ActionId = decltype(Model::action_count);
@@ -87,11 +93,11 @@ struct Explorer {
     u32* path_action = nullptr;
     Frame* frames = nullptr;
     Result result{};
-    range_int<1, kMaxActors + 1> actor_limit{};
+    ActorSlots actor_slots{};
     StateCount state_limit{};
     EdgeCount edge_limit{};
-    ActionCount action_limit{};
-    range_int<0, kMaxInvariants + 1> invariant_limit{};
+    ActionSlots action_slots{};
+    InvariantSlots invariant_slots{};
 
     [[nodiscard]] bool load_state(u32 raw, StateCursor* out) const {
         if (raw == kNoIndex) {
@@ -123,7 +129,7 @@ struct Explorer {
             return true;
         }
         ActionIndex checked;
-        if (!checked.try_set(raw) || checked >= action_limit.value()) return false;
+        if (!checked.try_set(raw) || checked >= action_slots.size().value()) return false;
         out->index = checked;
         out->has_value = true;
         return true;
@@ -165,9 +171,10 @@ struct Explorer {
     bool fail(Issue issue, u32 state = 0, u32 action = kNoIndex) {
         result.issue = issue;
         result.action = action;
-        if (nodes && scratch && state < result.state_count) {
-            result.witness = nodes[state].state;
-            if (!prefix(GraphId{state})) result.trace_truncated = true;
+        StateIndex index;
+        if (nodes && scratch && index.try_set(state) && index < result.state_count) {
+            result.witness = nodes[index.index()].state;
+            if (!prefix(GraphId{index})) result.trace_truncated = true;
         }
         return false;
     }
@@ -202,15 +209,16 @@ struct Explorer {
     }
 
     bool init() {
-        if (!actor_limit.try_set(model.actor_count) || (model.action_count && !model.actions) ||
+        if (!model.actor_count || !ActorSlots::try_make(model.actor_count, &actor_slots) ||
+            (model.action_count && !model.actions) ||
             (model.invariant_count && !model.invariants) || !limits.states ||
-            !action_limit.try_set(model.action_count) ||
-            !invariant_limit.try_set(model.invariant_count) ||
+            !ActionSlots::try_make(model.action_count, &action_slots) ||
+            !InvariantSlots::try_make(model.invariant_count, &invariant_slots) ||
             !state_limit.try_set(limits.states) || !limits.edges ||
             !edge_limit.try_set(limits.edges))
             return fail(Issue::InvalidModel);
         LocationCount locations;
-        for (range_int<0, kMaxActors + 1> a; a < actor_limit.value(); advance(&a)) {
+        for (const auto a : actor_slots) {
             const auto& actor = model.actors[a.index()];
             if (!actor.location_count || actor.initial >= actor.location_count ||
                 actor.terminal >= actor.location_count)
@@ -219,18 +227,20 @@ struct Explorer {
             if (!locations.try_set((locations + range_int{actor.location_count}).value()))
                 return fail(Issue::InvalidModel);
         }
-        for (ActionCount i; i < action_limit.value(); advance(&i)) {
+        for (const ActionIndex i : action_slots) {
             const auto& action = model.actions[i.index()];
-            if (action.actor >= model.actor_count ||
-                action.from >= model.actors[action.actor].location_count ||
-                action.to >= model.actors[action.actor].location_count ||
-                action.from == model.actors[action.actor].terminal ||
+            ActorIndex actor_index;
+            if (!actor_index.try_set(action.actor) || actor_index >= actor_slots.size().value())
+                return fail(Issue::InvalidModel);
+            const auto& actor = actor_index.at(model.actors);
+            if (action.from >= actor.location_count || action.to >= actor.location_count ||
+                action.from == actor.terminal ||
                 (action.fairness != kNoFairness && action.fairness >= 64) ||
                 (action.guard_set & action.guard_clear) || (action.set & action.clear) ||
                 (action.assert_set & action.assert_clear))
                 return fail(Issue::InvalidModel);
         }
-        for (range_int<0, kMaxInvariants + 1> i; i < invariant_limit.value(); advance(&i)) {
+        for (const auto i : invariant_slots) {
             const auto& invariant = model.invariants[i.index()];
             if ((invariant.when_set & invariant.when_clear) ||
                 (invariant.require_set & invariant.require_clear))
@@ -248,7 +258,7 @@ struct Explorer {
         edges = arena.alloc_array<Edge>(edge_limit);
         table = arena.alloc_array<StateId>(table_capacity);
         action_heads = arena.alloc_array<ActionId>(locations);
-        action_next = arena.alloc_array<ActionId>(action_limit);
+        action_next = arena.alloc_array<ActionId>(action_slots.size());
         stack = arena.alloc_array<StateId>(state_limit);
         scratch = arena.alloc_array<StateId>(state_limit);
         path_parent = arena.alloc_array<StateId>(state_limit);
@@ -257,19 +267,23 @@ struct Explorer {
         if (!nodes || !edges || !table || !action_heads || (model.action_count && !action_next) ||
             !stack || !scratch || !path_parent || !path_action || !frames)
             return fail(Issue::OutOfMemory);
-        for (LocationCount i; i < locations.value(); advance(&i))
-            action_heads[i.index()] = kNoIndex;
+        checked_index_range<kMaxLocations> location_slots;
+        if (!decltype(location_slots)::try_make(locations.value(), &location_slots))
+            return fail(Issue::InvalidModel);
+        for (const auto i : location_slots) action_heads[i.index()] = kNoIndex;
         // Preserve input order in each location's successor list.
-        ActionCount remaining = action_limit;
+        ActionCount remaining = action_slots.size();
         while (remaining != 0) {
             range_int<1, kMaxActions + 1> nonempty;
             if (!nonempty.try_set(remaining.value())) return fail(Issue::InvalidModel);
             const auto i = nonempty - range_constant<1>();
             remaining = i;
             const auto& action = model.actions[i.index()];
+            ActorIndex actor_index;
+            if (!actor_index.try_set(action.actor)) return fail(Issue::InvalidModel);
             range_int<0, kMaxLocations> location;
             if (!location.try_set(
-                    (range_int{bases[action.actor]} + range_int{action.from}).value()))
+                    (range_int{actor_index.at(bases)} + range_int{action.from}).value()))
                 return fail(Issue::InvalidModel);
             action_next[i.index()] = action_heads[location.index()];
             action_heads[location.index()] = i.to<ActionId>();
@@ -279,7 +293,7 @@ struct Explorer {
 
     u64 hash(const State& state) const {
         u64 value = state.bits ^ 0x9e3779b97f4a7c15ull;
-        for (range_int<0, kMaxActors + 1> actor; actor < actor_limit.value(); advance(&actor))
+        for (const auto actor : actor_slots)
             value = (value ^ state.locations[actor.index()]) * 0x100000001b3ull;
         value ^= value >> 33;
         value *= 0xff51afd7ed558ccdull;
@@ -288,7 +302,7 @@ struct Explorer {
 
     bool equal(const State& a, const State& b) const {
         if (a.bits != b.bits) return false;
-        for (range_int<0, kMaxActors + 1> actor; actor < actor_limit.value(); advance(&actor))
+        for (const auto actor : actor_slots)
             if (a.locations[actor.index()] != b.locations[actor.index()]) return false;
         return true;
     }
@@ -322,13 +336,16 @@ struct Explorer {
     bool explore() {
         State initial{};
         initial.bits = model.initial_bits;
-        for (range_int<0, kMaxActors + 1> a; a < actor_limit.value(); advance(&a))
+        for (const auto a : actor_slots)
             initial.locations[a.index()] = model.actors[a.index()].initial;
         if (intern(initial, kNoIndex, kNoIndex) == kNoIndex) return fail(Issue::StateLimit);
-        for (StateCount position; position < result.state_count; advance(&position)) {
-            const auto id = position.to<StateId>();
-            Node& node = nodes[position.index()];
-            for (range_int<0, kMaxInvariants + 1> i; i < invariant_limit.value(); advance(&i)) {
+        for (StateCount position; position < result.state_count;) {
+            StateIndex state;
+            if (!state.try_set(position.value())) return fail(Issue::InvalidModel);
+            position = state + range_constant<1>();
+            const auto id = state.to<StateId>();
+            Node& node = nodes[state.index()];
+            for (const auto i : invariant_slots) {
                 if (!take_work()) return fail(Issue::WorkLimit, id);
                 const auto& invariant = model.invariants[i.index()];
                 const u64 kBits = node.state.bits;
@@ -341,14 +358,14 @@ struct Explorer {
                 }
             }
             bool terminal = true;
-            for (range_int<0, kMaxActors + 1> a; a < actor_limit.value(); advance(&a))
+            for (const auto a : actor_slots)
                 terminal &= node.state.locations[a.index()] == model.actors[a.index()].terminal;
             if (terminal) {
                 if (node.state.bits & model.terminal_clear) return fail(Issue::ResourceLeak, id);
                 node.terminal = true;
                 continue;
             }
-            for (range_int<0, kMaxActors + 1> a; a < actor_limit.value(); advance(&a)) {
+            for (const auto a : actor_slots) {
                 range_int<0, kMaxLocations> location;
                 if (!location.try_set(
                         (range_int{bases[a.index()]} + range_int{node.state.locations[a.index()]})
@@ -410,15 +427,19 @@ struct Explorer {
         const StateIndex to = to_cursor.index;
         const auto component = component_id.to<decltype(Node::component)>();
         if (from.value() == to.value()) return true;
-        for (StateCount i; i < result.state_count; advance(&i)) path_parent[i.index()] = kNoIndex;
+        StateSlots state_slots;
+        if (!StateSlots::try_make(result.state_count, &state_slots)) return false;
+        for (const StateIndex i : state_slots) path_parent[i.index()] = kNoIndex;
         StateCount begin;
         StateCount end;
         if (!push(scratch, &end, from.to<StateId>())) return false;
         path_parent[from.index()] = from.to<StateId>();
         while (begin < end.value() && path_parent[to.index()] == kNoIndex) {
+            StateIndex slot;
+            if (!slot.try_set(begin.value())) return false;
             StateCursor at;
-            if (!load_state(scratch[begin.index()], &at) || !at.has_value) return false;
-            advance(&begin);
+            if (!load_state(scratch[slot.index()], &at) || !at.has_value) return false;
+            begin = slot + range_constant<1>();
             EdgeCursor edge_cursor;
             if (!load_edge(nodes[at.index.index()].head, &edge_cursor)) return false;
             while (edge_cursor.has_value) {
@@ -474,6 +495,8 @@ struct Explorer {
                 ? (nonempty - range_constant<1>()).to<decltype(result.cycle_start)>()
                 : kNoIndex;
         StateIndex at = root;
+        StateSlots state_slots;
+        if (!StateSlots::try_make(result.state_count, &state_slots)) return false;
         // Include a witness for every fairness group: an internal action or a
         // state where that group is disabled. Touring them yields a fair lasso.
         for (range_int<0, 65> position; position < 64; advance(&position)) {
@@ -482,7 +505,7 @@ struct Explorer {
             if (!(model.weak_fairness & (u64{1} << group.value()))) continue;
             StateId chosen_node = kNoIndex;
             decltype(Edge::next) chosen_edge = kNoIndex;
-            for (StateCount id; id < result.state_count && chosen_edge == kNoIndex; advance(&id)) {
+            for (const StateIndex id : state_slots) {
                 if (nodes[id.index()].component != component) continue;
                 if (!(nodes[id.index()].enabled & (u64{1} << group.value())))
                     chosen_node = id.to<StateId>();
@@ -506,6 +529,7 @@ struct Explorer {
                         break;
                     }
                 }
+                if (chosen_edge != kNoIndex) break;
             }
             if (!connect(GraphId{at}, GraphId{chosen_node}, component_id)) return false;
             StateCursor chosen;
@@ -549,9 +573,10 @@ struct Explorer {
         StateCount sequence;
         StateCount stack_count;
         StateCount component;
-        for (StateCount position; position < result.state_count; advance(&position)) {
-            StateIndex root;
-            if (!root.try_set(position.value())) return fail(Issue::InvalidModel);
+        StateSlots state_slots;
+        if (!StateSlots::try_make(result.state_count, &state_slots))
+            return fail(Issue::InvalidModel);
+        for (const StateIndex root : state_slots) {
             if (nodes[root.index()].terminal || nodes[root.index()].index != kNoIndex) continue;
             StateCount depth;
             nodes[root.index()].index = nodes[root.index()].low =
@@ -632,9 +657,13 @@ struct Explorer {
                 } while (member.value() != id.value());
                 u64 internal_groups = 0;
                 bool cyclic = (old_count - stack_count).value() > 1;
-                for (StateCount i = stack_count; i < old_count.value(); advance(&i)) {
+                for (StateCount position = stack_count; position < old_count.value();) {
+                    StateIndex slot;
+                    if (!slot.try_set(position.value()))
+                        return fail(Issue::InvalidModel, id.to<StateId>());
+                    position = slot + range_constant<1>();
                     StateCursor current;
-                    if (!load_state(stack[i.index()], &current) || !current.has_value)
+                    if (!load_state(stack[slot.index()], &current) || !current.has_value)
                         return fail(Issue::InvalidModel, id.to<StateId>());
                     EdgeCursor edge_cursor;
                     if (!load_edge(nodes[current.index.index()].head, &edge_cursor))
