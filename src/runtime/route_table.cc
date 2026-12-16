@@ -1062,7 +1062,8 @@ bool RouteConfig::add_jit_handler(const char* path,
         !length.try_set(len) || (len != 0 && data == nullptr) ||
         !end.try_set((used + length).value()))
         return 0;
-    char* dst = body_pool + used.index();
+    range_int<0, kResponseBodyPoolBytes> start;
+    char* dst = start.try_set(used.value()) ? body_pool + start.index() : body_pool + used.index();
     copy_policy_bytes(dst, data, length);
     body_pool_used = end.to<NativeMetadataSize>();
     idx.at(response_bodies) = {dst, length.to<NativeMetadataSize>()};
@@ -1121,8 +1122,9 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
                 HttpHeaderValidation::Ok)
             return 0;
     } while (field.try_set_at_most(field + range_constant<1>(), last));
-    auto* key_entry = header_keys + first_entry.index();
-    auto* value_entry = header_values + first_entry.index();
+    const auto entry_start = first_entry.min(range_constant<kMaxHeaderPoolEntries - 1>());
+    auto* key_entry = header_keys + entry_start.index();
+    auto* value_entry = header_values + entry_start.index();
     field = range_constant<0>();
     do {
         constexpr auto last_byte = range_constant<sizeof(header_bytes_pool) - 1>();

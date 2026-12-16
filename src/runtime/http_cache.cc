@@ -166,7 +166,10 @@ bool hop_header(Str name) {
     if ((size != 0 && !bytes) || !start.try_set(key.len) || !length.try_set(size) ||
         !end.try_set((start + length).value()))
         return false;
-    if (size != 0) __builtin_memcpy(key.bytes + start.index(), bytes, length.to_u64());
+    if (size != 0) {
+        const auto origin = start.min(range_constant<HttpCachePolicy::kMaxKey - 1>());
+        __builtin_memcpy(key.bytes + origin.index(), bytes, length.to_u64());
+    }
     key.len = end.to<u32>();
     return true;
 }
