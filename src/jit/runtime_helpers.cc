@@ -3386,7 +3386,9 @@ static void end_regex_scan(RegexHandle* handle) {
 static void unregister_regex_handle(const RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
     const auto count = range_int{g_regex_live_count};
-    for (LiveRegexCount slot; slot < count.value();) {
+    for (LiveRegexCount cursor; cursor < count.value();) {
+        range_int<0, UINT32_MAX> slot;
+        if (!slot.try_set(cursor.value())) break;
         auto& entry = g_regex_live_handles[slot.index()];
         if (entry.handle == handle && entry.generation == handle->generation) {
             const auto last = count.max(range_constant<1>()) - range_constant<1>();
@@ -3394,7 +3396,7 @@ static void unregister_regex_handle(const RegexHandle* handle) {
             if (slot != last.value()) entry = g_regex_live_handles[last.index()];
             break;
         }
-        if (!slot.try_set_at_most(slot + range_constant<1>(), count)) break;
+        if (!cursor.try_set_at_most(slot + range_constant<1>(), count)) break;
     }
     pthread_mutex_unlock(&g_regex_registry_mutex);
 
