@@ -176,7 +176,7 @@ struct Ctx {
     u32* call_frame_fields = nullptr;
     LLVMValueRef* call_phi_incoming = nullptr;
     LLVMValueRef call_dispatch = nullptr;
-    u32 call_state = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> call_state;
     u32 current_block = 0;
 
     // Cache for map_type: LLVM literal structs (Optional<composite>, Struct
@@ -203,6 +203,12 @@ struct Ctx {
     u32 regex_global_count;
     u32 regex_global_cap;
     bool failed = false;
+
+    [[nodiscard]] bool advance_call_state() {
+        if (call_state.try_set((call_state + range_constant<1>()).value())) return true;
+        failed = true;
+        return false;
+    }
 
     void init_types() {
         i1_ty = LLVMInt1TypeInContext(llvm_ctx);
@@ -3664,11 +3670,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 const bool closing = kJsonOp == json::Op::NetClose || releasing;
                 const bool sending = kJsonOp == json::Op::NetSend;
                 const bool scalar_result = opening || sending;
+                if (!c.advance_call_state()) break;
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
                 auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.poll");
                 auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.pending");
                 auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.ready");
-                const u32 state = ++c.call_state;
+                const auto state = c.call_state.to_u64();
                 LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
                 LLVMBuildBr(c.builder, poll);
                 LLVMPositionBuilderAtEnd(c.builder, poll);
@@ -3776,12 +3783,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (kJsonOp == json::Op::HttpCall || kJsonOp == json::Op::JwtIssueRs256Async ||
                 kJsonOp == json::Op::JwtReissueRs256Async) {
+                if (!c.advance_call_state()) break;
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
                 auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.poll");
                 auto pending =
                     LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.pending");
                 auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.ready");
-                const u32 state = ++c.call_state;
+                const auto state = c.call_state.to_u64();
                 LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
                 LLVMBuildBr(c.builder, poll);
                 LLVMPositionBuilderAtEnd(c.builder, poll);
@@ -4967,11 +4975,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.failed = true;
                 break;
             }
+            if (!c.advance_call_state()) break;
             auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
             auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.poll");
             auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.pending");
             auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.ready");
-            const u64 state_u64 = ++c.call_state;
+            const u64 state_u64 = c.call_state.to_u64();
             LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state_u64, 0), poll);
             LLVMBuildBr(c.builder, poll);
             LLVMPositionBuilderAtEnd(c.builder, poll);
@@ -5298,7 +5307,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     c.call_frame = nullptr;
     c.call_frame_type = nullptr;
     c.call_dispatch = nullptr;
-    c.call_state = 0;
+    c.call_state = {};
     if (kHasCalls) {
         range_int<0, rir::kCallLivenessMaxValueCount + 1> call_values;
         if (!call_values.try_set(fn.value_count)) return false;
