@@ -125,10 +125,10 @@ BIO_METHOD* make_tls_engine_bridge_method() {
 core::Expected<void, Error> tls_engine_init(TlsEngine& eng, TlsServerContext* ctx) {
     if (!ctx || !ctx->ssl_ctx)
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    BIO_METHOD* method = ctx->bridge_bio_method;
+    BIO_METHOD* method = ctx->bridge_bio_method.get();
     if (!method) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
 
-    SSL* ssl = SSL_new(ctx->ssl_ctx);
+    SSL* ssl = SSL_new(ctx->ssl_ctx.get());
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
     const u64 session_tickets = SSL_get_num_tickets(ssl);
     if (SSL_set_num_tickets(ssl, 0) != 1) {

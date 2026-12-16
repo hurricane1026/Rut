@@ -1112,8 +1112,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (child == 0) {
-        auto* foreign_thread_controller = new ExactInputMountRecoveryController;
-        std::thread destroyer([&] { delete foreign_thread_controller; });
+        auto foreign_thread_controller = rut::make_mapped<ExactInputMountRecoveryController>();
+        if (!foreign_thread_controller) _exit(1);
+        std::thread destroyer([&] { foreign_thread_controller.reset(); });
         destroyer.join();
         _exit(0);
     }

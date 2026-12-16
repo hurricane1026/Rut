@@ -92,7 +92,7 @@ public:
 private:
     HttpsEndpoint endpoint_{};
     TlsClientContext context_{};
-    SSL* ssl_ = nullptr;
+    TlsSessionOwner ssl_;
     i32 fd_ = -1;
     bool authorization_ = false;
     bool callout_ = false;

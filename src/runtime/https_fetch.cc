@@ -297,8 +297,7 @@ HttpsFetch::~HttpsFetch() {
     if (authorization_) OPENSSL_cleanse(request_, sizeof(request_));
 }
 void HttpsFetch::close() {
-    if (ssl_) SSL_free(ssl_);
-    ssl_ = nullptr;
+    ssl_.reset();
     if (fd_ >= 0) ::close(fd_);
     fd_ = -1;
     step_ = nullptr;
@@ -478,18 +477,18 @@ bool HttpsFetch::connected(HttpsFetch& self) {
 bool HttpsFetch::start_tls(HttpsFetch& self) {
     auto ssl = create_tls_client_ssl(self.context_, self.fd_, self.endpoint_.tls.server_name);
     if (!ssl) return self.fail();
-    self.ssl_ = ssl.value();
+    self.ssl_ = TlsSessionOwner::adopt(ssl.value());
     static constexpr unsigned char kHttp11[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-    if (SSL_set_alpn_protos(self.ssl_, kHttp11, sizeof(kHttp11)) != 0) return self.fail();
+    if (SSL_set_alpn_protos(self.ssl_.get(), kHttp11, sizeof(kHttp11)) != 0) return self.fail();
     self.step_ = handshake;
     return true;
 }
 bool HttpsFetch::handshake(HttpsFetch& self) {
     ERR_clear_error();
-    const int kResult = SSL_connect(self.ssl_);
-    if (kResult != 1) return retry_ssl(self.ssl_, kResult) ? false : self.fail();
-    const auto kProtocol = tls_negotiated_protocol(self.ssl_);
-    if (SSL_get_verify_result(self.ssl_) != X509_V_OK ||
+    const int kResult = SSL_connect(self.ssl_.get());
+    if (kResult != 1) return retry_ssl(self.ssl_.get(), kResult) ? false : self.fail();
+    const auto kProtocol = tls_negotiated_protocol(self.ssl_.get());
+    if (SSL_get_verify_result(self.ssl_.get()) != X509_V_OK ||
         (kProtocol != AlpnProtocol::None && kProtocol != AlpnProtocol::Http11))
         return self.fail();
     self.step_ = write;
@@ -504,8 +503,8 @@ bool HttpsFetch::write(HttpsFetch& self) {
     if (!remaining.try_set((length - cursor).value()) || remaining.value() == 0) return self.fail();
     ERR_clear_error();
     const auto start = cursor.min(range_constant<sizeof(self.request_) - 1>());
-    const int kResult = SSL_write(self.ssl_, self.request_ + start.index(), remaining.to<int>());
-    if (kResult <= 0) return retry_ssl(self.ssl_, kResult) ? false : self.fail();
+    const int kResult = SSL_write(self.ssl_.get(), self.request_ + start.index(), remaining.to<int>());
+    if (kResult <= 0) return retry_ssl(self.ssl_.get(), kResult) ? false : self.fail();
     const auto end = cursor + range_int{kResult};
     RequestLength sent;
     if (end.value() < 0 || end.value() > length.value() || !sent.try_set(end.value()))
@@ -518,7 +517,7 @@ bool HttpsFetch::read(HttpsFetch& self) {
     char bytes[4096];
     constexpr auto kCapacity = range_int<sizeof(bytes), sizeof(bytes) + 1>{};
     ERR_clear_error();
-    const int kResult = SSL_read(self.ssl_, bytes, kCapacity.to<i32>());
+    const int kResult = SSL_read(self.ssl_.get(), bytes, kCapacity.to<int>());
     BoundedJsonResponse::Result result;
     if (kResult > 0) {
         using ReadLength = range_int<1, sizeof(bytes) + 1>;
@@ -526,7 +525,7 @@ bool HttpsFetch::read(HttpsFetch& self) {
         if (!length.try_set(kResult)) return self.fail();
         result = self.response_.append({bytes, length.to<u32>()});
     } else {
-        const int kError = SSL_get_error(self.ssl_, kResult);
+        const int kError = SSL_get_error(self.ssl_.get(), kResult);
         if (kError == SSL_ERROR_WANT_READ || kError == SSL_ERROR_WANT_WRITE) return false;
         if (kError != SSL_ERROR_ZERO_RETURN) return self.fail();
         result = self.response_.finish();

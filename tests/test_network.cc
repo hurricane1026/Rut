@@ -559,13 +559,6 @@ TEST(event_loop, default_alloc_h2_refuses) {
 // === forward(set_header:) request mutation ===
 
 namespace {
-void recycle_tls_context(rut::TlsServerContext* ctx) noexcept {
-    rut::destroy_tls_server_context(ctx);
-}
-using TestTlsContext = rut::UniquePtr<rut::TlsServerContext, recycle_tls_context>;
-}  // namespace
-
-namespace {
 // Count non-overlapping occurrences of `needle` in buf[0..len).
 u32 count_occurrences(const u8* buf, u32 len, const char* needle) {
     const u32 nlen = static_cast<u32>(strlen(needle));
@@ -14692,7 +14685,7 @@ TEST(tls_iouring, staged_502_uses_one_shot_ciphertext_submit_and_terminal_comple
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init(/*capacity=*/2));
     IoUringEventLoop& loop = *guard.loop;
@@ -14878,7 +14871,7 @@ TEST(tls_iouring, strict_tls_logical_send_completion_bridges_each_phase_after_ra
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     static constexpr ResponseReadDeadlineSendKind kKinds[] = {
         ResponseReadDeadlineSendKind::Header,
         ResponseReadDeadlineSendKind::Body,
@@ -15021,7 +15014,7 @@ TEST(tls_iouring, strict_tls_parked_needread_close_cancels_recv_only_with_corrup
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
 
     for (const bool corrupt_tls_generation : {false, true}) {
         for (const bool cancel_first : {false, true}) {
@@ -15107,7 +15100,7 @@ TEST(tls_iouring, strict_tls_constrained_output_needroom_keeps_raw_owner_and_rec
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     IoUringEventLoop& loop = *guard.loop;
@@ -15226,7 +15219,7 @@ TEST(tls_iouring, closing_single_shot_defers_first_drain_and_keepalive_stays_cap
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     IoUringEventLoop& loop = *guard.loop;
@@ -15309,7 +15302,7 @@ TEST(tls_engine, websocket_shutdown_retries_without_faking_sent_alert) {
     auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                             RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(result.has_value());
-    auto context = TestTlsContext::adopt(result.value());
+    auto context = result.value().take();
     const int versions[] = {TLS1_2_VERSION, TLS1_3_VERSION};
     for (int version : versions) {
         struct OwnedEngine {
@@ -15358,7 +15351,7 @@ TEST(tls_iouring, websocket_alert_is_owned_until_raw_completion_before_fin) {
     auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                             RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(result.has_value());
-    auto context = TestTlsContext::adopt(result.value());
+    auto context = result.value().take();
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     auto& loop = *guard.loop;
@@ -15412,7 +15405,7 @@ TEST(tls_iouring, websocket_notify_and_tcp_eof_leave_other_leg_draining) {
         auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                 RUT_TESTDATA_DIR "/localhost_key.pem");
         REQUIRE(result.has_value());
-        auto context = TestTlsContext::adopt(result.value());
+        auto context = result.value().take();
         ScopedTlsRawSendLoop guard;
         REQUIRE(guard.init());
         auto& loop = *guard.loop;
@@ -15461,7 +15454,7 @@ TEST(tls_iouring, websocket_shutdown_cancel_keeps_alert_until_both_completions) 
         auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                 RUT_TESTDATA_DIR "/localhost_key.pem");
         REQUIRE(result.has_value());
-        auto context = TestTlsContext::adopt(result.value());
+        auto context = result.value().take();
         ScopedTlsRawSendLoop guard;
         REQUIRE(guard.init());
         auto& loop = *guard.loop;
@@ -15501,7 +15494,7 @@ TEST(tls_iouring, websocket_shutdown_sq_full_has_no_raw_owner_or_fin) {
     auto result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                             RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(result.has_value());
-    auto context = TestTlsContext::adopt(result.value());
+    auto context = result.value().take();
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     auto& loop = *guard.loop;
@@ -15674,7 +15667,7 @@ TEST(tls_iouring, ws_send_sq_full_closes_the_connection_once_after_encryption) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
 
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init(/*capacity=*/2));
@@ -18254,14 +18247,14 @@ TEST(tls, server_socket_bio_reports_epipe_without_sigpipe) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    TlsServerContext* context = context_result.value();
+    auto& context = context_result.value();
     with_default_sigpipe(_tc, [&] {
         i32 sv[2] = {-1, -1};
         REQUIRE_EQ(rut::test::stream_socketpair(sv), 0);
         // Prepared like an accepted connection (SO_NOSIGPIPE on macOS, where
         // kSendFlags carries no MSG_NOSIGNAL).
         REQUIRE(rut::platform::prepare_socket(sv[0]));
-        auto ssl_result = create_tls_server_ssl(context, sv[0]);
+        auto ssl_result = create_tls_server_ssl(context.get(), sv[0]);
         REQUIRE(ssl_result.has_value());
         SSL* ssl = ssl_result.value();
         close(sv[1]);  // the client is gone
@@ -18270,10 +18263,9 @@ TEST(tls, server_socket_bio_reports_epipe_without_sigpipe) {
         CHECK_EQ(BIO_write(SSL_get_wbio(ssl), "x", 1), -1);
         CHECK_EQ(errno, EPIPE);
         CHECK_FALSE(BIO_should_retry(SSL_get_wbio(ssl)));
-        destroy_tls_server_ssl(ssl);
+        destroy_tls_session(ssl);
         close(sv[0]);
     });
-    destroy_tls_server_context(context);
 }
 
 // === UpstreamPool ===
@@ -21820,7 +21812,7 @@ TEST(slice_conn, buffers_usable_through_request_cycle) {
 TEST(slice_conn, real_eventloop_pool_init) {
     // Verify real EventLoop reserves ordinary buffers plus one bounded response
     // chain for each admitted connection.
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto rc = loop->init(0, -1);
     REQUIRE(rc.has_value());
@@ -21848,11 +21840,10 @@ TEST(slice_conn, real_eventloop_pool_init) {
 
     loop->free_conn(*c2);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(slice_conn, real_eventloop_idle_slots_hold_no_buffers) {
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto rc = loop->init(0, -1);
     REQUIRE(rc.has_value());
@@ -21887,11 +21878,10 @@ TEST(slice_conn, real_eventloop_idle_slots_hold_no_buffers) {
     CHECK_EQ(loop->conns[cid].send_buf.write_avail(), 0u);
 
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(slice_conn, real_eventloop_upstream_slice_returns_on_free) {
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto rc = loop->init(0, -1);
     REQUIRE(rc.has_value());
@@ -21915,7 +21905,6 @@ TEST(slice_conn, real_eventloop_upstream_slice_returns_on_free) {
     CHECK_EQ(loop->conns[cid].upstream_recv_buf.write_avail(), 0u);
 
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 // === close_conn cancels in-flight I/O before freeing ===
@@ -30367,7 +30356,7 @@ TEST(buffer_isolation, client_data_during_proxy_ignored) {
 // Pool sized for six ordinary slices plus one bounded response-chain reserve
 // per admitted connection.
 TEST(buffer_isolation, pool_sized_for_connection_and_response_reserve) {
-    RealLoop* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto rc = loop->init(0, -1);
     REQUIRE(rc.has_value());
@@ -30375,7 +30364,6 @@ TEST(buffer_isolation, pool_sized_for_connection_and_response_reserve) {
     CHECK_EQ(loop->pool.max_count, SlicePool::capacity_for_connections(RealLoop::kMaxConns));
 
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 // Late pipelined data during proxy is preserved after response completes.
@@ -31499,7 +31487,7 @@ TEST(streaming, malformed_response_async_close_preserves_cancel_accounting) {
 
 #ifdef __linux__
 TEST(streaming, malformed_response_epoll_detaches_and_retires_episode) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -31530,7 +31518,7 @@ TEST(streaming, malformed_response_epoll_detaches_and_retires_episode) {
         sizeof(kMalformed) - 1);
     c->set_slots(nullptr, nullptr, &on_upstream_response<EpollEventLoop>, nullptr);
     on_upstream_response<EpollEventLoop>(
-        loop,
+        loop.get(),
         *c,
         IoEvent{
             c->id, static_cast<i32>(sizeof(kMalformed) - 1), 0, 0, IoEventType::UpstreamRecv, 0});
@@ -31548,7 +31536,6 @@ TEST(streaming, malformed_response_epoll_detaches_and_retires_episode) {
     c->fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 #endif
 
@@ -33929,7 +33916,7 @@ TEST(util, ascii_ci_eq_basic) {
 
 #ifdef __linux__
 TEST(epoll_loop, init_success) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     // Test init with invalid fd (still succeeds for init path)
     auto res = loop->init(0, -1, 0);
@@ -33939,11 +33926,10 @@ TEST(epoll_loop, init_success) {
     CHECK_EQ(loop->keepalive_timeout, EpollEventLoop::kDefaultKeepaliveTimeout);
     CHECK_EQ(loop->active_count(), 0u);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, alloc_free_conn) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -33955,7 +33941,6 @@ TEST(epoll_loop, alloc_free_conn) {
     loop->free_conn(*c);
     CHECK_EQ(loop->active_count(), 0u);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 // close_conn must drop any in-flight partial-send bookkeeping so a reused
@@ -33963,7 +33948,7 @@ TEST(epoll_loop, alloc_free_conn) {
 // add_recv would match the leftover entry (remaining > 0 && ss.fd == fd), arm
 // EPOLLOUT, and send from the dangling ss.src into the new connection's fd.
 TEST(epoll_loop, close_clears_partial_send_state) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34001,7 +33986,6 @@ TEST(epoll_loop, close_clears_partial_send_state) {
     CHECK(loop->backend.upstream_send_state[cid].src.data() == nullptr);
 
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 // ws_unpoll_upstream must remove the upstream fd from the epoll set so a hung-up
@@ -34011,7 +33995,7 @@ TEST(epoll_loop, close_clears_partial_send_state) {
 // timeout, keeping the test from hanging.
 TEST(epoll_loop, ws_unpoll_upstream_deregisters_upstream_fd) {
     struct Cleanup {
-        RealLoop* loop = nullptr;
+        MappedUnique<RealLoop> loop;
         bool initialized = false;
         Connection* upstream = nullptr;
         Connection* control = nullptr;
@@ -34026,12 +34010,11 @@ TEST(epoll_loop, ws_unpoll_upstream_deregisters_upstream_fd) {
             }
             if (upstream_peer >= 0) close(upstream_peer);
             if (control_peer >= 0) close(control_peer);
-            destroy_real_loop(loop);
         }
     } cleanup;
 
-    cleanup.loop = create_real_loop();
-    auto* loop = cleanup.loop;
+    cleanup.loop = make_mapped<RealLoop>();
+    auto& loop = cleanup.loop;
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     cleanup.initialized = res.has_value();
@@ -34114,7 +34097,7 @@ TEST(epoll_loop, ws_unpoll_upstream_deregisters_upstream_fd) {
 #if RUT_ENABLE_WEBSOCKET
 #ifdef __linux__
 TEST(epoll_loop, ws_pre_tunnel_backend_eof_defers_and_deregisters) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34127,7 +34110,7 @@ TEST(epoll_loop, ws_pre_tunnel_backend_eof_defers_and_deregisters) {
     REQUIRE(loop->backend.add_recv_upstream(fds[0], c->id, c->upstream_episode));
 
     on_ws_pre_tunnel_upstream_recv<RealLoop>(
-        loop, *c, make_ev(c->id, IoEventType::UpstreamRecv, 0));
+        loop.get(), *c, make_ev(c->id, IoEventType::UpstreamRecv, 0));
     CHECK(c->ws_pre_tunnel_upstream_closed);  // deferred, flag recorded
 
     close(fds[0]);
@@ -34135,14 +34118,13 @@ TEST(epoll_loop, ws_pre_tunnel_backend_eof_defers_and_deregisters) {
     c->upstream_fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 #endif
 #endif  // RUT_ENABLE_WEBSOCKET
 
 #ifdef __linux__
 TEST(epoll_loop, add_recv_preserves_pending_send_epollout) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34219,7 +34201,6 @@ TEST(epoll_loop, add_recv_preserves_pending_send_epollout) {
     c->upstream_fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 // add_recv/set_fd_interest skip an epoll_ctl that would re-install the
@@ -34227,7 +34208,7 @@ TEST(epoll_loop, add_recv_preserves_pending_send_epollout) {
 // the record must not survive close_conn: a reallocated slot whose new socket
 // reuses the fd number would otherwise skip the ADD and never see readiness.
 TEST(epoll_loop, redundant_rearm_is_skipped_and_fd_reuse_reregisters) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34288,14 +34269,13 @@ TEST(epoll_loop, redundant_rearm_is_skipped_and_fd_reuse_reregisters) {
     loop->close_conn(*c2);  // closes b[0]
     close(b[1]);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 // wait() harvests a batch of readiness records but converts one per call. A
 // record whose connection changed interest after the harvest (here: a yield's
 // pause_recv) must be dropped rather than turned into a Recv behind the pause.
 TEST(epoll_loop, harvested_readiness_is_dropped_after_interest_change) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34337,11 +34317,10 @@ TEST(epoll_loop, harvested_readiness_is_dropped_after_interest_change) {
     loop->close_conn(*x);
     loop->close_conn(*y);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, upstream_recv_registration_failure_queues_local_error) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34377,11 +34356,10 @@ TEST(epoll_loop, upstream_recv_registration_failure_queues_local_error) {
     c->upstream_fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, alloc_upstream_buf_lazy) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34394,11 +34372,10 @@ TEST(epoll_loop, alloc_upstream_buf_lazy) {
     CHECK(loop->alloc_upstream_buf(*c));
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, clear_upstream_fd_noop) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34406,7 +34383,6 @@ TEST(epoll_loop, clear_upstream_fd_noop) {
     loop->clear_upstream_fd(0);
     loop->clear_upstream_fd(EpollEventLoop::kMaxConns - 1);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 #endif
 
@@ -34420,7 +34396,7 @@ TEST(util, scan_uri_no_space_with_query_returns_end) {
 
 #ifdef __linux__
 TEST(epoll_loop, stop_and_is_running) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34429,11 +34405,10 @@ TEST(epoll_loop, stop_and_is_running) {
     loop->stop();
     CHECK(!loop->is_running());
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, epoch_enter_leave) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34449,11 +34424,10 @@ TEST(epoll_loop, epoch_enter_leave) {
     loop->epoch_leave();
     CHECK_EQ(epoch.epoch.load(std::memory_order_relaxed), 2u);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, poll_command_config_swap) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -34470,7 +34444,6 @@ TEST(epoll_loop, poll_command_config_swap) {
     loop->poll_command();
     CHECK_EQ(cfg_ptr.config_ptr(), &cfg);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_send, more_follows_is_kept_for_partial_write_continuation) {
@@ -34755,7 +34728,7 @@ TEST(epoll_episode_lifecycle, already_unregistered_del_is_reusable) {
 }
 
 TEST(epoll_episode_lifecycle, unexpected_del_and_close_failure_quarantines_slot) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
 
@@ -34810,7 +34783,6 @@ TEST(epoll_episode_lifecycle, unexpected_del_and_close_failure_quarantines_slot)
     close(fds[0]);
     close(fds[1]);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_episode_lifecycle, max_token_quarantines_without_wrap) {
@@ -34851,7 +34823,7 @@ TEST(epoll_episode_lifecycle, max_token_quarantines_without_wrap) {
 }
 
 TEST(epoll_episode_lifecycle, slot_release_quarantines_episode_owner) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
 
@@ -34893,11 +34865,10 @@ TEST(epoll_episode_lifecycle, slot_release_quarantines_episode_owner) {
     loop->free_conn(*inactive_reused);
 
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_episode_lifecycle, abnormal_nonzero_owner_is_quarantined_on_release) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -34911,7 +34882,6 @@ TEST(epoll_episode_lifecycle, abnormal_nonzero_owner_is_quarantined_on_release) 
     CHECK_FALSE(loop->begin_upstream_episode(*reused));
     loop->free_conn(*reused);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_episode, stale_raw_recv_does_not_touch_buffer_and_current_token_recovers) {
@@ -35090,7 +35060,7 @@ struct RealEpollEpisodeGuard {
 
     static constexpr u32 kMaxTrackedConnections = 8;
 
-    RealLoop* loop = nullptr;
+    MappedUnique<RealLoop> loop;
     bool initialized = false;
     UpstreamPool* upstream_pool = nullptr;
     bool upstream_pool_initialized = false;
@@ -35125,12 +35095,11 @@ struct RealEpollEpisodeGuard {
             close(listener_fd);
             listener_fd = -1;
         }
-        destroy_real_loop(loop);
-        loop = nullptr;
+        loop.reset();
     }
 
     bool create() {
-        loop = create_real_loop();
+        loop = make_mapped<RealLoop>();
         return loop != nullptr;
     }
 
@@ -35481,7 +35450,7 @@ TEST(epoll_episode_lifecycle, pooled_same_fd_stale_raw_readiness_is_fenced_befor
     REQUIRE(guard.create());
     REQUIRE(guard.init());
     guard.attach_pool(upstream_pool);
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
 
     auto listener_result = create_listen_socket(0);
     REQUIRE(listener_result.has_value());
@@ -35576,7 +35545,7 @@ TEST(epoll_episode_lifecycle, failed_connect_retry_retires_before_replacement_be
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
 
     auto listener_result = create_listen_socket(0);
     REQUIRE(listener_result.has_value());
@@ -35743,7 +35712,7 @@ TEST(epoll_episode_lifecycle, production_health_probe_retires_before_same_slot_r
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
 
     auto listener_result = create_listen_socket(0);
     REQUIRE(listener_result.has_value());
@@ -36010,7 +35979,7 @@ TEST(epoll_episode_lifecycle, recycled_slot_rejects_old_completion_before_dispat
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
     auto listener_result = create_listen_socket(0);
     REQUIRE(listener_result.has_value());
     guard.listener_fd = listener_result.value();
@@ -36104,7 +36073,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_connect_is_fenced_across_terminal_sa
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
     struct itimerspec disarmed_timer{};
     REQUIRE_EQ(timerfd_settime(loop->backend.timer_fd, 0, &disarmed_timer, nullptr), 0);
 
@@ -36310,7 +36279,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_recv_is_fenced_across_terminal_same_
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
     struct itimerspec disarmed_timer{};
     REQUIRE_EQ(timerfd_settime(loop->backend.timer_fd, 0, &disarmed_timer, nullptr), 0);
     REQUIRE_EQ(timerfd_settime(loop->backend.yield_timer_fd, 0, &disarmed_timer, nullptr), 0);
@@ -36596,7 +36565,7 @@ TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_termin
     RealEpollEpisodeGuard guard{};
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
     struct itimerspec disarmed_timer{};
     REQUIRE_EQ(timerfd_settime(loop->backend.timer_fd, 0, &disarmed_timer, nullptr), 0);
     REQUIRE_EQ(timerfd_settime(loop->backend.yield_timer_fd, 0, &disarmed_timer, nullptr), 0);
@@ -37015,7 +36984,7 @@ TEST(epoll_episode, stale_tls_send_cannot_rearm_or_hijack_current_recv) {
 }
 
 TEST(epoll_loop, callbacks_static_route_send_keepalive) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -37035,13 +37004,13 @@ TEST(epoll_loop, callbacks_static_route_send_keepalive) {
     c->recv_buf.write(reinterpret_cast<const u8*>(kReq), sizeof(kReq) - 1);
 
     on_header_received<EpollEventLoop>(
-        static_cast<void*>(loop), *c, make_ev(c->id, IoEventType::Recv, sizeof(kReq) - 1));
+        loop.get(), *c, make_ev(c->id, IoEventType::Recv, sizeof(kReq) - 1));
     CHECK_EQ(c->resp_status, 204u);
     CHECK_EQ(c->state, ConnState::Sending);
     CHECK_EQ(c->on_send, &on_response_sent<EpollEventLoop>);
 
     on_response_sent<EpollEventLoop>(
-        static_cast<void*>(loop), *c, make_ev(c->id, IoEventType::Send, c->send_buf.len()));
+        loop.get(), *c, make_ev(c->id, IoEventType::Send, c->send_buf.len()));
     CHECK_EQ(c->state, ConnState::ReadingHeader);
     CHECK_EQ(c->on_recv, &on_header_received<EpollEventLoop>);
 
@@ -37049,7 +37018,6 @@ TEST(epoll_loop, callbacks_static_route_send_keepalive) {
     c->fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 #endif
 
@@ -37128,7 +37096,7 @@ TEST(connection_lifecycle,
 
 #ifdef __linux__
 TEST(epoll_loop, callbacks_pipeline_incomplete_rearms_recv) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -37154,7 +37122,7 @@ TEST(epoll_loop, callbacks_pipeline_incomplete_rearms_recv) {
     c->recv_buf.write(reinterpret_cast<const u8*>(kPartial), sizeof(kPartial) - 1);
 
     on_header_received<EpollEventLoop>(
-        static_cast<void*>(loop), *c, make_ev(c->id, IoEventType::Recv, sizeof(kPartial) - 1));
+        loop.get(), *c, make_ev(c->id, IoEventType::Recv, sizeof(kPartial) - 1));
     CHECK_EQ(c->state, ConnState::ReadingHeader);
     CHECK_EQ(c->on_recv, &on_header_received<EpollEventLoop>);
     CHECK_EQ(c->pipeline_depth, 1u);
@@ -37174,11 +37142,10 @@ TEST(epoll_loop, callbacks_pipeline_incomplete_rearms_recv) {
     c->fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, callbacks_capture_truncated_entry) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -37203,7 +37170,7 @@ TEST(epoll_loop, callbacks_capture_truncated_entry) {
     c->upstream_name[2] = '\0';
     for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) c->capture_buf->data[i] = 'A';
 
-    on_request_complete<EpollEventLoop>(loop, *c, 200, 321);
+    on_request_complete<EpollEventLoop>(loop.get(), *c, 200, 321);
 
     CHECK_EQ(ring.available(), 1u);
     CaptureEntry cap{};
@@ -37216,11 +37183,10 @@ TEST(epoll_loop, callbacks_capture_truncated_entry) {
     c->fd = -1;
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_loop, callbacks_upstream_connected_and_send_error_paths) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     auto res = loop->init(0, -1, 0);
     REQUIRE(res.has_value());
@@ -37232,9 +37198,8 @@ TEST(epoll_loop, callbacks_upstream_connected_and_send_error_paths) {
     REQUIRE(malformed->fd >= 0);
     REQUIRE(malformed->upstream_fd >= 0);
     malformed->req_malformed = true;
-    on_upstream_connected<EpollEventLoop>(static_cast<void*>(loop),
-                                          *malformed,
-                                          make_ev(malformed->id, IoEventType::UpstreamConnect, 0));
+    on_upstream_connected<EpollEventLoop>(
+        loop.get(), *malformed, make_ev(malformed->id, IoEventType::UpstreamConnect, 0));
     CHECK_EQ(loop->active_count(), 0u);
 
     auto* armed = loop->alloc_conn();
@@ -37247,7 +37212,7 @@ TEST(epoll_loop, callbacks_upstream_connected_and_send_error_paths) {
     armed->recv_buf.write(reinterpret_cast<const u8*>(kReq), sizeof(kReq) - 1);
     armed->req_initial_send_len = armed->recv_buf.len() + 32;
     on_upstream_connected<EpollEventLoop>(
-        static_cast<void*>(loop), *armed, make_ev(armed->id, IoEventType::UpstreamConnect, 0));
+        loop.get(), *armed, make_ev(armed->id, IoEventType::UpstreamConnect, 0));
     CHECK_EQ(armed->state, ConnState::Proxying);
     CHECK_EQ(armed->on_upstream_recv, &on_early_upstream_recvd_send_inflight<EpollEventLoop>);
     CHECK_EQ(armed->on_upstream_send, &on_upstream_request_sent<EpollEventLoop>);
@@ -37256,14 +37221,13 @@ TEST(epoll_loop, callbacks_upstream_connected_and_send_error_paths) {
     armed->upstream_recv_armed = true;
     armed->upstream_recv_buf.reset();
     on_upstream_request_sent<EpollEventLoop>(
-        static_cast<void*>(loop), *armed, make_ev(armed->id, IoEventType::UpstreamSend, -32));
+        loop.get(), *armed, make_ev(armed->id, IoEventType::UpstreamSend, -32));
     CHECK_EQ(armed->on_upstream_recv, &on_upstream_response<EpollEventLoop>);
     CHECK_EQ(armed->on_upstream_send, nullptr);
 
     loop->close_conn(*armed);
     CHECK_EQ(loop->active_count(), 0u);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 #endif
 
@@ -49857,7 +49821,7 @@ TEST(tls_iouring, strict_bodyless_get_tls_preflight_reaches_precise_owner) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
 
     for (const RequestPolicyId policy :
          {RequestPolicyId::Http11FixedStrip, RequestPolicyId::Http11FixedTrimSpPreserveHtab}) {
@@ -49906,7 +49870,7 @@ TEST(tls_iouring, coalesced_bodyless_get_stashes_successor_and_begins_tls_504) {
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     static constexpr u8 kRequest1[] =
         "GET /one?q=1 HTTP/1.1\r\nHost: client.example\r\nX-Test:\t keep \t\r\n\r\n";
     static constexpr u8 kRequest2[] = "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
@@ -50026,7 +49990,7 @@ TEST(tls_iouring, deferred_504_boundary_decrypts_successor_tail_buffered_during_
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     static constexpr u8 kRequest1[] = "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
     static constexpr u8 kRequest2[] = "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
     constexpr u32 kRequest1Len = sizeof(kRequest1) - 1u;
@@ -50166,7 +50130,7 @@ TEST(tls_iouring, strict_bodyless_get_504_bridges_tls_send_and_retirement_in_bot
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
 
     for (const RequestPolicyId policy :
          {RequestPolicyId::Http11FixedStrip, RequestPolicyId::Http11FixedTrimSpPreserveHtab}) {
@@ -50263,7 +50227,7 @@ TEST(tls_iouring, strict_bodyless_get_504_rejects_wrong_token_and_timeout_proof)
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
     enum class Corruption : u8 {
         LogicalToken,
         Layout,
@@ -61684,7 +61648,7 @@ TEST(response_read_deadline, tls_complete_get_copy_owner_requires_full_profile_w
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
 
     for (const RequestPolicyId policy :
          {RequestPolicyId::Http11FixedStrip, RequestPolicyId::Http11FixedTrimSpPreserveHtab}) {
@@ -61763,7 +61727,7 @@ TEST(tls_iouring, deferred_boundary_drains_buffered_next_request_with_recv_still
     auto context_result = create_tls_server_context(RUT_TESTDATA_DIR "/localhost_cert.pem",
                                                     RUT_TESTDATA_DIR "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    auto context = TestTlsContext::adopt(context_result.value());
+    auto context = context_result.value().take();
 
     ScopedIoUringLoopForRetirement guard;
     if (!guard.init()) SKIP("io_uring unavailable");
@@ -92854,7 +92818,7 @@ TEST(iouring_accept_rearm, closed_listener_is_never_rearmed) {
 
 #ifdef __linux__
 TEST(epoll_response_sized_relay, only_current_response_promotes_and_send_pins_are_respected) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -92904,11 +92868,10 @@ TEST(epoll_response_sized_relay, only_current_response_promotes_and_send_pins_ar
     loop->close_conn(*c);
     CHECK_EQ(loop->pool.study_bulk_borrowed, 0u);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_response_sized_relay, allocation_failure_preserves_existing_receive_storage) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -92924,11 +92887,10 @@ TEST(epoll_response_sized_relay, allocation_failure_preserves_existing_receive_s
     loop->pool.bulk_map_failed = false;
     loop->close_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bound) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -92954,7 +92916,7 @@ TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bou
                ParseStatus::Complete);
     REQUIRE(parser.header_end > SlicePool::kSliceSize);
     on_upstream_response<EpollEventLoop>(
-        loop,
+        loop.get(),
         *c,
         {c->id, static_cast<i32>(c->upstream_recv_buf.len()), 0, 0, IoEventType::UpstreamRecv});
     CHECK_EQ(c->fd, -1);
@@ -92981,11 +92943,10 @@ TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bou
     CHECK_FALSE(loop->proxy_header_size_allowed(*c, ParseStatus::Incomplete, 0));
     loop->close_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_response_sized_relay, one_shot_completion_releases_bulk_before_keepalive) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -93008,7 +92969,7 @@ TEST(epoll_response_sized_relay, one_shot_completion_releases_bulk_before_keepal
     c->keep_alive = c->req_keep_alive = c->req_client_keep_alive = true;
     c->req_start_us = monotonic_us();
     c->transition_to_sending(&on_proxy_response_sent<EpollEventLoop>);
-    on_proxy_response_sent<EpollEventLoop>(loop, *c, {c->id, 4096, 0, 0, IoEventType::Send});
+    on_proxy_response_sent<EpollEventLoop>(loop.get(), *c, {c->id, 4096, 0, 0, IoEventType::Send});
     CHECK_EQ(c->fd, fds[0]);
     CHECK_EQ(c->upstream_recv_buf.capacity(), SlicePool::kSliceSize);
     CHECK_EQ(loop->pool.bulk_available(), available);
@@ -93016,11 +92977,10 @@ TEST(epoll_response_sized_relay, one_shot_completion_releases_bulk_before_keepal
     loop->close_conn(*c);
     close(fds[1]);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_bulk_body, preserves_bytes_and_releases_idle_bulk) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -93054,11 +93014,10 @@ TEST(epoll_bulk_body, preserves_bytes_and_releases_idle_bulk) {
     CHECK_EQ(loop->pool.bulk_available(), available);
     loop->close_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_send, partial_progress_refreshes_timer_without_callback) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -93074,11 +93033,10 @@ TEST(epoll_send, partial_progress_refreshes_timer_without_callback) {
     CHECK_EQ(c->on_send, &on_response_body_sent<EpollEventLoop>);
     loop->free_conn(*c);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 
 TEST(epoll_bulk_body, refuses_ineligible_and_pinned_buffers_and_falls_back) {
-    auto* loop = create_real_loop();
+    auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
@@ -93116,7 +93074,6 @@ TEST(epoll_bulk_body, refuses_ineligible_and_pinned_buffers_and_falls_back) {
     loop->close_conn(*c);  // aborting a large response returns the bulk slot
     CHECK_EQ(loop->pool.bulk_available(), available);
     loop->shutdown();
-    destroy_real_loop(loop);
 }
 #endif
 
@@ -93128,7 +93085,7 @@ TEST(epoll_backpressure, full_proxy_buffer_survives_partial_client_send) {
     RealEpollEpisodeGuard guard;
     REQUIRE(guard.create());
     REQUIRE(guard.init());
-    auto* loop = guard.loop;
+    auto* loop = guard.loop.get();
     auto* c = guard.alloc_conn();
     REQUIRE(c != nullptr);
     const u32 cid = c->id;
@@ -93205,7 +93162,7 @@ TEST(epoll_backpressure, stale_and_failed_full_recv_never_mask_transport_errors)
         RealEpollEpisodeGuard guard;
         REQUIRE(guard.create());
         REQUIRE(guard.init());
-        auto* loop = guard.loop;
+        auto* loop = guard.loop.get();
         auto* c = guard.alloc_conn();
         REQUIRE(c != nullptr);
         const u32 cid = c->id;
