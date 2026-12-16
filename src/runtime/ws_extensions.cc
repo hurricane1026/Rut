@@ -34,7 +34,7 @@ struct Cursor {
     void whitespace() {
         if (offset >= value.len.value()) return;
         const auto* end = value.ptr + value.len.index();
-        auto* cursor = value.ptr + offset.index();
+        auto* cursor = value.ptr + offset.min(range_constant<INT64_MAX - 1>()).index();
         while (cursor != end && (*cursor == ' ' || *cursor == '\t')) ++cursor;
         if (!offset.try_set(cursor - value.ptr))
             RUT_TRAP("WebSocket extension whitespace length is invalid");

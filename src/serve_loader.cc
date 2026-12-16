@@ -152,6 +152,7 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
         return outer.start <= inner.start && inner.start <= inner.end && inner.end <= outer.end;
     };
     const auto path_start = range_int{decl.path_span.start};
+    const auto path_slot = path_start.min(range_constant<UINT32_MAX - 1>());
     const auto token_end = range_int{decl.path_token_span.end};
     range_int<0, UINT32_MAX> open_quote, close_quote;
     constexpr auto one = range_constant<1>();
@@ -168,7 +169,7 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
         !contains(decl.format_field_span, decl.format_value_span) ||
         !contains(decl.span, decl.publication_field_span) ||
         !contains(decl.publication_field_span, decl.publication_value_span) ||
-        decl.path.ptr != source.ptr + path_start.index() || source.ptr[open_quote.index()] != '"' ||
+        decl.path.ptr != source.ptr + path_slot.index() || source.ptr[open_quote.index()] != '"' ||
         source.ptr[close_quote.index()] != '"' ||
         (decl.format != AccessLogFormatProfile::DownstreamRequestBytesLine &&
          decl.format != AccessLogFormatProfile::DownstreamHost) ||

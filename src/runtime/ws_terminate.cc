@@ -516,7 +516,8 @@ namespace {
     WsWindow frame;
     if (!frame.init(*produced, begin) || frame.limit > out_cap) return false;
     WsFrameHeader header{};
-    u8* const start = out + frame.offset.index();
+    const WsBodySlot slot = frame.offset.min(range_constant<INT64_MAX - 1>());
+    u8* const start = out + slot.index();
     if (ws_parse_header(start, frame.available.value(), st.masked, &header) !=
             ParseStatus::Complete ||
         (header.opcode != WsOpcode::Text && header.opcode != WsOpcode::Binary))

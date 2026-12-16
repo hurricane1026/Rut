@@ -210,12 +210,14 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         return offset;
     };
     auto field_address = [&](u32 offset, auto width, bool metadata_only) -> u8* {
+        static_assert(decltype(width){}.value() > 0);
         const auto absolute = range_int{offset};
         if (!metadata_only && absolute < route_extent.value()) {
-            if (absolute > (route_extent - width).value()) return nullptr;
-            return routes + absolute.index();
+            ArtifactSlot slot;
+            if (!slot.try_set_at_most(absolute, route_extent - width)) return nullptr;
+            return routes + slot.index();
         }
-        range_int<0, sizeof(c) + 1> relative;
+        range_int<0, sizeof(c)> relative;
         if (!relative.try_set((absolute - metadata_origin).value()) ||
             relative > (metadata_extent - width).value())
             return nullptr;
