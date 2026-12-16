@@ -71,12 +71,13 @@ namespace rut {
         const auto low = hex(byte_value(input.ptr[(triplet + range_constant<2>()).index()]));
         const auto value = high * range_constant<16>() + low;
         const Count consumed = triplet + range_constant<3>();
-        const auto begin = decoded;
         if (unreserved(value.to<u8>())) {
             if (!decoded.try_set_at_most(decoded + range_constant<1>(), consumed)) return false;
+            const auto begin = decoded.max(range_constant<1>()) - range_constant<1>();
             reinterpret_cast<u8*>(output)[begin.index()] = value.to<u8>();
         } else {
             if (!decoded.try_set_at_most(decoded + range_constant<3>(), consumed)) return false;
+            const auto begin = decoded.max(range_constant<3>()) - range_constant<3>();
             output[begin.index()] = '%';
             output[(begin + range_constant<1>()).index()] = high.at(kHex);
             output[(begin + range_constant<2>()).index()] = low.at(kHex);
@@ -126,8 +127,8 @@ namespace rut {
             continue;
         }
         if (write > 1) {
-            const auto separator = write;
             if (!write.try_set_at_most(write + range_constant<1>(), begin)) return false;
+            const auto separator = write.max(range_constant<1>()) - range_constant<1>();
             output[separator.index()] = '/';
         }
         const auto destination = write;
@@ -136,8 +137,8 @@ namespace rut {
             output + destination.index(), output + begin.index(), segment_size.to_u64());
     }
     if (trailing_slash && write > 1) {
-        const auto separator = write;
         if (!write.try_set_at_most(write + range_constant<1>(), decoded_size)) return false;
+        const auto separator = write.max(range_constant<1>()) - range_constant<1>();
         output[separator.index()] = '/';
     }
     const auto query_begin = write;
