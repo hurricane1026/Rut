@@ -314,11 +314,12 @@ u16 RouteConfig::add_strict_local_response_policy_for_internal_propagation(
 
 bool RouteConfig::set_unmatched_policy_id(u8 method_key, u16 policy_id) {
     const u32 slot = route_method_slot_from_key(method_key);
-    if (slot == kRouteMethodSlotInvalid || policy_id == 0 ||
+    range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_rank;
+    if (slot == kRouteMethodSlotInvalid || !policy_rank.try_set(policy_id) ||
         !strict_local_response_policy_id_is_owned(policy_id) || unmatched_policy_ids[slot] != 0)
         return false;
     if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-        strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1].head_mode !=
+        (policy_rank - range_constant<1>()).at(strict_local_response_policies).head_mode !=
             StrictLocalResponseHeadMode::SuppressBody)
         return false;
     unmatched_policy_ids[slot] = policy_id;
@@ -327,11 +328,13 @@ bool RouteConfig::set_unmatched_policy_id(u8 method_key, u16 policy_id) {
 
 bool RouteConfig::set_pre_route_policy_id(u8 method_key, u16 policy_id) {
     const u32 slot = route_method_slot_from_key(method_key);
-    if (slot == kRouteMethodSlotInvalid || slot == kRouteMethodAny || policy_id == 0 ||
-        !strict_local_response_policy_id_is_owned(policy_id) || pre_route_policy_ids[slot] != 0)
+    range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_rank;
+    if (slot == kRouteMethodSlotInvalid || slot == kRouteMethodAny ||
+        !policy_rank.try_set(policy_id) || !strict_local_response_policy_id_is_owned(policy_id) ||
+        pre_route_policy_ids[slot] != 0)
         return false;
     if (slot == kRouteMethodHead &&
-        strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1].head_mode !=
+        (policy_rank - range_constant<1>()).at(strict_local_response_policies).head_mode !=
             StrictLocalResponseHeadMode::SuppressBody)
         return false;
     pre_route_policy_ids[slot] = policy_id;
@@ -341,15 +344,17 @@ bool RouteConfig::set_pre_route_policy_id(u8 method_key, u16 policy_id) {
 bool RouteConfig::append_exact_strict_local_response_binding(
     const ExactStrictLocalResponseBinding& source, u16 owned_policy_id) {
     range_int<0, kMaxExactStrictLocalResponseBindings> entry;
+    range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_rank;
     if (!entry.try_set(exact_strict_local_response_binding_count) ||
-        !exact_strict_local_response_binding_shape_valid(source) || owned_policy_id == 0 ||
+        !exact_strict_local_response_binding_shape_valid(source) ||
+        !policy_rank.try_set(owned_policy_id) ||
         !strict_local_response_policy_id_is_owned(owned_policy_id))
         return false;
     const u32 slot = route_method_slot_from_key(source.method);
     if (slot == kRouteMethodSlotInvalid ||
         ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-         strict_local_response_policies[range_int{owned_policy_id}.template to<i64>() - 1]
-                 .head_mode != StrictLocalResponseHeadMode::SuppressBody))
+         (policy_rank - range_constant<1>()).at(strict_local_response_policies).head_mode !=
+             StrictLocalResponseHeadMode::SuppressBody))
         return false;
     range_int<0, kMaxExactStrictLocalResponseBindings> i;
     while (i < entry.value()) {
@@ -577,8 +582,9 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
         return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;
     if (!size.try_set(max_message_size)) return false;
-    if (!add_proxy(path, method, upstream_id)) return false;
-    auto& r = routes[range_int{route_count}.template to<i64>() - 1];
+    range_int<0, kMaxRoutes> slot;
+    if (!slot.try_set(route_count) || !add_proxy(path, method, upstream_id)) return false;
+    auto& r = slot.at(routes);
     set_ws_terminate_metadata(r,
                               handler,
                               size.to<u32>(),
@@ -696,12 +702,13 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
                                                          i64 name_len) {
     if (idx >= route_count) return false;
     RateLimitRuleSet& rs = routes[idx].rate_limit;
-    if (rs.count == 0 || rs.count > kMaxRateLimitRules) return false;
+    range_int<1, __int128_t{kMaxRateLimitRules} + 1> rule_count;
+    if (!rule_count.try_set(rs.count)) return false;
     const RateLimitRuleSet previous_rules = rs;
     u64 previous_ids[kMaxRateLimitRules];
     for (u32 i = 0; i < kMaxRateLimitRules; i++) previous_ids[i] = routes[idx].rate_limit_ids[i];
-    if (!rs.rules[range_int{rs.count}.template to<i64>() - 1].key.add(kind, name, name_len))
-        return false;
+    auto& last_rule = (rule_count - range_constant<1>()).at(rs.rules);
+    if (!last_rule.key.add(kind, name, name_len)) return false;
     if (refresh_route_rate_limit_ids(idx)) return true;
     rs = previous_rules;
     for (u32 i = 0; i < kMaxRateLimitRules; i++) routes[idx].rate_limit_ids[i] = previous_ids[i];
@@ -796,13 +803,14 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                             Str https_sni) {
     if (uid >= upstream_count) return false;
     UpstreamTarget& up = upstreams[uid];
+    range_int<0, sizeof(up.hc_path)> path_end;
     if ((interval_ms == 0 && (!up.passive_health.valid() || up.http2)) ||
         concurrency > UpstreamTarget::kMaxBackends || !headers.valid() ||
         (headers.count && type == ActiveHealthType::Tcp) ||
         (host.len.value() && (!active_health_host_valid(host) || type == ActiveHealthType::Tcp)) ||
         (https_sni.len.value() && (!valid_probe_tls_name(https_sni) || !up.tls.enabled ||
                                    up.http2 || type != ActiveHealthType::Http)) ||
-        path_len >= sizeof(up.hc_path) ||
+        !path_end.try_set(path_len) ||
         !valid_active_health_check(type,
                                    path,
                                    path_len,
@@ -817,19 +825,19 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                    unhealthy) ||
         (up.http2 && type != ActiveHealthType::Tcp))
         return false;
-    u32 physical_sni_len = 0;
-    u32 physical_host_len = 0;
-    if (!https_sni.len.to(&physical_sni_len) || !host.len.to(&physical_host_len)) return false;
+    range_int<0, sizeof(up.hc_https_sni)> sni_end;
+    range_int<0, sizeof(up.hc_host)> host_end;
+    if (!sni_end.try_set(https_sni.len.value()) || !host_end.try_set(host.len.value()))
+        return false;
     up.hc_headers = headers;
-    for (i64 i = 0; i < https_sni.len.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
-    up.hc_https_sni[https_sni.len.index()] = 0;
-    up.hc_https_sni_len = physical_sni_len;
-    for (i64 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
-    up.hc_host[host.len.index()] = '\0';
-    up.hc_host_len = physical_host_len;
-    const auto kPathLen = range_int{path_len};
-    for (i64 i = 0; i < kPathLen.value(); i++) up.hc_path[i] = path[i];
-    up.hc_path[kPathLen.index()] = '\0';
+    for (i64 i = 0; i < sni_end.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
+    up.hc_https_sni[sni_end.index()] = 0;
+    up.hc_https_sni_len = sni_end.to<decltype(up.hc_https_sni_len)>();
+    for (i64 i = 0; i < host_end.value(); ++i) up.hc_host[i] = host.ptr[i];
+    up.hc_host[host_end.index()] = '\0';
+    up.hc_host_len = host_end.to<decltype(up.hc_host_len)>();
+    for (i64 i = 0; i < path_end.value(); i++) up.hc_path[i] = path[i];
+    up.hc_path[path_end.index()] = '\0';
     up.hc_path_len = path_len;
     up.hc_interval_ms = interval_ms;
     up.hc_unhealthy_interval_ms = unhealthy_interval_ms;
@@ -976,12 +984,14 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     r.status_code = 0;
     r.fn = fn;
     if (host.len.value() != 0 && !route_host_pattern_valid(host)) return false;
-    if (!host.len.to(&r.host_len)) return false;
-    if (host.len.value() != 0 && host.ptr[0] == '[') {
+    range_int<0, sizeof(r.host)> host_end;
+    if (!host_end.try_set(host.len.value())) return false;
+    r.host_len = host_end.to<decltype(r.host_len)>();
+    if (host_end != 0 && host.ptr[0] == '[') {
         if (!route_host_from_authority(host, r.host, &r.host_len)) return false;
     } else {
-        for (i64 i = 0; i < host.len.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
-        r.host[host.len.index()] = '\0';
+        for (i64 i = 0; i < host_end.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
+        r.host[host_end.index()] = '\0';
     }
     r.needs_req_body = needs_req_body;
     r.needs_password_gateway = 0;

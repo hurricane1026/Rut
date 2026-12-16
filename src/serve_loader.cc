@@ -148,25 +148,25 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     const auto contains = [](Span outer, Span inner) {
         return outer.start <= inner.start && inner.start <= inner.end && inner.end <= outer.end;
     };
+    const auto path_start = range_int{decl.path_span.start};
+    const auto token_end = range_int{decl.path_token_span.end};
+    range_int<0, UINT32_MAX> open_quote, close_quote;
+    constexpr auto one = range_constant<1>();
     if (source.ptr == nullptr || decl.path.ptr == nullptr ||
         range_int{decl.span.end}.to<i64>() > source.len.value() ||
-        decl.path_span.start > decl.path_span.end ||
-        range_int{decl.path_span.end}.to<i64>() > source.len.value() ||
-        decl.path_token_span.start > decl.path_token_span.end ||
-        decl.path_token_span.end - decl.path_token_span.start < 2u ||
-        range_int{decl.path_token_span.end}.to<i64>() > source.len.value() ||
-        decl.path_span.end - decl.path_span.start != decl.path.len.value() ||
-        decl.path_token_span.start + 1u != decl.path_span.start ||
-        decl.path_span.end + 1u != decl.path_token_span.end ||
+        !open_quote.try_set(decl.path_token_span.start) ||
+        !close_quote.try_set(decl.path_span.end) || close_quote < path_start.value() ||
+        close_quote > source.len.value() || token_end - open_quote < 2 ||
+        token_end > source.len.value() || close_quote - path_start != decl.path.len.value() ||
+        open_quote + one != path_start.value() || close_quote + one != token_end.value() ||
         !contains(decl.span, decl.path_field_span) ||
         !contains(decl.path_field_span, decl.path_token_span) ||
         !contains(decl.span, decl.format_field_span) ||
         !contains(decl.format_field_span, decl.format_value_span) ||
         !contains(decl.span, decl.publication_field_span) ||
         !contains(decl.publication_field_span, decl.publication_value_span) ||
-        decl.path.ptr != source.ptr + decl.path_span.start ||
-        source.ptr[decl.path_token_span.start] != '"' ||
-        source.ptr[range_int{decl.path_span.end}.index()] != '"' ||
+        decl.path.ptr != source.ptr + path_start.index() || source.ptr[open_quote.index()] != '"' ||
+        source.ptr[close_quote.index()] != '"' ||
         (decl.format != AccessLogFormatProfile::DownstreamRequestBytesLine &&
          decl.format != AccessLogFormatProfile::DownstreamHost) ||
         decl.publication != AccessLogPublicationProfile::LiveEachRecord ||
@@ -177,9 +177,11 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     candidate.present = true;
     candidate.format = decl.format;
     candidate.publication = decl.publication;
-    if (!decl.path.len.to(&candidate.path_len)) return false;
-    for (i64 i = 0; i < decl.path.len.value(); i++) candidate.path[i] = decl.path.ptr[i];
-    candidate.path[decl.path.len.index()] = '\0';
+    range_int<0, sizeof(candidate.path)> terminator;
+    if (!terminator.try_set(decl.path.len.value())) return false;
+    candidate.path_len = terminator.to<decltype(candidate.path_len)>();
+    for (i64 i = 0; i < terminator.value(); i++) candidate.path[i] = decl.path.ptr[i];
+    candidate.path[terminator.index()] = '\0';
     if (!access_log_sink_spec_valid(candidate)) return false;
     out = candidate;
     return true;
@@ -515,18 +517,24 @@ bool load_rut_program(const char* path,
             if (!addr) return false;
             auto handler = reinterpret_cast<WsMessageHandlerFn>(addr);
             if (http_route_ordinal >= out.config.route_count) return false;
-            if (route.path.len.value() >= RouteEntry::kMaxPathLen) return false;
             char path[RouteEntry::kMaxPathLen];
-            for (i64 j = 0; j < route.path.len.value(); j++) path[j] = route.path.ptr[j];
-            path[route.path.len.index()] = '\0';
+            range_int<0, sizeof(path)> path_end;
+            if (!path_end.try_set(route.path.len.value())) return false;
+            for (i64 j = 0; j < path_end.value(); j++) path[j] = route.path.ptr[j];
+            path[path_end.index()] = '\0';
             const i64 max_msg = route.ws_handler.max_message_size != 0
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
             if (!ws_valid_message_capacity(max_msg)) return false;
-            auto alloc_terminated = [&](Str value) -> char* {
-                range_int<0, __int128_t{UINT32_MAX}> length;
-                if (!length.try_set(value.len.value())) return nullptr;
-                return out.rir.arena.alloc_array<char>(length + range_int<1, 2>{});
+            auto copy_terminated = [&](Str value, Str& result) {
+                range_int<0, UINT32_MAX> length;
+                if (!length.try_set(value.len.value())) return false;
+                auto* bytes = out.rir.arena.alloc_array<char>(length + range_constant<1>());
+                if (!bytes) return false;
+                for (i64 j = 0; j < length.value(); j++) bytes[j] = value.ptr[j];
+                bytes[length.index()] = '\0';
+                result = {bytes, length.value()};
+                return true;
             };
             auto retain_forward_text = [&](u32 index, Str& result, bool binary) {
                 if (index >= route.exprs.len) return false;
@@ -537,13 +545,7 @@ bool load_rut_program(const char* path,
                     (binary ? (!expr.str_value.ptr && expr.str_value.len.value() != 0)
                             : !ws_valid_text_payload(expr.str_value)))
                     return false;
-                char* bytes = alloc_terminated(expr.str_value);
-                if (!bytes) return false;
-                for (i64 j = 0; j < expr.str_value.len.value(); j++)
-                    bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len.index()] = '\0';
-                result = {bytes, expr.str_value.len.value()};
-                return true;
+                return copy_terminated(expr.str_value, result);
             };
             auto retain_rewrite = [&](const HirWsTextRewrite& source, WsTextRewrite& result) {
                 switch (source.source) {
@@ -581,12 +583,7 @@ bool load_rut_program(const char* path,
                         if (source.source_path.len.value() > json::kMaxBytes ||
                             (!source.source_path.ptr && source.source_path.len.value()))
                             return false;
-                        char* bytes = alloc_terminated(source.source_path);
-                        if (!bytes) return false;
-                        for (i64 j = 0; j < source.source_path.len.value(); j++)
-                            bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len.index()] = '\0';
-                        result.source_path = {bytes, source.source_path.len.value()};
+                        if (!copy_terminated(source.source_path, result.source_path)) return false;
                         break;
                     }
                     case HirWsTextSource::JsonStringify: {
@@ -594,12 +591,7 @@ bool load_rut_program(const char* path,
                         if (source.source_path.len.value() > json::kMaxBytes ||
                             (!source.source_path.ptr && source.source_path.len.value()))
                             return false;
-                        char* bytes = alloc_terminated(source.source_path);
-                        if (!bytes) return false;
-                        for (i64 j = 0; j < source.source_path.len.value(); j++)
-                            bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len.index()] = '\0';
-                        result.source_path = {bytes, source.source_path.len.value()};
+                        if (!copy_terminated(source.source_path, result.source_path)) return false;
                         break;
                     }
                     default:
@@ -631,24 +623,14 @@ bool load_rut_program(const char* path,
                 const auto& expr = route.exprs[index];
                 if (expr.kind != HirExprKind::StrLit || !ws_valid_close_reason(expr.str_value))
                     return false;
-                char* bytes = alloc_terminated(expr.str_value);
-                if (!bytes) return false;
-                for (i64 j = 0; j < expr.str_value.len.value(); j++)
-                    bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len.index()] = '\0';
-                result = {bytes, expr.str_value.len.value()};
-                return true;
+                return copy_terminated(expr.str_value, result);
             };
             Str subprotocol{};
             if (route.ws_handler.subprotocol.len.value() != 0) {
                 const Str kSource = route.ws_handler.subprotocol;
                 if (kSource.len.value() > SlicePool::kSliceSize || !ws_valid_subprotocol(kSource))
                     return false;
-                char* bytes = alloc_terminated(kSource);
-                if (bytes == nullptr) return false;
-                __builtin_memcpy(bytes, kSource.ptr, kSource.len.to_u64());
-                bytes[kSource.len.index()] = '\0';
-                subprotocol = {bytes, kSource.len.value()};
+                if (!copy_terminated(kSource, subprotocol)) return false;
             }
             Str close_reason{};
             if (!retain_close_reason(route.ws_handler.close_reason_expr, close_reason))
