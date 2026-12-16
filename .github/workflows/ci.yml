@@ -943,7 +943,12 @@ jobs:
           bash scripts/setup_llvm_apt.sh
           sudo apt-get install -y clang-22 libclang-rt-22-dev cmake ninja-build libboost-dev
       - name: Configure
-        run: CC=clang-22 CXX=clang++-22 cmake -B build -G Ninja -DRUT_ENABLE_JIT=OFF -DRUT_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
+        # Keep debug checks and symbols. The HTTP/2 wide-length test scans
+        # multi-GiB inputs and exceeds the sanitizer timeout at -O0.
+        run: |
+          CC=clang-22 CXX=clang++-22 cmake -B build -G Ninja \
+            -DRUT_ENABLE_JIT=OFF -DRUT_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -g -DDEBUG'
       - name: Build
         run: ninja -C build
       - name: Test
