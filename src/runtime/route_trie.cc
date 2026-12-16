@@ -32,21 +32,19 @@ namespace rut {
         range_int<__int128_t{kMaxPathSegments} + 1,
                   range_int{kMaxPathSegments}.template to<i64>() + 2>{}
             .to<u32>();
-    u32 start = 0;
-    u32 end = 0;
-    for (;;) {
-        if (end == path.len.value() || path.ptr[range_int{end}.index()] == '/') {
-            if (end > start) {
-                if (!out.push(path.slice(start, end)))
-                    return limit == SegmentLimit::KeepPrefix ? out.len : kSegmentLimitExceeded;
-            }
-            if (end == path.len.value()) break;
-            // A separator before the end leaves room to advance.
-            start = end;
-            ++start;
+    constexpr auto kOne = range_constant<1>();
+    StrLength start;
+    for (range_int<0, INT64_MAX> slot; slot < path.len.value();) {
+        const StrLength next = slot + kOne;
+        if (path.ptr[slot.index()] == '/') {
+            if (slot > start.value() && !out.push(path.slice(start.value(), slot.value())))
+                return limit == SegmentLimit::KeepPrefix ? out.len : kSegmentLimitExceeded;
+            start = next;
         }
-        ++end;
+        if (!slot.try_set(next.value())) break;
     }
+    if (path.len > start.value() && !out.push(path.slice(start.value(), path.len.value())))
+        return limit == SegmentLimit::KeepPrefix ? out.len : kSegmentLimitExceeded;
     return out.len;
 }
 
