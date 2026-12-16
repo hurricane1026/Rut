@@ -264,9 +264,10 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
     const auto put_unsigned = [&](u64 value) {
         char scratch[kWideFormatIntegerBufferSize];
         const auto digits = format_integer_wide(value, scratch);
-        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();
-             i = i.min(range_constant<kWideFormatIntegerBufferSize - 1>()) + kOne) {
-            if (!append(digits.ptr[i.index()], limit)) break;
+        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();) {
+            range_int<0, kWideFormatIntegerBufferSize> slot;
+            if (!slot.try_set(i.value()) || !append(digits.ptr[slot.index()], limit)) break;
+            i = slot + kOne;
         }
     };
 
@@ -342,9 +343,10 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
     const auto put_unsigned = [&](u64 value) {
         char scratch[kWideFormatIntegerBufferSize];
         const auto digits = format_integer_wide(value, scratch);
-        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();
-             i = i.min(range_constant<kWideFormatIntegerBufferSize - 1>()) + kOne) {
-            if (!append(digits.ptr[i.index()], limit)) break;
+        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();) {
+            range_int<0, kWideFormatIntegerBufferSize> slot;
+            if (!slot.try_set(i.value()) || !append(digits.ptr[slot.index()], limit)) break;
+            i = slot + kOne;
         }
     };
 
