@@ -312,7 +312,8 @@ struct SlicePool {
         if (free_top == 0 && !grow()) return nullptr;
         const auto remaining = decrement_count(range_int{free_top});
         free_top = remaining.to<decltype(free_top)>();
-        const auto idx = range_int{free_stack[remaining.index()]};
+        SliceIndex idx;
+        if (!idx.try_set(free_stack[remaining.index()])) RUT_TRAP("SlicePool invalid free index");
         u8* ptr = base + idx.scaled_by<kSliceSize>().index();
         if (cached_count != 0)
             cached_count = decrement_count(range_int{cached_count}).to<decltype(cached_count)>();
@@ -380,7 +381,7 @@ struct SlicePool {
             const auto next = increment_count(range_int{free_top}, range_int{count});
             const auto next_cached =
                 increment_count(range_int{cached_count}, range_int{cache_limit});
-            free_stack[range_int{free_top}.index()] = idx.to<PackedSliceIndex>();
+            free_stack[(next - range_constant<1>()).index()] = idx.to<PackedSliceIndex>();
             free_top = next.to<decltype(free_top)>();
             cached_count = next_cached.to<decltype(cached_count)>();
             return;
@@ -400,7 +401,7 @@ struct SlicePool {
             RUT_TRAP("SlicePool cached count exceeds free count");
         const auto next = increment_count(range_int{free_top}, range_int{count});
         if (cached_count != 0)
-            free_stack[range_int{free_top}.index()] = free_stack[boundary.index()];
+            free_stack[(next - range_constant<1>()).index()] = free_stack[boundary.index()];
         free_stack[boundary.index()] = idx.to<PackedSliceIndex>();
         free_top = next.to<decltype(free_top)>();
     }
@@ -492,7 +493,7 @@ struct SlicePool {
     void study_trim_bulk_idle_cache() {
         if (!study_adaptive_cache || study_bulk_borrowed != 0) return;
         for (i64 n = 0; n != 8 && bulk_cached_count > study_bulk_cache_limit; ++n) {
-            range_int<0, __int128_t{UINT32_MAX} + 1> position;
+            SliceIndex position;
             if (!position.try_set(
                     (range_int{bulk_free_top} - range_int{bulk_cached_count}).value()))
                 RUT_TRAP("SlicePool cached bulk count exceeds free count");
@@ -518,16 +519,19 @@ private:
     static constexpr u32 kDeferredBodyClear = u32{1} << 31;
     static_assert(kMaxBulkSlices < kDeferredBodyClear);
 
-    using SliceIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using SliceCount = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using PositiveSliceCount = range_int<1, __int128_t{UINT32_MAX} + 1>;
+    using SliceIndex = range_int<0, UINT32_MAX>;
 
-    [[nodiscard]] static SliceIndex increment_count(SliceIndex current, SliceIndex capacity) {
-        SliceIndex next;
+    [[nodiscard]] static PositiveSliceCount increment_count(SliceCount current,
+                                                            SliceCount capacity) {
+        PositiveSliceCount next;
         if (!next.try_set_at_most(current + range_constant<1>(), capacity))
             RUT_TRAP("SlicePool count exceeds capacity");
         return next;
     }
 
-    [[nodiscard]] static SliceIndex decrement_count(SliceIndex current) {
+    [[nodiscard]] static SliceIndex decrement_count(SliceCount current) {
         if (current == 0) RUT_TRAP("SlicePool count underflow");
         return current.max(range_constant<1>()) - range_constant<1>();
     }
@@ -669,6 +673,7 @@ private:
         const u32 cache_limit_now =
             study_bulk_burst && study_bulk_cache_limit < 128 ? 128 : study_bulk_cache_limit;
         const auto next = increment_count(range_int{bulk_free_top}, range_int{bulk_max_count});
+        const auto slot = next - range_constant<1>();
         if (bulk_cached_count < cache_limit_now) {
             // Hot: zero in place, since MADV_DONTNEED would make every reuse
             // fault its pages back in. Bytes past `dirty` are still zero from
@@ -678,11 +683,10 @@ private:
                 // Every chain borrower starts with len=offset=0 and preserves
                 // this high-water mark until a scrubbed loan or discard.
                 __builtin_memcpy(ptr, &dirty, sizeof(dirty));
-                bulk_free[range_int{bulk_free_top}.index()] =
-                    idx.to<PackedSliceIndex>() | kDeferredBodyClear;
+                bulk_free[slot.index()] = idx.to<PackedSliceIndex>() | kDeferredBodyClear;
             } else {
                 clear_bulk_bytes(ptr, dirty);
-                bulk_free[range_int{bulk_free_top}.index()] = idx.to<PackedSliceIndex>();
+                bulk_free[slot.index()] = idx.to<PackedSliceIndex>();
             }
             bulk_free_top = next.to<decltype(bulk_free_top)>();
             bulk_cached_count =
@@ -703,8 +707,7 @@ private:
         SliceIndex boundary;
         if (!boundary.try_set((range_int{bulk_free_top} - range_int{bulk_cached_count}).value()))
             RUT_TRAP("SlicePool cached bulk count exceeds free count");
-        if (bulk_cached_count != 0)
-            bulk_free[range_int{bulk_free_top}.index()] = bulk_free[boundary.index()];
+        if (bulk_cached_count != 0) bulk_free[slot.index()] = bulk_free[boundary.index()];
         bulk_free[boundary.index()] = idx.to<PackedSliceIndex>();
         bulk_free_top = next.to<decltype(bulk_free_top)>();
     }
