@@ -2887,12 +2887,18 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
             }
             const auto body_len = (cached - header).max(range_constant<0>());
             conn.send_buf.reset();
+            bool complete = false;
             if (conn.send_buf.write(conn.response_header_buf.data(),
-                                    conn.response_header_buf.len()) !=
-                    conn.response_header_buf.len() ||
-                conn.send_buf.write(conn.upstream_recv_buf.data() + header.index(),
-                                    body_len.value()) !=
-                    body_len.to<decltype(conn.send_buf.len())>()) {
+                                    conn.response_header_buf.len()) ==
+                conn.response_header_buf.len()) {
+                range_int<0, UINT32_MAX> start;
+                const auto* source = conn.upstream_recv_buf.data();
+                const auto* body = start.try_set(header.value()) ? source + start.index()
+                                                                 : source + header.index();
+                complete = conn.send_buf.write(body, body_len.value()) ==
+                           body_len.to<decltype(conn.send_buf.len())>();
+            }
+            if (!complete) {
                 loop->close_conn(conn);
                 return true;
             }
@@ -7697,9 +7703,11 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
         if (conn.req_body_mode != BodyMode::Chunked) return false;
         ChunkedParser probe = conn.req_chunk_parser;
         if (probe.state == ChunkedParser::State::Complete) return true;
+        range_int<0, UINT32_MAX> start;
+        if (suffix == 0 || !start.try_set(initial.value())) return false;
         Http1BufferExtent consumed;
         return scan_request_chunks(
-                   probe, conn.recv_buf.data() + initial.index(), suffix, &consumed) ==
+                   probe, conn.recv_buf.data() + start.index(), suffix, &consumed) ==
                ChunkStatus::Done;
     };
     if (intermediate_body_send_owner && suffix_completes_body()) {
@@ -10939,7 +10947,8 @@ void h2_proxy_finish(Loop* loop,
         }
         // Preserve the body before retiring upstream_recv_buf. The owner points
         // only at this bounded scratch after teardown.
-        const u8* body = conn.upstream_recv_buf.data() + range_int{hdr_end}.index();
+        const auto start = range_int{hdr_end}.min(range_constant<UINT32_MAX - 1>());
+        const u8* body = conn.upstream_recv_buf.data() + start.index();
         memcpy(h2->pending_synth, body, body_len);
         u8 response_scratch[8192];
         H2Dispatch<Loop> d{loop, &conn, response_scratch, sizeof(response_scratch), 0, false};
