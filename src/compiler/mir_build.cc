@@ -3434,10 +3434,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     range_int<0, HirMatchArm::kMaxPreludeGuards> current_guard;
                     if (!current_guard.try_set(gi))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                    const auto next_guard = current_guard + range_constant<1>();
-                    guard_block.term.then_block = next_guard < arm.guards.len
-                                                      ? guard_index[ai][next_guard.index()]
-                                                      : body_index[ai];
+                    range_int<1, HirMatchArm::kMaxPreludeGuards> next_guard;
+                    guard_block.term.then_block =
+                        next_guard.try_set((current_guard + range_constant<1>()).value()) &&
+                                next_guard < arm.guards.len
+                            ? guard_index[ai][next_guard.index()]
+                            : body_index[ai];
                     guard_block.term.else_block = guard_fail_index[ai][gi];
                     auto binding = append_phase_binds(guard_block, arm, gi, &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
@@ -4250,7 +4252,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                              : match_arm_body_index[ai];
                             case_block.term.else_block = match_arm_body_index[ai];
                             if (ai < range_int{match_test_count}.index()) {
-                                range_int<0, HirControl::kMaxMatchArms> index;
+                                range_int<0, HirControl::kMaxMatchArms - 1> index;
                                 if (!index.try_set(ai))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           arm.span);
@@ -5864,11 +5866,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         auto cond = mir_value(arm.guards[gi].cond, module, &fn, body_ctx.value());
                         if (!cond) return core::make_unexpected(cond.error());
                         guard_block.term.cond = cond.value();
-                        const auto next_guard = range_int{gi} + range_constant<1>();
+                        range_int<1, HirForLoopMatchArm::kMaxPreludeGuards> next_guard;
                         guard_block.term.then_block =
                             body_match_arm_has_effectful_local(arm, ai)
                                 ? body_match_guard_target(arm, ai, gi)
-                                : (next_guard < arm.prelude_guard_count()
+                                : (next_guard.try_set(
+                                       (range_int{gi} + range_constant<1>()).value()) &&
+                                           next_guard < arm.prelude_guard_count()
                                        ? body_match_prelude_guard_index[ai][next_guard.index()]
                                        : body_match_case_index[ai]);
                         guard_block.term.else_block = body_match_prelude_guard_fail_index[ai][gi];
@@ -6080,9 +6084,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     test_block.term.rhs = arm_pattern.value();
                     test_block.term.then_block = body_match_arm_entry_index(
                         body_match.arms[ai.index()], ai.to<decltype(body_match.arms.len)>());
-                    const auto next_test = ai + range_constant<1>();
+                    range_int<1, HirForLoopMatch::kMaxMatchArms> next_test;
                     test_block.term.else_block =
-                        next_test < body_match_non_wildcard_count.value()
+                        next_test.try_set((ai + range_constant<1>()).value()) &&
+                                next_test < body_match_non_wildcard_count.value()
                             ? body_match_extra_test_index[next_test.index()]
                             : body_match_fallthrough_target(ai.to<decltype(body_match.arms.len)>());
                     if (!fn.blocks.push(test_block))
