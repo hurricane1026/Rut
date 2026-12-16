@@ -397,7 +397,7 @@ public:
                                  self().conns[0];
                              }) {
             if (!self().conn_generations.is_live(handle)) return nullptr;
-            range_int<0, __int128_t{UINT32_MAX} + 1> slot;
+            ConnGenerationTable::SlotIndex slot;
             if (!slot.try_set(handle.index)) return nullptr;
             if constexpr (requires { self().conns.data(); }) {
                 return &self().conns.data()[slot.index()];

@@ -271,7 +271,7 @@ struct SlabPool {
     }
 
 private:
-    using SlotIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using SlotIndex = range_int<0, UINT32_MAX>;
 
     [[nodiscard]] bool try_slot(i64 idx, SlotIndex* out_slot) const {
         constexpr i64 kCap = Cap;
