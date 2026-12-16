@@ -2077,8 +2077,10 @@ struct Builder {
             buf = mod->arena->alloc_array<char>(size);
             if (!buf) return 0;
             for (Count i; i < size.value();) {
-                buf[i.index()] = body.ptr[i.index()];
-                if (!i.try_set((i + range_constant<1>()).value())) return 0;
+                Index index;
+                if (!index.try_set(i.value())) return 0;
+                buf[index.index()] = body.ptr[index.index()];
+                i = index + range_constant<1>();
             }
         }
         mod->response_body_count =
@@ -2145,8 +2147,10 @@ struct Builder {
                 char* buf = mod->arena->template alloc_array<char>(size);
                 if (!buf) return false;
                 for (Count k; k < size.value();) {
-                    buf[k.index()] = s.ptr[k.index()];
-                    if (!k.try_set((k + range_constant<1>()).value())) return false;
+                    Index index;
+                    if (!index.try_set(k.value())) return false;
+                    buf[index.index()] = s.ptr[index.index()];
+                    k = index + range_constant<1>();
                 }
                 *out = {buf, s.len};
                 return true;
