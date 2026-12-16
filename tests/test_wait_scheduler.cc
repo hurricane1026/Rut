@@ -71,8 +71,7 @@ void publish(SmallLoop& loop, Connection& c, u32 id) {
 struct Owners {
     SmallLoop loop;
     rut::MappedArray<Connection> nodes;
-    u32 count;
-    explicit Owners(u32 n) : count(n) {
+    explicit Owners(decltype(nodes.size()) n) {
         if (!nodes.init(n)) RUT_TRAP("Failed to map test connections");
         loop.setup();
         loop.setup_external_conns(nodes.data(), n);
@@ -81,7 +80,7 @@ struct Owners {
     }
     ~Owners() {
         loop.discard_ready_jit_handlers();
-        for (u32 i = 0; i < count; ++i) loop.timer.remove(&nodes[i]);
+        for (decltype(nodes.size()) i = 0; i < nodes.size(); ++i) loop.timer.remove(&nodes[i]);
     }
 };
 }  // namespace

@@ -1572,7 +1572,7 @@ TEST(nginx_http_profile_parser,
     rut::MappedArray<char> storage;
     range_int<1, __int128_t{UINT32_MAX} + 1> checked_size;
     REQUIRE(checked_size.try_set(commented.size()));
-    REQUIRE(storage.init(checked_size.to<u32>()));
+    REQUIRE(storage.init(checked_size.to<decltype(storage.size())>()));
     memcpy(storage.data(), commented.data(), commented.size());
     auto parsed = nginx::parse_http_profile({storage.data(), storage.size()});
     REQUIRE(parsed);

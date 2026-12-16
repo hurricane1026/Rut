@@ -6906,9 +6906,9 @@ TEST(uring, simultaneous_peer_close_burst_does_not_fail_backend) {
 
     rut::MappedArray<Connection> conns;
     REQUIRE(conns.init(kPeers));
-    rut::MappedArray<i32> local;
+    rut::MappedArray<decltype(Connection::fd)> local;
     REQUIRE(local.init(kPeers));
-    rut::MappedArray<i32> peer;
+    rut::MappedArray<decltype(Connection::fd)> peer;
     REQUIRE(peer.init(kPeers));
     u32 made = 0;
     for (; made < kPeers; ++made) {
@@ -6939,7 +6939,7 @@ TEST(uring, simultaneous_peer_close_burst_does_not_fail_backend) {
         // hang guard; a healthy run drains all terminals in a handful of waits.
         for (u32 attempt = 0; attempt < 64 && eofs < kPeers && backend.failure_code() == 0;
              ++attempt) {
-            const u32 n = backend.wait(events, kMaxEventsPerWait, conns.data(), kPeers);
+            const auto n = backend.wait(events, kMaxEventsPerWait, conns.data(), kPeers);
             // Real add_recv tokens are all in range: the linear fallback scan
             // must stay off for the whole burst.
             out_of_range_seen |= backend.downstream_recv_terminal_out_of_range_windows != 0;
@@ -36556,7 +36556,7 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
                                             body_len);
     range_int<1, sizeof(request_header)> checked_request_header;
     REQUIRE(checked_request_header.try_set(request_header_len));
-    const u32 request_len = checked_request_header.to<u32>() + body_len;
+    const auto request_len = checked_request_header.to<decltype(body_len)>() + body_len;
     rut::MappedArray<u8> request;
     REQUIRE(request.init(request_len));
     memcpy(request.data(), request_header, checked_request_header.to_u64());
@@ -36598,7 +36598,7 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
                                          over_body_len);
     range_int<1, sizeof(over_header)> checked_over_header;
     REQUIRE(checked_over_header.try_set(over_header_len));
-    const u32 over_len = checked_over_header.to<u32>() + over_body_len;
+    const auto over_len = checked_over_header.to<decltype(body_len)>() + over_body_len;
     rut::MappedArray<u8> over_request;
     REQUIRE(over_request.init(over_len));
     memcpy(over_request.data(), over_header, checked_over_header.to_u64());
