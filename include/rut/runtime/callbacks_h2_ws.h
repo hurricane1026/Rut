@@ -222,7 +222,9 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
             !next_remaining.try_set((remaining - h.name.len).value()) ||
             !decltype(name_bytes)::try_make(h.name.len.value(), &name_bytes))
             return false;
-        char* const name = names + offset.index();
+        const auto name_start = offset.min(range_constant<INT64_MAX - 1>());
+        char* const name =
+            name_bytes.size() == 0 ? names + offset.index() : names + name_start.index();
         for (const auto j : name_bytes) {
             char ch = h.name.ptr[j.index()];
             range_int<'A', 'Z' + 1> upper;
