@@ -318,7 +318,8 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
     }
 
     if (!append('\n', cap)) return pos.to<decltype(buf_size)>();
-    if (pos < cap.value()) buf[pos.index()] = '\0';
+    range_int<0, UINT32_MAX> terminator;
+    if (pos < cap.value() && terminator.try_set(pos.value())) buf[terminator.index()] = '\0';
     return pos.to<decltype(buf_size)>();
 }
 
@@ -382,7 +383,8 @@ inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
     put_unsigned(s.requests_total);
     put("\n");
 
-    if (pos < cap.value()) buf[pos.index()] = '\0';
+    range_int<0, UINT32_MAX> terminator;
+    if (pos < cap.value() && terminator.try_set(pos.value())) buf[terminator.index()] = '\0';
     return pos.to<decltype(buf_size)>();
 }
 
