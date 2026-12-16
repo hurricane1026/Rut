@@ -7943,16 +7943,16 @@ public:
             c.on_send != &on_response_sent<IoUringEventLoop>)
             return false;
         const auto& send = backend.send_state[c.id];
-        const auto remaining = (range_int{c.local_body_send_len} - range_int{c.send_progress})
-                                   .max(range_constant<0>());
+        const auto progress = range_int{c.send_progress};
+        const auto remaining =
+            (range_int{c.local_body_send_len} - progress).max(range_constant<0>());
         // A memory send reads the config-owned body bytes; a file send
         // (add_send_file) reads the config-owned sealed memfd, whose POLLOUT
         // continuation calls sendfile again from wait(). Either way the config
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
-        const bool memory_send =
-            send.src.data() ==
-            c.local_body_cursor.data() + range_int{c.send_progress}.template to<i64>();
+        const auto start = progress.min(range_constant<UINT32_MAX - 1>());
+        const bool memory_send = send.src.data() == c.local_body_cursor.data() + start.index();
         range_int<0, __int128_t{UINT32_MAX} + 1> body_offset;
         const bool file_send =
             !send.src.valid() && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&

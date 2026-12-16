@@ -4522,8 +4522,10 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 
     conn.send_progress = 0;
     if (conn.local_body_send_len != 0) {
-        conn.local_body_cursor =
-            conn.local_body_cursor.advance(range_int{conn.local_body_send_len}.template to<i64>());
+        const auto sent = range_int{conn.local_body_send_len};
+        range_int<1, UINT32_MAX> step;
+        conn.local_body_cursor = conn.local_body_cursor.advance(
+            step.try_set(sent.value()) ? step.value() : sent.value());
         conn.local_body_send_len = 0;
     }
     if (conn.local_body_remaining != 0) {
