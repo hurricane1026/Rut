@@ -152,9 +152,10 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
                     ve = ve.max(range_constant<1>()) - range_constant<1>();
                 RequestLength value_len;
                 if (!checked_span_length(vs, ve, &value_len)) return {nullptr, 0};
-                if (!unique) return {p + vs.index(), value_len};
+                const auto value_start = vs.min(range_constant<UINT32_MAX - 1>());
+                if (!unique) return {p + value_start.index(), value_len};
                 if (first.ptr != nullptr) return {nullptr, 0};
-                first = {p + vs.index(), value_len};
+                first = {p + value_start.index(), value_len};
             }
         }
         i = line_end + range_constant<2>();
@@ -200,7 +201,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (i >= end.value() || read_request_byte(p, i.value()) != ' ') return trusted_fallback();
     RequestLength target_len;
     if (!checked_span_length(ts, i, &target_len)) return RequestTargetStatus::Invalid;
-    *out = {p + ts.index(), target_len};
+    const auto target_start = ts.min(range_constant<UINT32_MAX - 1>());
+    *out = {p + target_start.index(), target_len};
     return RequestTargetStatus::Present;
 }
 
@@ -241,7 +243,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
             while (i < plen.value() && read_request_byte(p, i.value()) != '&' &&
                    read_request_byte(p, i.value()) != '#')
                 i = advance_byte(i);
-            vp = p + vs.index();
+            RequestIndex value_start;
+            vp = value_start.try_set(vs.value()) ? p + value_start.index() : p + vs.index();
             if (!checked_span_length(vs, i, &vlen)) return {nullptr, 0};
         }
         if (Str{p + key_slot.index(), klen}.eq(Str{name, name_len}))
@@ -336,8 +339,12 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                 if (!checked_span_length(key_start, key_end, &key_len) ||
                     !checked_span_length(cookie_start, cookie_end, &value_len))
                     return {nullptr, 0};
-                if (Str{p + key_start.index(), key_len}.eq(Str{name, name_len}))
-                    return {p + cookie_start.index(), value_len};
+                constexpr auto last_byte = range_constant<UINT32_MAX - 1>();
+                const auto key_slot = key_start.min(last_byte);
+                if (Str{p + key_slot.index(), key_len}.eq(Str{name, name_len})) {
+                    const auto value_slot = cookie_start.min(last_byte);
+                    return {p + value_slot.index(), value_len};
+                }
             }
         }
         line = line_end + range_constant<2>();
