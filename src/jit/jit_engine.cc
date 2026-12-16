@@ -209,15 +209,23 @@ bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
         }
 
         const size_t pattern_prefix_len = strlen(kPatternPrefix);
-        const size_t suffix_len = name_len - pattern_prefix_len;
-        const size_t db_prefix_len = strlen(kDbPrefix);
-        if (db_prefix_len + suffix_len >= sizeof(slot->symbol)) {
+        range_int<0, sizeof(slot->symbol)> suffix_size;
+        const auto admit_suffix = [&] [[nodiscard]] () {
+            size_t suffix_len;
+            return !sub_overflow(name_len, pattern_prefix_len, &suffix_len) &&
+                   suffix_size.try_set(suffix_len);
+        };
+        range_int<0, sizeof(slot->symbol)> db_prefix_size;
+        range_int<0, sizeof(slot->symbol)> terminator;
+        if (!admit_suffix() || !db_prefix_size.try_set(strlen(kDbPrefix)) ||
+            !terminator.try_set((db_prefix_size + suffix_size).value())) {
             log_error("jit: regex symbol name too long", nullptr);
             return false;
         }
-        memcpy(slot->symbol, kDbPrefix, db_prefix_len);
-        memcpy(slot->symbol + db_prefix_len, name + pattern_prefix_len, suffix_len);
-        slot->symbol[db_prefix_len + suffix_len] = '\0';
+        memcpy(slot->symbol, kDbPrefix, db_prefix_size.to_u64());
+        memcpy(
+            slot->symbol + db_prefix_size.index(), name + pattern_prefix_len, suffix_size.to_u64());
+        terminator.at(slot->symbol) = '\0';
 
         LLVMValueRef db_global = LLVMGetNamedGlobal(mod, slot->symbol);
         if (!db_global) {
