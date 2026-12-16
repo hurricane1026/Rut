@@ -3679,8 +3679,10 @@ public:
 
     void defer_recv_rearm(const Connection& c) {
         if (c.id >= connection_capacity || recv_rearm_words.data() == nullptr) return;
-        u64& word = recv_rearm_words[c.id / 64];
-        const u64 bit = u64{1} << (c.id & 63u);
+        const auto slot = range_int{c.id};
+        const auto word_index = slot.template divided_by<64>();
+        u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
+        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).value();
         if ((word & bit) != 0) return;
         word |= bit;
         recv_rearm_count++;
@@ -3688,8 +3690,10 @@ public:
 
     void clear_deferred_recv(u32 cid) {
         if (recv_rearm_count == 0 || cid >= connection_capacity) return;
-        u64& word = recv_rearm_words[cid / 64];
-        const u64 bit = u64{1} << (cid & 63u);
+        const auto slot = range_int{cid};
+        const auto word_index = slot.template divided_by<64>();
+        u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
+        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).value();
         if ((word & bit) == 0) return;
         word &= ~bit;
         recv_rearm_count--;
@@ -6878,7 +6882,10 @@ public:
             body_pump_ready_words.data() == nullptr)
             return;
         c.response_read_deadline_post_commit_pump_pending = true;
-        body_pump_ready_words[c.id / 64] |= u64{1} << (c.id & 63u);
+        const auto slot = range_int{c.id};
+        const auto word_index = slot.template divided_by<64>();
+        body_pump_ready_words[word_index.template to<decltype(body_pump_ready_words.size())>()] |=
+            u64{1} << bounded_remainder<64>(slot.to_u64()).value();
         response_read_deadline_body_pump_pending = true;
     }
 

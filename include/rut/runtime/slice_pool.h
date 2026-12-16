@@ -570,18 +570,19 @@ private:
         const auto remaining = decrement_count(range_int{bulk_free_top});
         bulk_free_top = remaining.to<decltype(bulk_free_top)>();
         const auto entry = bulk_free[remaining.index()];
-        const u32 idx = entry & ~kDeferredBodyClear;
+        const auto idx = range_int{entry & ~kDeferredBodyClear};
         if (bulk_cached_count != 0)
             bulk_cached_count =
                 decrement_count(range_int{bulk_cached_count}).to<decltype(bulk_cached_count)>();
-        bulk_in_use[idx / 64] |= u64{1} << (idx & 63u);
+        bulk_in_use[idx.divided_by<64>().index()] |= u64{1}
+                                                     << bounded_remainder<64>(idx.to_u64()).value();
         study_bulk_borrowed =
             increment_count(range_int{study_bulk_borrowed}, range_int{bulk_max_count})
                 .to<decltype(study_bulk_borrowed)>();
         if (study_bulk_borrowed > study_bulk_peak_borrowed)
             study_bulk_peak_borrowed = study_bulk_borrowed;
         if (study_adaptive_cache && study_bulk_borrowed >= 128) study_bulk_burst = true;
-        u8* const ptr = bulk_base + range_int{idx}.scaled_by<kBulkSliceSize>().index();
+        u8* const ptr = bulk_base + idx.scaled_by<kBulkSliceSize>().index();
         if ((entry & kDeferredBodyClear) != 0) {
             BulkDirtyExtent dirty = 0;
             __builtin_memcpy(&dirty, ptr, sizeof(dirty));
