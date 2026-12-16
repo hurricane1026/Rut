@@ -3734,7 +3734,8 @@ extern "C" u32 rut_helper_regex_scratch_cache_entry_count_for_test() {
 extern "C" u32 rut_helper_regex_scratch_cache_count_for_test() {
     pthread_mutex_lock(&g_regex_cache_list_mutex);
     u32 count = 0;
-    for (RegexScratchCache* cache = g_regex_caches; cache != nullptr; cache = cache->next) count++;
+    for (RegexScratchCache* cache = g_regex_caches; cache != nullptr; cache = cache->next)
+        if (!try_add_to(&count, decltype(count){1})) break;
     pthread_mutex_unlock(&g_regex_cache_list_mutex);
     return count;
 }
