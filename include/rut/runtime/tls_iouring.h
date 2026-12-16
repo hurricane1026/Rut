@@ -257,10 +257,16 @@ template <class Self>
     auto remaining = total;
     while (remaining != 0) {
         const auto consumed = (total - remaining).max(range_constant<0>());
+        range_int<0, INT64_MAX> source_slot;
+        if (!source_slot.try_set(consumed.value())) {
+            *out_consumed = consumed.value();
+            return TlsFill::Fatal;
+        }
         const auto chunk = remaining.min(range_constant<INT32_MAX>());
         tls_engine_set_output(c.tls_engine, c.tls_out_buf.write_ptr(), c.tls_out_buf.write_avail());
         TlsOp st = TlsOp::Ok;
-        const i64 kW = tls_engine_write(c.tls_engine, src + consumed.index(), chunk.value(), &st);
+        const i64 kW =
+            tls_engine_write(c.tls_engine, src + source_slot.index(), chunk.value(), &st);
         c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));
         if (kW > 0) {
             range_int<1, __int128_t{INT32_MAX} + 1> written;

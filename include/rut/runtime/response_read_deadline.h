@@ -2378,6 +2378,8 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         return false;
     const auto send_len = send_len_bounded.to<decltype(c.response_header_buf.len())>();
     const auto retained_len = retained_len_bounded.to<decltype(c.upstream_recv_buf.len())>();
+    range_int<0, UINT32_MAX> header_slot;
+    range_int<0, UINT32_MAX> raw_slot;
     return c.response_read_deadline_post_commit_origin_received == body_len &&
            c.response_read_deadline_post_commit_send_body == body_len &&
            c.response_read_deadline_post_commit_downstream_submitted == body_len &&
@@ -2395,8 +2397,9 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.response_read_deadline_send_upstream_episode ==
                c.response_read_deadline_post_commit_episode &&
            c.response_read_deadline_send_owner_generation != 0 &&
-           __builtin_memcmp(c.response_header_buf.data() + header_len.index(),
-                            c.upstream_recv_buf.data() + raw_header_end.index(),
+           header_slot.try_set(header_len.value()) && raw_slot.try_set(raw_header_end.value()) &&
+           __builtin_memcmp(c.response_header_buf.data() + header_slot.index(),
+                            c.upstream_recv_buf.data() + raw_slot.index(),
                             body_len.to_u64()) == 0;
 }
 

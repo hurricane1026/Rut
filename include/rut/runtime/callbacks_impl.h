@@ -639,12 +639,15 @@ using ProbeHostLength = range_int<0, kProbeHostBytes + 1>;
         const Str digits = format_integer(number, scratch);
         range_int<1, 6> length;
         if (!length.try_set(digits.len.value())) return false;
-        const auto start = written;
-        const auto end = start + length;
-        if (!written.try_set(separator ? (end + range_constant<1>()).value() : end.value()))
+        const auto end = written + length;
+        range_int<0, kProbeHostBytes> start;
+        range_int<0, kProbeHostBytes> separator_slot;
+        if (!start.try_set(written.value()) ||
+            (separator && !separator_slot.try_set(end.value())) ||
+            !written.try_set(separator ? (end + range_constant<1>()).value() : end.value()))
             return false;
         __builtin_memcpy(out + start.index(), digits.ptr, length.index());
-        if (separator) out[end.index()] = separator;
+        if (separator) separator_slot.at(out) = separator;
         return true;
     };
     const auto* bytes = reinterpret_cast<const u8*>(&addr.sin_addr.s_addr);
