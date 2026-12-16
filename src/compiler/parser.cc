@@ -4145,11 +4145,12 @@ struct Parser {
                                                   span_from(*key.value()));
                         }
                         const Str kText = value.value()->text;
-                        if ((seen & bit) || !kText.len.value() ||
-                            kText.len.value() >= range_int{capacity}.to<i64>())
+                        range_int<1, UINT32_MAX> length;
+                        if ((seen & bit) || !length.try_set(kText.len.value()) ||
+                            length >= capacity)
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   span_from(*value.value()));
-                        for (i64 i = 0; i < kText.len.value(); i++) {
+                        for (i64 i = 0; i < length.value(); i++) {
                             const u8 kByte = byte_value(kText.ptr[i]);
                             if (kByte < 32 || kByte == 127 || kByte == '\\')
                                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -4162,7 +4163,7 @@ struct Parser {
                                                       span_from(*value.value()));
                             dst[i] = kText.ptr[i];
                         }
-                        dst[kText.len.index()] = 0;
+                        dst[length.index()] = 0;
                         seen |= bit;
                         if (cur().type == TokenType::RBrace) break;
                         if (cur().type == TokenType::Comma) advance();

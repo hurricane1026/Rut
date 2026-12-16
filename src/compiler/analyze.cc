@@ -472,8 +472,10 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
         // Array is concrete iff its element shape is concrete and the element
         // shape is actually resolved. Element shape is already interned (the
         // caller passed array_elem_shape_index), so just look it up.
+        range_int<0, HirModule::kMaxTypeShapes> element_index;
         shape.is_concrete = array_elem_shape_index < mod->type_shapes.len &&
-                            mod->type_shapes[array_slot.index()].is_concrete;
+                            element_index.try_set(array_slot.value()) &&
+                            mod->type_shapes[element_index.index()].is_concrete;
     }
     if (type == HirTypeKind::Tuple) {
         shape.is_concrete = true;
@@ -3423,11 +3425,14 @@ static HirExpr make_expected_param_expr(const HirFunction::ParamDecl& param) {
         !struct_slot.try_set(struct_index) || !shape_slot.try_set(shape_index) ||
         !count.try_set(tuple.len))
         return frontend_error(FrontendError::UnsupportedSyntax, span);
-    if (!has_int_range && shape_slot.index() != 0xffffffffLL &&
-        shape_slot.index() < range_int{mod->type_shapes.len}.index() &&
-        mod->type_shapes[shape_slot.index()].has_int_range) {
-        has_int_range = true;
-        int_range = mod->type_shapes[shape_slot.index()].int_range;
+    range_int<0, HirModule::kMaxTypeShapes> shape_index_in_table;
+    if (!has_int_range && shape_slot < mod->type_shapes.len &&
+        shape_index_in_table.try_set(shape_slot.value())) {
+        const auto& shape = mod->type_shapes[shape_index_in_table.index()];
+        if (shape.has_int_range) {
+            has_int_range = true;
+            int_range = shape.int_range;
+        }
     }
     if (integer_bits(type) && has_int_range && is_canonical_power_of_two(int_range)) {
         type = storage_type_kind<HirTypeKind>(int_range.storage);
@@ -17762,18 +17767,19 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             decoded_expression_string(expr.args[0]->str_value, mod, expr.args[0]->span);
         if (!decoded_name) return core::make_unexpected(decoded_name.error());
         const Str name = decoded_name.value();
-        if (name.len.value() == 0 || name.len.value() > 255)
+        char key[256];
+        range_int<1, sizeof(key)> length;
+        if (!length.try_set(name.len.value()))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("invalid environment name"));
-        char key[256];
-        for (i64 i = 0; i < name.len.value(); ++i) {
+        for (i64 i = 0; i < length.value(); ++i) {
             if (name.ptr[i] == '\0' || name.ptr[i] == '=')
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("invalid environment name"));
             key[i] = name.ptr[i];
         }
-        key[name.len.index()] = '\0';
+        key[length.index()] = '\0';
         const char* value = getenv(key);
         if (value == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -24484,18 +24490,18 @@ static FrontendResult<void> validate_imported_selected_names(
     range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
     if (!count.try_set(tuple_len)) return false;
     const auto remap = [&](HirTypeKind kind, auto* variant_id, auto* structure_id) {
-        const auto source_structure = range_int{*structure_id};
-        const auto source_variant = range_int{*variant_id};
-        if (kind == HirTypeKind::Struct &&
-            source_structure.value() < imported.module->structs.len) {
+        range_int<0, HirModule::kMaxStructs> source_structure;
+        if (kind == HirTypeKind::Struct && source_structure.try_set(*structure_id) &&
+            source_structure < imported.module->structs.len) {
             const Str name = import_visible_name(
                 imported, imported.module->structs[source_structure.index()].name);
             const auto found = range_int{find_struct_index(target, name)};
             if (found.value() < target.structs.len)
                 *structure_id = found.to<decltype(HirStruct::FieldDecl::struct_index)>();
         }
-        if (kind == HirTypeKind::Variant &&
-            source_variant.value() < imported.module->variants.len) {
+        range_int<0, HirModule::kMaxVariants> source_variant;
+        if (kind == HirTypeKind::Variant && source_variant.try_set(*variant_id) &&
+            source_variant < imported.module->variants.len) {
             const Str name = import_visible_name(
                 imported, imported.module->variants[source_variant.index()].name);
             const auto found = range_int{find_variant_index(target, name)};

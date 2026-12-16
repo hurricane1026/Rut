@@ -425,8 +425,8 @@ static bool copy_str(MmapArena& arena, Str src, Str* out) {
     const u32 capacity = (length + range_int<1, 2>{}).to<u32>();
     char* mem = arena.alloc_array<char>(capacity);
     if (!mem) return false;
-    for (i64 i = 0; i < src.len.value(); i++) mem[i] = src.ptr[i];
-    mem[src.len.index()] = '\0';
+    for (i64 i = 0; i < length.value(); i++) mem[i] = src.ptr[i];
+    mem[length.index()] = '\0';
     out->ptr = mem;
     out->len = src.len;
     return true;
@@ -719,17 +719,22 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
     auto n = bounded_index;
     constexpr char digits[] = "0123456789";
     do {
-        if (digits_used.value() >= 10) return false;
-        tmp[digits_used.index()] = digits[bounded_remainder<10>(n.to_u64()).index()];
-        if (!digits_used.try_set((digits_used + range_constant<1>()).value())) return false;
+        range_int<0, sizeof(tmp)> slot;
+        if (!slot.try_set(digits_used.value())) return false;
+        tmp[slot.index()] = digits[bounded_remainder<10>(n.to_u64()).index()];
+        digits_used = slot + range_constant<1>();
         const auto quotient = n.divided_by<10>();
         if (!n.try_set(quotient.value())) return false;
     } while (n != 0);
     while (digits_used.value() != 0) {
-        if (!digits_used.try_set((digits_used - range_constant<1>()).value())) return false;
-        if (pos.value() >= 64) return false;
-        buf[pos.index()] = tmp[digits_used.index()];
-        if (!pos.try_set((pos + range_constant<1>()).value())) return false;
+        range_int<1, sizeof(tmp) + 1> remaining;
+        if (!remaining.try_set(digits_used.value())) return false;
+        const auto digit = remaining - range_constant<1>();
+        digits_used = digit;
+        range_int<0, sizeof(buf)> slot;
+        if (!slot.try_set(pos.value())) return false;
+        buf[slot.index()] = tmp[digit.index()];
+        pos = slot + range_constant<1>();
     }
     return copy_str(arena, {buf, pos.value()}, out);
 }

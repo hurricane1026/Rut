@@ -106,8 +106,9 @@ namespace rut::rir {
     if (!fn.has_explicit_resume_blocks || next_state == 0 || next_state > fn.yield_count ||
         next_state >= Function::kMaxResumeBlocks || !fn.blocks)
         return false;
-    const auto resume_id = range_int{fn.resume_blocks[next_state]};
-    if (resume_id >= fn.block_count) return false;
+    range_int<0, UINT32_MAX> resume_id;
+    if (!resume_id.try_set(fn.resume_blocks[next_state]) || resume_id >= fn.block_count)
+        return false;
     const Block& resume = fn.blocks[resume_id.index()];
     range_int<4, __int128_t{UINT32_MAX} + 1> instructions;
     if (!resume.insts || !instructions.try_set(resume.inst_count)) return false;

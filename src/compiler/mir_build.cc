@@ -2706,10 +2706,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         };
         auto guard_arms = [&](const HirGuard& guard) -> const HirGuardMatchArm* {
             const auto& arms = module.guard_match_arms;
-            const auto start = range_int{guard.fail_match_start};
+            range_int<0, HirModule::kMaxGuardMatchArms> start;
             const auto size = range_int{guard.fail_match_count};
             if (arms.len > HirModule::kMaxGuardMatchArms || size == 0 ||
-                size > HirGuard::kMaxFailMatchArms || start + size > arms.len)
+                size > HirGuard::kMaxFailMatchArms || !start.try_set(guard.fail_match_start) ||
+                start + size > arms.len)
                 return nullptr;
             return &arms[start.index()];
         };

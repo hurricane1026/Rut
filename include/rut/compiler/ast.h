@@ -1000,35 +1000,39 @@ struct AstFile {
 
     bool add_response_body(const u8* bytes, u32 len, Str& out) {
         if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen) return false;
-        const i64 byte_len = range_int{len}.value();
+        const auto body_len = range_int{len};
+        using PoolOffset = range_int<0, kResponseBodyPoolBytes + 1>;
+        PoolOffset used;
+        if (!used.try_set(response_body_pool.len)) return false;
         // Reuse an identical previously decoded body so repeated literals share
         // one pool entry.
         for (u32 i = 0; i < response_body_entries.len; i++) {
             const ResponseBodyEntry& entry = response_body_entries[i];
             if (entry.len != len) continue;
+            PoolOffset start;
+            if (!start.try_set(entry.offset) || start + body_len > used.value()) return false;
+            const auto* stored = response_body_pool.data + start.index();
             bool same = true;
-            for (i64 j = 0; j < byte_len; j++) {
-                if (response_body_pool.data[range_int{entry.offset}.index() + j] != bytes[j]) {
+            for (i64 j = 0; j < body_len.value(); j++) {
+                if (stored[j] != bytes[j]) {
                     same = false;
                     break;
                 }
             }
             if (same) {
-                out = {reinterpret_cast<const char*>(&response_body_pool.data[entry.offset]), len};
+                out = {reinterpret_cast<const char*>(stored), len};
                 return true;
             }
         }
         if (response_body_entries.len >= kMaxStmtPool) return false;
-        if (response_body_pool.len > kResponseBodyPoolBytes ||
-            len > kResponseBodyPoolBytes - response_body_pool.len)
-            return false;
-        const auto start = range_int{response_body_pool.len};
-        for (i64 i = 0; i < byte_len; i++) {
+        const auto start = used;
+        if (start + body_len > kResponseBodyPoolBytes) return false;
+        for (i64 i = 0; i < body_len.value(); i++) {
             if (!response_body_pool.push(bytes[i])) return false;
         }
         if (!response_body_entries.push({start.to<decltype(ResponseBodyEntry::offset)>(), len}))
             return false;
-        out = {reinterpret_cast<const char*>(&response_body_pool.data[start.index()]), len};
+        out = {reinterpret_cast<const char*>(response_body_pool.data + start.index()), len};
         return true;
     }
 
