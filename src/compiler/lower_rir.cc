@@ -1372,7 +1372,12 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         auto result = b.emit_const_bool(false, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         const auto& st = mir.structs[struct_slot.index()];
-        for (auto i = range_int{st.fields.len}; i.try_decrement();) {
+        range_int<0, MirStruct::kMaxFields + 1> remaining;
+        if (!remaining.try_set(st.fields.len))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        while (remaining != 0) {
+            const auto i = remaining.max(range_constant<1>()) - range_constant<1>();
+            remaining = i;
             const auto& field = st.fields[i.index()];
             const auto field_shape = resolved_shape(mir, field);
             if (field.is_error_type) return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -1449,10 +1454,12 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         if (!initial) return frontend_error(FrontendError::OutOfMemory, span);
         auto result = initial.value();
         const auto& variant = mir.variants[variant_slot.index()];
-        range_int<0, MirVariant::kMaxCases + 1> i;
-        if (!i.try_set(variant.cases.len))
+        range_int<0, MirVariant::kMaxCases + 1> remaining;
+        if (!remaining.try_set(variant.cases.len))
             return frontend_error(FrontendError::UnsupportedSyntax, span);
-        while (i.try_decrement()) {
+        while (remaining != 0) {
+            const auto i = remaining.max(range_constant<1>()) - range_constant<1>();
+            remaining = i;
             const auto& c = variant.cases[i.index()];
             if (!c.has_payload) continue;
             const auto payload_shape = resolved_shape(mir, c);
