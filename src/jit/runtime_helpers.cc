@@ -2981,6 +2981,11 @@ struct RegexHandle {
     bool closing = false;
     pthread_mutex_t mutex = {};
     pthread_cond_t no_active_scans = {};
+
+    // Caller holds mutex.
+    [[nodiscard]] bool try_begin_scan() {
+        return (range_int{active_scans} + range_constant<1>()).to(&active_scans);
+    }
 };
 
 struct RegexScratchSlot {
@@ -3314,8 +3319,9 @@ static bool register_regex_handle(RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
     bool generation_available = false;
     for (u64 attempt = 0; attempt <= g_regex_live_count; attempt++) {
-        u64 candidate = g_regex_generation++;
-        if (candidate == 0) candidate = g_regex_generation++;
+        constexpr auto kOne = decltype(g_regex_generation){1};
+        const auto candidate = g_regex_generation == 0 ? kOne : g_regex_generation;
+        g_regex_generation = wrapping_add(candidate, kOne);
         generation_available = true;
         for (u32 i = 0; i < g_regex_live_count; i++) {
             if (g_regex_live_handles[i].generation == candidate) {
@@ -3359,11 +3365,10 @@ static bool register_regex_handle(RegexHandle* handle) {
 
 static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
     pthread_mutex_lock(&handle->mutex);
-    if (handle->closing || !handle->db) {
+    if (handle->closing || !handle->db || !handle->try_begin_scan()) {
         pthread_mutex_unlock(&handle->mutex);
         return false;
     }
-    handle->active_scans++;
     *db = handle->db;
     pthread_mutex_unlock(&handle->mutex);
     return true;
@@ -3488,11 +3493,10 @@ void* rut_helper_regex_adopt(void* database) {
     if (!valid_helper_span(subject, length) || !Str::try_make(subject, length, &input)) return 2;
     auto& handle = *static_cast<RegexHandle*>(db);
     pthread_mutex_lock(&handle.mutex);
-    if (handle.closing || !handle.capture_program) {
+    if (handle.closing || !handle.capture_program || !handle.try_begin_scan()) {
         pthread_mutex_unlock(&handle.mutex);
         return 2;
     }
-    handle.active_scans++;
     void* program = handle.capture_program;
     pthread_mutex_unlock(&handle.mutex);
     Str result;
@@ -3525,11 +3529,10 @@ void* rut_helper_regex_adopt(void* database) {
     if (!storage || !db) return 0;
     auto& handle = *static_cast<RegexHandle*>(db);
     pthread_mutex_lock(&handle.mutex);
-    if (handle.closing || !handle.capture_program) {
+    if (handle.closing || !handle.capture_program || !handle.try_begin_scan()) {
         pthread_mutex_unlock(&handle.mutex);
         return 0;
     }
-    ++handle.active_scans;
     void* program = handle.capture_program;
     pthread_mutex_unlock(&handle.mutex);
     Str result;
