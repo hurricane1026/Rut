@@ -4734,15 +4734,17 @@ extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
         (!data && length) || (!delimiter && delimiter_length))
         return -1;
     if (delimiter_length == 0) return start;
-    const i64 remaining = length - start;
-    if (delimiter_length > remaining) return -1;
-    const auto* found =
-        reinterpret_cast<const char*>(memmem(data + start, remaining, delimiter, delimiter_length));
+    range_int<0, __int128_t{INT32_MAX} + 1> extent;
+    range_int<0, INT32_MAX> source_slot;
+    if (!extent.try_set(length) || !source_slot.try_set(start)) return -1;
+    const auto remaining = (extent - source_slot).max(range_constant<0>());
+    if (delimiter_length > remaining.value()) return -1;
+    const auto* found = reinterpret_cast<const char*>(
+        memmem(data + source_slot.index(), remaining.to_u64(), delimiter, delimiter_length));
     if (!found) return -1;
-    const i64 offset = found - data;
-    range_int<0, __int128_t{INT32_MAX} + 1> checked;
-    if (!checked.try_set(offset)) return -1;
-    return checked.to<decltype(start)>();
+    range_int<0, INT32_MAX> result;
+    if (!result.try_set(found - data)) return -1;
+    return result.to<decltype(start)>();
 }
 
 extern "C" void* rut_helper_collect_new(void* conn,
