@@ -639,13 +639,14 @@ bool ws_connection_list_contains(Str value, Str name) {
                 if (length > (next - read).value()) return 0;
                 const auto token_begin = write + range_constant<kHeaderBytes>();
                 const auto terminator = token_begin + required_len;
-                Count output_end;
+                range_int<2, kSliceCapacity + 1> output_end;
                 if (!output_end.try_set_at_most(terminator + range_constant<2>(), next)) return 0;
+                const auto crlf = output_end - range_constant<2>();
                 __builtin_memcpy(request + write.index(), kHeader, sizeof(kHeader) - 1);
                 __builtin_memcpy(
                     request + token_begin.index(), required_subprotocol.ptr, required_len.to_u64());
-                request[terminator.index()] = '\r';
-                request[(terminator + range_constant<1>()).index()] = '\n';
+                request[crlf.index()] = '\r';
+                request[(crlf + range_constant<1>()).index()] = '\n';
                 write = output_end;
                 selected = true;
             }
