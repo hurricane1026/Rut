@@ -1,5 +1,6 @@
 #include "rut/compiler/rir_printer.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/route_method.h"
@@ -1438,7 +1439,9 @@ void print_function(PrintBuf& buf, const Function& fn) {
 
     buf.indent(1);
     buf.put_cstr("states: ");
-    buf.put_u32(fn.yield_count + 1);
+    char count_bytes[kFormatIntegerBufferSize];
+    const auto states = range_int{fn.yield_count} + range_constant<1>();
+    buf.put_str(format_unsigned_integer(states.to_u64(), count_bytes));
     buf.newline();
 
     buf.indent(1);
@@ -1446,14 +1449,21 @@ void print_function(PrintBuf& buf, const Function& fn) {
     buf.put_u32(fn.block_count);
     buf.newline();
 
-    // Count total instructions.
-    u32 total_insts = 0;
-    for (u32 i = 0; i < fn.block_count; i++) {
-        total_insts += fn.blocks[i].inst_count;
+    // A u32 block count bounds the number of u32 instruction counts.
+    // The sum fits u64 even at the maximum of both native fields.
+    u64 total_insts = 0;
+    constexpr auto kLastBlock = range_constant<UINT32_MAX - 1>();
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> cursor; cursor < fn.block_count;) {
+        const auto i = cursor.min(kLastBlock);
+        if (!try_add_to(&total_insts, fn.blocks[i.index()].inst_count)) {
+            buf.overflow = true;
+            return;
+        }
+        cursor = i + range_constant<1>();
     }
     buf.indent(1);
     buf.put_cstr("instructions: ");
-    buf.put_u32(total_insts);
+    buf.put_str(format_unsigned_integer(total_insts, count_bytes));
     buf.newline();
     buf.newline();
 
