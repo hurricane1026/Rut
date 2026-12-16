@@ -522,9 +522,10 @@ namespace {
             ParseStatus::Complete ||
         (header.opcode != WsOpcode::Text && header.opcode != WsOpcode::Binary))
         return false;
-    const auto header_size = range_int{header.header_len};
+    range_int<2, __int128_t{kWsMaxHeaderSize} + 1> header_size;
     WsBufferedBytes payload;
-    if (!payload.try_set((frame.available - header_size).value()) ||
+    if (!header_size.try_set(header.header_len) ||
+        !payload.try_set((frame.available - header_size).value()) ||
         header.payload_len != payload.value())
         return false;
     u8* const kPayload = start + header_size.index();
@@ -1274,7 +1275,8 @@ WsClosingRead ws_read_closing(
             WsControlLength count;
             if (st.partial_data_frame || !count.try_set(header.payload_len))
                 return WsClosingRead::Error;
-            const auto header_size = range_int{header.header_len};
+            range_int<2, __int128_t{kWsMaxHeaderSize} + 1> header_size;
+            if (!header_size.try_set(header.header_len)) return WsClosingRead::Error;
             const auto total = header_size + count;
             StrLength next;
             if (!input.advance(total, &next)) return WsClosingRead::NeedMore;

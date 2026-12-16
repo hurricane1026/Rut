@@ -389,7 +389,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     range_int<1, 7> header_length;
     if (!header_length.try_set(kHdr)) return 0;
     if (slen > (input_length - header_length).value()) return 0;
-    const u8* data = in + kHdr;
+    const u8* data = in + header_length.index();
     if (kHuffman) {
         const i64 kLimit = output_capacity.min(range_constant<INT32_MAX>()).value();
         const i64 kN = huffman_decode(out, kLimit, data, slen);
@@ -727,21 +727,33 @@ void DynamicTable::init(i64 settings_max) {
     if (!count || !input.try_set(len) || (len && !in) || out_cap < 0 || max_headers < 0)
         return false;
 
-    auto read_integer = [&] [[nodiscard]] (u8 prefix, i64 * result) {
+    auto read_integer = [&] [[nodiscard]] (WireIndex start, u8 prefix, i64 * result) {
         IntegerBytes bytes;
-        return bytes.try_set(
-                   decode_u32_integer(in + pos.index(), (input - pos).value(), prefix, result)) &&
-               pos.try_set_at_most(pos + bytes, input);
+        return bytes.try_set(decode_u32_integer(
+                   in + start.index(), (input - start).value(), prefix, result)) &&
+               pos.try_set_at_most(start + bytes, input);
     };
     auto read_literal = [&] [[nodiscard]] (Str * result) {
         // Indexed fields do not use the output buffer. Admit its wire-sized
         // capacity only when a literal is actually present.
+        WireIndex source;
         WireLength capacity;
-        if (!capacity.try_set(out_cap) || (out_cap && !out_buf)) return false;
-        u8* dest = out_buf ? out_buf + used.index() : nullptr;
+        if (pos == input.value() || !source.try_set(pos.value()) || !capacity.try_set(out_cap) ||
+            (out_cap && !out_buf))
+            return false;
+        u8* dest = out_buf;
+        if (out_buf) {
+            // Only an empty literal can start at the maximum wire-sized endpoint.
+            WireIndex destination;
+            dest = destination.try_set(used.value()) ? out_buf + destination.index()
+                                                     : out_buf + used.index();
+        }
         i64 decoded = 0;
-        const i64 consumed = decode_string(
-            in + pos.index(), (input - pos).value(), dest, (capacity - used).value(), &decoded);
+        const i64 consumed = decode_string(in + source.index(),
+                                           (input - source).value(),
+                                           dest,
+                                           (capacity - used).value(),
+                                           &decoded);
         range_int<1, UINT32_MAX + 1LL> bytes;
         WireLength length;
         if (!bytes.try_set(consumed) || !pos.try_set_at_most(pos + bytes, input) ||
@@ -764,21 +776,21 @@ void DynamicTable::init(i64 settings_max) {
         if (byte & 0x80) {
             i64 index = 0;
             Str name, value;
-            if (!read_integer(7, &index) || index == 0 ||
+            if (!read_integer(slot, 7, &index) || index == 0 ||
                 !resolve_full(dyn, index, &name, &value) || !append(name, value))
                 return false;
             continue;
         }
         if ((byte & 0x20) && !(byte & 0x40)) {
             i64 size = 0;
-            if (!read_integer(5, &size) || size > range_int{dyn.hard_max}.value() ||
+            if (!read_integer(slot, 5, &size) || size > range_int{dyn.hard_max}.value() ||
                 !dyn_set_max_size(dyn, size))
                 return false;
             continue;
         }
         const bool incremental = (byte & 0x40) != 0;
         i64 index = 0;
-        if (!read_integer(incremental ? 6 : 4, &index)) return false;
+        if (!read_integer(slot, incremental ? 6 : 4, &index)) return false;
         Str name, value;
         if (index == 0) {
             if (!read_literal(&name)) return false;
