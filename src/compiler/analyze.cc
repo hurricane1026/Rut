@@ -6186,7 +6186,8 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
     // LocalRef holds a stable ref_index, which may differ from the array slot
     // after guards, shadowing, or synthesized helper locals. Never prove trust
     // using an unrelated local that happens to occupy that numeric slot.
-    for (u32 depth = 0; depth <= local_count && value->kind == HirExprKind::LocalRef; ++depth) {
+    for (auto remaining = range_int{local_count} + range_constant<1>();
+         value->kind == HirExprKind::LocalRef;) {
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
@@ -6197,6 +6198,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
         }
         if (!next) break;
         value = next;
+        if (!remaining.try_decrement()) break;
     }
     if (value->kind != HirExprKind::StrLit || value->type != HirTypeKind::Str || value->may_nil ||
         value->may_error) {
@@ -6224,7 +6226,8 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
     }
     const HirExpr* method = expression.args[2];
     if (!method) return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
-    for (u32 depth = 0; depth <= local_count && method->kind == HirExprKind::LocalRef; ++depth) {
+    for (auto remaining = range_int{local_count} + range_constant<1>();
+         method->kind == HirExprKind::LocalRef;) {
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i)
             if (locals[i].ref_index == method->local_index) {
@@ -6234,6 +6237,7 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
             }
         if (!next) break;
         method = next;
+        if (!remaining.try_decrement()) break;
     }
     if (method->kind != HirExprKind::StrLit) {
         if (route && route->is_helper_scratch) return {};
@@ -6286,7 +6290,8 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
     // LocalRef holds a stable ref_index, which may differ from the array slot
     // after guards, shadowing, or synthesized helper locals. Never prove trust
     // using an unrelated local that happens to occupy that numeric slot.
-    for (u32 depth = 0; depth <= local_count && value->kind == HirExprKind::LocalRef; ++depth) {
+    for (auto remaining = range_int{local_count} + range_constant<1>();
+         value->kind == HirExprKind::LocalRef;) {
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
@@ -6297,6 +6302,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
         }
         if (!next) break;
         value = next;
+        if (!remaining.try_decrement()) break;
     }
     if (value->kind != HirExprKind::StrLit || value->type != HirTypeKind::Str || value->may_nil ||
         value->may_error) {
@@ -6334,7 +6340,8 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
     // LocalRef holds a stable ref_index, which may differ from the array slot
     // after guards, shadowing, or synthesized helper locals. Never prove trust
     // using an unrelated local that happens to occupy that numeric slot.
-    for (u32 depth = 0; depth <= local_count && value->kind == HirExprKind::LocalRef; ++depth) {
+    for (auto remaining = range_int{local_count} + range_constant<1>();
+         value->kind == HirExprKind::LocalRef;) {
         const HirExpr* next = nullptr;
         for (u32 i = 0; i < local_count; ++i) {
             if (locals[i].ref_index == value->local_index) {
@@ -6345,6 +6352,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
         }
         if (!next) break;
         value = next;
+        if (!remaining.try_decrement()) break;
     }
     if (value->kind != HirExprKind::StrLit || value->type != HirTypeKind::Str || value->may_nil ||
         value->may_error) {
@@ -14268,7 +14276,7 @@ struct WsChoiceBody {
     bool default_tail;
     u32 base_count;
     u32 max_count;
-    u32 successes = 0;
+    bool entered_body = false;
 };
 
 static FrontendResult<WsOptionalTarget> analyze_ws_choice_body(const WsJsonBinding& binding,
@@ -14288,8 +14296,8 @@ static FrontendResult<WsOptionalTarget> analyze_ws_choice_body(const WsJsonBindi
     u32 count = next.base_count;
     // The first specialization retains the lexical default recipe. Later ones
     // use branch policies, so they cannot overwrite that default's JSON path.
-    const bool kDefault = next.default_tail && next.successes == 0;
-    ++next.successes;
+    const bool kDefault = next.default_tail && !next.entered_body;
+    next.entered_body = true;
     auto entry = analyze_ws_tree_branch(
         next.body, next.route, next.mod, next.documents, next.scope, kDefault, count);
     next.documents.len = kSavedBindings;
@@ -14327,7 +14335,7 @@ static FrontendResult<WsTreeControl> analyze_ws_choice_if(const AstStatement& st
     auto entry = lower_ws_optional_choices(
         value, route, mod, proofs, failures, analyze_ws_choice_body, &next);
     if (!entry) return core::make_unexpected(entry.error());
-    if (next.successes == 0 || entry->entry == kWsControlNext)
+    if (!next.entered_body || entry->entry == kWsControlNext)
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     conditional_count = next.max_count;
     u32 continuation = entry->entry;
@@ -14379,7 +14387,7 @@ static FrontendResult<u32> analyze_ws_choice_guard(const AstStatement& stmt,
     auto entry = lower_ws_optional_choices(
         value, route, mod, proofs, failures, analyze_ws_choice_body, &next);
     if (!entry) return core::make_unexpected(entry.error());
-    if (next.successes == 0 || entry->entry == kWsControlNext)
+    if (!next.entered_body || entry->entry == kWsControlNext)
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     conditional_count = next.max_count;
     auto linked = ws_optional_patch(
