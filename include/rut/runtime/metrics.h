@@ -32,10 +32,12 @@ struct LatencyHistogram {
 
     // Record a duration in microseconds. O(1) — uses clz for fast bucket lookup.
     void record(u64 duration_us) {
-        u32 bucket = find_bucket(duration_us);
-        buckets[bucket]++;
+        range_int<0, kBucketCount> bucket;
+        if (!bucket.try_set(find_bucket(duration_us))) return;
+        auto& bucket_count = bucket.at(buckets);
+        bucket_count = wrapping_add(bucket_count, u64{1});
         sum_us = wrapping_add(sum_us, duration_us);
-        count++;
+        count = wrapping_add(count, u64{1});
     }
 
     // Find bucket index for a given duration.
@@ -152,30 +154,35 @@ struct ShardMetrics {
     // --- Recording helpers (called from shard thread) ---
 
     void on_accept() {
-        connections_total++;
-        connections_active++;
+        connections_total = wrapping_add(connections_total, u64{1});
+        if (!try_add_to(&connections_active, u64{1})) connections_active = UINT64_MAX;
     }
 
     void on_close() {
         if (connections_active > 0) connections_active--;
-        connections_closed++;
+        connections_closed = wrapping_add(connections_closed, u64{1});
     }
 
     void on_grpc_start() {
-        grpc_started++;
-        grpc_active++;
+        grpc_started = wrapping_add(grpc_started, u64{1});
+        if (!try_add_to(&grpc_active, u64{1})) grpc_active = UINT64_MAX;
     }
 
     void on_grpc_complete(u8 status, u64 duration_us) {
         if (grpc_active > 0) grpc_active--;
-        grpc_completed[status <= 16 ? status : 2]++;
+        range_int<0, sizeof(grpc_completed) / sizeof(grpc_completed[0])> status_slot;
+        if (!status_slot.try_set(status)) status_slot = range_constant<2>();
+        auto& completed = status_slot.at(grpc_completed);
+        completed = wrapping_add(completed, u64{1});
         grpc_latency.record(duration_us);
     }
 
-    void on_request_start() { requests_active++; }
+    void on_request_start() {
+        if (!try_add_to(&requests_active, u64{1})) requests_active = UINT64_MAX;
+    }
 
     void on_rate_limit(const RateLimitDecision& decision) {
-        rate_limit_attempts_total++;
+        rate_limit_attempts_total = wrapping_add(rate_limit_attempts_total, u64{1});
         constexpr i64 kScopeCount = kRateLimitScopeCount;
         constexpr i64 kReasonCount = kRateLimitRuleReasonCount;
         for (i64 scope = 0; scope < kScopeCount; scope++) {
@@ -188,33 +195,34 @@ struct ShardMetrics {
                                  u64{decision.rules_rejected_by_scope_reason[scope][i]});
         }
         if (decision.allowed) return;
-        rate_limit_rejected_total++;
-        u32 reason = 0;
+        rate_limit_rejected_total = wrapping_add(rate_limit_rejected_total, u64{1});
+        range_int<0, kRateLimitReasonCount> reason;
         switch (decision.reject_reason) {
             case RateLimitRejectReason::Budget:
-                reason = 0;
+                reason = range_constant<0>();
                 break;
             case RateLimitRejectReason::ShardCollision:
-                reason = 1;
+                reason = range_constant<1>();
                 break;
             case RateLimitRejectReason::StateOverflow:
-                reason = 2;
+                reason = range_constant<2>();
                 break;
             case RateLimitRejectReason::MissingGlobal:
-                reason = 3;
+                reason = range_constant<3>();
                 break;
             case RateLimitRejectReason::MissingSemanticId:
-                reason = 4;
+                reason = range_constant<4>();
                 break;
             case RateLimitRejectReason::None:
-                reason = 0;
+                reason = range_constant<0>();
                 break;
         }
-        rate_limit_rejected_by_reason[reason]++;
+        auto& rejected = reason.at(rate_limit_rejected_by_reason);
+        rejected = wrapping_add(rejected, u64{1});
     }
 
     void on_request_complete(u32 duration_us) {
-        requests_total++;
+        requests_total = wrapping_add(requests_total, u64{1});
         if (requests_active > 0) requests_active--;
         request_latency.record(duration_us);
     }
