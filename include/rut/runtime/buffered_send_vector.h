@@ -94,6 +94,14 @@ struct BufferedSendVector {
         const Length original[2] = {first, (total - first).max(range_constant<0>())};
         const u8* sources[2] = {first_source, second_source};
         Length remaining[2]{};
+        using BodyPosition = range_int<0, INT64_MAX>;
+        static constexpr auto part_pointer = [](const u8* source, Length position) {
+            if (position == 0) return source;
+            BodyPosition origin;
+            // A valid position at INT64_MAX is an exhausted span's endpoint.
+            return origin.try_set(position.value()) ? source + origin.index()
+                                                    : source + position.index();
+        };
         auto validate_part = [&](PartIndex part) {
             const auto& span = part.at(parts);
             const auto original_length = part.at(original);
@@ -104,7 +112,7 @@ struct BufferedSendVector {
                 (part > index.value() && admitted != original_length.value()))
                 return false;
             const auto position = (original_length - admitted).max(range_constant<0>());
-            const u8* expected = position == 0 ? source : source + position.index();
+            const u8* expected = part_pointer(source, position);
             return span.iov_base == expected;
         };
         if (!validate_part(range_constant<0>()) || !validate_part(range_constant<1>()))
@@ -126,7 +134,7 @@ struct BufferedSendVector {
             if (!after.try_to_unsigned(&native_remaining)) return false;
             const u8* source = cursor.at(sources);
             auto& next = cursor.at(next_parts);
-            next.iov_base = const_cast<u8*>(position == 0 ? source : source + position.index());
+            next.iov_base = const_cast<u8*>(part_pointer(source, position));
             next.iov_len = native_remaining;
             unsent = (unsent - kStep).max(range_constant<0>());
             if (after == 0) next_index = cursor + range_constant<1>();
