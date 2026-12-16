@@ -918,9 +918,15 @@ struct Ctx {
             }
         }
 
+        range_int<0, UINT32_MAX> symbol_slot;
+        if (!symbol_slot.try_set(regex_count)) {
+            failed = true;
+            return LLVMGetUndef(ptr_ty);
+        }
+        const auto id = symbol_slot.to<decltype(regex_count)>();
+        regex_count = (symbol_slot + range_constant<1>()).to<decltype(regex_count)>();
         char pattern_name[96];
         char db_name[96];
-        const u32 id = regex_count++;
         snprintf(pattern_name,
                  sizeof(pattern_name),
                  capture ? "__rut_capture_pattern_%u_%u" : "__rut_regex_pattern_%u_%u",
@@ -5812,7 +5818,13 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
         if (!rir::password_prefix_valid(rir_mod.functions[i]) ||
             !rir::http_call_profile_valid(rir_mod.functions[i]))
             return {nullptr, nullptr, false};
-    static std::atomic<u32> next_regex_module_id{1};
+    static std::atomic<i64> next_regex_module_id{1};
+    auto observed_module_id = next_regex_module_id.load();
+    range_int<1, UINT32_MAX + 1LL> module_id;
+    do {
+        if (!module_id.try_set(observed_module_id)) return {nullptr, nullptr, false};
+    } while (!next_regex_module_id.compare_exchange_weak(
+        observed_module_id, (module_id + range_constant<1>()).value()));
     Ctx c{};
     c.ws_body_mode = ws_body_mode;
     c.source_module = &rir_mod;
@@ -5862,7 +5874,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_str_trim_prefix = nullptr;
     c.cur_fn = nullptr;
     c.type_cache_count = 0;
-    c.regex_module_id = next_regex_module_id.fetch_add(1);
+    c.regex_module_id = module_id.to<decltype(c.regex_module_id)>();
     c.regex_count = 0;
     c.regex_globals = nullptr;
     c.regex_global_count = 0;
