@@ -92,7 +92,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
 
     range_int<0, __int128_t{UINT32_MAX} + 1> regex_count_checked;
     if (!regex_count_checked.try_set(p.engine.regex_slot_count())) return false;
-    const u32 regex_count = regex_count_checked.to<u32>();
+    const auto regex_count = regex_count_checked.to<decltype(native::Header::regex_count)>();
     constexpr auto kArtifactRegexCap =
         range_constant<UINT32_MAX>().divided_by<sizeof(native::Regex)>();
     checked_index_range<kArtifactRegexCap.value()> regex_slots;

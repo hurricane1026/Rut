@@ -64,7 +64,7 @@ public:
         if (requested <= count_) return true;
 
         MappedArray next;
-        if (!next.init_lazy(requested.to<u32>())) return false;
+        if (!next.init_lazy(requested.to<decltype(count_)>())) return false;
         if (constructed_) {
             next.construct_to(constructed_);
             // The old mapping bounds the entire constructed prefix.
