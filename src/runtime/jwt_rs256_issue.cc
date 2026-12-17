@@ -121,8 +121,10 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
     if (!b64(header, h.len, input, sizeof(input), &head) || !separator.try_set(head.value()))
         return false;
     const auto body_start = separator + range_constant<1>();
+    TokenPartSlot body_slot;
+    if (!body_slot.try_set(body_start.value())) return false;
     const auto room = range_constant<RsaSignWorker::kMaxMessageBytes>() - body_start;
-    if (!b64(payload, p.len, input + body_start.index(), room.value(), &body)) return false;
+    if (!b64(payload, p.len, input + body_slot.index(), room.value(), &body)) return false;
     input[separator.index()] = '.';
     input_len = (body_start + body).value();
     task = signer.submit({input, input_len});
