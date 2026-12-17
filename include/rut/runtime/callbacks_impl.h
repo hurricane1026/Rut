@@ -3100,7 +3100,8 @@ template <typename Loop>
 bool retry_reused_upstream(Loop* loop, Connection& conn) {
     detail::BackendSlot reused_slot;
     if (!conn.upstream_reused || !reused_slot.try_set(conn.upstream_backend_idx)) return false;
-    if (conn.request_config.config_ptr() && conn.upstream_idx < conn.request_config.config_ptr()->upstream_count) {
+    if (conn.request_config.config_ptr() &&
+        conn.upstream_idx < conn.request_config.config_ptr()->upstream_count) {
         const auto& target = conn.request_config.config_ptr()->upstreams[conn.upstream_idx];
         const u64 now = monotonic_us();
         if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
@@ -5340,9 +5341,8 @@ void handle_jit_outcome(Loop* loop,
                 conn.send_buf.append_up_to_capacity(body_bytes, prefix.value());
                 const auto remaining = (body_length - prefix).max(range_constant<0>());
                 range_int<0, UINT32_MAX> start;
-                const auto* cursor =
-                    start.try_set(prefix.value()) ? body_bytes + start.index()
-                                                  : body_bytes + prefix.index();
+                const auto* cursor = start.try_set(prefix.value()) ? body_bytes + start.index()
+                                                                   : body_bytes + prefix.index();
                 conn.local_body_cursor = View::Borrowed::from(cursor, remaining.value());
                 conn.local_body_remaining =
                     remaining.template to<decltype(conn.local_body_remaining)>();
@@ -7894,7 +7894,8 @@ namespace detail {
     if (source.len == 0) return true;
     uintptr_t buffer_end = 0, source_end = 0;
     return source.ptr &&
-           raw_byte_span_address_end(conn.recv_slice.data(), conn.recv_buf.capacity(), &buffer_end) &&
+           raw_byte_span_address_end(
+               conn.recv_slice.data(), conn.recv_buf.capacity(), &buffer_end) &&
            raw_byte_span_address_end(source.ptr, source.len.value(), &source_end) &&
            (reinterpret_cast<uintptr_t>(source.ptr) >= buffer_end ||
             source_end <= reinterpret_cast<uintptr_t>(conn.recv_slice.data()));

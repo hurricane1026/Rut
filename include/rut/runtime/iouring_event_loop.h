@@ -706,7 +706,9 @@ public:
         }
         for (u32 i = 0; i < slots_initialized; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_.data()[checked_connection_slot(i, connection_capacity).index()];
+                conns[i].capture_buf =
+                    &capture_region_
+                         .data()[checked_connection_slot(i, connection_capacity).index()];
         }
         return true;
     }

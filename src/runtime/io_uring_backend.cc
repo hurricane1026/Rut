@@ -599,7 +599,8 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     // Fill the ring with buffer entries
     for (const auto slot : slots) {
         io_uring_buf* buf = &buf_ring->bufs[slot.index()];
-        buf->addr = reinterpret_cast<u64>(buf_base.data() + slot.scaled_by<kProvidedBufSize>().to_u64());
+        buf->addr =
+            reinterpret_cast<u64>(buf_base.data() + slot.scaled_by<kProvidedBufSize>().to_u64());
         buf->len = kProvidedBufSize;
         buf->bid = slot.to<u16>();
     }
@@ -2523,8 +2524,9 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->fd = ss.fd;
                         const auto origin =
                             range_int{ss.offset}.min(range_constant<INT32_MAX - 1>());
-                        sqe->addr = ss.vector ? reinterpret_cast<u64>(&ss.vector->message)
-                                              : reinterpret_cast<u64>(ss.src.data() + origin.index());
+                        sqe->addr = ss.vector
+                                        ? reinterpret_cast<u64>(&ss.vector->message)
+                                        : reinterpret_cast<u64>(ss.src.data() + origin.index());
                         sqe->len = ss.vector ? 1u : ss.remaining;
                         sqe->user_data =
                             type == IoEventType::UpstreamSend

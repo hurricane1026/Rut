@@ -261,7 +261,8 @@ struct OutputWindow {
         !current.offset.try_set(session.output_offset[slot.index()]) ||
         !current.remaining.try_set((length - current.offset).value()))
         return false;
-    const u8* buffer = index == 0 ? session.callback.ws_c2u_out.data() : session.callback.ws_u2c_out.data();
+    const u8* buffer =
+        index == 0 ? session.callback.ws_c2u_out.data() : session.callback.ws_u2c_out.data();
     if (length != 0 && !buffer) return false;
     if (window) *window = current;
     return true;

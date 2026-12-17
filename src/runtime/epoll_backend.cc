@@ -1719,8 +1719,8 @@ void EpollBackend::cancel_accept() {
                                 break;
                             }
                             errno = 0;
-                            const auto kWritten =
-                                get_tls_hooks()->ssl_write(ssl, ss.src.data() + start.index(), write_len);
+                            const auto kWritten = get_tls_hooks()->ssl_write(
+                                ssl, ss.src.data() + start.index(), write_len);
                             if (kWritten > 0) {
                                 range_int<1, __int128_t{UINT32_MAX} + 1> completed;
                                 if (!completed.try_set(kWritten) ||

@@ -148,11 +148,10 @@ void live_dns_tick() {
                      live_dns_query.result.count,
                      live_dns_deadline(expires))) {
         slot.at(live_dns_control.slots).snapshot = snapshot;
-        live_dns_pending_message = {
-            LiveDnsConfigToken::from_config(live_dns_config),
-            slot.to<decltype(LiveDnsMessage::upstream)>(),
-            snapshot,
-            expires > now.to_u64() ? expires : retry};
+        live_dns_pending_message = {LiveDnsConfigToken::from_config(live_dns_config),
+                                    slot.to<decltype(LiveDnsMessage::upstream)>(),
+                                    snapshot,
+                                    expires > now.to_u64() ? expires : retry};
         const bool delivered =
             !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
         live_dns_pending = !delivered;
@@ -649,7 +648,7 @@ template <typename EventLoopType>
         if (rc) {
             if (signing_startup_config)
                 shard.automatic_password_gateway.configure_signer(signing_startup_config->key,
-                                                                      signing_startup_config->id);
+                                                                  signing_startup_config->id);
             shard.upstream->idle_timeout_configured = upstream_idle_timeout_set;
             shard.upstream->idle_timeout_sec = upstream_idle_timeout;
             shard.upstream->max_requests = upstream_max_requests;
@@ -1641,14 +1640,16 @@ int main(int argc, char** argv) {
                     return 1;
                 }
             } else if (str_eq(argv[i.index()], "--jwt-signing-key-file")) {
-                if (jwt_signing_key_file || next >= argc || starts_with_dash_dash(argv[next.index()])) {
+                if (jwt_signing_key_file || next >= argc ||
+                    starts_with_dash_dash(argv[next.index()])) {
                     write_str("--jwt-signing-key-file requires one path\n");
                     return 1;
                 }
                 i = next;
                 jwt_signing_key_file = argv[i.index()];
             } else if (str_eq(argv[i.index()], "--jwt-signing-key-id")) {
-                if (jwt_signing_key_id || next >= argc || starts_with_dash_dash(argv[next.index()])) {
+                if (jwt_signing_key_id || next >= argc ||
+                    starts_with_dash_dash(argv[next.index()])) {
                     write_str("--jwt-signing-key-id requires one ID\n");
                     return 1;
                 }
@@ -1729,10 +1730,14 @@ int main(int argc, char** argv) {
                 str_eq(argv[i.index()], "--drain") || str_eq(argv[i.index()], "--pool-prealloc") ||
                 str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-file") ||
-                str_eq(argv[i.index()], "--jwt-signing-key-id") || str_eq(argv[i.index()], "--tls-client-ca") ||
-                str_eq(argv[i.index()], "--tls-client-crl") || str_eq(argv[i.index()], "--access-log") ||
-                str_eq(argv[i.index()], "--access-log-level") || str_eq(argv[i.index()], "--access-log-syslog") ||
-                str_eq(argv[i.index()], "--access-log-syslog-format") || str_eq(argv[i.index()], "--opt") ||
+                str_eq(argv[i.index()], "--jwt-signing-key-id") ||
+                str_eq(argv[i.index()], "--tls-client-ca") ||
+                str_eq(argv[i.index()], "--tls-client-crl") ||
+                str_eq(argv[i.index()], "--access-log") ||
+                str_eq(argv[i.index()], "--access-log-level") ||
+                str_eq(argv[i.index()], "--access-log-syslog") ||
+                str_eq(argv[i.index()], "--access-log-syslog-format") ||
+                str_eq(argv[i.index()], "--opt") ||
                 str_eq(argv[i.index()], "--consumer-registry-file") ||
                 str_eq(argv[i.index()], "--max-connections-per-shard") ||
                 str_eq(argv[i.index()], "--upstream-keepalive-pool-size")) {
