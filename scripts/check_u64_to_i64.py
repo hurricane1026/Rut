@@ -1142,7 +1142,7 @@ def main():
                 elif path.name == 'native_size_range_cases.cc':
                     flags += ('--target=arm64-apple-darwin', '-ffreestanding')
                 elif path.name == 'borrow_cases.cc':
-                    flags += ('-Xclang', '-verify')
+                    flags += ('-ferror-limit=0', '-Xclang', '-verify=expected,escape')
                 elif path.name == 'uaf_cfg_gate_cases.cc':
                     flags += ('-Xclang', '-verify=typestate')
             elif path.parent == ROOT / 'scripts/musl_derisk':
