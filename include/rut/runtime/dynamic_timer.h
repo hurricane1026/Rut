@@ -73,7 +73,9 @@ public:
                 if (!detail::try_next_dynamic_timer_sequence(last_sequence_, &sequence)) return {};
                 last_sequence_ = sequence;
                 slot.at(entries_) = {sequence.value(), generation, deadline_ns, timer};
-                return {sequence.value(), slot.template to<i32>(), shard};
+                return {sequence.value(),
+                        slot.template to<decltype(DynamicTimerHandle::slot)>(),
+                        shard};
             }
             if (!slot.try_set((slot + range_constant<1>()).value())) return {};
         }
@@ -94,7 +96,9 @@ public:
         range_int<0, kCapacity> slot;
         while (slot < kCapacity) {
             if (slot.at(entries_).sequence == sequence.value())
-                return {sequence.value(), slot.template to<i32>(), shard};
+                return {sequence.value(),
+                        slot.template to<decltype(DynamicTimerHandle::slot)>(),
+                        shard};
             if (!slot.try_set((slot + range_constant<1>()).value())) return {};
         }
         return {};
@@ -164,7 +168,7 @@ public:
         }
         if (!found) return false;
         const auto entry = selected.at(entries_);
-        due = {{entry.sequence, selected.template to<i32>(), shard},
+        due = {{entry.sequence, selected.template to<decltype(DynamicTimerHandle::slot)>(), shard},
                entry.config_generation,
                entry.timer,
                entry.deadline_ns};

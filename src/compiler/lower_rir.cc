@@ -5002,8 +5002,9 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             if (!previous.try_set(b.mod->forward_site_count))
                 return frontend_error(FrontendError::TooManyItems, term.span);
             const auto site = previous + range_constant<1>();
-            b.mod->forward_site_count = site.to<u32>();
-            load_balance = site.scaled_by<256>().to<u32>() | u8(term.forward_load_balance.policy);
+            b.mod->forward_site_count = site.to<decltype(b.mod->forward_site_count)>();
+            load_balance = site.scaled_by<256>().to<decltype(load_balance)>() |
+                           u8(term.forward_load_balance.policy);
         }
         if (term.forward_response_read_timeout_seconds != 0 &&
             !response_read_timeout_seconds_valid(term.forward_response_read_timeout_seconds))
@@ -7428,7 +7429,7 @@ template <typename Predicate>
         for (const auto slot : wait_slots) {
             if (slot.at(mir.functions[i].waits.data).kind != WaitKind::HttpRace) continue;
             const auto state = slot + range_constant<1>();
-            const u32 continuation = state.at(mir.functions[i].resume_blocks);
+            const auto continuation = state.at(mir.functions[i].resume_blocks);
             if (continuation >= mir.functions[i].blocks.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             auto gate = b.create_block(fn.value(), lit("http.race.resume"));
@@ -7445,7 +7446,7 @@ template <typename Predicate>
         if (mir.functions[i].has_explicit_resume_blocks) {
             rir::BlockId resume_blocks[rir::Function::kMaxResumeBlocks]{};
             for (const auto state : resume_slots) {
-                const u32 continuation = state.at(mir.functions[i].resume_blocks);
+                const auto continuation = state.at(mir.functions[i].resume_blocks);
                 if (continuation >= mir.functions[i].blocks.len) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);

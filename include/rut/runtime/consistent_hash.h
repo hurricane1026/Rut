@@ -149,7 +149,7 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                 return count;
         }
         const auto weight = weights[slot.index()];
-        if (weight == 0 || !(eligible & (1u << slot.to<u32>()))) continue;
+        if (weight == 0 || !(eligible & (1u << slot.index()))) continue;
         ConsistentHashCost cost;
         if (!consistent_hash_score(spec.hash_digest, address, cost)) return count;
         if (!found) {

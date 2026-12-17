@@ -2064,7 +2064,8 @@ struct Parser {
                 if (!slot.try_set(stmt.tuple_let_count))
                     return frontend_error(FrontendError::TooManyItems, span_from(*elem.value()));
                 slot.at(stmt.tuple_let_names) = elem.value()->text;
-                stmt.tuple_let_count = (slot + range_constant<1>()).to<u32>();
+                stmt.tuple_let_count =
+                    (slot + range_constant<1>()).to<decltype(stmt.tuple_let_count)>();
                 if (take(TokenType::RParen)) break;
                 auto comma = expect(TokenType::Comma);
                 if (!comma) return core::make_unexpected(comma.error());
@@ -2962,7 +2963,8 @@ struct Parser {
                                         }
                                         slot.at(policy.hide_headers) = name;
                                         policy.hide_header_count =
-                                            (slot + range_constant<1>()).to<u32>();
+                                            (slot + range_constant<1>())
+                                                .to<decltype(policy.hide_header_count)>();
                                         if (!take(TokenType::Comma)) break;
                                         if (cur().type == TokenType::RBracket) break;
                                     }
@@ -4288,7 +4290,9 @@ struct Parser {
                             return frontend_error(FrontendError::TooManyItems,
                                                   span_from(*endpoint.value()));
                         slot.at(item.upstream.failover_lits) = endpoint.value()->text;
-                        item.upstream.failover_count = (slot + range_constant<1>()).to<u32>();
+                        item.upstream.failover_count =
+                            (slot + range_constant<1>())
+                                .to<decltype(item.upstream.failover_count)>();
                         if (!take(TokenType::Comma) || cur().type == TokenType::RBracket) break;
                     }
                     auto close = expect(TokenType::RBracket);
@@ -4337,10 +4341,12 @@ struct Parser {
 
                             slot.at(item.upstream.backend_weights) =
                                 parsed_weight.value().to<u16>();
-                            item.upstream.weight_count = next_count.to<u32>();
+                            item.upstream.weight_count =
+                                next_count.to<decltype(item.upstream.weight_count)>();
                         }
                         slot.at(item.upstream.backend_lits) = endpoint.value()->text;
-                        item.upstream.backend_count = next_count.to<u32>();
+                        item.upstream.backend_count =
+                            next_count.to<decltype(item.upstream.backend_count)>();
                         if (!take(TokenType::Comma) || cur().type == TokenType::RBracket) break;
                     }
                     auto rbrk = expect(TokenType::RBracket);
@@ -4495,7 +4501,8 @@ struct Parser {
                                                           span_from(*name.value()),
                                                           hc_key);
                                 auto& entry = slot.at(headers.entries);
-                                headers.count = (slot + range_constant<1>()).to<u32>();
+                                headers.count =
+                                    (slot + range_constant<1>()).to<decltype(headers.count)>();
                                 if (!name.value()->text.len.to(&entry.name_len))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),

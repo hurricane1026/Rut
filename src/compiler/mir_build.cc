@@ -3508,7 +3508,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             };
             FixedVec<RouteStep, HirRoute::kMaxGuards + HirRoute::kMaxWaits> steps{};
             for (range_int<0, HirRoute::kMaxGuards> gi; gi.value() < source_route.guards.len;) {
-                const auto index = gi.to<u32>();
+                const auto index = gi.to<decltype(RouteStep::index)>();
                 if (!steps.push(
                         {RouteStep::Kind::Guard, index, source_route.guards[gi.index()].span}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -3518,7 +3518,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
             for (range_int<0, HirRoute::kMaxWaits> wi; wi.value() < fn.waits.len;) {
-                const auto index = wi.to<u32>();
+                const auto index = wi.to<decltype(RouteStep::index)>();
                 if (!steps.push({RouteStep::Kind::Wait, index, fn.waits[wi.index()].span}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
                 const auto next = wi + range_constant<1>();
@@ -4074,7 +4074,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             for (StepIndex si; si.value() < step_count;) {
                 const auto step_index = si.index();
                 if (steps[step_index].kind == RouteStep::Kind::Guard) {
-                    const u32 gi = steps[step_index].index;
+                    const auto gi = steps[step_index].index;
                     guard_fail_index[gi] = plan.take(
                         guard_fail_block_count(source_route.guards[gi]), steps[step_index].span);
                 }

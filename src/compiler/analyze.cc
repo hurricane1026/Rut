@@ -20709,7 +20709,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             auto body = intern_owned_response_body(
                 {reinterpret_cast<const char*>(payload.data()), count.value()});
             if (!body) return core::make_unexpected(body.error());
-            (*owner)->workload_bytes = total.to<u32>();
+            (*owner)->workload_bytes = total.to<decltype((*owner)->workload_bytes)>();
             term.response_body = body.value();
         } else if (stmt.has_response_body) {
             auto body = intern_owned_response_body(stmt.response_body);
@@ -25861,7 +25861,7 @@ static FrontendResult<void> load_imported_modules(
         auto kept_path = stash_owned_string(owned_strings, normalized);
         g_import_analysis_counter = (range_int{g_import_analysis_counter} + range_constant<1>())
                                         .min(range_constant<UINT32_MAX>())
-                                        .to<u32>();
+                                        .to<decltype(g_import_analysis_counter)>();
         std::vector<Str> imported_decorator_names =
             collect_imported_decorator_names(item.import_decl, normalized);
         auto imported = analyze_file_internal(*ast_owned,
