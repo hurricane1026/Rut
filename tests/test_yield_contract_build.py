@@ -77,7 +77,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as directory:
         overlay = Path(directory)
-        compiler = sys.argv[1]
+        compiler = sys.argv[1:]
         source = "src/runtime/response_body_chain.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [

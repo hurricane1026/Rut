@@ -554,7 +554,8 @@ find_package(Threads REQUIRED)
 target_link_libraries(test_fixture_bounded_http_exchange PRIVATE Threads::Threads)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(YIELD_CONTRACT_BUILD_TEST ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_yield_contract_build.py ${CMAKE_CXX_COMPILER})
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_yield_contract_build.py ${CMAKE_CXX_COMPILER}
+    -isystem "$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>")
 add_test(NAME test_yield_contract_build COMMAND ${YIELD_CONTRACT_BUILD_TEST})
 set_tests_properties(test_yield_contract_build PROPERTIES LABELS "unit;model" TIMEOUT 60)
 
