@@ -1365,7 +1365,7 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         ConnHandle conn_handle;
         H2Handle h2_handle;
         u32 handler_gen;
-    } downstreams[64];
+    } downstreams[GrpcProxyState::kStreamSlots];
     u32 downstream_count = 0;
     for (auto* x : g.streams) {
         if (!x || !x->downstream.valid()) continue;
@@ -1375,8 +1375,13 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         if (!seen) {
             Connection* down = grpc_resolve_conn(loop, x->downstream);
             if (!down) continue;
-            downstreams[downstream_count++] = {
-                x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
+            GrpcProxyState::Slot slot;
+            if (slot.try_set(downstream_count)) {
+                slot.at(downstreams) = {
+                    x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
+                downstream_count =
+                    (slot + range_constant<1>()).template to<decltype(downstream_count)>();
+            }
         }
     }
     constexpr auto kControlCapacity = range_constant<sizeof(g.control)>();
@@ -2162,13 +2167,13 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
             ConnHandle conn_handle;
             H2Handle h2_handle;
             u32 handler_gen;
-        } upstreams[64];
+        } upstreams[GrpcProxyState::kStreamSlots];
         u32 upstream_count = 0;
         struct DownstreamSnapshot {
             ConnHandle conn_handle;
             H2Handle h2_handle;
             u32 handler_gen;
-        } downstreams[64];
+        } downstreams[GrpcProxyState::kStreamSlots];
         u32 downstream_count = 0;
         for (auto* x : g.streams) {
             if (!x || !x->downstream.valid()) continue;
@@ -2178,8 +2183,13 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
             if (!seen) {
                 Connection* down = grpc_resolve_conn(loop, x->downstream);
                 if (!down) continue;
-                downstreams[downstream_count++] = {
-                    x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
+                GrpcProxyState::Slot slot;
+                if (slot.try_set(downstream_count)) {
+                    slot.at(downstreams) = {
+                        x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
+                    downstream_count =
+                        (slot + range_constant<1>()).template to<decltype(downstream_count)>();
+                }
             }
         }
         for (auto* x : g.streams) {
@@ -2205,9 +2215,14 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
             bool seen_upstream = false;
             for (u32 i = 0; i < upstream_count; i++)
                 if (upstreams[i].conn_handle == up_handle) seen_upstream = true;
-            if (!seen_upstream)
-                upstreams[upstream_count++] = {
-                    up_handle, grpc_h2_handle_of(loop, *up), up->handler_gen};
+            if (!seen_upstream) {
+                GrpcProxyState::Slot slot;
+                if (slot.try_set(upstream_count)) {
+                    slot.at(upstreams) = {up_handle, grpc_h2_handle_of(loop, *up), up->handler_gen};
+                    upstream_count =
+                        (slot + range_constant<1>()).template to<decltype(upstream_count)>();
+                }
+            }
         }
         for (u32 i = 0; i < upstream_count; i++) {
             auto& snapshot = upstreams[i];
@@ -2253,7 +2268,7 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
         ConnHandle conn_handle;
         H2Handle h2_handle;
         u32 handler_gen;
-    } upstreams[64];
+    } upstreams[GrpcProxyState::kStreamSlots];
     u32 upstream_count = 0;
     for (auto* x : downstream_h2->grpc.streams) {
         if (!x || !x->deadline_us || now < x->deadline_us) continue;
@@ -2278,9 +2293,14 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
         bool seen_upstream = false;
         for (u32 i = 0; i < upstream_count; i++)
             if (upstreams[i].conn_handle == up_handle) seen_upstream = true;
-        if (!seen_upstream)
-            upstreams[upstream_count++] = {
-                up_handle, grpc_h2_handle_of(loop, *up), up->handler_gen};
+        if (!seen_upstream) {
+            GrpcProxyState::Slot slot;
+            if (slot.try_set(upstream_count)) {
+                slot.at(upstreams) = {up_handle, grpc_h2_handle_of(loop, *up), up->handler_gen};
+                upstream_count =
+                    (slot + range_constant<1>()).template to<decltype(upstream_count)>();
+            }
+        }
     }
     for (u32 i = 0; i < upstream_count; i++) {
         auto& snapshot = upstreams[i];

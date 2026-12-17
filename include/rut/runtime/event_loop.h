@@ -442,7 +442,10 @@ public:
                 jit_ready_head_ = jit_ready_tail_ = ConnHandle::invalid();
                 break;
             }
-            batch[count++] = {head_handle, head->jit_ready_generation, head->jit_ready_state};
+            range_int<0, kJitReadyBatchLimit> slot;
+            if (!slot.try_set(count)) break;
+            slot.at(batch) = {head_handle, head->jit_ready_generation, head->jit_ready_state};
+            count = (slot + range_constant<1>()).template to<decltype(count)>();
             cancel_ready_jit_handler(*head);
         }
         for (u32 i = 0; i < count; ++i) {

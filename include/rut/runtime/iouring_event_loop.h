@@ -8627,26 +8627,44 @@ public:
     // idle_trim_flush() at the end of the sweep.
     bool idle_trim_connection(Connection& c) {
         if (!idle_trim_eligible(c)) return false;
-        const u32 first = idle_trim_nranges;
-        u32 n = first;
-        if (pool.bound_slice_valid(c.recv_slice.data())) queue_trim_range(n++, c.recv_slice.data());
+        // The sweep admits at most kIdleTrimMaxTrims connections, each
+        // contributing at most one range for each of the three slice roles.
+        using First =
+            range_int<0, __int128_t{kIdleTrimMaxRanges} - __int128_t{kIdleTrimSlicesPerConn} + 1>;
+        First first;
+        range_int<0, kIdleTrimMaxTrims> connection_slot;
+        if (!first.try_set(idle_trim_nranges) || !connection_slot.try_set(idle_trim_queued))
+            return false;
+        range_int<0, 2> recv, send, upstream;
+        if (pool.bound_slice_valid(c.recv_slice.data())) {
+            queue_trim_range(first, c.recv_slice.data());
+            recv = range_constant<1>();
+        }
         // A proxied request on a reused upstream socket leaves its retry-snapshot
         // bytes in send_buf after completion (length kept, nothing will replay
         // them); a non-empty send_buf is never touched, so that slice stays as is.
-        if (c.send_buf.len() == 0 && pool.bound_slice_valid(c.send_slice.data()))
-            queue_trim_range(n++, c.send_slice.data());
+        if (c.send_buf.len() == 0 && pool.bound_slice_valid(c.send_slice.data())) {
+            queue_trim_range(first + recv, c.send_slice.data());
+            send = range_constant<1>();
+        }
         if (idle_trim_upstream_slice_quiet(c) &&
-            pool.bound_slice_valid(c.upstream_recv_slice.data()))
-            queue_trim_range(n++, c.upstream_recv_slice.data());
-        if (n == first) return false;
-        idle_trim_first[idle_trim_queued++] = static_cast<u16>(first);
-        idle_trim_nranges = n;
+            pool.bound_slice_valid(c.upstream_recv_slice.data())) {
+            queue_trim_range(first + recv + send, c.upstream_recv_slice.data());
+            upstream = range_constant<1>();
+        }
+        const auto added = recv + send + upstream;
+        if (added == 0) return false;
+        connection_slot.at(idle_trim_first) = first.template to<u16>();
+        idle_trim_queued =
+            (connection_slot + range_constant<1>()).template to<decltype(idle_trim_queued)>();
+        idle_trim_nranges = (first + added).template to<decltype(idle_trim_nranges)>();
         return true;
     }
 
-    void queue_trim_range(u32 index, u8* slice) {
-        idle_trim_iov[index].iov_base = slice;
-        idle_trim_iov[index].iov_len = SlicePool::kSliceSize;
+    void queue_trim_range(range_int<0, kIdleTrimMaxRanges> slot, u8* slice) {
+        auto& range = slot.at(idle_trim_iov);
+        range.iov_base = slice;
+        range.iov_len = SlicePool::kSliceSize;
     }
 
     // One process_madvise(MADV_DONTNEED) call over `n` queued ranges; returns the
