@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## JIT test leak cleanup
+
+The [cleanup report](jit-leak-cleanup.md) resolves the earlier LLVM/libgcc leak
+finding through explicit engine shutdown and compiler object ownership in
+eight tests. All 762 JIT cases now pass the instrumented leak-check run.
+
 ## JIT Cookie, string and counter bounds
 
 The [helper span audit](jit-helper-spans.md) records 23 removals, native helper

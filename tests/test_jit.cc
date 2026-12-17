@@ -98,7 +98,9 @@ Box impl Bounded {
         REQUIRE(tokens);
         auto ast = parse_file(tokens.value());
         REQUIRE(ast);
-        auto hir = analyze_file(*ast.value());
+        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto hir = analyze_file(*ast_owned);
+        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         if (source == matching)
             REQUIRE(hir);
         else
@@ -133,7 +135,9 @@ Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
         if (!tokens) return false;
         auto ast = parse_file(tokens.value());
         if (!ast) return false;
-        auto hir = analyze_file(*ast.value());
+        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto hir = analyze_file(*ast_owned);
+        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         return hir.has_value();
     };
     CHECK(parses_and_analyzes(matching));
@@ -10971,6 +10975,7 @@ TEST(jit, frontend_guard_match_routes_fail_and_success_paths) {
 
 TEST(jit, runtime_error_kind_match_from_mir) {
     auto* mir = new MirModule{};
+    std::unique_ptr<MirModule> mir_owned(mir);
     MirVariant err_variant{};
     err_variant.span = {1, 1, 1, 1};
     err_variant.name = lit("AuthError");
@@ -11071,6 +11076,7 @@ TEST(jit, runtime_error_kind_match_from_mir) {
 
 TEST(jit, runtime_error_code_field_from_mir) {
     auto* hir = new HirModule{};
+    std::unique_ptr<HirModule> hir_owned(hir);
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -11131,6 +11137,7 @@ TEST(jit, runtime_error_code_field_from_mir) {
 
     auto mir = build_mir(*hir);
     REQUIRE(mir);
+    std::unique_ptr<MirModule> mir_owned(mir.value());
 
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir.value(), rir);
@@ -25116,6 +25123,7 @@ TEST(jit, websocket_explicit_control_graphs_use_the_condition_node_budget) {
     CHECK_FALSE(codegen_ws_handler(0, nodes, WsLenGuardSpec::kMaxConditions, 0).ok);
     WsLenGuardSpec legacy[5]{};
     CHECK_FALSE(codegen_ws_handler(0, legacy, 5, 0).ok);
+    engine.shutdown();
 }
 
 TEST(jit, websocket_forward_control_targets_keep_nested_conditions_lazy) {
@@ -25161,6 +25169,7 @@ TEST(jit, websocket_forward_control_targets_keep_nested_conditions_lazy) {
     const char* invalid = "broken";
     CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(invalid), 6, true) ==
           WsFrameAction::Close);  // reached decode errors cannot become a policy branch
+    engine.shutdown();
 }
 
 TEST(jit, websocket_control_targets_reject_cycles_operands_and_unknown_actions) {
@@ -35273,6 +35282,7 @@ TEST(jit, jwt_certificate_binding_uses_canonical_thumbprint_metadata) {
     check(R"({"cnf":{"x5t#S256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","jkt":"other"}})",
           "0000000000000000000000000000000000000000000000000000000000000000",
           401);
+    engine.shutdown();
     rir.destroy();
 }
 
@@ -35576,6 +35586,7 @@ TEST(jit, jwt_all_scopes_checks_exact_membership_of_every_required_token) {
     check(R"({"scope":"read write admin"})", "", 401);
     check(R"({"scope":["read","write"]})", "read write", 401);
     check(R"({"sc\u006fpe":"r\u0065ad write"})", "write read", 204);
+    engine.shutdown();
     rir.destroy();
 }
 
