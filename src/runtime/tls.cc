@@ -59,24 +59,25 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     u32 length = 0;
     bool ok = true;
     while (length < sizeof(pem)) {
-        range_int<0, __int128_t{sizeof(pem)} + 1> current;
+        range_int<0, sizeof(pem)> current;
         if (!current.try_set(length)) {
             ok = false;
             break;
         }
-        const auto room = range_int<sizeof(pem), __int128_t{sizeof(pem)} + 1>{} - current;
-        const ssize_t kRead = read(kFd, pem + current.to<i64>(), room.to<u32>());
+        constexpr auto capacity = range_constant<sizeof(pem)>();
+        const auto room = capacity - current;
+        const ssize_t kRead = read(kFd, pem + current.index(), room.to_u64());
         if (kRead < 0 && errno == EINTR) continue;
         if (kRead < 0) ok = false;
         if (kRead <= 0) break;
         range_int<1, __int128_t{sizeof(pem)} + 1> received;
-        u32 next_length = 0;
-        if (!received.try_set(kRead) || !(current + received).to(&next_length) ||
-            next_length > sizeof(pem)) {
+        range_int<0, __int128_t{sizeof(pem)} + 1> next_length;
+        if (!received.try_set(kRead) ||
+            !next_length.try_set_at_most(current + received, capacity)) {
             ok = false;
             break;
         }
-        length = next_length;
+        length = next_length.to<decltype(length)>();
     }
     char extra;
     ssize_t remaining;
