@@ -264,7 +264,7 @@ TEST(hpack_huffman, decode_guarded_input_with_exact_and_short_output) {
     range_int<sizeof(kEncoded), INT64_MAX / 2 + 1> page;
     REQUIRE(page.try_set(sysconf(_SC_PAGESIZE)));
     const auto mapping_size = page.scaled_by<2>().to_u64();
-    auto* mapping = static_cast<u8*>(
+    auto* mapping = reinterpret_cast<u8*>(
         mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(mapping != MAP_FAILED);
     const int protected_page = mprotect(mapping + page.index(), page.to_u64(), PROT_NONE);

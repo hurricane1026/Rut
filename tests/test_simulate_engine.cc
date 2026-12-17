@@ -2358,8 +2358,8 @@ TEST(simulate_engine, format_summary_supports_u64_counters) {
     CHECK_EQ(memcmp(holder.bytes + sizeof(prefix) - 1, "18446", 5), 0);
     CHECK_EQ((small_capacity - range_constant<1>()).at(holder.bytes), '\0');
     CHECK_EQ(byte_value(small_capacity.at(holder.bytes)), 0x5au);
-    CHECK_EQ(holder.before, static_cast<u8>('L'));
-    CHECK_EQ(holder.after, static_cast<u8>('R'));
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
 }
 
 int main(int argc, char** argv) {

@@ -2491,7 +2491,7 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
         auto check_frame = [&](i64 length) {
             Http2FrameHeader header{};
             REQUIRE(parse_frame_header(frame, sizeof(frame), &header) == ParseStatus::Complete);
-            CHECK_EQ(header.type, static_cast<u8>(Http2FrameType::Data));
+            CHECK_EQ(Http2FrameType{header.type}, Http2FrameType::Data);
             CHECK_EQ(header.length.value(), length);
             CHECK_EQ(header.stream_id, 1u);
         };

@@ -512,7 +512,8 @@ TEST(remote_jwks_metadata, dns_allowlist_terminal_slot_and_count_boundaries) {
     const auto prepare = [&](const char* allowlist) {
         const i64 size =
             snprintf(input, sizeof(input), "%s,\"allowedAddresses\":%s}", base, allowlist);
-        return size > 0 && size < i64{sizeof(input)} && document.parse({input, size});
+        return size > 0 && size < range_constant<sizeof(input)>().value() &&
+               document.parse({input, size});
     };
 
     RemoteJwks configuration;

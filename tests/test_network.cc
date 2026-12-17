@@ -45619,7 +45619,8 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
     // Validate the ordinary ring endpoints before the optional dedicated ring
     // can cause this fixture to skip.
     constexpr u16 kSmallFirstBufId = 0;
-    constexpr u16 kSmallLastBufId = static_cast<u16>(kProvidedBufCount - 1);
+    constexpr u16 kSmallLastBufId =
+        range_constant<kProvidedBufCount - 1>().to<decltype(io_uring_buf::bid)>();
     REQUIRE(backend.provided_buffer_id_valid(kSmallFirstBufId));
     REQUIRE(backend.provided_buffer_id_valid(kSmallLastBufId));
     CHECK_EQ(backend.buf_ring->bufs[kSmallFirstBufId].bid, kSmallFirstBufId);
@@ -45639,7 +45640,7 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
     const io_uring_buf ordinary_slot0_before = backend.buf_ring->bufs[0];
     const io_uring_buf ordinary_slot1_before = backend.buf_ring->bufs[1];
     const u16 ordinary_tail_before = __atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE);
-    CHECK_EQ(ordinary_tail_before, static_cast<u16>(kProvidedBufCount));
+    CHECK_EQ(ordinary_tail_before, range_constant<kProvidedBufCount>().value());
     backend.return_buffer(kSmallFirstBufId);
     backend.return_buffer(kSmallLastBufId);
     CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
@@ -45656,9 +45657,11 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
     backend.buf_ring->bufs[1] = ordinary_slot1_before;
     __atomic_store_n(&backend.buf_ring->tail, ordinary_tail_before, __ATOMIC_RELEASE);
     if (backend.large_buf_ring == nullptr) SKIP("dedicated provided buffer ring unavailable");
-    constexpr u16 kLargeFirstBufId = static_cast<u16>(kLargeProvidedBufIdBase);
+    constexpr u16 kLargeFirstBufId =
+        range_constant<kLargeProvidedBufIdBase>().to<decltype(io_uring_buf::bid)>();
     constexpr u16 kLargeLastBufId =
-        static_cast<u16>(kLargeProvidedBufIdBase + kLargeProvidedBufCount - 1u);
+        range_constant<kLargeProvidedBufIdBase + kLargeProvidedBufCount - 1u>()
+            .to<decltype(io_uring_buf::bid)>();
     REQUIRE(backend.provided_buffer_id_valid(kLargeFirstBufId));
     REQUIRE(backend.provided_buffer_id_valid(kLargeLastBufId));
     CHECK_EQ(backend.large_buf_ring->bufs[0].bid, kLargeFirstBufId);
@@ -45676,9 +45679,10 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
     CHECK_EQ(backend.large_buf_ring->bufs[kLargeProvidedBufCount - 1].addr,
              reinterpret_cast<u64>(backend.large_buf_base.data() + kLargeLastOffset.index()));
     CHECK_EQ(__atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE),
-             static_cast<u16>(kLargeProvidedBufCount));
+             range_constant<kLargeProvidedBufCount>().value());
     const u16 large_tail_before = __atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE);
-    backend.return_buffer(static_cast<u16>(kLargeProvidedBufIdBase + kLargeProvidedBufCount));
+    backend.return_buffer(range_constant<kLargeProvidedBufIdBase + kLargeProvidedBufCount>()
+                              .to<decltype(io_uring_buf::bid)>());
     backend.return_buffer(UINT16_MAX);
     CHECK_EQ(__atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE), large_tail_before);
     OneShotRecvFixture fixture;

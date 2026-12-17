@@ -186,8 +186,8 @@ TEST(string_split, separator_256_and_prefix_fallback_boundaries) {
     auto* values = split_string(&arena, {input, sizeof(input)}, {separator, sizeof(separator)});
     REQUIRE(values);
     REQUIRE_EQ(values->count, 2u);
-    CHECK_EQ(static_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 0);
-    CHECK_EQ(static_cast<const Str*>(values->get(1, sizeof(Str)))->len.value(), 0);
+    CHECK_EQ(reinterpret_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 0);
+    CHECK_EQ(reinterpret_cast<const Str*>(values->get(1, sizeof(Str)))->len.value(), 0);
 
     separator[255] = 'b';
     input[255] = 'c';
@@ -195,7 +195,7 @@ TEST(string_split, separator_256_and_prefix_fallback_boundaries) {
     values = split_string(&arena, {input, sizeof(input)}, {separator, sizeof(separator)});
     REQUIRE(values);
     REQUIRE_EQ(values->count, 1u);
-    CHECK_EQ(static_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 256);
+    CHECK_EQ(reinterpret_cast<const Str*>(values->get(0, sizeof(Str)))->len.value(), 256);
     arena.destroy();
     pool.destroy();
 }

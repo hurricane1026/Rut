@@ -550,8 +550,8 @@ TEST(json, external_workspace_walks_past_default_node_cap) {
                        scratch.data(),
                        other.data());
     REQUIRE(document.parse({source, source_len.value()}));
-    CHECK_EQ(document.count, static_cast<i64>(2 * kMembers + 1));
-    CHECK_EQ(document.size(0), static_cast<i64>(kMembers));
+    CHECK_EQ(document.count, range_constant<2 * kMembers + 1>().value());
+    CHECK_EQ(document.size(0), range_constant<kMembers>().value());
     const i64 first = document.pointer(lit_str("/k0"));
     const i64 last = document.pointer(lit_str("/k1099"));
     REQUIRE(first != json::kNone);

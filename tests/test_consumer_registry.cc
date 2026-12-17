@@ -493,7 +493,7 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
         document,
         registry,
         lit_str("api_key"),
-        {field_input, static_cast<i64>(64 + sizeof(suffix) - 1)},
+        {field_input, range_constant<64 + sizeof(suffix) - 1>().value()},
         false,
         output));
     __builtin_memset(field_input, 'a', 65);
@@ -503,7 +503,7 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
         document,
         registry,
         lit_str("api_key"),
-        {field_input, static_cast<i64>(65 + sizeof(suffix) - 1)},
+        {field_input, range_constant<65 + sizeof(suffix) - 1>().value()},
         false,
         output));
     CHECK(!consumer_credential_name_valid(lit_str("")));

@@ -13765,14 +13765,13 @@ TEST(frontend, build_mir_collects_max_route_guards_and_waits) {
             CHECK_EQ(term.yield_next_state, next_state);
             ++next_state;
         } else {
-            CHECK_EQ(static_cast<u8>(term.kind), static_cast<u8>(MirTerminatorKind::Branch));
+            CHECK_EQ(term.kind, MirTerminatorKind::Branch);
             CHECK_EQ(term.then_block, i + 1);
             CHECK(term.else_block < mir->functions[0].blocks.len);
         }
     }
     CHECK_EQ(yield_count, 4u);
-    CHECK_EQ(static_cast<u8>(mir->functions[0].blocks[12].term.kind),
-             static_cast<u8>(MirTerminatorKind::ReturnStatus));
+    CHECK_EQ(mir->functions[0].blocks[12].term.kind, MirTerminatorKind::ReturnStatus);
     CHECK_EQ(mir->functions[0].blocks[12].term.status_code, 200);
 }
 

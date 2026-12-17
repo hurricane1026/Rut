@@ -312,19 +312,19 @@ TEST(http_cache, max_age_age_text_and_exact_output_capacity) {
     REQUIRE(HttpCachePolicy::read_response(
         request, record, record.stored_us, true, output.bytes, exact, &written));
     CHECK_EQ(written, exact);
-    CHECK_EQ(output.before, static_cast<u8>('L'));
-    CHECK_EQ(output.after, static_cast<u8>('R'));
-    CHECK_EQ(output.bytes[exact], static_cast<u8>(0xa5));
+    CHECK_EQ(output.before, 'L');
+    CHECK_EQ(output.after, 'R');
+    CHECK_EQ(output.bytes[exact], 0xa5u);
 
     std::memset(output.bytes, 0xa5, sizeof(output.bytes));
     written = -1;
     CHECK_FALSE(HttpCachePolicy::read_response(
         request, record, record.stored_us, true, output.bytes, exact - 1, &written));
     CHECK_EQ(written, 0);
-    CHECK_EQ(output.before, static_cast<u8>('L'));
-    CHECK_EQ(output.after, static_cast<u8>('R'));
-    CHECK_EQ(output.bytes[exact - 1], static_cast<u8>(0xa5));
-    CHECK_EQ(output.bytes[exact], static_cast<u8>(0xa5));
+    CHECK_EQ(output.before, 'L');
+    CHECK_EQ(output.after, 'R');
+    CHECK_EQ(output.bytes[exact - 1], 0xa5u);
+    CHECK_EQ(output.bytes[exact], 0xa5u);
 }
 TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
     const auto make_wire = [](i64 custom_headers) {

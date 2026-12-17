@@ -476,7 +476,10 @@ TEST(redirect_policy, each_text_cap_plus_one_and_last_duplicate_are_rejected) {
     RedirectPolicySpec specs[kMaxRedirectPolicies];
     for (i64 i = 0; i < kMaxRedirectPolicies; ++i) {
         specs[i] = policy();
-        specs[i].status_code = static_cast<u16>(300 + i);
+        range_int<0, kMaxRedirectPolicies> slot;
+        REQUIRE(slot.try_set(i));
+        specs[i].status_code =
+            (range_constant<300>() + slot).to<decltype(RedirectPolicySpec::status_code)>();
     }
     CHECK(redirect_policy_table_valid(specs, kMaxRedirectPolicies));
     specs[kMaxRedirectPolicies - 1] = specs[kMaxRedirectPolicies - 2];

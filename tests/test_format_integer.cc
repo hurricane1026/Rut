@@ -81,7 +81,7 @@ TEST(format_integer, unsigned_decimal_full_domain_and_tail_canaries) {
         memset(holder.buffer, 0x5a, sizeof(holder.buffer));
         const Str actual = format_unsigned_integer(test.value, holder.buffer);
         const auto expected_len = strlen(test.expected);
-        CHECK_EQ(actual.len.value(), static_cast<i64>(expected_len));
+        CHECK_EQ(actual.len.to_u64(), expected_len);
         CHECK_EQ(memcmp(actual.ptr, test.expected, actual.len.value()), 0);
         CHECK(actual.ptr + actual.len.value() == holder.buffer + sizeof(holder.buffer));
         for (const char* p = holder.buffer; p != actual.ptr; ++p) CHECK_EQ(*p, 0x5a);
@@ -91,8 +91,8 @@ TEST(format_integer, unsigned_decimal_full_domain_and_tail_canaries) {
 }
 
 TEST(format_integer, wide_signed_limits_and_member_canaries) {
-    const __uint128_t kMaxBits = (__uint128_t{1} << 127) - 1;
-    const __int128 kMax = static_cast<__int128>(kMaxBits);
+    constexpr __int128_t kHigh = __int128_t{1} << 126;
+    constexpr __int128_t kMax = kHigh + (kHigh - 1);
     const __int128 kMin = -kMax - 1;
     const char kMaxText[] = "170141183460469231731687303715884105727";
     const char kMinText[] = "-170141183460469231731687303715884105728";
@@ -107,7 +107,7 @@ TEST(format_integer, wide_signed_limits_and_member_canaries) {
         memset(holder.buffer, 0x5a, sizeof(holder.buffer));
         const Str actual = format_integer_wide(value, holder.buffer);
         const auto expected_len = strlen(expected);
-        REQUIRE_EQ(actual.len.value(), static_cast<i64>(expected_len));
+        REQUIRE_EQ(actual.len.to_u64(), expected_len);
         REQUIRE(actual.ptr == holder.buffer + sizeof(holder.buffer) - expected_len);
         CHECK_EQ(__builtin_memcmp(actual.ptr, expected, actual.len.value()), 0);
         for (const char* p = holder.buffer; p != actual.ptr; ++p) CHECK_EQ(*p, 0x5a);
@@ -182,8 +182,8 @@ TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
         CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len.value()), 0);
         CHECK_EQ(memory[kPage - 21], 0x5a);
     }
-    const __uint128_t kWideMaxBits = (__uint128_t{1} << 127) - 1;
-    const __int128 kWideMax = static_cast<__int128>(kWideMaxBits);
+    constexpr __int128_t kHigh = __int128_t{1} << 126;
+    constexpr __int128_t kWideMax = kHigh + (kHigh - 1);
     const __int128 kWideMin = -kWideMax - 1;
     const __int128 kWideValues[] = {0, 123, -123, kWideMax, kWideMin};
     for (const __int128 value : kWideValues) {

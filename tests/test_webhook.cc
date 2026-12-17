@@ -171,7 +171,7 @@ TEST(webhook, bounded_scatter_hash_and_request_allocations) {
     char scatter_input[16];
     Str scatter_parts[16];
     for (i64 i = 0; i < 16; ++i) {
-        scatter_input[i] = static_cast<char>('A' + i);
+        scatter_input[i] = "ABCDEFGHIJKLMNOP"[i];
         scatter_parts[i] = {scatter_input + i, 1};
     }
     u8 scatter_contiguous[64], scatter_split[64], scatter_changed[64];

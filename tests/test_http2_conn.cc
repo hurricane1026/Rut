@@ -955,7 +955,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     REQUIRE_EQ(written, kWindowUpdateSize);
     Http2FrameHeader update;
     REQUIRE(parse_frame_header(out, written, &update) == ParseStatus::Complete);
-    CHECK(update.type == static_cast<u8>(Http2FrameType::WindowUpdate));
+    CHECK(Http2FrameType{update.type} == Http2FrameType::WindowUpdate);
     CHECK_EQ(update.stream_id, 0u);
     CHECK_EQ(c.conn_recv_window, kDefaultInitialWindowSize + 7);
     CHECK_EQ(c.conn_recv_credit, 0u);
@@ -967,11 +967,11 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     REQUIRE_FALSE(c.process(nullptr, 0, out, sizeof(out), &written).close);
     REQUIRE_EQ(written, 2 * kWindowUpdateSize);
     REQUIRE(parse_frame_header(out, kWindowUpdateSize, &update) == ParseStatus::Complete);
-    CHECK(update.type == static_cast<u8>(Http2FrameType::WindowUpdate));
+    CHECK(Http2FrameType{update.type} == Http2FrameType::WindowUpdate);
     CHECK_EQ(update.stream_id, first.id);
     REQUIRE(parse_frame_header(out + kWindowUpdateSize, kWindowUpdateSize, &update) ==
             ParseStatus::Complete);
-    CHECK(update.type == static_cast<u8>(Http2FrameType::WindowUpdate));
+    CHECK(Http2FrameType{update.type} == Http2FrameType::WindowUpdate);
     CHECK_EQ(update.stream_id, last.id);
     CHECK_EQ(first.recv_window, kDefaultInitialWindowSize + 2);
     CHECK_EQ(last.recv_window, kDefaultInitialWindowSize + 3);
@@ -1975,7 +1975,7 @@ TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
                                     1,
                                     block,
                                     kFirstLength.to<Http2WireFrameLength>());
-        REQUIRE_EQ(first, i64{sizeof(frame)});
+        REQUIRE_EQ(first, range_constant<sizeof(frame)>().value());
         const auto pending = c.process(frame, first, out, sizeof(out), &written);
         REQUIRE_FALSE(pending.close);
         CHECK_EQ(pending.consumed, first);
@@ -2973,7 +2973,7 @@ TEST(http2_conn, header_writers_keep_zero_and_last_admitted_headers_bounded) {
     for (i64 i = 0; i < 64; ++i) {
         names[i][0] = (i == 0 || i == 63) ? 'X' : 'x';
         names[i][1] = '-';
-        names[i][2] = static_cast<char>('a' + (i % 26));
+        names[i][2] = "abcdefghijklmnopqrstuvwxyz"[i % 26];
         names[i][3] = 0;
         headers[i] = {{names[i], 3}, {value, 1}};
     }

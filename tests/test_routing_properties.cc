@@ -143,7 +143,7 @@ TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
     for (i64 label = 0; label < 4; ++label) {
         if (label != 0) total253[total_length++] = '.';
         for (i64 byte = 0; byte < total253_labels[label]; ++byte)
-            total253[total_length++] = char('a' + label);
+            total253[total_length++] = "abcd"[label];
     }
     CHECK_EQ(total_length, 253u);
     CHECK(route_host_pattern_valid({total253, total_length}));
@@ -153,7 +153,7 @@ TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
     for (i64 label = 0; label < 4; ++label) {
         if (label != 0) total254[total_length++] = '.';
         for (i64 byte = 0; byte < total254_labels[label]; ++byte)
-            total254[total_length++] = char('a' + label);
+            total254[total_length++] = "abcd"[label];
     }
     CHECK_EQ(total_length, 254u);
     CHECK_FALSE(route_host_pattern_valid({total254, total_length}));
