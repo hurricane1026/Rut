@@ -57,9 +57,51 @@ void conflicting_move(Owner& owner, Owner& other) {
     other = static_cast<Owner&&>(owner);
 }
 
+void retain_pointer(const Entry*);
+void read_pointer(const Entry* value [[clang::noescape]]);
+
+const Entry& forward_view(const Entry& entry) {
+    return entry;
+}
+
+void stored_views(Owner& owner, const i64*& output, bool choose) {
+    const auto view = owner.borrow();
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto* pointer = &*view;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto& alias = view->value;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = choose ? &view->value : nullptr;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    auto callback = [&view] { return view->value; };
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    auto captured = [p = &*view] { return p->value; };
+    struct Saved {
+        const Entry* ptr;
+    };
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    Saved saved{view.operator->()};
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto* guard = &view;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto& forwarded = forward_view(*view);
+    struct PointerHolder {
+        explicit PointerHolder(const Entry*);
+    };
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    PointerHolder holder(&*view);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_pointer(&*view);
+    read_pointer(&*view);
+    const auto value = view->value;
+    auto safe = [value] { return value; };
+    (void)safe();
+}
+
 const Entry& escaping_reference(Owner& owner) {
     const auto view = owner.borrow();
-    // expected-error@+1 {{reference to stack memory associated with local variable 'view'}}
+    // expected-error@+2 {{reference to stack memory associated with local variable 'view'}}
+    // escape-error@+1 {{rut::Borrow view escapes}}
     return *view;
 }
 
