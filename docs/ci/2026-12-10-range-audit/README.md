@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## nginx bounded path and body scans
+
+The [scan report](nginx-scan.md) records 18 removals through bounded path and
+quoted-body indices. The inventory retains 820 entries; API, CLI and parser
+sanitizer/leak checks pass.
+
 ## Regex scratch index ranges
 
 The [index report](regex-index.md) records seven bounded hash-table arithmetic

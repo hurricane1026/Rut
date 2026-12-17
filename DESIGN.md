@@ -409,6 +409,12 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+The nginx parser carries bounded proxy, exact-response and access-log path
+indices through `checked_index_range`. Segment starts and lengths retain
+`range_int` bounds through dot-segment checks and successor indexing. Access-log
+scanning includes the endpoint in a wider iterator range; the endpoint is never
+read. Quoted local-return body scans admit the existing 1–4093 byte limit and
+retain the enclosing quote length through terminal-space checks.
 The nginx converter checks keyword-end and delimiter positions in the full
 unsigned 32-bit source-offset range before borrowing bytes. It forms a widened
 candidate, rejects an invalid predecessor or successor through the existing

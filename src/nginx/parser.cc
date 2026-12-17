@@ -1,5 +1,6 @@
 #include "rut/nginx/parser.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/range_int.h"
 #include "rut/common/strict_local_response.h"
@@ -188,19 +189,22 @@ bool proxy_pass_uri_is_clean(Str uri) {
         return false;
     if (uri.len.value() == 1) return true;
 
-    i64 segment_start = 1;
-    for (i64 i = 1; i < uri.len.value(); i++) {
-        if (uri.ptr[i] != '/') {
-            if (!clean_path_segment_byte_is_unreserved(uri.ptr[i])) return false;
+    range_int<1, kMaxProxyPassUriLen + 1> segment_start = kOne;
+    checked_index_range<kMaxProxyPassUriLen> bytes;
+    if (!decltype(bytes)::try_make(uri.len.value(), &bytes)) return false;
+    for (const auto i : bytes) {
+        if (i == 0) continue;
+        if (uri.ptr[i.index()] != '/') {
+            if (!clean_path_segment_byte_is_unreserved(uri.ptr[i.index()])) return false;
             continue;
         }
 
-        const i64 segment_len = i - segment_start;
-        if (segment_len == 0 || (segment_len == 1 && uri.ptr[segment_start] == '.') ||
-            (segment_len == 2 && uri.ptr[segment_start] == '.' &&
-             uri.ptr[segment_start + 1] == '.'))
+        const auto segment_len = i - segment_start;
+        if (segment_len == 0 || (segment_len == 1 && uri.ptr[segment_start.index()] == '.') ||
+            (segment_len == 2 && uri.ptr[segment_start.index()] == '.' &&
+             uri.ptr[(segment_start + kOne).index()] == '.'))
             return false;
-        segment_start = i + 1;
+        segment_start = i + kOne;
     }
     return true;
 }
@@ -213,19 +217,22 @@ bool proxy_location_path_is_clean(Str path) {
         return false;
     if (path.len.value() == 1) return true;
 
-    i64 segment_start = 1;
-    for (i64 i = 1; i < path.len.value(); i++) {
-        if (path.ptr[i] != '/') {
-            if (!clean_path_segment_byte_is_unreserved(path.ptr[i])) return false;
+    range_int<1, kMaxProxyLocationPathLen + 1> segment_start = kOne;
+    checked_index_range<kMaxProxyLocationPathLen> bytes;
+    if (!decltype(bytes)::try_make(path.len.value(), &bytes)) return false;
+    for (const auto i : bytes) {
+        if (i == 0) continue;
+        if (path.ptr[i.index()] != '/') {
+            if (!clean_path_segment_byte_is_unreserved(path.ptr[i.index()])) return false;
             continue;
         }
 
-        const i64 segment_len = i - segment_start;
-        if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start] == '.') ||
-            (segment_len == 2 && path.ptr[segment_start] == '.' &&
-             path.ptr[segment_start + 1] == '.'))
+        const auto segment_len = i - segment_start;
+        if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start.index()] == '.') ||
+            (segment_len == 2 && path.ptr[segment_start.index()] == '.' &&
+             path.ptr[(segment_start + kOne).index()] == '.'))
             return false;
-        segment_start = i + 1;
+        segment_start = i + kOne;
     }
     return true;
 }
@@ -235,28 +242,31 @@ bool exact_local_return_path_is_clean(Str path) {
         path.len.value() > kMaxExactLocalReturnPathLen || path.ptr[0] != '/')
         return false;
 
-    i64 segment_start = 1;
-    for (i64 i = 1; i < path.len.value(); i++) {
-        if (path.ptr[i] != '/') {
-            if (!clean_path_segment_byte_is_unreserved(path.ptr[i])) return false;
+    range_int<1, kMaxExactLocalReturnPathLen + 1> segment_start = kOne;
+    checked_index_range<kMaxExactLocalReturnPathLen> bytes;
+    if (!decltype(bytes)::try_make(path.len.value(), &bytes)) return false;
+    for (const auto i : bytes) {
+        if (i == 0) continue;
+        if (path.ptr[i.index()] != '/') {
+            if (!clean_path_segment_byte_is_unreserved(path.ptr[i.index()])) return false;
             continue;
         }
 
-        const i64 segment_len = i - segment_start;
-        if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start] == '.') ||
-            (segment_len == 2 && path.ptr[segment_start] == '.' &&
-             path.ptr[segment_start + 1] == '.'))
+        const auto segment_len = i - segment_start;
+        if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start.index()] == '.') ||
+            (segment_len == 2 && path.ptr[segment_start.index()] == '.' &&
+             path.ptr[(segment_start + kOne).index()] == '.'))
             return false;
-        segment_start = i + 1;
+        segment_start = i + kOne;
     }
 
     // A single trailing slash is part of the clean bounded profile. Otherwise
     // the final segment must be non-empty and cannot be a dot segment.
-    if (segment_start == path.len.value()) return true;
-    const i64 segment_len = path.len.value() - segment_start;
-    return !(
-        (segment_len == 1 && path.ptr[segment_start] == '.') ||
-        (segment_len == 2 && path.ptr[segment_start] == '.' && path.ptr[segment_start + 1] == '.'));
+    if (segment_start.value() == path.len.value()) return true;
+    const auto segment_len = bytes.size() - segment_start;
+    return !((segment_len == 1 && path.ptr[segment_start.index()] == '.') ||
+             (segment_len == 2 && path.ptr[segment_start.index()] == '.' &&
+              path.ptr[(segment_start + kOne).index()] == '.'));
 }
 
 bool access_log_path_is_clean(Str path) {
@@ -266,21 +276,26 @@ bool access_log_path_is_clean(Str path) {
         eq(path, "/dev/stderr", 11))
         return false;
 
-    i64 segment_start = 1;
-    for (i64 i = 1; i <= path.len.value(); i++) {
-        if (i != path.len.value() && path.ptr[i] != '/') {
-            const u8 byte = byte_value(path.ptr[i]);
+    range_int<1, kMaxAccessLogPathLen + 2> segment_start = kOne;
+    range_int<2, kMaxAccessLogPathLen + 1> length;
+    if (!length.try_set(path.len.value())) return false;
+    checked_index_range<kMaxAccessLogPathLen + 1> bytes;
+    if (!decltype(bytes)::try_make((length + kOne).value(), &bytes)) return false;
+    for (const auto i : bytes) {
+        if (i == 0) continue;
+        if (i != path.len.value() && path.ptr[i.index()] != '/') {
+            const u8 byte = byte_value(path.ptr[i.index()]);
             if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                   (byte >= '0' && byte <= '9') || byte == '.' || byte == '_' || byte == '-'))
                 return false;
             continue;
         }
-        const i64 segment_len = i - segment_start;
-        if (segment_len == 0u || (segment_len == 1u && path.ptr[segment_start] == '.') ||
-            (segment_len == 2u && path.ptr[segment_start] == '.' &&
-             path.ptr[segment_start + 1u] == '.'))
+        const auto segment_len = i - segment_start;
+        if (segment_len == 0u || (segment_len == 1u && path.ptr[segment_start.index()] == '.') ||
+            (segment_len == 2u && path.ptr[segment_start.index()] == '.' &&
+             path.ptr[(segment_start + kOne).index()] == '.'))
             return false;
-        segment_start = i + 1u;
+        segment_start = i + kOne;
     }
     return true;
 }
@@ -1062,17 +1077,22 @@ private:
         if (text.len.value() < 3 || text.ptr[0] != '"' ||
             text.ptr[(text.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '"')
             return false;
-        const i64 body_len = text.len.value() - 2;
-        if (body_len == 0 || body_len > kMaxLocalReturnBodyLen) return false;
-        for (i64 i = 1; i + 1 < text.len.value(); i++) {
-            const u8 value = byte_value(text.ptr[i]);
+        range_int<3, kMaxLocalReturnBodyLen + 3> quoted_length;
+        if (!quoted_length.try_set(text.len.value())) return false;
+        checked_index_range<kMaxLocalReturnBodyLen + 2> bytes;
+        if (!decltype(bytes)::try_make((quoted_length - kOne).value(), &bytes)) return false;
+        for (const auto i : bytes) {
+            if (i == 0) continue;
+            const u8 value = byte_value(text.ptr[i.index()]);
             if (value == 0x20) {
-                if (i == 1 || i + 2 == text.len.value()) return false;
+                if (i == 1 || (i + range_constant<2>()).value() == quoted_length.value())
+                    return false;
                 continue;
             }
-            if (value < 0x21 || value > 0x7e || text.ptr[i] == '"' || text.ptr[i] == '\\' ||
-                text.ptr[i] == '$' || text.ptr[i] == '#' || text.ptr[i] == '{' ||
-                text.ptr[i] == '}' || text.ptr[i] == ';')
+            if (value < 0x21 || value > 0x7e || text.ptr[i.index()] == '"' ||
+                text.ptr[i.index()] == '\\' || text.ptr[i.index()] == '$' ||
+                text.ptr[i.index()] == '#' || text.ptr[i.index()] == '{' ||
+                text.ptr[i.index()] == '}' || text.ptr[i.index()] == ';')
                 return false;
         }
         return true;
