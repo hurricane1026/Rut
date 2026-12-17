@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
@@ -26,7 +27,7 @@ thread_local u32 current_stream = 0;
 thread_local Http2Conn* current_h2 = nullptr;
 thread_local void* saved_connection_stack[kMaxPasswordH2ScopeDepth]{};
 thread_local Http2Conn* saved_h2_stack[kMaxPasswordH2ScopeDepth]{};
-thread_local i64 saved_scope_depth = 0;
+thread_local range_int<0, kMaxPasswordH2ScopeDepth + 1> saved_scope_depth;
 thread_local bool current_pending = false;
 thread_local i32 current_net_error = 0;
 }  // namespace
@@ -36,14 +37,15 @@ PasswordHandlerScope::PasswordHandlerScope(PasswordGateway* gateway,
                                            u32 stream_id)
     : previous_gateway(current_gateway), previous_stream(current_stream) {
     if (!gateway && !current_gateway) return;
-    if (saved_scope_depth >= kMaxPasswordH2ScopeDepth)
+    range_int<0, kMaxPasswordH2ScopeDepth> slot;
+    if (!slot.try_set(saved_scope_depth.value()))
         RUT_TRAP("PasswordHandlerScope nesting depth exceeded");
     engaged = true;
     previous_pending = current_pending;
     previous_net_error = current_net_error;
-    saved_connection_stack[saved_scope_depth] = current_connection;
-    saved_h2_stack[saved_scope_depth] = current_h2;
-    ++saved_scope_depth;
+    slot.at(saved_connection_stack) = current_connection;
+    slot.at(saved_h2_stack) = current_h2;
+    saved_scope_depth = slot + range_constant<1>();
     pushed_scope = true;
     current_pending = false;
     current_net_error = 0;
@@ -70,11 +72,12 @@ PasswordHandlerScope::~PasswordHandlerScope() {
     current_gateway = previous_gateway;
     current_stream = previous_stream;
     if (pushed_scope && saved_scope_depth > 0) {
-        --saved_scope_depth;
-        current_connection = saved_connection_stack[saved_scope_depth];
-        saved_connection_stack[saved_scope_depth] = nullptr;
-        current_h2 = saved_h2_stack[saved_scope_depth];
-        saved_h2_stack[saved_scope_depth] = nullptr;
+        const auto slot = saved_scope_depth.max(range_constant<1>()) - range_constant<1>();
+        saved_scope_depth = slot;
+        current_connection = slot.at(saved_connection_stack);
+        slot.at(saved_connection_stack) = nullptr;
+        current_h2 = slot.at(saved_h2_stack);
+        slot.at(saved_h2_stack) = nullptr;
     } else if (pushed_scope) {
         current_connection = nullptr;
         current_h2 = nullptr;
