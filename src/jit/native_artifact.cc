@@ -219,7 +219,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         static_assert(decltype(width){}.value() > 0);
         const auto absolute = range_int{offset};
         if (!metadata_only && absolute < route_extent.value()) {
-            ArtifactSlot slot;
+            using RouteSectionSlot = range_int<0, sizeof(c.routes)>;
+            RouteSectionSlot slot;
             if (!slot.try_set_at_most(absolute, route_extent - width)) return nullptr;
             return routes + slot.index();
         }
