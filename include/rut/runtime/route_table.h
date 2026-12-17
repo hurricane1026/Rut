@@ -2602,10 +2602,12 @@ public:
     HostScope host_scopes[kMaxHostScopes];
     [[nodiscard]]
     u32 metadata_snapshot_size() const {
-        const i64 diff =
-            reinterpret_cast<const u8*>(&host_scopes) - reinterpret_cast<const u8*>(this);
-        decltype(route_count) size = 0;
-        return range_int{diff}.to(&size) ? size : 0;
+        using Size = decltype(route_count);
+        constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<Size>();
+        constexpr auto extent = range_constant<sizeof(host_scopes)>().to<Size>();
+        Size offset;
+        if (!byte_span_offset_within(this, limit, &host_scopes, extent, &offset)) return 0;
+        return offset;
     }
 };
 

@@ -351,9 +351,13 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
                                                  fn.preflight_forward_policy_bundle_id,
                                                  fn.route_host))
                 return false;
-            target.routes[target.route_count - 1].h2_buffer_forward_body =
-                rir_function_buffers_h2_forward_body(fn, mod);
-            target.routes[target.route_count - 1].needs_password_gateway =
+            range_int<1, __int128_t{RouteConfig::kMaxRoutes} + 1> route_count;
+            if (!route_count.try_set(target.route_count)) return false;
+            const auto route_slot = route_count - range_constant<1>();
+            auto& route = route_slot.at(target.routes);
+            const auto route_index = route_slot.to<decltype(target.route_count)>();
+            route.h2_buffer_forward_body = rir_function_buffers_h2_forward_body(fn, mod);
+            route.needs_password_gateway =
                 (rir::function_uses_password(fn) || rir::function_uses_http_call(fn) ||
                  rir::function_uses_http_race(fn))
                     ? 1
@@ -361,25 +365,23 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             // @rateLimit decorators → stacked token-bucket rules, each with its own
             // metering key (the route just added is at index route_count - 1).
             if (fn.rate_limit.count > 0) {
-                const u32 kRouteIdx = target.route_count - 1;
                 for (u32 ri = 0; ri < fn.rate_limit.count; ri++) {
                     const RateLimitRule& rule = fn.rate_limit.rules[ri];
                     if (!target.add_route_rate_limit_rule(
-                            kRouteIdx, rule.max, rule.window_sec, rule.scope, rule.burst))
+                            route_index, rule.max, rule.window_sec, rule.scope, rule.burst))
                         return false;
                     for (u32 ki = 0; ki < rule.key.count; ki++) {
                         const RateLimitKeyComponent& kc = rule.key.comps[ki];
                         if (!target.add_route_rate_limit_key(
-                                kRouteIdx, kc.kind, kc.name, range_int{kc.name_len}.to<i64>()))
+                                route_index, kc.kind, kc.name, range_int{kc.name_len}.to<i64>()))
                             return false;
                     }
                 }
             }
-            target.routes[target.route_count - 1].request_body_limit = fn.request_body_limit;
-            if (!target.set_route_http_cache(target.route_count - 1, fn.http_cache_ttl))
-                return false;
+            route.request_body_limit = fn.request_body_limit;
+            if (!target.set_route_http_cache(route_index, fn.http_cache_ttl)) return false;
             if (fn.throttle_down_bps > 0 &&
-                !target.set_route_throttle(target.route_count - 1, fn.throttle_down_bps))
+                !target.set_route_throttle(route_index, fn.throttle_down_bps))
                 return false;
         }
         return true;
@@ -491,7 +493,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     if (mod.upstream_count > rir::Module::kMaxUpstreams) return false;
     if (mod.response_body_count > rir::Module::kMaxResponseBodies) return false;
     if (mod.header_set_count > rir::Module::kMaxHeaderSets) return false;
-    if (mod.header_pool_used > rir::Module::kMaxHeaderPoolEntries) return false;
+    range_int<0, __int128_t{rir::Module::kMaxHeaderPoolEntries} + 1> header_pool_end;
+    if (!header_pool_end.try_set(mod.header_pool_used)) return false;
     if (mod.response_policy_count > kMaxResponsePolicies) return false;
     for (u32 i = 0; i < mod.response_policy_count; i++) {
         if (!response_policy_spec_valid(mod.response_policies[i])) return false;
@@ -830,14 +833,19 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         u32 key_lens[RouteConfig::kMaxHeadersPerSet];
         const char* vals[RouteConfig::kMaxHeadersPerSet];
         u32 val_lens[RouteConfig::kMaxHeadersPerSet];
-        if (ref.count > RouteConfig::kMaxHeadersPerSet) return false;
-        for (u16 j = 0; j < ref.count; j++) {
-            const auto& k = mod.header_keys[ref.offset + j];
-            const auto& v = mod.header_values[ref.offset + j];
-            keys[j] = k.ptr;
-            if (!k.len.to(&key_lens[j])) return false;
-            vals[j] = v.ptr;
-            if (!v.len.to(&val_lens[j])) return false;
+        checked_index_range<RouteConfig::kMaxHeadersPerSet> entries;
+        if (!decltype(entries)::try_make(ref.count, &entries)) return false;
+        const auto start = range_int{ref.offset};
+        for (auto slot : entries) {
+            range_int<0, rir::Module::kMaxHeaderPoolEntries> pool_slot;
+            if (!pool_slot.try_set_at_most(start + slot, header_pool_end - range_constant<1>()))
+                return false;
+            const auto& k = pool_slot.at(mod.header_keys);
+            const auto& v = pool_slot.at(mod.header_values);
+            slot.at(keys) = k.ptr;
+            if (!k.len.to(&slot.at(key_lens))) return false;
+            slot.at(vals) = v.ptr;
+            if (!v.len.to(&slot.at(val_lens))) return false;
         }
         u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         if (idx == 0) return false;
