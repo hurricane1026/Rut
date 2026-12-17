@@ -111,10 +111,11 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     bool changed = true;
     while (changed) {
         changed = false;
-        for (u32 n = fn.block_count; n > 0; --n) {
-            const u32 b = n - 1;
+        if (block_count == 0) break;
+        auto block_slot = block_count.max(range_constant<1>()) - range_constant<1>();
+        do {
             for (u32 w = 0; w < kWords; ++w) live[w] = 0;
-            const auto* term = fn.blocks[b].terminator();
+            const auto* term = fn.blocks[block_slot.index()].terminator();
             if (!term) return false;
             i64 targets[2]{};
             i64 successors = 0;
@@ -152,7 +153,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     const auto& phi = next.insts[i];
                     if (phi.op != Opcode::Phi) continue;
                     for (u32 incoming = 0; incoming < 2; ++incoming)
-                        if (phi.imm.block_targets[incoming].id == b) {
+                        if (block_slot == phi.imm.block_targets[incoming].id) {
                             const auto id = phi.operands[incoming];
                             if (id == kNoValue || id.id >= fn.value_count) return false;
                             set(live, id.id);
@@ -160,7 +161,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 }
             }
             for (u32 w = 0; w < kWords; ++w) {
-                const auto kBlockOffset = range_int{b} * kWordCount;
+                const auto kBlockOffset = block_slot * kWordCount;
                 const auto kOffset = kBlockOffset + range_int{w};
                 outputs[kOffset.index()] = live[w];
                 const u64 kValue = uses[kOffset.index()] | (live[w] & ~defs[kOffset.index()]);
@@ -169,7 +170,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     changed = true;
                 }
             }
-        }
+        } while (block_slot.try_decrement());
     }
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto kBlockOffset = range_int{b} * kWordCount;
@@ -178,8 +179,11 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             live[w] = outputs[kOffset.index()];
         }
         const auto& block = fn.blocks[b];
-        for (u32 n = block.inst_count; n > 0; --n) {
-            const auto& inst = block.insts[n - 1];
+        const auto inst_count = range_int{block.inst_count};
+        if (inst_count == 0) continue;
+        auto inst_slot = inst_count.max(range_constant<1>()) - range_constant<1>();
+        do {
+            const auto& inst = block.insts[inst_slot.index()];
             if (inst.result != kNoValue && indices[inst.result.id]) {
                 range_int<1, kCallLivenessMaxValueCount + 1> compact;
                 if (!compact.try_set(indices[inst.result.id])) return false;
@@ -202,7 +206,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     value = slot + range_constant<1>();
                 }
             }
-        }
+        } while (inst_slot.try_decrement());
     }
     return true;
 }
