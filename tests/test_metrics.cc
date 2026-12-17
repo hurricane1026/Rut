@@ -321,7 +321,7 @@ TEST_F(MetricsLoopF, rate_limit_retry_after_h1_wire) {
 
 TEST_F(MetricsLoopF, headers_only_content_length_handles_unsigned_boundaries) {
     REQUIRE(self.accept_and_recv());
-    auto check_length = [&](u32 length, const char* expected) {
+    auto check_length = [&](decltype(RouteConfig::ResponseBody::len) length, const char* expected) {
         self.c->send_buf.reset();
         REQUIRE(format_response_with_body_and_headers(*self.c,
                                                       200,

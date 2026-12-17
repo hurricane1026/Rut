@@ -645,7 +645,7 @@ TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
     REQUIRE_EQ(len, 32);
     CHECK(__builtin_memcmp(first, ptr, sizeof(first)) != 0);
     arena.reset();
-    for (u32 i = 4096; i < kUuidRequestBudget; i += 4096)
+    for (i64 i = 4096; i < range_int{kUuidRequestBudget}.value(); i += 4096)
         REQUIRE(arena.alloc(range_constant<4096>()) != nullptr);
     REQUIRE(arena.alloc(range_constant<4088>()) != nullptr);
     REQUIRE_EQ(arena.space_used(), kUuidRequestBudget - 8);
@@ -2115,9 +2115,11 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
         const auto result = V(builder.emit_json(op, kind, true, args, 2));
         const auto type = V(builder.make_type(kind));
         const auto value = V(builder.emit_opt_unwrap(result, type));
-        const auto emit_constant = [&](i64 expected) {
-            return reader.wide ? builder.emit_const_i64(expected)
-                               : builder.emit_const_i32(static_cast<i32>(expected));
+        const auto emit_constant = [&](i64 expected) -> Result<ValueId> {
+            if (reader.wide) return builder.emit_const_i64(expected);
+            range_int<INT32_MIN, INT32_MAX + 1LL> narrow;
+            if (!narrow.try_set(expected)) return err(RirError::InvalidState);
+            return builder.emit_const_i32(narrow.to<Instruction::Immediate::RirImmediateI32>());
         };
         const auto expected_ff = V(emit_constant(reader.all_ff));
         const auto expected_asymmetric = V(emit_constant(reader.asymmetric));
@@ -11404,7 +11406,7 @@ TEST(jit, duplicate_regex_literal_reuses_original_symbol_after_codegen_growth) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     auto path = V(b.emit_req_path());
-    (void)V(b.emit_str_regex_match(path, lit("^/r0$")));
+    REQUIRE(b.emit_str_regex_match(path, lit("^/r0$")));
 
     constexpr i64 kAdditionalPatterns = 64;
     char patterns[kAdditionalPatterns][16]{};
@@ -11414,7 +11416,7 @@ TEST(jit, duplicate_regex_literal_reuses_original_symbol_after_codegen_growth) {
     for (auto slot : slots) {
         auto& pattern = slot.at(patterns);
         const auto number = slot + range_constant<1>();
-        const auto written = snprintf(pattern, sizeof(pattern), "^/r%u$", number.to<u32>());
+        const auto written = snprintf(pattern, sizeof(pattern), "^/r%lld$", number.to<long long>());
         range_int<1, sizeof(pattern)> length;
         REQUIRE(length.try_set(written));
         last = V(b.emit_str_regex_match(path, {pattern, length.value()}));
@@ -12483,34 +12485,39 @@ TEST(helpers, str_regex_match) {
 TEST(helpers, str_regex_scratch_cache_grows_and_reuses_entries) {
     if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
 
-    static constexpr u32 kRegexCount = 65;
+    constexpr i64 kRegexCount = 65;
     char patterns[kRegexCount][16]{};
-    u32 lens[kRegexCount]{};
     void* dbs[kRegexCount]{};
+    checked_index_range<kRegexCount> slots;
+    REQUIRE(decltype(slots)::try_make(kRegexCount, &slots));
 
-    for (u32 i = 0; i < kRegexCount; i++) {
-        int n = snprintf(patterns[i], sizeof(patterns[i]), "^/r%u$", i);
-        REQUIRE(n > 0);
-        lens[i] = static_cast<u32>(n);
-        dbs[i] = rut_helper_regex_compile(patterns[i], lens[i]);
-        REQUIRE(dbs[i] != nullptr);
+    for (const auto slot : slots) {
+        auto& pattern = slot.at(patterns);
+        const int n = snprintf(pattern, sizeof(pattern), "^/r%lld$", slot.to<long long>());
+        range_int<1, sizeof(pattern)> length;
+        REQUIRE(length.try_set(n));
+        slot.at(dbs) = rut_helper_regex_compile(pattern, length.value());
+        REQUIRE(slot.at(dbs) != nullptr);
     }
 
     u32 before_count = rut_helper_regex_scratch_cache_entry_count_for_test();
-    for (u32 i = 0; i < kRegexCount; i++) {
+    for (const auto slot : slots) {
         char value[16]{};
-        int n = snprintf(value, sizeof(value), "/r%u", i);
-        REQUIRE(n > 0);
-        CHECK(rut_helper_str_regex_match(value, static_cast<u32>(n), dbs[i]) == 1);
+        const int n = snprintf(value, sizeof(value), "/r%lld", slot.to<long long>());
+        range_int<1, sizeof(value)> length;
+        REQUIRE(length.try_set(n));
+        CHECK(rut_helper_str_regex_match(value, length.value(), slot.at(dbs)) == 1);
     }
     u32 warmed_count = rut_helper_regex_scratch_cache_entry_count_for_test();
-    CHECK(warmed_count == before_count + kRegexCount);
+    CHECK(range_int{warmed_count}.value() ==
+          (range_int{before_count} + range_constant<kRegexCount>()).value());
 
-    for (u32 i = 0; i < kRegexCount; i++) {
+    for (const auto slot : slots) {
         char value[16]{};
-        int n = snprintf(value, sizeof(value), "/r%u", i);
-        REQUIRE(n > 0);
-        CHECK(rut_helper_str_regex_match(value, static_cast<u32>(n), dbs[i]) == 1);
+        const int n = snprintf(value, sizeof(value), "/r%lld", slot.to<long long>());
+        range_int<1, sizeof(value)> length;
+        REQUIRE(length.try_set(n));
+        CHECK(rut_helper_str_regex_match(value, length.value(), slot.at(dbs)) == 1);
     }
     CHECK(rut_helper_regex_scratch_cache_entry_count_for_test() == warmed_count);
 
@@ -12530,8 +12537,8 @@ TEST(helpers, str_regex_scratch_cache_grows_and_reuses_entries) {
     CHECK_EQ(rut_helper_str_regex_match("/r17", 4, replaced), 0u);
     CHECK_EQ(rut_helper_regex_scratch_cache_entry_count_for_test(), warmed_count);
 
-    for (u32 i = 0; i < kRegexCount; i++) {
-        rut_helper_regex_free(dbs[i]);
+    for (const auto slot : slots) {
+        rut_helper_regex_free(slot.at(dbs));
     }
     CHECK(rut_helper_regex_scratch_cache_entry_count_for_test() == before_count);
 }
@@ -24138,8 +24145,11 @@ route GET "/x" {
 
     constexpr u64 kFirstCanary = 0x1122334455667788ull;
     constexpr u64 kSecondCanary = 0x8877665544332211ull;
-    constexpr auto kRecv = static_cast<u32>(YieldKind::Recv);
-    for (u32 slot_count : {0u, 1u}) {
+    using ResumeKind = decltype(HandlerCtx::resume_event_kind);
+    constexpr ResumeKind kRecv = 5;
+    static_assert(YieldKind{kRecv} == YieldKind::Recv);
+    using SlotCount = decltype(HandlerCtx::slot_count);
+    for (SlotCount slot_count : {SlotCount{0}, SlotCount{1}}) {
         struct {
             HandlerCtx ctx{};
             u64 first_slot = kFirstCanary;
@@ -24176,19 +24186,24 @@ TEST(jit, persistent_scalars_use_the_last_physical_frame_slots) {
     constexpr u64 kWideLow = 42;
     constexpr u64 kWideHigh = 64;
     constexpr __int128_t kWide = (__int128_t{kWideHigh} << 64) | kWideLow;
+    using SlotCount = decltype(HandlerCtx::slot_count);
     const struct {
         const char* name;
         const char* path;
         const char* handler;
         TypeKind kind;
-        u32 slot;
+        SlotCount slot;
     } cases[] = {
         {"last_bool_slot",
          "/bool",
          "handler_last_bool_slot",
          TypeKind::Bool,
-         kLastBoolSlot.to<u32>()},
-        {"last_int_slot", "/int", "handler_last_int_slot", TypeKind::Int, kLastIntSlot.to<u32>()},
+         kLastBoolSlot.to<SlotCount>()},
+        {"last_int_slot",
+         "/int",
+         "handler_last_int_slot",
+         TypeKind::Int,
+         kLastIntSlot.to<SlotCount>()},
     };
     TestContext tc;
     REQUIRE(tc.init());
@@ -24219,7 +24234,7 @@ TEST(jit, persistent_scalars_use_the_last_physical_frame_slots) {
     for (const auto& scenario : cases) {
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup(scenario.handler));
         REQUIRE(handler != nullptr);
-        for (u32 slot_count : {kLastBoolSlot.to<u32>(), kMaxJitHandlerSlots}) {
+        for (SlotCount slot_count : {kLastBoolSlot.to<SlotCount>(), kMaxJitHandlerSlots}) {
             struct {
                 TestHandlerCtxFrame frame{};
                 u64 tail_canary = kCanary;

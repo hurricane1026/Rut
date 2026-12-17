@@ -89315,7 +89315,7 @@ TEST(response_headers, effective_header_collection_covers_static_and_mutation_li
     conn.resp_header_mutation_count = Connection::kMaxRespHeaderMutations;
 
     ResponseHeaderKV out[RouteConfig::kMaxHeadersPerSet + Connection::kMaxRespHeaderMutations];
-    u32 count = 0;
+    decltype(ParsedResponse::header_count) count = 0;
     REQUIRE(collect_effective_response_headers(conn, &cfg, 1, out, std::size(out), &count));
     REQUIRE_EQ(count, 48u);
     CHECK((Str{out[0].key_data, out[0].key_len}.eq(lit_str("X-S00"))));
