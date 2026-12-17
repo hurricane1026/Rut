@@ -304,7 +304,9 @@ template <typename Size>
             return 0;
         const auto worst = payload + hpack_field_bound(name_len, value_len);
         if (worst > kMaxAllowedFrameSize || kFrameHeader + worst > out_cap) return 0;
-        const auto offset = kFrameHeader + payload;
+        range_int<0, kMaxAllowedFrameSize> start;
+        if (!start.try_set(payload.value())) return 0;
+        const auto offset = kFrameHeader + start;
         if (!add_encoded(&payload,
                          hpack::encode_header(
                              out + offset.index(), hs[i.index()].name, hs[i.index()].value)))
