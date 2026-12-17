@@ -888,6 +888,105 @@ inline void legal_forwarded_borrows(SlicePool& pool, SliceSlot& slot, bool done)
     consume_bytes(p, 1);
 }
 
+// The same cached summary must serve known, defaulted and unknown arguments.
+inline void retire_if(FakeLoop* loop, Connection& c, bool retire = false) {
+    if (retire) loop->close_conn(c);
+}
+
+inline void keep_or_retire(bool keep, Connection& c, FakeLoop* loop) {
+    retire_if(loop, c, !keep);
+}
+
+inline void conditional_close(FakeLoop* loop, Connection& c, Connection& other, bool keep) {
+    retire_if(loop, c);
+    keep_or_retire(true, c, loop);
+    c.fd = 1;
+    auto* alias = &c;
+    keep_or_retire(false, c, loop);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    alias->fd = 2;
+    keep_or_retire(keep, other, loop);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    other.fd = 3;
+}
+
+inline void choose_slot(bool first, SlicePool& pool, SliceSlot& a, SliceSlot& b) {
+    if (first) {
+        a.release(pool);
+    } else {
+        b.release(pool);
+    }
+}
+
+inline void conditional_slot_alias(SlicePool& pool, Connection& c) {
+    auto* a = c.recv_slice.data();
+    auto* b = c.send_slice.data();
+    constexpr bool first = false;
+    choose_slot(first, pool, c.recv_slice, c.send_slice);
+    consume_bytes(a, 1);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(b, 1);
+    consume_bytes(c.send_slice.data(), 1);
+}
+
+inline void ambiguous_slot_alias(SlicePool& pool, Connection& c, bool first) {
+    auto* a = c.recv_slice.data();
+    auto* b = c.send_slice.data();
+    choose_slot(first, pool, c.recv_slice, c.send_slice);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(a, 1);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(b, 1);
+}
+
+inline void finish_unless_retained(SlicePool& pool, SliceLease& lease, bool retain) {
+    if (retain) return;
+    finish_lease(pool, lease);
+}
+
+inline void conditional_lease(SlicePool& pool, SliceLease& lease) {
+    auto* p = lease.data();
+    finish_unless_retained(pool, lease, true);
+    consume_bytes(p, 1);
+    finish_unless_retained(pool, lease, false);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    consume_bytes(p, 1);
+}
+
+inline void finish_either_way(FakeLoop* loop, Connection& c, bool close) {
+    if (!close) return loop->free_conn(c);
+    loop->close_conn(c);
+}
+
+inline void unconditional_retirement(FakeLoop* loop, Connection& c, bool close) {
+    finish_either_way(loop, c, close);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    c.fd = 1;
+}
+
+inline void contradictory_flags(FakeLoop* loop, Connection& c, bool keep) {
+    if (keep) retire_if(loop, c, !keep);
+}
+
+inline void legal_contradiction(FakeLoop* loop, Connection& c, bool keep) {
+    contradictory_flags(loop, c, keep);
+    c.fd = 1;
+}
+
+inline void retire_when_enabled(bool enabled, FakeLoop* loop, bool retire, Connection& c) {
+    if (enabled) retire_if(loop, c, retire);
+}
+
+inline void independent_flags(FakeLoop* loop, Connection& c, bool unknown) {
+    retire_when_enabled(false, loop, true, c);
+    retire_when_enabled(true, loop, false, c);
+    retire_when_enabled(unknown, loop, false, c);
+    c.fd = 1;
+    retire_when_enabled(true, loop, true, c);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    c.fd = 2;
+}
+
 struct SlabHolder {
     SliceSlot slice;
 };
