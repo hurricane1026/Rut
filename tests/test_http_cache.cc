@@ -290,7 +290,10 @@ TEST(http_cache, max_age_age_text_and_exact_output_capacity) {
     static constexpr u8 kWire[] = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
     const auto request = key();
     const HttpCacheStorage::Record record{
-        kWire, sizeof(kWire) - 1, 123, 124, u64{UINT32_MAX} * 1'000'000ull};
+        View::borrowed(kWire, (range_constant<sizeof(kWire)>() - range_constant<1>()).value()),
+        123,
+        124,
+        u64{UINT32_MAX} * 1'000'000ull};
     u8 probe[HttpCacheStorage::kMaxResponse]{};
     i64 exact = -1;
     REQUIRE(HttpCachePolicy::read_response(
@@ -324,7 +327,7 @@ TEST(http_cache, max_age_age_text_and_exact_output_capacity) {
     CHECK_EQ(output.bytes[exact], static_cast<u8>(0xa5));
 }
 TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
-    const auto make_wire = [](u32 custom_headers) {
+    const auto make_wire = [](i64 custom_headers) {
         std::string wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n";
         checked_index_range<64> indices;
         if (!checked_index_range<64>::try_make(custom_headers, &indices)) return std::string{};
@@ -335,11 +338,13 @@ TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
     };
     const auto request = key();
     const auto exact_wire = make_wire(63);
-    const HttpCacheStorage::Record exact_record{reinterpret_cast<const u8*>(exact_wire.data()),
-                                                static_cast<u32>(exact_wire.size()),
-                                                100,
-                                                200,
-                                                0};
+    range_int<1, HttpCacheStorage::kMaxResponse + 1> exact_length;
+    REQUIRE(exact_length.try_set(exact_wire.size()));
+    const HttpCacheStorage::Record exact_record{
+        View::borrowed(reinterpret_cast<const u8*>(exact_wire.data()), exact_length.value()),
+        100,
+        200,
+        0};
     u8 output[HttpCacheStorage::kMaxResponse]{};
     i64 written = -1;
     REQUIRE(HttpCachePolicy::read_response(
@@ -348,9 +353,11 @@ TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
     CHECK(exact_text.find("X-Cache-62: v\r\n") != std::string::npos);
 
     const auto truncated_wire = make_wire(64);
+    range_int<1, HttpCacheStorage::kMaxResponse + 1> truncated_length;
+    REQUIRE(truncated_length.try_set(truncated_wire.size()));
     const HttpCacheStorage::Record truncated_record{
-        reinterpret_cast<const u8*>(truncated_wire.data()),
-        static_cast<u32>(truncated_wire.size()),
+        View::borrowed(reinterpret_cast<const u8*>(truncated_wire.data()),
+                       truncated_length.value()),
         100,
         200,
         0};

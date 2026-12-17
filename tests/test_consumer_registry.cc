@@ -96,20 +96,20 @@ TEST(consumer_registry, snapshot_capacity_and_ambiguous_secrets) {
 TEST(consumer_registry, schema_counter_and_label_boundaries) {
     json::Document document;
     char bytes[32768];
-    for (u32 count = 64; count <= 65; ++count) {
-        u32 length = static_cast<u32>(snprintf(
+    for (i64 count = 64; count <= 65; ++count) {
+        i64 length = snprintf(
             bytes,
             sizeof(bytes),
-            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[)"));
-        for (u32 i = 0; i < count; ++i)
-            length += static_cast<u32>(snprintf(
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[)");
+        for (int i = 0; i < count; ++i)
+            length += snprintf(
                 bytes + length,
                 sizeof(bytes) - length,
-                R"(%s{"id":"k%u","consumerId":"a","method":"header","secret":"k%u","enabled":true,"groups":[],"notBefore":0,"expiresAt":0})",
+                R"(%s{"id":"k%d","consumerId":"a","method":"header","secret":"k%d","enabled":true,"groups":[],"notBefore":0,"expiresAt":0})",
                 i ? "," : "",
                 i,
-                i));
-        length += static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "]}"));
+                i);
+        length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
         CHECK(consumer_registry_valid(document, {bytes, length}) == (count == 64));
     }
 
@@ -205,38 +205,37 @@ TEST(consumer_registry, valid_custom_document_exceeds_default_node_budget) {
     static char other[32768];
     json::Document document;
     document.configure({32768, 4096, 64}, nodes, scratch, other);
-    u32 length = static_cast<u32>(snprintf(bytes, sizeof(bytes), R"({"version":1,"consumers":[)"));
-    for (u32 consumer = 0; consumer < 32; ++consumer) {
-        length += static_cast<u32>(snprintf(bytes + length,
-                                            sizeof(bytes) - length,
-                                            "%s{\"id\":\"c%u\",\"enabled\":true,\"groups\":[",
-                                            consumer ? "," : "",
-                                            consumer));
-        for (u32 group = 0; group < 16; ++group)
-            length += static_cast<u32>(snprintf(
-                bytes + length, sizeof(bytes) - length, "%s\"g%u\"", group ? "," : "", group));
-        length += static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "]}"));
+    i64 length = snprintf(bytes, sizeof(bytes), R"({"version":1,"consumers":[)");
+    for (int consumer = 0; consumer < 32; ++consumer) {
+        length += snprintf(bytes + length,
+                           sizeof(bytes) - length,
+                           "%s{\"id\":\"c%d\",\"enabled\":true,\"groups\":[",
+                           consumer ? "," : "",
+                           consumer);
+        for (int group = 0; group < 16; ++group)
+            length += snprintf(
+                bytes + length, sizeof(bytes) - length, "%s\"g%d\"", group ? "," : "", group);
+        length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
     }
-    length +=
-        static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "],\"credentials\":["));
-    for (u32 credential = 0; credential < 64; ++credential) {
-        length += static_cast<u32>(
+    length += snprintf(bytes + length, sizeof(bytes) - length, "],\"credentials\":[");
+    for (int credential = 0; credential < 64; ++credential) {
+        length +=
             snprintf(bytes + length,
                      sizeof(bytes) - length,
-                     "%s{\"id\":\"k%u\",\"consumerId\":\"c%u\",\"method\":\"header\",\"secret\":"
-                     "\"key%u\",\"enabled\":true,\"groups\":[",
+                     "%s{\"id\":\"k%d\",\"consumerId\":\"c%d\",\"method\":\"header\",\"secret\":"
+                     "\"key%d\",\"enabled\":true,\"groups\":[",
                      credential ? "," : "",
                      credential,
                      credential % 32,
-                     credential));
-        for (u32 group = 0; group < 16; ++group)
-            length += static_cast<u32>(snprintf(
-                bytes + length, sizeof(bytes) - length, "%s\"g%u\"", group ? "," : "", group));
-        length += static_cast<u32>(
-            snprintf(bytes + length, sizeof(bytes) - length, "],\"notBefore\":0,\"expiresAt\":0}"));
+                     credential);
+        for (int group = 0; group < 16; ++group)
+            length += snprintf(
+                bytes + length, sizeof(bytes) - length, "%s\"g%d\"", group ? "," : "", group);
+        length +=
+            snprintf(bytes + length, sizeof(bytes) - length, "],\"notBefore\":0,\"expiresAt\":0}");
     }
-    length += static_cast<u32>(snprintf(bytes + length, sizeof(bytes) - length, "]}"));
-    REQUIRE(length < sizeof(bytes));
+    length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+    REQUIRE(length > 0 && length < range_constant<sizeof(bytes)>().value());
     REQUIRE(document.parse({bytes, length}));
     CHECK(document.count > json::kMaxNodes);
     CHECK(consumer_registry_valid(document, {bytes, length}));
@@ -433,7 +432,7 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
                           lit_str("x=%20&api_key=custom-key")};
     const Str expected[] = {
         lit_str(""), lit_str("a=one+two&b=%2F"), lit_str("a="), lit_str("a=one"), lit_str("x=%20")};
-    for (u32 i = 0; i < 5; ++i) {
+    for (i64 i = 0; i < 5; ++i) {
         json::Writer output{bytes};
         REQUIRE(consumer_registry_authenticate_fields(
             document, registry, lit_str("api_key"), values[i], false, output));
@@ -561,7 +560,7 @@ TEST(consumer_registry, encoded_source_capacity_and_output_fail_closed) {
         sizeof(long_registry),
         R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"%s","enabled":true}]})",
         long_secret);
-    REQUIRE(document.parse({long_registry, static_cast<u32>(registry_length)}));
+    REQUIRE(document.parse({long_registry, registry_length}));
     REQUIRE(consumer_registry_valid(document, {long_registry, registry_length}));
     const int field_length = snprintf(long_field, sizeof(long_field), "k=%s", long_secret);
     output = json::Writer{bytes};
@@ -578,7 +577,7 @@ TEST(consumer_registry, encoded_source_capacity_and_output_fail_closed) {
         sizeof(long_registry),
         R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"%s","enabled":true}]})",
         long_secret);
-    REQUIRE(document.parse({long_registry, static_cast<u32>(oversized_registry_length)}));
+    REQUIRE(document.parse({long_registry, oversized_registry_length}));
     REQUIRE(consumer_registry_valid(document, {long_registry, oversized_registry_length}));
     const int oversized_field_length =
         snprintf(long_field, sizeof(long_field), "k=%s", long_secret);

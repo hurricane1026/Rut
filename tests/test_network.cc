@@ -2032,7 +2032,7 @@ TEST(response_policy, response_serializers_validate_header_count_before_writing)
     REQUIRE_NE(upstream_id, 0u);
 
     std::string raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
-    for (u32 i = 0; i < kMaxHeaders - 2; ++i) raw += "X-Filler: keep\r\n";
+    for (i64 i = 0; i < kMaxHeaders - 2; ++i) raw += "X-Filler: keep\r\n";
     raw += "X-Last: stored\r\n\r\nhi";
     HttpResponseParser parser{};
     parser.reset();
@@ -2045,7 +2045,7 @@ TEST(response_policy, response_serializers_validate_header_count_before_writing)
     u8 storage[SlicePool::kSliceSize]{};
     Connection conn{};
     conn.reset();
-    conn.response_header_slice = storage;
+    conn.response_header_slice = SliceSlot::from_raw(storage, sizeof(storage));
     conn.response_header_buf.bind(storage, sizeof(storage));
     conn.keep_alive = conn.req_client_keep_alive = true;
     for (const auto id : {synthesized_id, upstream_id}) {
@@ -2056,7 +2056,7 @@ TEST(response_policy, response_serializers_validate_header_count_before_writing)
         const char* last = id == synthesized_id ? "X-Last: stored\r\n" : "x-last: stored\r\n";
         CHECK(buf_has(conn.response_header_buf.data(), conn.response_header_buf.len(), last));
 
-        for (const u32 count : {kMaxHeaders, kMaxHeaders + 1, UINT32_MAX}) {
+        for (const auto count : {kMaxHeaders, kMaxHeaders + 1, UINT32_MAX}) {
             response.header_count = count;
             response.headers_truncated = count == kMaxHeaders;
             static constexpr u8 kCanary[] = {'p', 'r', 'i', 'o', 'r'};
@@ -5771,7 +5771,7 @@ TEST(request_policy, retained_exact_capacity_and_full_ipv4_authority) {
     u8 recv[sizeof(expected)]{};
     u8 scratch[sizeof(expected)]{};
     conn.bind_request_receive_buffer(recv, sizeof(expected) - 1);
-    conn.send_slice = scratch;
+    conn.send_slice = SliceSlot::from_raw(scratch, sizeof(scratch));
     conn.send_buf.bind(scratch, sizeof(expected) - 2);
     REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
     capture_request_metadata(conn);
@@ -5805,7 +5805,7 @@ TEST(request_policy, last_header_and_default_port) {
     u8 recv[1024]{}, scratch[1024]{}, original[1024]{};
     Connection conn{};
     conn.bind_request_receive_buffer(recv, sizeof(recv));
-    conn.send_slice = scratch;
+    conn.send_slice = SliceSlot::from_raw(scratch, sizeof(scratch));
     conn.send_buf.bind(scratch, sizeof(scratch));
     REQUIRE_EQ(conn.recv_buf.write(prefix, sizeof(prefix) - 1), sizeof(prefix) - 1);
     for (i64 i = 1; i < kMaxHeaders; ++i)
@@ -30047,7 +30047,7 @@ TEST(pipeline, fragmented_depth_greater_than_one_clears_stale_request_generation
 
 TEST(pipeline, exhausted_handler_closes_the_next_complete_request) {
     static constexpr u8 kRequest[] = "GET /ledger HTTP/1.1\r\nHost: x\r\n\r\n";
-    constexpr u32 kLen = sizeof(kRequest) - 1;
+    constexpr i64 kLen = sizeof(kRequest) - 1;
     for (const bool pipelined : {false, true}) {
         PipelineCausalSmallLoop loop;
         loop.setup();
@@ -30057,12 +30057,12 @@ TEST(pipeline, exhausted_handler_closes_the_next_complete_request) {
         RouteConfig config{};
         REQUIRE(
             config.add_jit_handler("/ledger", kRouteMethodGet, &http1_header_admission_handler));
-        const RouteConfig* active = &config;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
         loop.config_ptr = &active;
         loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
         auto* conn = loop.find_fd(42);
         REQUIRE(conn != nullptr);
-        const u32 id = conn->id;
+        const auto id = conn->id;
         conn->handler_gen = UINT32_MAX - 1;
         conn->pipeline_depth = pipelined ? 0 : 1;
         http1_header_admission_handler_calls = 0;
@@ -39945,7 +39945,7 @@ TEST(legacy_async_loop, handler_exhaustion_waits_for_final_completion) {
     CHECK_EQ(loop.active_count(), 0u);
     CHECK_EQ(loop.free_conn_slots(), 1u);
     CHECK_EQ(loop.handler_retired_count.value(), 1);
-    CHECK_EQ(loop.conns[id].recv_slice, nullptr);
+    CHECK(loop.conns[id].recv_slice.empty());
     loop.reclaim_pending();
     loop.reclaim_slot(id);
     CHECK_EQ(loop.handler_retired_count.value(), 1);
@@ -43983,16 +43983,16 @@ TEST(iouring_handler_generation, retired_slot_counts_active_until_real_recv_cqes
     auto& loop = *guard.loop;
     auto* conn = loop.alloc_conn();
     REQUIRE(conn != nullptr);
-    const u32 id = conn->id;
+    const auto id = conn->id;
     conn->handler_gen = UINT32_MAX;
-    i32 downstream[2] = {-1, -1};
+    int downstream[2] = {-1, -1};
     REQUIRE_EQ(rut::test::stream_socketpair(downstream), 0);
     conn->fd = downstream[0];
     const bool armed = loop.submit_recv(*conn);
     if (armed) {
         IoEvent events[4]{};
-        const u32 count = loop.backend.wait(events, 4, loop.conns, loop.slots_initialized, false);
-        for (u32 i = 0; i < count; ++i) loop.dispatch(events[i]);
+        const auto count = loop.backend.wait(events, 4, loop.conns, loop.slots_initialized, false);
+        for (i64 i = 0; i < count; ++i) loop.dispatch(events[i]);
     }
     loop.close_conn(*conn);
     close(downstream[1]);
@@ -44001,12 +44001,12 @@ TEST(iouring_handler_generation, retired_slot_counts_active_until_real_recv_cqes
     CHECK_EQ(loop.active_count(), 1u);
     CHECK_EQ(loop.handler_retired_count.value(), 0);
     CHECK_EQ(loop.free_conn_slots(), 2u);
-    REQUIRE(loop.conns[id].recv_slice != nullptr);
+    REQUIRE_FALSE(loop.conns[id].recv_slice.empty());
 
-    for (u32 attempts = 0; attempts < 100 && loop.pending_free_count != 0; ++attempts) {
+    for (i64 attempts = 0; attempts < 100 && loop.pending_free_count != 0; ++attempts) {
         IoEvent events[4]{};
-        const u32 count = loop.backend.wait(events, 1, loop.conns, loop.slots_initialized, false);
-        for (u32 i = 0; i < count; ++i) loop.dispatch(events[i]);
+        const auto count = loop.backend.wait(events, 1, loop.conns, loop.slots_initialized, false);
+        for (i64 i = 0; i < count; ++i) loop.dispatch(events[i]);
         if (loop.pending_free_count != 0) {
             CHECK_EQ(loop.active_count(), 1u);
             CHECK_EQ(loop.handler_retired_count.value(), 0);
@@ -44017,7 +44017,7 @@ TEST(iouring_handler_generation, retired_slot_counts_active_until_real_recv_cqes
     CHECK_EQ(loop.active_count(), 0u);
     CHECK_EQ(loop.handler_retired_count.value(), 1);
     CHECK_EQ(loop.free_conn_slots(), 2u);
-    CHECK_EQ(loop.conns[id].recv_slice, nullptr);
+    CHECK(loop.conns[id].recv_slice.empty());
     loop.reclaim_slot(id);
     loop.reclaim_pending();
     CHECK_EQ(loop.handler_retired_count.value(), 1);
@@ -44190,7 +44190,7 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
     auto* loop = guard.loop;
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
-    i32 sockets[2] = {-1, -1};
+    int sockets[2] = {-1, -1};
     REQUIRE_EQ(rut::test::stream_socketpair(sockets), 0);
     ScopedListenerTestFd peer(sockets[1]);
     ScopedListenerTestFd downstream(sockets[0]);
@@ -44208,8 +44208,8 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
     REQUIRE_EQ(conn->pending_ops, 2u);
 
     const auto previous_timespec = conn->yield_timespec;
-    const u32 previous_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
-    const u32 previous_pending = loop->backend.pending;
+    const auto previous_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    const auto previous_pending = loop->backend.pending;
     CHECK_FALSE(loop->schedule_yield_timer(*conn, 64'000));
     REQUIRE(loop->schedule_yield_timer(*conn, 5));
     CHECK_EQ(conn->yield_timer_gen, UINT32_MAX);
@@ -44222,15 +44222,16 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
     CHECK_EQ(loop->backend.pending, previous_pending);
 
     const u64 until = monotonic_ns() + 1'000'000'000ull;
-    u32 timer_completions = 0;
+    i64 timer_completions = 0;
     while (conn->pending_ops == 2 && monotonic_ns() < until) {
         IoEvent events[8]{};
-        const u32 count =
+        const auto count =
             loop->backend.wait(events, 8, loop->conns, loop->slots_initialized, false);
-        for (u32 i = 0; i < count; ++i) {
+        for (i64 i = 0; i < count; ++i) {
             if (events[i].type != IoEventType::HandlerTimer) continue;
             CHECK_EQ(events[i].conn_id, conn->id);
-            CHECK_EQ(static_cast<u32>(events[i].result), UINT32_MAX - 1);
+            // The generation UINT32_MAX - 1 has the signed completion value -2.
+            CHECK_EQ(events[i].result, -2);
             ++timer_completions;
             loop->dispatch(events[i]);
         }
@@ -45632,9 +45633,9 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
     constexpr auto kSmallLastOffset =
         range_constant<kProvidedBufCount - 1>().scaled_by<kProvidedBufSize>();
     CHECK_EQ(backend.buf_ring->bufs[kSmallFirstBufId].addr,
-             reinterpret_cast<u64>(backend.buf_base));
+             reinterpret_cast<u64>(backend.buf_base.data()));
     CHECK_EQ(backend.buf_ring->bufs[kSmallLastBufId].addr,
-             reinterpret_cast<u64>(backend.buf_base + kSmallLastOffset.to_u64()));
+             reinterpret_cast<u64>(backend.buf_base.data() + kSmallLastOffset.index()));
     const io_uring_buf ordinary_slot0_before = backend.buf_ring->bufs[0];
     const io_uring_buf ordinary_slot1_before = backend.buf_ring->bufs[1];
     const u16 ordinary_tail_before = __atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE);
@@ -45670,9 +45671,10 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
              reinterpret_cast<u64>(backend.provided_buffer_data(kLargeLastBufId)));
     constexpr auto kLargeLastOffset =
         range_constant<kLargeProvidedBufCount - 1>().scaled_by<kLargeProvidedBufSize>();
-    CHECK_EQ(backend.large_buf_ring->bufs[0].addr, reinterpret_cast<u64>(backend.large_buf_base));
+    CHECK_EQ(backend.large_buf_ring->bufs[0].addr,
+             reinterpret_cast<u64>(backend.large_buf_base.data()));
     CHECK_EQ(backend.large_buf_ring->bufs[kLargeProvidedBufCount - 1].addr,
-             reinterpret_cast<u64>(backend.large_buf_base + kLargeLastOffset.to_u64()));
+             reinterpret_cast<u64>(backend.large_buf_base.data() + kLargeLastOffset.index()));
     CHECK_EQ(__atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE),
              static_cast<u16>(kLargeProvidedBufCount));
     const u16 large_tail_before = __atomic_load_n(&backend.large_buf_ring->tail, __ATOMIC_ACQUIRE);
@@ -71118,7 +71120,7 @@ TEST(response_frame_ranges, exact_fit_staged_frame_rejects_capacity_and_length_c
     conn.resp_body_remaining = 0;
     conn.upstream_send_len = sizeof(origin);
     conn.response_read_deadline_send_kind = ResponseReadDeadlineSendKind::Combined;
-    conn.response_read_deadline_send_src = staged;
+    conn.response_read_deadline_send_src = View::Borrowed::from(staged, 0);
     conn.response_read_deadline_send_len = sizeof(staged);
     conn.fd = 4;
     conn.response_read_deadline_send_fd = 4;
@@ -89269,10 +89271,10 @@ TEST(response_headers, effective_header_collection_covers_static_and_mutation_li
         "X-S16", "X-S17", "X-S18", "X-S19", "X-S20", "X-S21", "X-S22", "X-S23",
         "X-S24", "X-S25", "X-S26", "X-S27", "X-S28", "X-S29", "X-S30", "X-S31",
     };
-    u32 static_key_lengths[RouteConfig::kMaxHeadersPerSet];
+    decltype(RouteConfig::HeaderEntry::len) static_key_lengths[RouteConfig::kMaxHeadersPerSet];
     const char* static_values[RouteConfig::kMaxHeadersPerSet];
-    u32 static_value_lengths[RouteConfig::kMaxHeadersPerSet];
-    for (u32 i = 0; i < RouteConfig::kMaxHeadersPerSet; ++i) {
+    decltype(RouteConfig::HeaderEntry::len) static_value_lengths[RouteConfig::kMaxHeadersPerSet];
+    for (i64 i = 0; i < RouteConfig::kMaxHeadersPerSet; ++i) {
         static_key_lengths[i] = 5;
         static_values[i] = static_keys[i] + 2;
         static_value_lengths[i] = 3;
@@ -89304,7 +89306,7 @@ TEST(response_headers, effective_header_collection_covers_static_and_mutation_li
         "X-M14",
         "X-M15",
     };
-    for (u32 i = 0; i < Connection::kMaxRespHeaderMutations; ++i) {
+    for (i64 i = 0; i < Connection::kMaxRespHeaderMutations; ++i) {
         auto& mutation = conn.resp_header_mutations[i];
         mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
         mutation.name = {mutation_keys[i], 5};
@@ -89314,8 +89316,7 @@ TEST(response_headers, effective_header_collection_covers_static_and_mutation_li
 
     ResponseHeaderKV out[RouteConfig::kMaxHeadersPerSet + Connection::kMaxRespHeaderMutations];
     u32 count = 0;
-    REQUIRE(collect_effective_response_headers(
-        conn, &cfg, 1, out, static_cast<u32>(std::size(out)), &count));
+    REQUIRE(collect_effective_response_headers(conn, &cfg, 1, out, std::size(out), &count));
     REQUIRE_EQ(count, 48u);
     CHECK((Str{out[0].key_data, out[0].key_len}.eq(lit_str("X-S00"))));
     CHECK((Str{out[0].value_data, out[0].value_len}.eq(lit_str("S00"))));
@@ -89647,7 +89648,7 @@ TEST(response_headers, tls_large_config_body_keeps_bounded_continuation_chunk) {
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
 
-    constexpr u32 kChunk = 64 * 1024;
+    constexpr decltype(conn->local_body_send_len) kChunk = 64 * 1024;
     static constexpr u8 kBody[2 * kChunk + 1] = {};
     conn->tls_active = true;
     conn->keep_alive = true;
