@@ -22,8 +22,10 @@ class CoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             inputs = {'src/runtime/foo.cc', 'new/module.cc', 'tests/a.h', 'testing/a.h',
-                      'tests/shared.inc', 'bench/test.c', 'helpers/main.cc', 'examples/test.cc'}
-            for name in inputs | {'third_party/other.cc', 'scripts/clang/check.cc', 'docs/info.md'}:
+                      'tests/shared.inc', 'bench/test.c', 'helpers/main.cc', 'examples/test.cc',
+                      'scripts/clang/check.cc', 'scripts/musl_derisk/probe.c',
+                      'include/rut/build.h.in'}
+            for name in inputs | {'third_party/other.cc', 'docs/info.md'}:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
@@ -64,6 +66,7 @@ class CoverageTests(unittest.TestCase):
         for workflow, report in [('ci.yml', 'uaf-coverage.json'),
                                  ('macos.yml', 'kqueue-uaf-coverage.json')]:
             source = (ROOT / '.github/workflows' / workflow).read_text()
+            self.assertRegex(source, r'(?m)^  pull_request:\n(?!    )')
             self.assertIn('--uaf-coverage ' + report, source)
             self.assertIn('            ' + report + '\n', source)
             self.assertNotIn('--allow-uaf-', source)

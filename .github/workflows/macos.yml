@@ -2,12 +2,6 @@ name: macOS development
 
 on:
   pull_request:
-    paths:
-      - '**/*kqueue*'
-      - 'tests/macos.cmake'
-      - 'scripts/check_u64_to_i64.py'
-      - 'scripts/clang/**'
-      - '.github/workflows/macos.yml'
   push:
     branches: [main]
   schedule:
