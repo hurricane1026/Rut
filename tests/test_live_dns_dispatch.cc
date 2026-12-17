@@ -70,13 +70,13 @@ TEST(live_dns_dispatch, last_shard_and_unattached_publish_are_fail_closed) {
     LiveDnsDispatch dispatch;
     REQUIRE(dispatch.init(kMaxShards));
     ShardWakeChannel wakes[kMaxShards];
-    for (u32 shard = 0; shard < kMaxShards; ++shard) dispatch.attach(shard, wakes[shard]);
+    for (i64 shard = 0; shard < kMaxShards; ++shard) dispatch.attach(shard, wakes[shard]);
     dispatch.attach(kMaxShards, wakes[0]);
     CHECK_FALSE(dispatch.has_incoming(kMaxShards));
 
     RouteConfig config{};
-    LiveDnsMessage message{&config, 1};
-    const u32 ip = 0x0100007fu;
+    LiveDnsMessage message{LiveDnsConfigToken::from_config(&config), 1};
+    const decltype(in_addr::s_addr) ip = 0x0100007fu;
     REQUIRE(message.snapshot.set(&ip, 1, 100));
     REQUIRE(dispatch.publish(message));
     LiveDnsMessage received{};
@@ -159,7 +159,7 @@ TEST(live_dns_snapshot, eight_address_boundary) {
     CHECK_EQ(snapshot.count, 8u);
     CHECK(!snapshot.set(ips, 9, 99));
     CHECK(!snapshot.set(ips, 0, 99));
-    const u32 duplicate[] = {ips[0], ips[0]};
+    const decltype(in_addr::s_addr) duplicate[] = {ips[0], ips[0]};
     CHECK(!snapshot.set(duplicate, 2, 99));
     ips[0] = 0;
     CHECK(!snapshot.set(ips, 1, 99));

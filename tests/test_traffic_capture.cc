@@ -835,11 +835,10 @@ static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
     close(first->fd);
     first->fd = -1;
     REQUIRE(enabled);
-    auto* const base = loop.capture_region_;
+    auto* const base = loop.capture_region_.data();
     REQUIRE(base != nullptr);
-
-    constexpr auto kStride = range_constant<CaptureEntry::kMaxHeaderLen>();
-    u8* const slices[] = {base, base + kStride.index(), base + kStride.scaled_by<2>().index()};
+    REQUIRE_EQ(loop.capture_region_.size(), 3u);
+    CaptureSlice* const slices[] = {base, base + 1, base + 2};
     REQUIRE_LT(first->id, 3u);
     CHECK_EQ(first->capture_buf, slices[first->id]);
     auto* second = loop.alloc_conn();
@@ -860,18 +859,25 @@ static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
     CHECK_NE(last->id, reused->id);
     CHECK_EQ(last->capture_buf, slices[last->id]);
     CHECK(loop.set_capture(&ring));
-    CHECK_EQ(loop.capture_region_, base);
+    CHECK_EQ(loop.capture_region_.data(), base);
 
     const auto page_size = sysconf(_SC_PAGESIZE);
     REQUIRE_GT(page_size, 0);
-    constexpr auto kLastByte = kStride.scaled_by<3>() - range_constant<1>();
-    auto* const last_page = base + kLastByte.value() / page_size * page_size;
+    constexpr auto kLastByte =
+        range_constant<CaptureSlice::kSize>().scaled_by<3>() - range_constant<1>();
+    const auto last_page_offset = kLastByte.value() / page_size * page_size;
+    range_int<0, 3> last_slice;
+    range_int<0, CaptureSlice::kSize> byte_in_slice;
+    REQUIRE(last_slice.try_set(last_page_offset / CaptureSlice::kSize));
+    REQUIRE(byte_in_slice.try_set(last_page_offset % CaptureSlice::kSize));
+    auto* const first_page = base->data;
+    auto* const last_page = last_slice.at(slices)->data + byte_in_slice.index();
     loop.free_conn(*last);
     loop.free_conn(*reused);
     loop.free_conn(*first);
     loop.shutdown();
-    CHECK(loop.capture_region_ == nullptr);
-    for (auto* const page : {base, last_page}) {
+    CHECK_FALSE(loop.capture_region_.initialized());
+    for (auto* const page : {first_page, last_page}) {
         unsigned char residency = 0;
         const int result = mincore(page, 1, &residency);
         const int code = errno;
