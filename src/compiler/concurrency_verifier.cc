@@ -303,9 +303,9 @@ struct Explorer {
     u64 hash(const State& state) const {
         u64 value = state.bits ^ 0x9e3779b97f4a7c15ull;
         for (const auto actor : actor_slots)
-            value = (value ^ state.locations[actor.index()]) * 0x100000001b3ull;
+            value = wrapping_mul(value ^ state.locations[actor.index()], u64{0x100000001b3ull});
         value ^= value >> 33;
-        value *= 0xff51afd7ed558ccdull;
+        value = wrapping_mul(value, u64{0xff51afd7ed558ccdull});
         return value ^ (value >> 33);
     }
 

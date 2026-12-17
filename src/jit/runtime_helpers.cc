@@ -756,8 +756,9 @@ struct JwtTokenScratch {
     if (!connection || !frame || !policy || policy_len <= 0 || !value || value_len <= 0) return 0;
     const bool first_call = !frame->http_call_active;
     if (first_call) {
-        if (frame->http_calls_started >= 16) return 0;
-        ++frame->http_calls_started;
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) return 0;
+        frame->http_calls_started = (started + range_constant<1>()).value();
         frame->http_call_active = 1;
     }
     JwtSignConfig config;

@@ -108,7 +108,7 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     u64 hash = 0;
     range_int<0, 8> i;
     do {
-        hash = (hash << 8) | output[i.index()];
+        hash = wrapping_mul(hash, u64{256}) | output[i.index()];
     } while (i.try_set((i + range_constant<1>()).value()));
     cost = consistent_hash_cost(hash);
     return true;
