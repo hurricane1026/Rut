@@ -39,12 +39,12 @@ constexpr i64 kMaxBufferedResponse =
         ++text.ptr;
         if (!text.try_set_len(text.len.value() - 1)) return text;
     }
-    while (text.len.value()) {
-        range_int<1, __int128_t{INT64_MAX} + 1> text_len;
-        if (!text_len.try_set(text.len.value())) return text;
-        const char last = *(text.ptr + text_len.index() - 1);
+    range_int<1, kI64ExclusiveEnd> text_len;
+    while (text_len.try_set(text.len.value())) {
+        const auto last_slot = text_len - range_constant<1>();
+        const char last = text.ptr[last_slot.index()];
         if (last != ' ' && last != '\t') break;
-        if (!text.try_set_len(text.len.value() - 1)) return text;
+        text.len = last_slot;
     }
     return text;
 }
@@ -52,9 +52,9 @@ constexpr i64 kMaxBufferedResponse =
     text = trim(text);
     range_int<2, __int128_t{INT64_MAX} + 1> text_len;
     if (text.len.value() >= 2 && text.ptr[0] == '"' && text_len.try_set(text.len.value()) &&
-        *(text.ptr + text_len.index() - 1) == '"') {
+        text.ptr[(text_len - range_constant<1>()).index()] == '"') {
         ++text.ptr;
-        if (!text.try_set_len(text.len.value() - 2)) return false;
+        text.len = text_len - range_constant<2>();
     }
     if (!text.len.value()) return false;
     CacheDeltaSeconds result;
