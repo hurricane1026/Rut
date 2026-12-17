@@ -31,16 +31,15 @@ public:
 
         [[nodiscard]] constexpr body_type operator*() const { return index_; }
 
-        [[nodiscard]] constexpr iterator& operator++() {
-            if (done_) return *this;
+        constexpr void operator++() {
+            if (done_) return;
             const auto next = index_ + range_constant<1>();
             if (next.value() == end_.value()) {
                 done_ = true;
-                return *this;
+                return;
             }
             if (!index_.try_set(next.value()))
                 RUT_TRAP("checked index range iterator invariant violated");
-            return *this;
         }
 
         [[nodiscard]] friend constexpr bool operator==(const iterator& iterator, sentinel) {
