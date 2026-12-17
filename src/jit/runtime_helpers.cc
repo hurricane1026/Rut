@@ -3838,7 +3838,7 @@ namespace {
             if (written >= capacity.value()) return false;
             if (!output_slot.try_set(written.value()))
                 RUT_TRAP("Base64URL output cursor invariant violated");
-            const u8 byte = bounded_remainder<256>(acc >> bits.to<u32>()).to<u8>();
+            const u8 byte = bounded_remainder<256>(acc >> bits.value()).to<u8>();
             __builtin_memcpy(out + output_slot.index(), &byte, 1);
             written = output_slot + range_constant<1>();
             *out_len = written.value();
@@ -3849,7 +3849,7 @@ namespace {
             RUT_TRAP("Base64URL input length invariant violated");
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
-    if (bits != 0 && (acc & ((1u << bits.to<u32>()) - 1u)) != 0) return false;
+    if (bits != 0 && (acc & ((1u << bits.value()) - 1u)) != 0) return false;
     return true;
 }
 
@@ -4698,7 +4698,7 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
     Fnv32Bits hash = 2166136261u;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash = wrapping_mul(hash, u32{16777619u});
+        hash = wrapping_mul(hash, Fnv32Bits{16777619u});
     }
     constexpr u64 kSignBit = u64{1} << 31;
     const auto low = bounded_remainder<kSignBit>(hash);

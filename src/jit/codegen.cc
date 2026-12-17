@@ -5333,7 +5333,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     if (kHasCalls) {
         range_int<0, rir::kCallLivenessMaxValueCount + 1> call_values;
         if (!call_values.try_set(fn.value_count)) return false;
-        c.call_frame_fields = maps.arena.alloc_array<u32>(call_values);
+        using CallFrameField = core::RemoveRef_t<decltype(c.call_frame_fields[0])>;
+        c.call_frame_fields = maps.arena.alloc_array<CallFrameField>(call_values);
         c.call_phi_incoming = maps.arena.alloc_array<LLVMValueRef>(call_values.scaled_by<2>());
         if (!c.call_frame_fields || !c.call_phi_incoming ||
             !rir::call_live_values(fn, maps.arena, c.call_frame_fields))

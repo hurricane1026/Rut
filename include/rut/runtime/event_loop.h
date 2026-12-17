@@ -53,12 +53,12 @@ namespace rut {
 namespace detail {
 using CaptureSliceCount = range_int<0, UINT32_MAX + 1LL>;
 
-template <u32 SliceSize>
+template <i64 SliceSize>
 [[nodiscard]] constexpr auto capture_slice_bytes(CaptureSliceCount slices) {
     return slices.scaled_by<SliceSize>();
 }
 
-template <u32 SliceSize>
+template <i64 SliceSize>
 [[nodiscard]] constexpr bool try_capture_mapping_bytes(CaptureSliceCount capacity, size_t* bytes) {
     return capacity != 0 && capture_slice_bytes<SliceSize>(capacity).try_to_unsigned(bytes);
 }

@@ -313,7 +313,7 @@ struct ResponseBodyChain {
         if (!bounded_received.try_set(received)) return 0;
         const auto remaining =
             (range_constant<kMaxBody>() - bounded_received).max(range_constant<0>());
-        return (remaining + range_constant<1>()).template to<u32>();
+        return (remaining + range_constant<1>()).template to<decltype(Node::len)>();
     }
 
     // Origin byte counts include bytes already sent. The live chain size alone

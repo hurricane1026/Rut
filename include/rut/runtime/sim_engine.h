@@ -132,7 +132,8 @@ inline u32 elapsed_us(const struct timespec& t0, const struct timespec& t1) {
     const auto micros =
         bounded_remainder<kLatencyModulus>(seconds.to_u64()).scaled_by<1'000'000>() +
         nanos.divided_by<1'000>();
-    return bounded_remainder<kLatencyModulus>(micros.to_u64()).to<u32>();
+    return bounded_remainder<kLatencyModulus>(micros.to_u64())
+        .to<decltype(SimResult::latency_us)>();
 }
 
 // Synthetic resume values used when replaying JIT waits in the simulator.

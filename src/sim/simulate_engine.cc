@@ -685,11 +685,10 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
     b.init(&ctx.module);
 
     for (const auto route_index : routes) {
-        const u32 i = route_index.index();
         char name_buf[32];
         __builtin_memcpy(name_buf, "route_", 6);
         char digits[kFormatIntegerBufferSize];
-        const Str route_number = format_unsigned_integer(i, digits);
+        const Str route_number = format_unsigned_integer(route_index.to_u64(), digits);
         range_int<1, kFormatIntegerBufferSize + 1> number_length;
         if (!number_length.try_set(route_number.len.value())) return kFail();
         const auto name_length_wide = range_constant<6>() + number_length;

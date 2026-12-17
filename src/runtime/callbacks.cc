@@ -1079,7 +1079,7 @@ static u32 decimal_digit_count(u32 v) {
         const auto next = n + range_constant<1>();
         if (!n.try_set(next.value())) RUT_TRAP("decimal digit count overflow");
     }
-    return n.to<u32>();
+    return n.to<decltype(v)>();
 }
 
 bool format_response_with_body_and_headers(Connection& conn,

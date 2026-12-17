@@ -63,6 +63,14 @@ template <typename T, i64 Begin, __int128_t End>
     return reinterpret_cast<T*>(base + start.index());
 }
 
+[[nodiscard]] static constexpr IoEvent::Result signed_completion_word(
+    range_int<0, UINT32_MAX + 1LL> bits) {
+    using RingWord = decltype(IoUringPosition::value);
+    constexpr auto kSign = range_constant<1LL << 31>();
+    const auto biased = wrapping_sub(bits.to<RingWord>(), kSign.to<RingWord>());
+    return (range_int{biased} - kSign).to<IoEvent::Result>();
+}
+
 static_assert([] {
     IoUringPosition head{UINT32_MAX};
     if (head.distance_to(0) != 1 || head.advanced_by(2).slot(7) != 1) return false;
@@ -2481,7 +2489,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 ss.shutdown_when_done = false;
                 event.conn_id = conn_id;
                 event.type = type;
-                event.result = result < 0 ? result : static_cast<i32>(ss.offset);
+                event.result = result < 0 ? result : signed_completion_word(range_int{ss.offset});
                 event.buf_id = 0;
                 event.has_buf = 0;
                 event.more = 0;
@@ -2583,7 +2591,8 @@ u32 IoUringBackend::wait(IoEvent* events,
         // --- Default: non-buffer events (Accept, Connect, error Send/Recv) ---
         event.conn_id = conn_id;
         event.type = type;
-        event.result = type == IoEventType::HandlerTimer ? static_cast<i32>(aux) : cqe->res;
+        event.result =
+            type == IoEventType::HandlerTimer ? signed_completion_word(range_int{aux}) : cqe->res;
         event.buf_id = 0;
         event.has_buf = 0;
         event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
