@@ -462,12 +462,11 @@ template <typename Loop>
             if (body_lease) body_lease.release(*body_pool);
             return false;
         }
-        const i64 body_idx = cfg->response_body_index_of(body);
-        if (body_idx < 0) {
+        body_ref = cfg->response_body_ref_of(body);
+        if (body_ref == 0) {
             if (body_lease) body_lease.release(*body_pool);
             return false;
         }
-        body_ref = body_idx + 1;
     } else if (source == H2OutboundBodySource::JitDynamic) {
         if (body == nullptr || body_len > range_constant<SlicePool::kSliceSize>().value()) {
             if (body_lease) body_lease.release(*body_pool);
@@ -1049,7 +1048,7 @@ template <typename Loop>
     h2->pending_overflow = false;
     h2->pending_route_config = PinnedConfigSlot::borrowed(route_config);
     h2->pending_route_ref =
-        (route_config != nullptr && route != nullptr) ? route_config->route_index_of(route) + 1 : 0;
+        (route_config != nullptr && route != nullptr) ? route_config->route_ref_of(route) : 0;
     h2->pending_route_action = action;
     h2->pending_static_status = static_status;
     h2->pending_load_balance = {};
@@ -2236,7 +2235,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
 
     if (kWebsocket) {
         h2_ptr->find_stream(stream_id)->websocket_route_ref =
-            (config != nullptr && route != nullptr) ? config->route_index_of(route) + 1 : 0;
+            (config != nullptr && route != nullptr) ? config->route_ref_of(route) : 0;
     }
     switch (route->action) {
         case RouteAction::Static:

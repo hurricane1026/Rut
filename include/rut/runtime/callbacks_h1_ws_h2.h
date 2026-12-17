@@ -441,7 +441,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         stream->websocket = true;
         stream->headers_received_us = c.req_start_us;
         stream->websocket_route_ref =
-            (cfg != nullptr && route != nullptr) ? cfg->route_index_of(route) + 1 : 0;
+            (cfg != nullptr && route != nullptr) ? cfg->route_ref_of(route) : 0;
         c.upstream_idx = uid;
         const auto& target = cfg->upstreams[uid];
         const u32 kNameLength = target.name_len < sizeof(c.upstream_name) - 1

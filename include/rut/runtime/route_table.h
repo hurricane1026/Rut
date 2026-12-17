@@ -768,16 +768,24 @@ struct RouteConfig {
     using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
     NativeResponseBodyCount response_body_count = 0;
 
-    [[nodiscard]] i64 route_index_of(const RouteEntry* entry) const {
-        if (entry == nullptr) return -1;
+    [[nodiscard]] range_int<-1, kMaxRoutes> route_ordinal_of(const RouteEntry* entry) const {
+        if (entry == nullptr) return range_constant<-1>();
         const i64 count = range_int{route_count}.value();
         constexpr i64 kLimit = range_constant<kMaxRoutes>().value();
         for (i64 i = 0; i < count && i < kLimit; ++i) {
             range_int<0, kLimit> idx;
-            if (!idx.try_set(i)) return -1;
-            if (&routes[idx.index()] == entry) return i;
+            if (!idx.try_set(i)) return range_constant<-1>();
+            if (&routes[idx.index()] == entry) return idx;
         }
-        return -1;
+        return range_constant<-1>();
+    }
+
+    [[nodiscard]] i64 route_index_of(const RouteEntry* entry) const {
+        return route_ordinal_of(entry).value();
+    }
+
+    [[nodiscard]] i64 route_ref_of(const RouteEntry* entry) const {
+        return (route_ordinal_of(entry) + range_constant<1>()).value();
     }
 
     [[nodiscard]] const RouteEntry* route_at(i64 index) const {
@@ -788,16 +796,30 @@ struct RouteConfig {
         return &routes[idx.index()];
     }
 
-    [[nodiscard]] i64 response_body_index_of(const u8* body) const {
-        if (body == nullptr) return -1;
+    [[nodiscard]] const RouteEntry* route_from_ref(i64 reference) const {
+        range_int<1, kI64ExclusiveEnd> ref;
+        if (!ref.try_set(reference)) return nullptr;
+        return route_at((ref - range_constant<1>()).value());
+    }
+
+    [[nodiscard]] range_int<-1, kMaxResponseBodies> response_body_ordinal_of(const u8* body) const {
+        if (body == nullptr) return range_constant<-1>();
         const i64 count = range_int{response_body_count}.value();
         constexpr i64 kLimit = range_constant<kMaxResponseBodies>().value();
         for (i64 i = 0; i < count && i < kLimit; ++i) {
             range_int<0, kLimit> idx;
-            if (!idx.try_set(i)) return -1;
-            if (reinterpret_cast<const u8*>(response_bodies[idx.index()].data) == body) return i;
+            if (!idx.try_set(i)) return range_constant<-1>();
+            if (reinterpret_cast<const u8*>(response_bodies[idx.index()].data) == body) return idx;
         }
-        return -1;
+        return range_constant<-1>();
+    }
+
+    [[nodiscard]] i64 response_body_index_of(const u8* body) const {
+        return response_body_ordinal_of(body).value();
+    }
+
+    [[nodiscard]] i64 response_body_ref_of(const u8* body) const {
+        return (response_body_ordinal_of(body) + range_constant<1>()).value();
     }
 
     [[nodiscard]] const u8* response_body_at(i64 index) const {
@@ -806,6 +828,11 @@ struct RouteConfig {
         range_int<0, kLimit> idx;
         if (index < 0 || index >= count || !idx.try_set(index)) return nullptr;
         return reinterpret_cast<const u8*>(response_bodies[idx.index()].data);
+    }
+    [[nodiscard]] const u8* response_body_from_ref(i64 reference) const {
+        range_int<1, kI64ExclusiveEnd> ref;
+        if (!ref.try_set(reference)) return nullptr;
+        return response_body_at((ref - range_constant<1>()).value());
     }
     char body_pool[kResponseBodyPoolBytes];
     NativeMetadataSize body_pool_used = 0;

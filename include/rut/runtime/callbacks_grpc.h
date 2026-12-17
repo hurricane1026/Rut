@@ -1588,9 +1588,8 @@ template <typename Loop>
     x->websocket = kWebsocket;
     ParsedRequest inspected_request;
     const ParsedRequest* opening_request = &req;
-    const RouteEntry* ws_route = (cfg != nullptr && downstream_stream->websocket_route_ref > 0)
-                                     ? cfg->route_at(downstream_stream->websocket_route_ref - 1)
-                                     : nullptr;
+    const RouteEntry* ws_route =
+        cfg ? cfg->route_from_ref(downstream_stream->websocket_route_ref) : nullptr;
     if (kWebsocket && ws_route != nullptr && ws_route->ws_terminate) {
         x->ws = ws_h2_create(loop->pool, *ws_route, down);
         if (!x->ws || !ws_h2_prepare_request(*x->ws, req, &inspected_request)) {
