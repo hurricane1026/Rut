@@ -16468,13 +16468,20 @@ inline bool configured_forward_failure_status_line_witness(const u8* data,
                            .template to<u16>();
     if (status < 100u || status > 599u) return false;
     const i64 limit = range_int{len}.value();
-    i64 pos = 12;
-    if (pos >= limit || (data[pos] != ' ' && data[pos] != '\r')) return false;
-    while (pos < limit && data[pos] != '\r') pos++;
-    Http1BufferExtent cr;
-    if (!cr.try_set(pos)) return false;
+    constexpr auto kStatusEnd = range_constant<12>();
+    if (kStatusEnd >= limit ||
+        (data[kStatusEnd.index()] != ' ' && data[kStatusEnd.index()] != '\r'))
+        return false;
+    Http1BufferExtent cr = kStatusEnd;
+    while (cr < limit) {
+        range_int<0, UINT32_MAX> cr_slot;
+        if (!cr_slot.try_set(cr.value())) return false;
+        if (data[cr_slot.index()] == '\r') break;
+        cr = cr_slot + range_constant<1>();
+    }
     const auto lf = cr + range_constant<1>();
-    if (lf >= limit || data[lf.index()] != '\n') return false;
+    range_int<0, UINT32_MAX> lf_slot;
+    if (lf >= limit || !lf_slot.try_set(lf.value()) || data[lf_slot.index()] != '\n') return false;
     if (status_out != nullptr) *status_out = status;
     return true;
 }
