@@ -402,6 +402,13 @@ successful append or an explicit nonempty check. Both admit a positive count
 before subtracting one. An empty tail access is an internal invariant violation.
 Reverse scans start with the element count and use `try_decrement()` to select
 the preceding index. A failed step leaves the lower bound unchanged.
+Forward counts use `try_increment()` when the exclusive upper bound fits in
+signed storage. A failed step preserves the last admitted value. The analyzer
+checks the successor before publishing a compact count and rejects capacity
+errors. For timeout classification, three or more terms share one rejection
+case. Source budgets retain the full unsigned 64-bit domain and check addition
+before committing the total. Constant folding retains 128-bit operands and
+validates the integer width before calculating a sign bit.
 
 NodePool shares one append-preparation path for push and emplace. Native
 compact lengths remain storage boundaries; typed positions, directory-growth

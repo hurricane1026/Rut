@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Analyzer counts and offsets
+
+The [analyzer audit](analyzer-counts.md) covers 153 removed positions and
+the 17 remaining constant-folding operations in the Clang integer inventory.
+[Operator coordinates and source hashes](analyzer-sites.json)
+
 ## 2026-12-17 scoped checkpoint
 
 The [December 17 checkpoint](checkpoint-2026-12-17.md) records the post-rebase

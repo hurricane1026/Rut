@@ -304,6 +304,14 @@ public:
         return range_int<Begin - (OtherEnd - 1), End - OtherBegin>(detail::kRangeProof, kResult);
     }
 
+    // Advance only when the successor belongs to this range. Widening the
+    // candidate by one is safe when the exclusive end fits in signed storage.
+    [[nodiscard]] constexpr bool try_increment()
+        requires(End <= INT64_MAX)
+    {
+        return try_set((*this + range_int<1, 2>{}).value());
+    }
+
     // A reverse scan starts at the count. A successful step selects the
     // preceding element, and failure leaves the lower bound unchanged.
     [[nodiscard]] constexpr bool try_decrement()

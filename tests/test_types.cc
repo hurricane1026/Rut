@@ -15,8 +15,14 @@
 using namespace rut;
 
 static_assert([] {
+    range_int<INT64_MAX - 2, INT64_MAX> near_max;
+    if (!near_max.try_increment() || near_max.try_increment() || near_max != INT64_MAX - 1)
+        return false;
     range_int<-1, 2> cursor;
-    if (!cursor.try_set(1) || !cursor.try_decrement() || cursor != 0) return false;
+    if (!cursor.try_increment() || cursor != 0 || !cursor.try_increment() ||
+        cursor.try_increment() || cursor != 1)
+        return false;
+    if (!cursor.try_decrement() || cursor != 0) return false;
     if (!cursor.try_decrement() || cursor != -1 || cursor.try_decrement() || cursor != -1)
         return false;
     range_int<0> length;

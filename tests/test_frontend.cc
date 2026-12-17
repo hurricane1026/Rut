@@ -3229,6 +3229,14 @@ TEST(frontend, crypto_system_import_charges_source_budget_once) {
     const u64 crypto_source_bytes = single_budget.used_bytes;
     delete single.value();
 
+    SourceBudget full{};
+    full.used_bytes = UINT64_MAX;
+    auto overflow = analyze_source_with_budget("import Crypto\n", full);
+    REQUIRE_FALSE(overflow);
+    CHECK(full.exceeded);
+    CHECK_EQ(full.used_bytes, UINT64_MAX);
+    CHECK(overflow.error().detail.eq(lit("source-bytes limit reached")));
+
     SourceBudget duplicate_budget{};
     auto duplicate = analyze_source_with_budget("import Crypto\nimport Crypto\n", duplicate_budget);
     REQUIRE(duplicate);
@@ -52654,6 +52662,61 @@ route GET "/" {
 }
 
 #include "kong_routing_gap_frontend.inc"
+
+TEST(frontend, route_statement_capacity_is_checked_before_prescans) {
+    auto tokens = lex(lit(R"rut(route GET "/" { return 200 })rut"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    ast.value().items[0].route.statements.len = AstRouteDecl::kMaxStatementsCap + 1;
+    auto rejected = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == FrontendError::TooManyItems);
+}
+
+TEST(frontend, upstream_hir_capacity_and_address_boundaries) {
+    auto tokens = lex(lit(R"rut(
+upstream api { backends: ["0.0.0.0:1", "127.0.0.1:2", "127.0.0.1:3",
+                         "127.0.0.1:4", "127.0.0.1:5", "127.0.0.1:6",
+                         "127.0.0.1:7", "255.255.255.255:65535"],
+               failover: ["255.255.255.255:65535"] }
+route GET "/" { return forward(api, load_balance: .roundRobin) }
+)rut"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    const auto& up = hir.value().upstreams[0];
+    CHECK_EQ(up.ip, 0u);
+    CHECK_EQ(up.port, 1u);
+    REQUIRE(up.extra_count == HirUpstream::kMaxExtraBackends);
+    CHECK_EQ(up.extra_ips[6], UINT32_MAX);
+    CHECK_EQ(up.extra_ports[6], 65535u);
+    CHECK_EQ(up.failover_mask, 128u);
+
+    // Exercise the AST-to-HIR boundary independently of parser limits.
+    auto& decl = ast.value().items[0].upstream;
+    for (auto* count : {&decl.backend_count, &decl.weight_count, &decl.failover_count}) {
+        const auto saved = *count;
+        *count = AstUpstreamDecl::kMaxBackends + 1;
+        auto rejected = analyze_file_heap(ast.value());
+        REQUIRE(!rejected);
+        CHECK(rejected.error().code == FrontendError::TooManyItems);
+        *count = saved;
+    }
+    for (auto bad : {"256.0.0.1:80",
+                     "0000.0.0.1:80",
+                     "1.2.3.4.5:80",
+                     "1.2.3.4:65536",
+                     "1.2.3.4:",
+                     "1.2.3.4:0"}) {
+        decl.backend_lits[0] = lit(bad);
+        auto rejected = analyze_file_heap(ast.value());
+        REQUIRE(!rejected);
+        CHECK(rejected.error().code == FrontendError::UnsupportedSyntax);
+    }
+}
 
 TEST(frontend, upstream_weights_round_trip_and_prebound_validation) {
     const char* source = R"rut(
