@@ -64,6 +64,82 @@ const Entry& forward_view(const Entry& entry) {
     return entry;
 }
 
+void retain_reference(const Entry&);
+void retain_scalar(const i64&);
+void inspect(const Entry& value RUT_NOESCAPE) {
+    const auto copy = value.value;
+    (void)copy;
+}
+
+void forward_checked(const Entry& value RUT_NOESCAPE) {
+    inspect(value);
+    read_pointer(&value);
+}
+
+void bad_callee(const Entry& value RUT_NOESCAPE, const Entry*& output) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = &value;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    static const auto* saved = &value.value;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference(value);
+}
+
+const Entry& bad_return(const Entry& value RUT_NOESCAPE) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return value;
+}
+
+void bad_pointer(const Entry* value RUT_NOESCAPE, const Entry*& output) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = &value[0];
+}
+
+auto bad_capture(const Entry& value RUT_NOESCAPE) {
+    auto callback = [&] { return value.value; };
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return callback;
+}
+
+i64 local_read(const Entry& value RUT_NOESCAPE) {
+    auto callback = [&] { return value.value; };
+    return callback();
+}
+
+template <typename F>
+void invoke_checked(F fn, const Entry& value RUT_NOESCAPE) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    fn(value);
+}
+
+void template_boundary(Owner& owner) {
+    const auto view = owner.borrow();
+    invoke_checked(retain_reference, *view);
+}
+
+i64 recurse(const Entry& value RUT_NOESCAPE) {
+    auto read = [&](auto&& self RUT_NOESCAPE, bool again) -> i64 {
+        return again ? self(self, false) : value.value;
+    };
+    return read(read, true);
+}
+
+void call_boundary(Owner& owner, void (*unknown)(const Entry&)) {
+    const auto view = owner.borrow();
+    forward_checked(*view);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference(*view);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_scalar(view->value);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    unknown(*view);
+    struct SavedRef {
+        explicit SavedRef(const Entry&);
+    };
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    SavedRef saved(*view);
+}
+
 void stored_views(Owner& owner, const i64*& output, bool choose) {
     const auto view = owner.borrow();
     // escape-error@+1 {{rut::Borrow view escapes}}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/mir.h"
 #include "rut/compiler/rir.h"
@@ -16,8 +17,9 @@ struct FrontendRirModule {
     void destroy();
 };
 
-FrontendResult<void> lower_to_rir(const MirModule& mir, FrontendRirModule& out);
-FrontendResult<void> lower_to_rir_for_internal_propagation(const MirModule& mir,
-                                                           FrontendRirModule& out);
+[[nodiscard]] FrontendResult<void> lower_to_rir(const MirModule& mir RUT_NOESCAPE,
+                                                FrontendRirModule& out);
+[[nodiscard]] FrontendResult<void> lower_to_rir_for_internal_propagation(
+    const MirModule& mir RUT_NOESCAPE, FrontendRirModule& out);
 
 }  // namespace rut

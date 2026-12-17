@@ -24,6 +24,7 @@
 #define RUT_CONSUME_PARAM \
     [[clang::param_typestate(unconsumed)]] [[clang::return_typestate(consumed)]]
 #define RUT_LIFETIMEBOUND [[clang::lifetimebound]]
+#define RUT_NOESCAPE [[clang::noescape]]
 #else
 #define RUT_CONSUMABLE(state)
 #define RUT_RETURN_TYPESTATE(state)
@@ -33,6 +34,7 @@
 #define RUT_CALLABLE_WHEN(...)
 #define RUT_CONSUME_PARAM
 #define RUT_LIFETIMEBOUND
+#define RUT_NOESCAPE
 #endif
 
 // Clang tracks a shared capability for the lifetime of each Borrow guard.

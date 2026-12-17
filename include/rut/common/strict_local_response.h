@@ -2,6 +2,7 @@
 
 #include "rut/common/exact_path_view.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -349,11 +350,11 @@ namespace detail {
 namespace detail {
 
 [[nodiscard]] inline bool strict_local_response_source_table_valid_impl(
-    const StrictLocalResponsePolicySpec* policies,
+    const StrictLocalResponsePolicySpec* policies RUT_NOESCAPE,
     i64 policy_count,
-    const u16* pre_route_policy_ids,
-    const u16* unmatched_policy_ids,
-    const ExactStrictLocalResponseBinding* exact_bindings,
+    const u16* pre_route_policy_ids RUT_NOESCAPE,
+    const u16* unmatched_policy_ids RUT_NOESCAPE,
+    const ExactStrictLocalResponseBinding* exact_bindings RUT_NOESCAPE,
     i64 exact_binding_count,
     i64 exact_binding_capacity,
     bool internal_propagation) {
@@ -444,11 +445,11 @@ namespace detail {
 }  // namespace detail
 
 [[nodiscard]] inline bool strict_local_response_source_table_valid(
-    const StrictLocalResponsePolicySpec* policies,
+    const StrictLocalResponsePolicySpec* policies RUT_NOESCAPE,
     i64 policy_count,
-    const u16* pre_route_policy_ids,
-    const u16* unmatched_policy_ids,
-    const ExactStrictLocalResponseBinding* exact_bindings,
+    const u16* pre_route_policy_ids RUT_NOESCAPE,
+    const u16* unmatched_policy_ids RUT_NOESCAPE,
+    const ExactStrictLocalResponseBinding* exact_bindings RUT_NOESCAPE,
     i64 exact_binding_count,
     i64 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
     return detail::strict_local_response_source_table_valid_impl(policies,
@@ -462,11 +463,11 @@ namespace detail {
 }
 
 [[nodiscard]] inline bool strict_local_response_source_table_valid_for_internal_propagation(
-    const StrictLocalResponsePolicySpec* policies,
+    const StrictLocalResponsePolicySpec* policies RUT_NOESCAPE,
     i64 policy_count,
-    const u16* pre_route_policy_ids,
-    const u16* unmatched_policy_ids,
-    const ExactStrictLocalResponseBinding* exact_bindings,
+    const u16* pre_route_policy_ids RUT_NOESCAPE,
+    const u16* unmatched_policy_ids RUT_NOESCAPE,
+    const ExactStrictLocalResponseBinding* exact_bindings RUT_NOESCAPE,
     i64 exact_binding_count,
     i64 exact_binding_capacity = kMaxExactStrictLocalResponseBindings) {
     return detail::strict_local_response_source_table_valid_impl(policies,
