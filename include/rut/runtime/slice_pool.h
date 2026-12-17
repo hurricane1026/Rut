@@ -310,10 +310,15 @@ struct SlicePool {
     // Returns pointer to slice, or nullptr if at max capacity.
     u8* alloc() {
         if (free_top == 0 && !grow()) return nullptr;
-        const auto remaining = decrement_count(range_int{free_top});
+        const auto committed = range_int{count};
+        const auto position = range_int{free_top} - range_constant<1>();
+        if (position < 0 || position >= committed.value())
+            RUT_TRAP("SlicePool free count exceeds committed slices");
+        const SliceIndex remaining = position.max(range_constant<0>());
         free_top = remaining.to<decltype(free_top)>();
-        SliceIndex idx;
-        if (!idx.try_set(free_stack[remaining.index()])) RUT_TRAP("SlicePool invalid free index");
+        const auto entry = range_int{free_stack[remaining.index()]};
+        if (entry >= committed.value()) RUT_TRAP("SlicePool invalid free index");
+        const SliceIndex idx = entry.min(range_constant<UINT32_MAX - 1LL>());
         u8* ptr = base + idx.scaled_by<kSliceSize>().index();
         if (cached_count != 0)
             cached_count = decrement_count(range_int{cached_count}).to<decltype(cached_count)>();
