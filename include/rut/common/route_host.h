@@ -46,11 +46,11 @@ inline bool route_host_pattern_valid(Str host) {
         in6_addr address{};
         return route_host_ipv6(host, &address);
     }
-    range_int<0, 254> begin;
+    range_int<0, 3> begin;
     range_int<0, 254> end;
     if (!end.try_set(host_length.value())) return false;
     if (host_length.value() > 2 && host.ptr[0] == '*' && host.ptr[1] == '.') {
-        if (!begin.try_set(2)) return false;
+        begin = range_constant<2>();
     } else if (host_length.value() > 2) {
         range_int<3, 254> suffix_length;
         if (!suffix_length.try_set(host_length.value())) return false;
