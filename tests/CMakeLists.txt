@@ -1563,6 +1563,8 @@ set_tests_properties(
         LABELS "unit;compiler"
         RUN_SERIAL TRUE
         TIMEOUT ${_RUT_FRONTEND_TEST_TIMEOUT})
+# Debug CI reached case 430 of 453 before this shard's 300-second cutoff.
+set_tests_properties(test_frontend.shard_2_of_4 PROPERTIES TIMEOUT 480)
 
 add_executable(test_hir_generated_names_lifetime test_hir_generated_names_lifetime.cc)
 target_include_directories(test_hir_generated_names_lifetime PRIVATE
