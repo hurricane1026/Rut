@@ -284,7 +284,7 @@ bool Rs256KeySet::load(Str jwks, const Str* approved_ids, u32 count) {
         i.at(lengths_) = bytes.size().value();
         for (const auto j : bytes) j.at(i.at(ids_)) = id.ptr[j.index()];
     }
-    count_ = slots.size().to<u32>();
+    count_ = slots.size().to<decltype(count_)>();
     return true;
 }
 
@@ -308,7 +308,7 @@ bool Rs256VerifierSet::init(const Rs256KeySet& keys) {
         i.at(lengths_) = length.value();
         __builtin_memcpy(i.at(ids_), i.at(keys.ids_), length.to_u64());
     }
-    count_ = slots.size().to<u32>();
+    count_ = slots.size().to<decltype(count_)>();
     return true;
 }
 

@@ -1047,10 +1047,10 @@ template <typename Loop>
     *out = length < capacity ? length : capacity;
     return true;
 }
-[[nodiscard]] inline bool grpc_data_send_windows(i32 stream_window,
+[[nodiscard]] inline bool grpc_data_send_windows(decltype(Http2Stream::send_window) stream_window,
                                                  i64 connection_window,
                                                  range_int<0, __int128_t{UINT32_MAX} + 1> amount,
-                                                 i32* stream_after,
+                                                 decltype(Http2Stream::send_window)* stream_after,
                                                  i64* connection_after) {
     range_int<0, __int128_t{INT32_MAX} + 1> next_stream;
     range_int<0, kI64ExclusiveEnd> connection, next_connection;
@@ -1058,7 +1058,7 @@ template <typename Loop>
         !next_stream.try_set((range_int{stream_window} - amount).value()) ||
         !next_connection.try_set((connection - amount).value()))
         return false;
-    *stream_after = next_stream.to<i32>();
+    *stream_after = next_stream.to<decltype(Http2Stream::send_window)>();
     *connection_after = next_connection.value();
     return true;
 }
@@ -1240,7 +1240,7 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                                         .min(range_int{stream->send_window})
                                         .min(range_int{h.conn_send_window});
                 range_int<0, __int128_t{UINT32_MAX} + 1> admitted_amount;
-                i32 next_stream_window;
+                decltype(stream->send_window) next_stream_window;
                 i64 next_connection_window;
                 if (!admitted_amount.try_set(amount.value()) ||
                     !grpc_data_send_windows(stream->send_window,
@@ -1950,7 +1950,7 @@ template <typename Loop>
                                         .min(range_int{stream->send_window})
                                         .min(range_int{h.conn_send_window});
                 range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> admitted_amount;
-                i32 next_stream_window;
+                decltype(stream->send_window) next_stream_window;
                 i64 next_connection_window;
                 if (!admitted_amount.try_set(amount.value()) ||
                     !grpc_data_send_windows(stream->send_window,

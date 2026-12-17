@@ -1242,7 +1242,7 @@ bool JwksFetch::accept_dns_result(const JwksDnsAddresses& result, u64 now) {
     for (const auto destination : merged) {
         if (destination < existing.value()) continue;
         const auto& address = (*source).at(result.values);
-        addresses_.count = (destination + range_constant<1>()).to<u32>();
+        addresses_.count = (destination + range_constant<1>()).to<decltype(addresses_.count)>();
         __builtin_memcpy(destination.at(addresses_.values), address, sizeof(address));
         ++source;
     }
@@ -1332,7 +1332,7 @@ void JwksFetch::advance(u64 now) {
     if (fetch.state() != State::Done) {
         AddressSlot next;
         if (next_address(fetch, &next)) {
-            address_index_ = next.to<u32>();
+            address_index_ = next.to<decltype(address_index_)>();
             if (!begin_http(now)) return;
         } else {
             if (fetch.connect_failed()) clear_dns_cache();

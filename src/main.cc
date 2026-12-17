@@ -118,8 +118,8 @@ void live_dns_tick() {
                 Upstreams::index_type next;
                 if (!next.try_set((slot + range_constant<1>()).value() % upstream_count.value()))
                     return;
-                live_dns_active = slot.to<u32>();
-                live_dns_cursor = next.to<u32>();
+                live_dns_active = slot.to<decltype(live_dns_active)>();
+                live_dns_cursor = next.to<decltype(live_dns_cursor)>();
                 live_dns_started = now.to_u64();
                 break;
             }
@@ -709,7 +709,7 @@ template <typename EventLoopType>
                 timer_dispatch, notify, live_dns_config ? &live_dns_dispatch_storage : nullptr))
             continue;
         write_str("Failed to initialize cross-shard wakeup for shard ");
-        write_u32(slot.to<u32>());
+        write_u64(slot.to_u64());
         write_str("\n");
         for (const auto initialized : shard_slots) initialized.at(shards).shutdown();
         return {RunShardsOutcomeKind::Failure};
@@ -804,7 +804,7 @@ template <typename EventLoopType>
             auto released = i.at(shards).release_live_access_log();
             if (!released) {
                 write_str("Failed to release SourceLive access log ring for shard ");
-                write_u32(i.to<u32>());
+                write_u64(i.to_u64());
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(released.error()));
                 write_str(")\n");
@@ -827,7 +827,7 @@ template <typename EventLoopType>
             auto ring = shard.init_live_access_log_ring();
             if (!ring) {
                 write_str("Failed to init SourceLive access log ring for shard ");
-                write_u32(i.to<u32>());
+                write_u64(i.to_u64());
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(ring.error()));
                 write_str(")\n");
@@ -839,7 +839,7 @@ template <typename EventLoopType>
                 auto host_ring = shard.init_live_access_log_host_ring();
                 if (!host_ring) {
                     write_str("Failed to init SourceLive Host sidecar for shard ");
-                    write_u32(i.to<u32>());
+                    write_u64(i.to_u64());
                     write_str(" (reason=");
                     write_u32(static_cast<u32>(host_ring.error()));
                     write_str(")\n");
@@ -975,7 +975,7 @@ template <typename EventLoopType>
                         RUT_TRAP("small phase bin range invariant violated");
                     for (const auto kind : small_phase_kinds) {
                         write_str("RUT_SMALL_PHASE kind=");
-                        write_u32(kind.to<u32>());
+                        write_u64(kind.to_u64());
                         write_str(" sum_us=");
                         write_u64(kind.at(loop.study_small_phase_sum_us));
                         write_str(" max_us=");
@@ -1021,7 +1021,7 @@ template <typename EventLoopType>
                         RUT_TRAP("wait kind range invariant violated");
                     for (const auto kind : wait_kinds) {
                         write_str("RUT_WAIT_STATS kind=");
-                        write_u32(kind.to<u32>());
+                        write_u64(kind.to_u64());
                         write_str(" sum_ns=");
                         write_u64(kind.at(loop.study_wait_sum_ns));
                         write_str(" max_ns=");
@@ -1038,7 +1038,7 @@ template <typename EventLoopType>
                         RUT_TRAP("syscall kind range invariant violated");
                     for (const auto kind : syscall_kinds) {
                         write_str("RUT_SYSCALL_STATS kind=");
-                        write_u32(kind.to<u32>());
+                        write_u64(kind.to_u64());
                         write_str(" hist=");
                         for (const auto bin : histogram_bins) {
                             write_u64(bin.at(kind.at(loop.study_syscall_hist)));
@@ -1696,7 +1696,7 @@ int main(int argc, char** argv) {
                         return 1;
                     }
                 }
-                access_log_level = parsed.to<i32>();
+                access_log_level = parsed.to<decltype(access_log_level)>();
                 cli_access_log_level_present = true;
             } else if (str_eq(argv[i.index()], "--opt")) {
                 if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {

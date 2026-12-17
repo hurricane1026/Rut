@@ -926,7 +926,7 @@ struct OutWriter {
         u8* const fragment = c.hdr_block + start.index();
         for (const auto offset : bytes) fragment[offset.index()] = p[offset.index()];
     }
-    c.hdr_block_len = end.to<u32>();
+    c.hdr_block_len = end.to<decltype(c.hdr_block_len)>();
     return Http2Error::NoError;
 }
 

@@ -4536,12 +4536,13 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
         // submitted as one remaining span. TLS still feeds the existing
         // bounded chunks so its record/output path is unchanged.
         const auto remaining = range_int{conn.local_body_remaining};
-        u32 n = remaining.template to<u32>();
+        auto n = remaining.template to<decltype(conn.local_body_remaining)>();
         if (conn.tls_active) {
             constexpr auto kMaxDirectBodySend = range_constant<64 * 1024>();
-            n = remaining.min(kMaxDirectBodySend).template to<u32>();
-            conn.local_body_remaining =
-                (remaining - kMaxDirectBodySend).max(range_constant<0>()).template to<u32>();
+            n = remaining.min(kMaxDirectBodySend).template to<decltype(n)>();
+            conn.local_body_remaining = (remaining - kMaxDirectBodySend)
+                                            .max(range_constant<0>())
+                                            .template to<decltype(conn.local_body_remaining)>();
         } else {
             conn.local_body_remaining = 0;
         }
@@ -11181,7 +11182,7 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
     } else if (ev.result == 0) {
-        body_len = have_body.to<u32>();  // close-delimited body, clean EOF
+        body_len = have_body.to<decltype(body_len)>();  // close-delimited body, clean EOF
         complete = true;
     } else if (ev.result < 0) {
         // A reset / -ENOBUFS overflow must not be reframed as a successful partial

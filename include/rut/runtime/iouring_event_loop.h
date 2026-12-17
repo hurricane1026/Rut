@@ -911,7 +911,8 @@ public:
                         c.id, IoEventType::RelayRead, r.upstream_episode)) {
                     r.read_cancel_owned = true;
                     r.read_cancel_retry = false;
-                    relay_cancel_retry_count = remaining_retries.to<u32>();
+                    relay_cancel_retry_count =
+                        remaining_retries.to<decltype(relay_cancel_retry_count)>();
                     record_submitted_op(c);
                 }
             }
@@ -929,7 +930,8 @@ public:
                         c.id, IoEventType::RelayWrite, r.upstream_episode)) {
                     r.write_cancel_owned = true;
                     r.write_cancel_retry = false;
-                    relay_cancel_retry_count = remaining_retries.to<u32>();
+                    relay_cancel_retry_count =
+                        remaining_retries.to<decltype(relay_cancel_retry_count)>();
                     record_submitted_op(c);
                 }
             }
@@ -1295,7 +1297,7 @@ private:
                  ? c.http1_prebuilt_body_len != (range_int{c.http1_prebuilt_total_len} -
                                                  range_int{c.http1_prebuilt_header_end})
                                                     .max(range_constant<0>())
-                                                    .to<u32>()
+                                                    .to<decltype(c.http1_prebuilt_body_len)>()
                  : c.http1_prebuilt_body_len == 0 ||
                        c.http1_prebuilt_total_len != c.http1_prebuilt_header_end) ||
             c.http1_prebuilt_status != c.resp_status)
@@ -1699,7 +1701,7 @@ private:
                    (expected != nullptr && send.src.data() == expected && send.offset <= total &&
                     send.remaining == (range_int{total} - range_int{send.offset})
                                           .max(range_constant<0>())
-                                          .to<u32>() &&
+                                          .to<decltype(send.remaining)>() &&
                     send.fd == c.upstream_fd && send.type == IoEventType::UpstreamSend &&
                     send.upstream_episode == c.upstream_episode);
         };
@@ -1954,7 +1956,8 @@ private:
                     !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
                     RUT_TRAP("upstream retirement retry count overflow for connection %u", c.id);
                 c.upstream_retirement_cancel_retry |= op;
-                upstream_retirement_retry_count = next_retry_count.to<u32>();
+                upstream_retirement_retry_count =
+                    next_retry_count.to<decltype(upstream_retirement_retry_count)>();
             }
         }
         return true;
@@ -2862,7 +2865,8 @@ public:
                 c.upstream_retirement_cancel_retry &= static_cast<u8>(~op);
                 c.upstream_retirement_cancel_owned |= op;
                 record_submitted_op(c);
-                upstream_retirement_retry_count = remaining_retries.to<u32>();
+                upstream_retirement_retry_count =
+                    remaining_retries.to<decltype(upstream_retirement_retry_count)>();
             }
         }
     }
@@ -2916,7 +2920,8 @@ public:
                     return true;
                 }
                 c.upstream_retirement_cancel_retry &= static_cast<u8>(~retirement_op);
-                upstream_retirement_retry_count = remaining_retries.to<u32>();
+                upstream_retirement_retry_count =
+                    remaining_retries.to<decltype(upstream_retirement_retry_count)>();
             }
             if (c.upstream_retirement_target_owned == 0 &&
                 c.upstream_retirement_cancel_owned == 0 &&
@@ -7970,8 +7975,9 @@ public:
             range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
         return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
                (memory_send || file_send) && remaining >= send.offset &&
-               send.remaining ==
-                   (remaining - range_int{send.offset}).max(range_constant<0>()).to<u32>();
+               send.remaining == (remaining - range_int{send.offset})
+                                     .max(range_constant<0>())
+                                     .to<decltype(send.remaining)>();
     }
 
     // Leave SQ headroom for ordinary traffic and close-path cancellation.
@@ -8116,7 +8122,8 @@ public:
                         !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
                         RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
                     c.relay_owner.read_cancel_retry = true;
-                    relay_cancel_retry_count = next_retry_count.to<u32>();
+                    relay_cancel_retry_count =
+                        next_retry_count.to<decltype(relay_cancel_retry_count)>();
                 }
             }
             if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned &&
@@ -8131,7 +8138,8 @@ public:
                         !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
                         RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
                     c.relay_owner.write_cancel_retry = true;
-                    relay_cancel_retry_count = next_retry_count.to<u32>();
+                    relay_cancel_retry_count =
+                        next_retry_count.to<decltype(relay_cancel_retry_count)>();
                 }
             }
             // A synchronous relay failure can leave the logical owner active
@@ -8309,8 +8317,9 @@ public:
         conn.yield_timeout_armed = false;
         // The final generation is never issued to the kernel. Once reached,
         // it stays invalid even when a later wheel-backed wait is disarmed.
-        conn.yield_timer_gen =
-            (range_int{old_gen} + range_constant<1>()).min(range_constant<UINT32_MAX>()).to<u32>();
+        conn.yield_timer_gen = (range_int{old_gen} + range_constant<1>())
+                                   .min(range_constant<UINT32_MAX>())
+                                   .to<decltype(conn.yield_timer_gen)>();
         timer.remove(&conn);
         if (timeout_armed) (void)backend.cancel_yield_timeout(conn.id, old_gen);
     }
@@ -9615,7 +9624,8 @@ public:
                                     running_.store(false, std::memory_order_release);
                                     break;
                                 }
-                                relay_cancel_retry_count = remaining_retries.to<u32>();
+                                relay_cancel_retry_count =
+                                    remaining_retries.to<decltype(relay_cancel_retry_count)>();
                             }
                         }
                     } else {
@@ -9634,7 +9644,8 @@ public:
                                     running_.store(false, std::memory_order_release);
                                     break;
                                 }
-                                relay_cancel_retry_count = remaining_retries.to<u32>();
+                                relay_cancel_retry_count =
+                                    remaining_retries.to<decltype(relay_cancel_retry_count)>();
                             }
                         }
                     }

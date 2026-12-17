@@ -286,7 +286,7 @@ void IoUringBackend::commit_sqe() {
         RUT_TRAP("io_uring SQE accounting invariant violated");
     const auto next = queued + range_constant<1>();
     sqe_advance_tail(sq_tail);
-    pending = next.to<u32>();
+    pending = next.to<decltype(pending)>();
 }
 
 // --- Init ---
@@ -1253,7 +1253,7 @@ bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
     sqe->addr = reinterpret_cast<u64>(&conn.yield_timespec);
     sqe->len = 1;  // one timespec
     sqe->off = 0;  // count=0 → plain relative timeout (no "wait for N events" semantics)
-    const u32 generation = next_generation.to<u32>();
+    const auto generation = next_generation.to<decltype(conn.yield_timer_gen)>();
     sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, generation);
     conn.yield_timer_gen = generation;
 
@@ -1670,9 +1670,12 @@ u32 IoUringBackend::wait(IoEvent* events,
             window_start = next_start;
             window_count = next_window_count;
             out_count = next_out_count;
-            downstream_recv_terminal_window_start = window_start.to<u32>();
-            downstream_recv_terminal_window_count = window_count.to<u32>();
-            downstream_recv_terminal_out_of_range_windows = out_count.to<u32>();
+            downstream_recv_terminal_window_start =
+                window_start.to<decltype(downstream_recv_terminal_window_start)>();
+            downstream_recv_terminal_window_count =
+                window_count.to<decltype(downstream_recv_terminal_window_count)>();
+            downstream_recv_terminal_out_of_range_windows =
+                out_count.to<decltype(downstream_recv_terminal_out_of_range_windows)>();
             expired = true;
         }
         // Reaching a frozen tail is an event-loop boundary.  Never classify a
@@ -1733,8 +1736,10 @@ u32 IoUringBackend::wait(IoEvent* events,
             next_out_count = current_out_count + range_constant<1>();
         }
         downstream_recv_terminal_windows[window_slot.index()] = {user_data, tail_exclusive};
-        downstream_recv_terminal_window_count = next_count.to<u32>();
-        downstream_recv_terminal_out_of_range_windows = next_out_count.to<u32>();
+        downstream_recv_terminal_window_count =
+            next_count.to<decltype(downstream_recv_terminal_window_count)>();
+        downstream_recv_terminal_out_of_range_windows =
+            next_out_count.to<decltype(downstream_recv_terminal_out_of_range_windows)>();
         return true;
     };
 

@@ -354,7 +354,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                     x->failure = 13;
                     break;
                 }
-                n = amount.to<u32>();
+                n = amount.to<decltype(n)>();
                 consumed = produced = n;
             } else if (c.resp_body_mode == BodyMode::Chunked) {
                 const auto kResult =

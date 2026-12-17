@@ -51,7 +51,7 @@ struct ResponseBodyChain {
         // Physical high-water mark survives private reuse within one response.
         u32 dirty_end;
         u8 bytes[(range_constant<SlicePool::kSliceSize>() - range_constant<sizeof(Node*)>() -
-                  range_constant<sizeof(u32)>().scaled_by<3>())
+                  range_constant<sizeof(len) + sizeof(offset) + sizeof(dirty_end)>())
                      .template to<i64>()];
     };
     static_assert(sizeof(Node) == SlicePool::kSliceSize);
@@ -206,7 +206,7 @@ struct ResponseBodyChain {
                 __builtin_memcpy(payload(write) + start.index(), src, count.to_u64());
             }
             // n fits the reserved part of this node. Publish its packed length.
-            write->len = new_len.to<u32>();
+            write->len = new_len.to<decltype(write->len)>();
             if (write->dirty_end < write->len) write->dirty_end = write->len;
             src += count.to_u64();
             remaining = (remaining - count).max(range_constant<0>());
