@@ -3030,6 +3030,22 @@ struct RegexScratchCache {
 
     using SlotCount = range_int<0, (1LL << 30) + 1>;
     using SlotCapacity = range_int<32, (1LL << 30) + 1>;
+    using IndexCount = range_int<0, (1LL << 31) + 1>;
+    using IndexCapacity = range_int<64, (1LL << 31) + 1>;
+    using IndexPosition = range_int<0, 1LL << 31>;
+
+    [[nodiscard]] IndexCapacity checked_index_capacity() const {
+        IndexCapacity capacity;
+        if (!capacity.try_set(index_cap)) RUT_TRAP("regex scratch index exceeds capacity");
+        return capacity;
+    }
+
+    [[nodiscard]] static IndexPosition masked_index(u64 value, IndexPosition mask) {
+        IndexPosition position;
+        if (!position.try_set(value & mask.to<decltype(index_cap)>()))
+            RUT_TRAP("regex scratch bucket exceeds capacity");
+        return position;
+    }
 
     [[nodiscard]] SlotCount checked_count() const {
         SlotCount limit;
@@ -3042,17 +3058,21 @@ struct RegexScratchCache {
     u32 find_index(u64 generation, u32* bucket = nullptr) const {
         if (generation == 0 || index_cap == 0) return UINT32_MAX;
         const u64 hash = regex_generation_hash(generation);
-        const u32 start = static_cast<u32>(hash) & (index_cap - 1);
-        for (u32 probe = 0; probe < index_cap; probe++) {
-            const u32 at = (start + probe) & (index_cap - 1);
-            if (index[at].generation == 0) {
-                if (bucket != nullptr) *bucket = at;
+        const auto capacity = checked_index_capacity();
+        const IndexPosition mask = capacity - range_constant<1>();
+        const auto start = masked_index(hash, mask);
+        for (IndexCount probe; probe < capacity.value();) {
+            const auto at = masked_index((start + probe).to<decltype(index_cap)>(), mask);
+            if (index[at.index()].generation == 0) {
+                if (bucket != nullptr) *bucket = at.to<decltype(index_cap)>();
                 return UINT32_MAX;
             }
-            if (index[at].generation == generation) {
-                if (bucket != nullptr) *bucket = at;
-                return index[at].slot_index;
+            if (index[at.index()].generation == generation) {
+                if (bucket != nullptr) *bucket = at.to<decltype(index_cap)>();
+                return index[at.index()].slot_index;
             }
+            if (!probe.try_set((probe + range_constant<1>()).value()))
+                RUT_TRAP("regex scratch probe exceeds capacity");
         }
         if (bucket != nullptr) *bucket = UINT32_MAX;
         return UINT32_MAX;
@@ -3073,16 +3093,19 @@ struct RegexScratchCache {
     void remove_index(u64 generation) {
         u32 hole = UINT32_MAX;
         if (find_index(generation, &hole) == UINT32_MAX || hole == UINT32_MAX) return;
-        index[hole] = {};
-        const u32 mask = index_cap - 1;
-        u32 scan = (hole + 1) & mask;
-        while (index[scan].generation != 0) {
-            const RegexScratchIndexEntry entry = index[scan];
-            index[scan] = {};
+        IndexPosition hole_position;
+        if (!hole_position.try_set(hole)) RUT_TRAP("regex scratch hole exceeds capacity");
+        index[hole_position.index()] = {};
+        const IndexPosition mask = checked_index_capacity() - range_constant<1>();
+        auto scan =
+            masked_index((hole_position + range_constant<1>()).to<decltype(index_cap)>(), mask);
+        while (index[scan.index()].generation != 0) {
+            const RegexScratchIndexEntry entry = index[scan.index()];
+            index[scan.index()] = {};
             // Removing the hole temporarily can break the probe chain. Reinsert
             // each following entry; the table stays below 50% load and bounded.
             insert_index(entry.generation, entry.slot_index);
-            scan = (scan + 1) & mask;
+            scan = masked_index((scan + range_constant<1>()).to<decltype(index_cap)>(), mask);
         }
     }
 
@@ -3116,15 +3139,18 @@ struct RegexScratchCache {
         for (u32 i = 0; i < count; i++) {
             new_slots[i] = slots[i];
             const u64 hash = regex_generation_hash(new_slots[i].generation);
-            u32 at = static_cast<u32>(hash) & (new_index_cap - 1);
+            const IndexPosition mask = index_count - range_constant<1>();
+            auto at = masked_index(hash, mask);
             bool inserted = false;
-            for (u32 probe = 0; probe < new_index_cap; probe++) {
-                if (new_index[at].generation == 0) {
-                    new_index[at] = {new_slots[i].generation, i};
+            for (IndexCount probe; probe < index_count.value();) {
+                if (new_index[at.index()].generation == 0) {
+                    new_index[at.index()] = {new_slots[i].generation, i};
                     inserted = true;
                     break;
                 }
-                at = (at + 1) & (new_index_cap - 1);
+                at = masked_index((at + range_constant<1>()).to<decltype(index_cap)>(), mask);
+                if (!probe.try_set((probe + range_constant<1>()).value()))
+                    RUT_TRAP("regex scratch rehash probe exceeds capacity");
             }
             if (!inserted) {
                 for (u32 j = 0; j < new_cap; j++) new_slots[j].~RegexScratchSlot();

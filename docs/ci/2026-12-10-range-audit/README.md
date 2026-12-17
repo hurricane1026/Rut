@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Regex scratch index ranges
+
+The [index report](regex-index.md) records seven bounded hash-table arithmetic
+removals, with 838 project inventory entries remaining and a clean 762-case
+JIT sanitizer/leak run.
+
 ## JIT test leak cleanup
 
 The [cleanup report](jit-leak-cleanup.md) resolves the earlier LLVM/libgcc leak

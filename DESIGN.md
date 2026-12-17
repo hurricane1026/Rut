@@ -436,12 +436,17 @@ requests, search endpoints and memmove extents carry their ranges until access
 or publication. Admit doubled directory capacity before allocation and preserve
 sticky failure, stable chunks, truncation and in-place default initialization.
 Address lookup keeps its binary-search indices typed and uses checked native
-address differences/products at pointer boundaries. Regex scratch-cache counts
-retain their 2^30 slot ceiling: compute/admit the next count before reserve,
-carry typed growth through allocation sizing, and publish the compact count
+address differences/products at pointer boundaries. Regex scratch-cache index
+capacities carry their 64–2^31 bound; bucket positions carry [0,2^31), and probe
+counters include the 2^31 terminal state. Capacity subtraction and
+probe/successor addition retain these ranges before the existing bit-mask
+reduction, including deletion-chain repair and reserve-time rehash.
+Regex scratch-cache counts retain their 2^30 slot ceiling: compute/admit the
+next count before reserve, carry typed growth through allocation sizing, and
+publish the compact count
 only after successful slot/index installation. Failed scratch/cache allocations
-retain their existing cleanup path; hash/probe obligations remain separately
-tracked rather than implied safe by the count migration.
+retain their existing cleanup path. Hash mixing retains explicit modulo
+multiplication; index arithmetic uses the separate bounds above.
 JSON byte cursors distinguish `[0,INT64_MAX)` readable indices from the
 nonnegative endpoint domain that includes `INT64_MAX`. Document positions and
 UTF-8/UTF-16 helpers retain `range_int`; native `i64*` decoder interfaces validate
