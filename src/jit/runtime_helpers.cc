@@ -493,12 +493,14 @@ void rut_helper_req_header_at(const u8* req_data,
         if (!is_http_tchar(byte_value(name[i]))) return;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
-    i64 seen = 0;
+    range_int<0, kMaxHeaders + 1> seen;
     for (i64 i = 0; i < pc.req.header_count; ++i) {
         const auto& header = pc.req.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
             continue;
-        if (seen++ != index) continue;
+        const bool selected = seen == index;
+        if (!seen.try_increment()) return;
+        if (!selected) continue;
         if (!header.value.len.to(out_len)) return;
         *out_has_value = 1;
         *out_ptr = header.value.ptr;
@@ -516,13 +518,14 @@ void rut_helper_req_header_at(const u8* req_data,
         if (!is_http_tchar(byte_value(name[i]))) return -1;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return -1;
-    i32 count = 0;
+    range_int<0, kMaxHeaders + 1> count;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& header = pc.req.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
-            ++count;
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len)) {
+            if (!count.try_increment()) return -1;
+        }
     }
-    return count;
+    return count.to<JitHeaderCount>();
 }
 
 [[nodiscard]] void* rut_helper_req_header_all(void* conn,
@@ -537,16 +540,19 @@ void rut_helper_req_header_at(const u8* req_data,
         if (!is_http_tchar(byte_value(name[i]))) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
-    u32 count = 0;
+    range_int<0, kMaxHeaders + 1> count;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& h = pc.req.headers[i];
-        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len)) ++count;
+        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len)) {
+            if (!count.try_increment()) return nullptr;
+        }
     }
     if (count > CollectedValues::kMaxItems) return nullptr;
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
     const i64 offset = 0;
-    auto* values = CollectedValues::create(storage, sizeof(Str), count ? count : 1, &offset, 1);
+    auto* values = CollectedValues::create(
+        storage, sizeof(Str), count.max(range_constant<1>()).value(), &offset, 1);
     if (!values) return nullptr;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& h = pc.req.headers[i];
@@ -1611,6 +1617,56 @@ void rut_helper_req_unique_cookie(const u8* req_data,
 
 namespace {
 
+using RequestPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+// Keep request-target positions typed until producing a borrowed query view.
+[[nodiscard]] bool request_query_slice(Str target, bool* present, Str* query) {
+    *present = false;
+    *query = {};
+    RequestPosition limit;
+    if (!limit.try_set(target.len.value())) return false;
+    RequestPosition pos;
+    while (pos < limit.value() && target.ptr[pos.index()] != '?' && target.ptr[pos.index()] != '#')
+        if (!pos.try_increment()) return false;
+    if (pos == limit.value() || target.ptr[pos.index()] != '?') return true;
+    if (!pos.try_increment()) return false;
+    auto end = pos;
+    while (end < limit.value() && target.ptr[end.index()] != '#')
+        if (!end.try_increment()) return false;
+    *present = true;
+    *query = target.slice(pos.value(), end.value());
+    return true;
+}
+
+template <typename Fn>
+[[nodiscard]] bool scan_query_components(Str query, Str name, Fn&& on_match) {
+    RequestPosition limit;
+    if (!limit.try_set(query.len.value())) return false;
+    RequestPosition pos;
+    while (pos < limit.value()) {
+        if (query.ptr[pos.index()] == '&') {
+            if (!pos.try_increment()) return false;
+            continue;
+        }
+        const auto key_start = pos;
+        while (pos < limit.value() && query.ptr[pos.index()] != '&' &&
+               query.ptr[pos.index()] != '=')
+            if (!pos.try_increment()) return false;
+        const auto key_end = pos;
+        auto value_start = pos;
+        if (pos < limit.value() && query.ptr[pos.index()] == '=') {
+            if (!pos.try_increment()) return false;
+            value_start = pos;
+            while (pos < limit.value() && query.ptr[pos.index()] != '&')
+                if (!pos.try_increment()) return false;
+        }
+        if (query.slice(key_start.value(), key_end.value()).eq(name) &&
+            !on_match(query.slice(value_start.value(), pos.value())))
+            break;
+    }
+    return true;
+}
+
 template <typename Fn>
 [[nodiscard]] bool scan_matching_query_params(const u8* req_data,
                                               JitRequestLength req_len,
@@ -1620,34 +1676,10 @@ template <typename Fn>
     if (!req_data || !http_query_name_valid({name, name_len})) return false;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return false;
-    const Str kTarget = pc.req.path;
-    i64 pos = 0;
-    while (pos < kTarget.len && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
-    i64 end = pos;
-    if (pos < kTarget.len && kTarget.ptr[pos] == '?') {
-        ++pos;
-        end = pos;
-        while (end < kTarget.len && kTarget.ptr[end] != '#') ++end;
-    }
-    while (pos < end) {
-        if (kTarget.ptr[pos] == '&') {
-            ++pos;
-            continue;
-        }
-        const i64 kKeyStart = pos;
-        while (pos < end && kTarget.ptr[pos] != '&' && kTarget.ptr[pos] != '=') ++pos;
-        const i64 kKeyEnd = pos;
-        i64 value_start = pos;
-        if (pos < end && kTarget.ptr[pos] == '=') {
-            value_start = ++pos;
-            while (pos < end && kTarget.ptr[pos] != '&') ++pos;
-        }
-        if (kKeyEnd - kKeyStart == name_len &&
-            __builtin_memcmp(kTarget.ptr + kKeyStart, name, name_len) == 0) {
-            if (!on_match(Str{kTarget.ptr + value_start, pos - value_start})) break;
-        }
-    }
-    return true;
+    bool present{};
+    Str query{};
+    return request_query_slice(pc.req.path, &present, &query) &&
+           scan_query_components(query, {name, name_len}, on_match);
 }
 
 }  // namespace
@@ -1656,14 +1688,22 @@ template <typename Fn>
                                                         JitRequestLength req_len,
                                                         const char* name,
                                                         JitLookupNameLength name_len) {
-    JitHeaderCount count = 0;
-    if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str) {
-            ++count;
-            return true;
-        })) {
+    range_int<0, __int128_t{INT32_MAX} + 1> count;
+    bool overflow = false;
+    if (!scan_matching_query_params(req_data,
+                                    req_len,
+                                    name,
+                                    name_len,
+                                    [&](Str) {
+                                        if (!count.try_increment()) {
+                                            overflow = true;
+                                            return false;
+                                        }
+                                        return true;
+                                    }) ||
+        overflow)
         return -1;
-    }
-    return count;
+    return count.to<JitHeaderCount>();
 }
 
 void rut_helper_req_query_at(const u8* req_data,
@@ -1678,7 +1718,7 @@ void rut_helper_req_query_at(const u8* req_data,
     *out_ptr = nullptr;
     *out_len = 0;
     if (index < 0) return;
-    i64 seen = 0;
+    RequestPosition seen;
     if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str val) {
             if (seen == index) {
                 if (!val.len.to(out_len)) return false;
@@ -1686,7 +1726,7 @@ void rut_helper_req_query_at(const u8* req_data,
                 *out_ptr = val.ptr;
                 return false;
             }
-            ++seen;
+            if (!seen.try_increment()) return false;
             return true;
         }))
         return;
@@ -1706,49 +1746,19 @@ void rut_helper_req_query(const u8* req_data,
 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
-    const ParsedRequest& req = pc.req;
-    if (req.path.len.value() == 0) return;
-
-    const char* path = req.path.ptr;
-    i64 path_len = req.path.len.value();
-    i64 path_pos = 0;
-    while (path_pos < path_len && path[path_pos] != '?' && path[path_pos] != '#') {
-        path_pos++;
-    }
-    if (path_pos >= path_len || path[path_pos] != '?') return;
-    if (path_pos + 1 >= path_len) return;
-
-    const char* query = path + path_pos + 1;
-    i64 query_len = path_len - path_pos - 1;
-    for (i64 i = 0; i < query_len; i++) {
-        if (query[i] == '#') {
-            query_len = i;
-            break;
-        }
-    }
-    i64 pos = 0;
-    while (pos < query_len) {
-        while (pos < query_len && query[pos] == '&') pos++;
-        const i64 key_start = pos;
-        while (pos < query_len && query[pos] != '&' && query[pos] != '=') pos++;
-        const i64 key_end = pos;
-        i64 val_start = key_end;
-        i64 val_end = key_end;
-        if (pos < query_len && query[pos] == '=') {
-            pos++;
-            val_start = pos;
-            while (pos < query_len && query[pos] != '&') pos++;
-            val_end = pos;
-        }
-        const i64 key_len = key_end - key_start;
-        if (key_len == name_len && memcmp(query + key_start, name, name_len) == 0) {
-            u32 physical_length;
-            if (!range_int{val_end - val_start}.to(&physical_length)) return;
-            *out_has_value = 1;
-            *out_ptr = query + val_start;
-            *out_len = physical_length;
-            return;
-        }
+    bool present{};
+    Str query{};
+    if (!request_query_slice(pc.req.path, &present, &query) || !present) return;
+    const bool scanned = scan_query_components(query, {name, name_len}, [&](Str value) {
+        if (!value.len.to(out_len)) return false;
+        *out_has_value = 1;
+        *out_ptr = value.ptr;
+        return false;
+    });
+    if (!scanned) {
+        *out_has_value = 0;
+        *out_ptr = nullptr;
+        *out_len = 0;
     }
 }
 
@@ -1808,34 +1818,22 @@ void rut_helper_req_query(const u8* req_data,
     if (!req_data || !http_query_name_valid({name, name_len})) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
-    const Str kTarget = pc.req.path;
-    i64 pos = 0;
-    while (pos < kTarget.len.value() && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
-    i64 end = pos;
-    if (pos < kTarget.len.value() && kTarget.ptr[pos] == '?') {
-        ++pos;
-        end = pos;
-        while (end < kTarget.len.value() && kTarget.ptr[end] != '#') ++end;
-    }
+    bool present{};
+    Str query{};
+    if (!request_query_slice(pc.req.path, &present, &query)) return nullptr;
     FixedVec<Str, CollectedValues::kMaxItems> matches;
-    while (pos < end) {
-        if (kTarget.ptr[pos] == '&') {
-            ++pos;
-            continue;
-        }
-        const i64 kKeyStart = pos;
-        while (pos < end && kTarget.ptr[pos] != '&' && kTarget.ptr[pos] != '=') ++pos;
-        const i64 kKeyEnd = pos;
-        i64 value_start = pos;
-        if (pos < end && kTarget.ptr[pos] == '=') {
-            value_start = ++pos;
-            while (pos < end && kTarget.ptr[pos] != '&') ++pos;
-        }
-        if (kKeyEnd - kKeyStart == name_len &&
-            __builtin_memcmp(kTarget.ptr + kKeyStart, name, name_len) == 0 &&
-            !matches.push({kTarget.ptr + value_start, pos - value_start}))
-            return nullptr;
-    }
+    bool overflow = false;
+    if (!scan_query_components(query,
+                               {name, name_len},
+                               [&](Str value) {
+                                   if (!matches.push(value)) {
+                                       overflow = true;
+                                       return false;
+                                   }
+                                   return true;
+                               }) ||
+        overflow)
+        return nullptr;
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
     const i64 kOffset = 0;
@@ -1858,29 +1856,12 @@ void rut_helper_req_query_string(const u8* req_data,
 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
-    const ParsedRequest& req = pc.req;
-    if (req.path.len.value() == 0) return;
-
-    const char* path = req.path.ptr;
-    const i64 path_len = req.path.len.value();
-    i64 pos = 0;
-    while (pos < path_len && path[pos] != '?' && path[pos] != '#') pos++;
-    if (pos >= path_len || path[pos] != '?') return;
-
-    const char* query = path + pos + 1;
-    i64 query_len = path_len - pos - 1;
-    for (i64 i = 0; i < query_len; i++) {
-        if (query[i] == '#') {
-            query_len = i;
-            break;
-        }
-    }
-
-    u32 physical_length;
-    if (!range_int{query_len}.to(&physical_length)) return;
+    bool present{};
+    Str query{};
+    if (!request_query_slice(pc.req.path, &present, &query) || !present || !query.len.to(out_len))
+        return;
     *out_has_value = 1;
-    *out_ptr = query;
-    *out_len = physical_length;
+    *out_ptr = query.ptr;
 }
 
 void rut_helper_req_param(void* ctx,

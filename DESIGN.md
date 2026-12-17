@@ -418,6 +418,12 @@ subtraction and address addition use checked arithmetic in the full uintptr_t
 domain. Coherence predicates and frontend validators return failure before
 using an overflow result. The trusted read helper checks its admitted source
 offset and address addition as internal invariants before forming a pointer.
+JIT query helpers share a request-target scanner whose positions admit the
+full unsigned 32-bit request-length domain. The scanner returns borrowed
+slices and preserves empty values, fragments, raw key spelling and ordering.
+Counts are admitted before their signed ABI return, and an unrepresentable
+count returns the existing failure value. Collection overflow rejects the
+whole result. Header occurrence counters retain the parser's header bound.
 
 NodePool shares one append-preparation path for push and emplace. Native
 compact lengths remain storage boundaries; typed positions, directory-growth

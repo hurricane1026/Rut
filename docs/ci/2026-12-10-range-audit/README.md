@@ -1,5 +1,10 @@
 # CI and integer-range audit evidence
 
+## JIT query views and occurrence counts
+
+The [query audit](jit-query-ranges.md) shares bounded request-target scanning
+and admits occurrence counts before ABI publication. [Operator coordinates](jit-query-sites.json)
+
 ## nginx full-width source addresses
 
 The [address audit](converter-addresses.md) checks source-base subtraction and
