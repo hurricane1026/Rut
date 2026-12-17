@@ -424,6 +424,11 @@ slices and preserves empty values, fragments, raw key spelling and ordering.
 Counts are admitted before their signed ABI return, and an unrepresentable
 count returns the existing failure value. Collection overflow rejects the
 whole result. Header occurrence counters retain the parser's header bound.
+Cookie scans and path fallback extraction carry positions in the same request
+range. General string trims preserve the full nonnegative i64 length domain
+and form checked slices. HTTP frame counters admit their existing signed
+call-count ceilings before advancement. Hash and JWT budget comparisons keep
+output-length bounds until comparison with unsigned arena usage.
 
 NodePool shares one append-preparation path for push and emplace. Native
 compact lengths remain storage boundaries; typed positions, directory-growth

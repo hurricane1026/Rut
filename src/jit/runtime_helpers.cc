@@ -102,6 +102,7 @@ extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
 }
 
 namespace {
+using RequestPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
 [[nodiscard]] bool narrow_helper_len(i64 value, u32* narrowed) {
     if (!narrowed) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> checked;
@@ -310,26 +311,22 @@ void rut_helper_req_path(const u8* req_data,
         return;
     }
 
-    // Fallback: minimal manual extraction.
-    // Skip method (find first space), extract path until next space.
-    const i64 kReqLen = range_int{req_len}.value();
-    i64 i = 0;
-    while (i < kReqLen && req_data[i] != ' ') i++;
-    if (i >= kReqLen) {
-        *out_ptr = "/";
-        *out_len = 1;
-        return;
-    }
-    ++i;
-    const i64 path_start = i;
-    while (i < kReqLen && req_data[i] != ' ' && req_data[i] != '\r') {
-        i++;
-    }
-    *out_ptr = reinterpret_cast<const char*>(req_data + path_start);
-    if (!range_int{i - path_start}.to(out_len)) {
-        *out_ptr = "/";
-        *out_len = 1;
-    }
+    // Preserve the fallback spelling and borrowed lifetime after parser failure.
+    *out_ptr = "/";
+    *out_len = 1;
+    if (!req_data) return;
+    const auto limit = range_int{req_len};
+    RequestPosition pos;
+    while (pos < limit.value() && req_data[pos.index()] != ' ')
+        if (!pos.try_increment()) return;
+    if (pos == limit.value() || !pos.try_increment()) return;
+    const auto first = pos;
+    while (pos < limit.value() && req_data[pos.index()] != ' ' && req_data[pos.index()] != '\r')
+        if (!pos.try_increment()) return;
+    const Str source{reinterpret_cast<const char*>(req_data), limit};
+    const Str path = source.slice(first.value(), pos.value());
+    if (!path.len.to(out_len)) return;
+    *out_ptr = path.ptr;
 }
 
 void rut_helper_req_path_only(const u8* req_data,
@@ -690,11 +687,12 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
     HttpCallReply reply;
     bool budget_exhausted = false;
     if (frame != nullptr && frame->http_call_active == 0) {
-        if (frame->http_calls_started >= 16) {
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) {
             reply.status = -3;
             budget_exhausted = true;
         } else {
-            frame->http_calls_started++;
+            frame->http_calls_started = (started + range_constant<1>()).value();
             frame->http_call_active = 1;
         }
     }
@@ -922,7 +920,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection
         return 0;
     HttpRaceReply race{};
     if (!frame->race_active()) {
-        if (frame->http_calls_started > 14) {
+        range_int<INT64_MIN, 15> started;
+        if (!started.try_set(frame->http_calls_started)) {
             race.outcome = 2;
             race.winner = 0;
             race.reply.status = -3;
@@ -930,7 +929,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection
             copy_http_reply_to_arena(connection, race.reply, has, out, length);
             return 0;
         }
-        frame->http_calls_started += 2;
+        frame->http_calls_started = (started + range_constant<2>()).value();
     }
     HttpsEndpoint endpoints[2]{};
     if (!http_call_policy({policy0, policy0_len}, endpoints[0]) ||
@@ -978,7 +977,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
         return 0;
     HttpRaceReply race{};
     if (!frame->race_active()) {
-        if (frame->http_calls_started >= 16) {
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) {
             race.outcome = 2;
             race.winner = timer_arm == 0 ? 1 : 0;
             race.reply.status = -3;
@@ -986,7 +986,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
             copy_http_reply_to_arena(connection, race.reply, has, out, length);
             return 0;
         }
-        frame->http_calls_started += 1;
+        frame->http_calls_started = (started + range_constant<1>()).value();
     }
     HttpsEndpoint endpoint{};
     if (!http_call_policy({policy, policy_len}, endpoint)) {
@@ -1551,44 +1551,57 @@ static void req_cookie_impl(bool unique,
 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
+    if (name_len < 0) return;
     const ParsedRequest& req = pc.req;
-
-    for (i64 i = 0; i < req.header_count; i++) {
+    for (i64 i = 0; i < range_int{req.header_count}.index(); ++i) {
         const auto& h = req.headers[i];
         if (!ascii_header_name_eq(h.name, "Cookie", 6)) continue;
+        RequestPosition limit;
+        if (!limit.try_set(h.value.len.value())) return;
         const char* p = h.value.ptr;
-        const i64 n = h.value.len.value();
-        i64 pos = 0;
-        while (pos < n) {
-            while (pos < n && (p[pos] == ' ' || p[pos] == '\t' || p[pos] == ';')) pos++;
-            const i64 key_start = pos;
-            while (pos < n && p[pos] != '=' && p[pos] != ';') pos++;
-            i64 key_end = pos;
-            while (key_end > key_start && (p[key_end - 1] == ' ' || p[key_end - 1] == '\t'))
-                key_end--;
-            if (pos >= n || p[pos] != '=') {
-                while (pos < n && p[pos] != ';') pos++;
+        RequestPosition pos;
+        while (pos < limit.value()) {
+            while (pos < limit.value() &&
+                   (p[pos.index()] == ' ' || p[pos.index()] == '\t' || p[pos.index()] == ';'))
+                if (!pos.try_increment()) return;
+            const auto key_start = pos;
+            while (pos < limit.value() && p[pos.index()] != '=' && p[pos.index()] != ';')
+                if (!pos.try_increment()) return;
+            auto key_end = pos;
+            while (key_end > key_start.value()) {
+                auto previous = key_end;
+                if (!previous.try_decrement()) return;
+                if (p[previous.index()] != ' ' && p[previous.index()] != '\t') break;
+                key_end = previous;
+            }
+            if (pos >= limit.value() || p[pos.index()] != '=') {
+                while (pos < limit.value() && p[pos.index()] != ';')
+                    if (!pos.try_increment()) return;
                 continue;
             }
-            pos++;
-            const i64 value_start = pos;
-            while (pos < n && p[pos] != ';') pos++;
-            i64 value_end = pos;
-            while (value_end > value_start && (p[value_end - 1] == ' ' || p[value_end - 1] == '\t'))
-                value_end--;
-            const i64 key_len = key_end - key_start;
-            if (key_len == name_len && memcmp(p + key_start, name, name_len) == 0) {
+            if (!pos.try_increment()) return;
+            const auto value_start = pos;
+            while (pos < limit.value() && p[pos.index()] != ';')
+                if (!pos.try_increment()) return;
+            auto value_end = pos;
+            while (value_end > value_start.value()) {
+                auto previous = value_end;
+                if (!previous.try_decrement()) return;
+                if (p[previous.index()] != ' ' && p[previous.index()] != '\t') break;
+                value_end = previous;
+            }
+            const Str key = h.value.slice(key_start.value(), key_end.value());
+            if (key.eq({name, name_len})) {
                 if (*out_has_value) {
                     *out_has_value = 0;
                     *out_ptr = nullptr;
                     *out_len = 0;
                     return;
                 }
-                u32 physical_length;
-                if (!range_int{value_end - value_start}.to(&physical_length)) return;
+                const Str value = h.value.slice(value_start.value(), value_end.value());
+                if (!value.len.to(out_len)) return;
                 *out_has_value = 1;
-                *out_ptr = p + value_start;
-                *out_len = physical_length;
+                *out_ptr = value.ptr;
                 if (!unique) return;
             }
         }
@@ -1616,8 +1629,6 @@ void rut_helper_req_unique_cookie(const u8* req_data,
 }
 
 namespace {
-
-using RequestPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 // Keep request-target positions typed until producing a borrowed query view.
 [[nodiscard]] bool request_query_slice(Str target, bool* present, Str* query) {
@@ -2403,7 +2414,13 @@ extern "C" void rut_helper_hash(void* conn,
                                   sizeof(text),
                                   &length))
         return;
-    if (storage->space_used() <= kHashRequestBudget - length &&
+    range_int<0, kMaxHashHexBytes + 1> digest_length;
+    if (!digest_length.try_set(length)) {
+        rut_crypto_clear_v1(text, sizeof(text));
+        return;
+    }
+    const auto remaining_budget = range_constant<kHashRequestBudget>() - digest_length;
+    if (storage->space_used() <= remaining_budget.to_u64() &&
         (storage->current != nullptr || storage->init(storage->backend.pool))) {
         auto* result = static_cast<char*>(storage->alloc(length));
         if (result != nullptr) {
@@ -2464,8 +2481,9 @@ extern "C" void rut_helper_jwt_issue_hs256(void* conn,
         rut_crypto_clear_v1(token, sizeof(token));
         return;
     }
-    if (token_len == 0 || token_len > kMaxJwtHs256TokenBytes ||
-        storage->space_used() > kHashRequestBudget - token_len ||
+    range_int<1, kMaxJwtHs256TokenBytes + 1> token_size;
+    if (!token_size.try_set(token_len) ||
+        storage->space_used() > (range_constant<kHashRequestBudget>() - token_size).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool))) {
         rut_crypto_clear_v1(token, sizeof(token));
         return;
@@ -2535,8 +2553,9 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
         rut_crypto_clear_v1(token, sizeof(token));
         return;
     }
-    if (token_len == 0 || token_len > kMaxJwtHs256TokenBytes ||
-        storage->space_used() > kHashRequestBudget - token_len ||
+    range_int<1, kMaxJwtHs256TokenBytes + 1> token_size;
+    if (!token_size.try_set(token_len) ||
+        storage->space_used() > (range_constant<kHashRequestBudget>() - token_size).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool))) {
         rut_crypto_clear_v1(token, sizeof(token));
         return;
@@ -2611,8 +2630,9 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
         rut_crypto_clear_v1(token, sizeof(token));
         return;
     }
-    if (token_len == 0 || token_len > kMaxJwtHs256TokenBytes ||
-        storage->space_used() > kHashRequestBudget - token_len ||
+    range_int<1, kMaxJwtHs256TokenBytes + 1> token_size;
+    if (!token_size.try_set(token_len) ||
+        storage->space_used() > (range_constant<kHashRequestBudget>() - token_size).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool))) {
         rut_crypto_clear_v1(token, sizeof(token));
         return;
@@ -3365,7 +3385,9 @@ static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
 
 static void end_regex_scan(RegexHandle* handle) {
     pthread_mutex_lock(&handle->mutex);
-    if (handle->active_scans) handle->active_scans--;
+    range_int<1, __int128_t{UINT32_MAX} + 1> active;
+    if (active.try_set(handle->active_scans))
+        handle->active_scans = (active - range_constant<1>()).to<decltype(handle->active_scans)>();
     if (handle->closing && handle->active_scans == 0) {
         pthread_cond_signal(&handle->no_active_scans);
     }
@@ -3641,9 +3663,10 @@ void rut_helper_regex_free(void* db) {
         needle_size > size)
         return 0;
     if (!needle_size) return 1;
-    for (i64 i = 0; i < needle_size; ++i)
-        if (text[size - needle_size + i] != needle[i]) return 0;
-    return 1;
+    const Str value{text, size};
+    const Str ending{needle, needle_size};
+    const auto first = value.len - ending.len;
+    return value.slice(first.value(), value.len.value()).eq(ending);
 }
 
 [[nodiscard]] u8 rut_helper_str_concat(
@@ -3747,12 +3770,12 @@ void rut_helper_str_trim_prefix(
     *out_ptr = s;
     *out_len = s_len;
     if (pfx_len == 0 || pfx_len > s_len) return;
-    bool equal = true;
-    for (i64 i = 0; i < pfx_len; ++i)
-        if (s[i] != pfx[i]) equal = false;
-    if (equal) {
-        *out_ptr = s + pfx_len;
-        *out_len = s_len - pfx_len;
+    const Str value{s, s_len};
+    const Str prefix{pfx, pfx_len};
+    if (value.slice(0, prefix.len.value()).eq(prefix)) {
+        const Str remainder = value.slice(prefix.len.value(), value.len.value());
+        *out_ptr = remainder.ptr;
+        *out_len = remainder.len.value();
     }
 }
 
@@ -3771,10 +3794,10 @@ void rut_helper_str_trim_suffix(const char* s,
     *out_ptr = s;
     *out_len = s_len;
     if (suffix_len == 0 || suffix_len > s_len) return;
-    bool equal = true;
-    for (i64 i = 0; i < suffix_len; ++i)
-        if (s[s_len - suffix_len + i] != suffix[i]) equal = false;
-    if (equal) *out_len = s_len - suffix_len;
+    const Str value{s, s_len};
+    const Str ending{suffix, suffix_len};
+    const auto first = value.len - ending.len;
+    if (value.slice(first.value(), value.len.value()).eq(ending)) *out_len = first.value();
 }
 
 // JSON workspace is shard-thread local and cannot escape a synchronous helper.

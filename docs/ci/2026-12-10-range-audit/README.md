@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## JIT Cookie, string and counter bounds
+
+The [helper span audit](jit-helper-spans.md) records 23 removals, native helper
+sanitizer results and a broader LeakSanitizer finding reproduced on the input.
+[Operator coordinates](jit-helper-span-sites.json)
+
 ## JIT query views and occurrence counts
 
 The [query audit](jit-query-ranges.md) shares bounded request-target scanning
