@@ -257,7 +257,7 @@ struct SliceSlot {
 
 static_assert(__is_trivially_constructible(SliceSlot),
               "SliceSlot must remain trivially constructible for SlabPool/mmap storage");
-static_assert(__is_trivially_destructible(SliceSlot),
+static_assert(kTriviallyDestructible<SliceSlot>,
               "SliceSlot must remain trivially destructible for SlabPool/mmap storage");
 
 }  // namespace rut
