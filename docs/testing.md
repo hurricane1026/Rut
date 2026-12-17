@@ -72,6 +72,35 @@ and checks that all four reports are present and empty on Linux Clang Debug.
 A clean report covers the patterns recognized by the checks. It does not
 prove that every runtime path is free of lifetime errors.
 
+### UAF compile coverage
+
+The [Clang driver](../scripts/check_u64_to_i64.py) accepts
+`--uaf-coverage FILE` with all four strict gates enabled and no file
+exceptions. Linux writes `uaf-coverage.json`. The native macOS job writes
+`kqueue-uaf-coverage.json` for the backend source, its two headers and
+`tests/test_kqueue.cc`. Changes to kqueue or the gate implementation also
+trigger that job on pull requests.
+
+The input list comes from Git and includes project C/C++ sources, headers
+and include fragments outside `third_party/` and `scripts/`. Compiler tools,
+intentional diagnostic fixtures and standalone portability experiments in
+`scripts/` have separate build requirements. Linux uses the JIT and GeoIP
+build, SIMD profiles, eBPF planner, standalone headers, benchmark fallbacks,
+examples and the simdjson probe. Each translation unit needs a compile
+command. Clang include traces supply header coverage. A new input missing
+from the platform build fails the job.
+
+The report lists `seen` and `missing` files and separates `runtime_files`
+from `other_files`. All listed compilations load the four plugins and C++
+commands enforce Clang's consumed, thread-safety and return-stack-address
+diagnostics. The plugins still apply their own location and type filters.
+For example, the CFG policy checks runtime definitions, including those
+instantiated by tests. A test source in `seen` does not imply its local
+functions are eligible for that policy. File counts also cannot measure
+inactive preprocessor branches or uninstantiated templates.
+
+### Ownership rules
+
 The CFG gate follows direct calls through visible forwarding helpers. It
 maps pointer and reference parameters back to the caller, including reordered
 arguments and nested forwarders. It recognizes a single call, a returned call,

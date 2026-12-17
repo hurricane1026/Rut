@@ -1,6 +1,13 @@
 name: macOS development
 
 on:
+  pull_request:
+    paths:
+      - '**/*kqueue*'
+      - 'tests/macos.cmake'
+      - 'scripts/check_u64_to_i64.py'
+      - 'scripts/clang/**'
+      - '.github/workflows/macos.yml'
   push:
     branches: [main]
   schedule:
@@ -55,7 +62,7 @@ jobs:
         run: ./dev.sh test
       - name: Audit native kqueue parameter, field, and pointer types
         env:
-          EVENT_BASE: ${{ github.event.before }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
           UAF_POINTER_MIGRATION_BASE: 21de791ca085283365ba8354a13e14856f3cc65c
         run: |
@@ -81,18 +88,11 @@ jobs:
             --32bit-field-base "$field_base" --32bit-field-inventory kqueue-fields.jsonl \
             --uaf-pointer-base "$uaf_base" --uaf-pointer-inventory kqueue-uaf-pointers.jsonl \
             --uaf-allocator-inventory kqueue-uaf-allocators.jsonl \
-            --strict-uaf-allocators \
-            --allow-uaf-escape-in include/rut/runtime/callbacks_grpc.h \
-            --allow-uaf-escape-in include/rut/runtime/connection_base.h \
-            --allow-uaf-escape-in include/rut/runtime/event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/kqueue_event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/receive_headroom.h \
-            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h \
+            --strict-uaf-pointers --strict-uaf-allocators \
             --uaf-heap-inventory kqueue-uaf-heap.jsonl \
             --strict-uaf-heap \
-            --allow-uaf-heap-in include/rut/runtime/route_table.h \
             --uaf-cfg-inventory kqueue-uaf-cfg.jsonl \
-            --strict-uaf-cfg
+            --strict-uaf-cfg --uaf-coverage kqueue-uaf-coverage.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -104,6 +104,7 @@ jobs:
             kqueue-uaf-allocators.jsonl
             kqueue-uaf-heap.jsonl
             kqueue-uaf-cfg.jsonl
+            kqueue-uaf-coverage.json
           if-no-files-found: ignore
       - name: Build and test without JIT
         run: |
