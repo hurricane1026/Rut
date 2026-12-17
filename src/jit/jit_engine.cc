@@ -119,10 +119,6 @@ static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32
     return true;
 }
 
-void JitEngine::RegexSlot::dispose(RegexHandle* handle) noexcept {
-    rut_helper_regex_free(handle);
-}
-
 JitEngine::~JitEngine() {
     shutdown();
 }

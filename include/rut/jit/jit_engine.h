@@ -1,7 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
-#include "rut/common/unique_ptr.h"
+#include "rut/jit/regex_owner.h"
 #include "rut/runtime/mapped_array.h"
 
 #include <pthread.h>
@@ -12,10 +12,6 @@
 using LLVMOrcLLJITRef = struct LLVMOrcOpaqueLLJIT*;
 using LLVMModuleRef = struct LLVMOpaqueModule*;
 using LLVMContextRef = struct LLVMOpaqueContext*;
-
-namespace rut {
-struct RegexHandle;
-}
 
 namespace rut::jit {
 
@@ -71,8 +67,7 @@ struct JitEngine {
 
     private:
         friend struct JitEngine;
-        static void dispose(RegexHandle* handle) noexcept;
-        UniquePtr<RegexHandle, dispose> db_;
+        RegexOwner db_;
     };
 
     JitEngine() = default;

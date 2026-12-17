@@ -2,8 +2,9 @@
 
 #include "rut/common/access_log_sink.h"
 #include "rut/common/ebpf_plan.h"
-#include "rut/runtime/arena.h"
+#include "rut/jit/regex_owner.h"
 #include "rut/runtime/listener.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/route_table.h"
 
 namespace rut {
@@ -20,9 +21,7 @@ struct NativeProgram {
     ebpf::Plan ebpf_plan{};
     void* library = nullptr;
     i32 artifact_fd = -1;  // sealed, anonymous artifact; retained for unique dlopen identity
-    void** regex_handles = nullptr;
-    u32 regex_count = 0;
-    MmapArena arena;
+    MappedArray<RegexOwner> regex_handles;
     void destroy();
 };
 bool load_native_program(const char* source,
