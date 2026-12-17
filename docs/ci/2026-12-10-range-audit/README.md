@@ -1,5 +1,10 @@
 # CI and integer-range audit evidence
 
+## nginx directive and delimiter positions
+
+The [delimiter audit](converter-delimiters.md) checks keyword ends and previous
+bytes before source access. [Operator coordinates](converter-delimiter-sites.json)
+
 ## nginx source cursor publication
 
 The [cursor audit](converter-cursors.md) checks successors before compact

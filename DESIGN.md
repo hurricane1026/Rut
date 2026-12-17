@@ -409,6 +409,11 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+The nginx converter checks keyword-end and delimiter positions in the full
+unsigned 32-bit source-offset range before borrowing bytes. It forms a widened
+candidate, rejects an invalid predecessor or successor through the existing
+syntax-error path, and publishes only admitted compact offsets. Whole machine
+addresses retain their separate provenance and overflow checks.
 
 NodePool shares one append-preparation path for push and emplace. Native
 compact lengths remain storage boundaries; typed positions, directory-growth

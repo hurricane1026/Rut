@@ -1,0 +1,324 @@
+{
+  "base": "1e3a4293589aa5a8d5e7473d90c7d596af09670a",
+  "source": "src/nginx/converter.cc",
+  "source_sha256": "2dc3899eddb2d1c2ed2b3c7013f12a6db15b7a6d49ab998c26aebc2c49e6dbc9",
+  "removed_input_line_column_operator": [
+    [
+      522,
+      59,
+      "-"
+    ],
+    [
+      524,
+      46,
+      "+"
+    ],
+    [
+      537,
+      69,
+      "-"
+    ],
+    [
+      538,
+      37,
+      "-"
+    ],
+    [
+      540,
+      60,
+      "+"
+    ],
+    [
+      541,
+      87,
+      "-"
+    ],
+    [
+      545,
+      56,
+      "-"
+    ],
+    [
+      547,
+      31,
+      "+"
+    ],
+    [
+      548,
+      73,
+      "-"
+    ],
+    [
+      549,
+      34,
+      "-"
+    ],
+    [
+      552,
+      36,
+      "-"
+    ],
+    [
+      558,
+      80,
+      "-"
+    ],
+    [
+      639,
+      56,
+      "-"
+    ],
+    [
+      641,
+      43,
+      "+"
+    ],
+    [
+      645,
+      86,
+      "-"
+    ],
+    [
+      676,
+      58,
+      "+"
+    ],
+    [
+      697,
+      59,
+      "-"
+    ],
+    [
+      699,
+      46,
+      "+"
+    ],
+    [
+      700,
+      94,
+      "-"
+    ],
+    [
+      1121,
+      38,
+      "+"
+    ],
+    [
+      1178,
+      84,
+      "+"
+    ],
+    [
+      1179,
+      91,
+      "-"
+    ],
+    [
+      1180,
+      79,
+      "-"
+    ],
+    [
+      1185,
+      53,
+      "-"
+    ],
+    [
+      1191,
+      46,
+      "+"
+    ],
+    [
+      1210,
+      29,
+      "+"
+    ],
+    [
+      1344,
+      89,
+      "-"
+    ],
+    [
+      1436,
+      56,
+      "-"
+    ],
+    [
+      1439,
+      43,
+      "+"
+    ],
+    [
+      1440,
+      84,
+      "-"
+    ],
+    [
+      1449,
+      46,
+      "-"
+    ],
+    [
+      1458,
+      82,
+      "-"
+    ],
+    [
+      1464,
+      58,
+      "-"
+    ],
+    [
+      1466,
+      45,
+      "+"
+    ],
+    [
+      1467,
+      92,
+      "-"
+    ],
+    [
+      1472,
+      64,
+      "-"
+    ],
+    [
+      1520,
+      16,
+      "+"
+    ],
+    [
+      1629,
+      59,
+      "-"
+    ],
+    [
+      1631,
+      46,
+      "+"
+    ],
+    [
+      1664,
+      57,
+      "-"
+    ],
+    [
+      1666,
+      44,
+      "+"
+    ],
+    [
+      1667,
+      89,
+      "-"
+    ]
+  ],
+  "remaining_line_column_operator_source": [
+    [
+      151,
+      65,
+      "+",
+      "return reinterpret_cast<uintptr_t>(text.ptr) == source_base + span.start;"
+    ],
+    [
+      160,
+      21,
+      "+",
+      "source_base + offset);"
+    ],
+    [
+      332,
+      52,
+      "-",
+      "const uintptr_t source_base = listener_address - listener.value_span.start;"
+    ],
+    [
+      504,
+      48,
+      "-",
+      "const uintptr_t source_base = path_address - location.path_span.start;"
+    ],
+    [
+      716,
+      49,
+      "-",
+      "const uintptr_t source_base = value_address - listener.value_span.start;"
+    ],
+    [
+      882,
+      48,
+      "-",
+      "const uintptr_t source_base = path_address - location.path_span.start;"
+    ],
+    [
+      980,
+      57,
+      "-",
+      "const uintptr_t source_base = fallback_path_address - fallback.path_span.start;"
+    ],
+    [
+      1010,
+      62,
+      "+",
+      "reinterpret_cast<uintptr_t>(response.target.ptr) + kAuthorityOffset ||"
+    ],
+    [
+      1016,
+      62,
+      "+",
+      "reinterpret_cast<uintptr_t>(response.target.ptr) + kPathOffset ||"
+    ],
+    [
+      1089,
+      66,
+      "-",
+      "const uintptr_t fallback_source_base = fallback_path_address - fallback.path_span.start;"
+    ],
+    [
+      1090,
+      53,
+      "-",
+      "const uintptr_t path_source_base = path_address - location.path_span.start;"
+    ],
+    [
+      1345,
+      66,
+      "-",
+      "const uintptr_t fallback_source_base = fallback_path_address - fallback.path_span.start;"
+    ],
+    [
+      1346,
+      53,
+      "-",
+      "const uintptr_t path_source_base = path_address - location.path_span.start;"
+    ],
+    [
+      1347,
+      53,
+      "-",
+      "const uintptr_t body_source_base = body_address - response.body_span.start;"
+    ],
+    [
+      1633,
+      52,
+      "-",
+      "const uintptr_t source_base = listener_address - listener.value_span.start;"
+    ]
+  ],
+  "project_operators": {
+    "<<": 66,
+    "-": 163,
+    "++": 270,
+    "+": 255,
+    "/": 8,
+    "+=": 40,
+    "-=": 6,
+    "*": 29,
+    "*=": 2,
+    "--": 42,
+    "%": 15,
+    "unary -": 2,
+    ">>": 6
+  }
+}
