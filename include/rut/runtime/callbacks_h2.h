@@ -735,12 +735,13 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
 // may suspend and outlive that scratch. The synthesized h1 request contains the
 // raw :path verbatim after "METHOD "; point immediate-dispatch params at that
 // copy so h2_stash_synth can re-anchor them when a handler yields.
+template <size_t Capacity, typename Output>
 [[nodiscard]] inline i64 h2_reanchor_route_params(const hpack::Header* headers,
                                                   i64 nheaders,
                                                   const RouteParam* params,
                                                   i64 param_count,
-                                                  const u8* synth,
-                                                  RouteParam* out) {
+                                                  const u8 (&synth)[Capacity],
+                                                  Output (&out)[kMaxRouteParams]) {
     Str method{nullptr, 0};
     Str path{nullptr, 0};
     for (i64 i = 0; i < nheaders; i++) {
@@ -751,27 +752,27 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     }
     constexpr i64 kMaxParams = range_constant<kMaxRouteParams>().value();
     const i64 kCapped = param_count > kMaxParams ? kMaxParams : param_count;
-    range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
-    u32 path_start = 0;
-    if (!method_length.try_set(method.len.value()) ||
-        !(method_length + range_int<1, 2>{}).to(&path_start))
+    using Extent = range_int<0, __int128_t{Capacity} + 1>;
+    Extent method_length, path_length, path_end;
+    if (!method_length.try_set(method.len.value()) || !path_length.try_set(path.len.value()))
         return 0;
-    RouteParam* cursor = out;
+    const auto path_start = method_length + range_constant<1>();
+    if (!path_end.try_set((path_start + path_length).value())) return 0;
+    Output* cursor = out;
     for (i64 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
         i64 relative_offset = 0;
         if (!byte_span_offset_within(
                 path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
             continue;
-        range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
-        u32 offset = 0;
-        if (!value_offset.try_set(relative_offset) ||
-            !(range_int{path_start} + value_offset).to(&offset))
+        Extent value_offset, value_length, offset;
+        if (!value_offset.try_set(relative_offset) || !value_length.try_set(p.value_len) ||
+            !offset.try_set_at_most(path_start + value_offset, path_end - value_length))
             continue;
-        *cursor = {p.name,
-                   p.name_len,
-                   reinterpret_cast<const char*>(synth + range_int{offset}.template to<i64>()),
-                   p.value_len};
+        range_int<0, Capacity> slot;
+        const u8* const origin =
+            slot.try_set(offset.value()) ? synth + slot.index() : synth + offset.index();
+        *cursor = {p.name, p.name_len, reinterpret_cast<const char*>(origin), p.value_len};
         cursor += range_constant<1>().index();
     }
     const i64 stored = cursor - out;
@@ -1060,45 +1061,18 @@ template <typename Loop>
     // source, which the next decoded header block reuses. Param values are
     // substrings of the raw :path, which h2_synth_h1_request copied verbatim into
     // pending_synth right after "METHOD ".
-    u32 stored = 0;
-    if (action == RouteAction::JitHandler) {
-        Str method{nullptr, 0};
-        Str path{nullptr, 0};
-        for (i64 i = 0; i < nheaders; i++) {
-            if (headers[i].name.eq(Str{":method", 7}))
-                method = headers[i].value;
-            else if (headers[i].name.eq(Str{":path", 5}))
-                path = headers[i].value;
-        }
-        const i64 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
-        range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
-        u32 path_start = 0;
-        if (!method_length.try_set(method.len.value()) ||
-            !(method_length + range_int<1, 2>{}).to(&path_start))
-            return false;
-        for (i64 i = 0; i < kCapped; i++) {
-            const RouteParam& p = params[i];
-            // Defensive: a trie-matched value is always within the raw path, so
-            // this skip is unreachable in practice (no silent truncation).
-            i64 relative_offset = 0;
-            if (!byte_span_offset_within(
-                    path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
-                continue;
-            range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
-            u32 offset = 0;
-            if (!value_offset.try_set(relative_offset) ||
-                !(range_int{path_start} + value_offset).to(&offset))
-                continue;
-            h2->pending_route_params[stored] = {
-                p.name,
-                p.name_len,
-                reinterpret_cast<const char*>(h2->pending_synth +
-                                              range_int{offset}.template to<i64>()),
-                p.value_len};
-            stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
-        }
-    }
-    h2->pending_route_param_count = stored;
+    const i64 stored = action == RouteAction::JitHandler
+                           ? h2_reanchor_route_params(headers,
+                                                      nheaders,
+                                                      params,
+                                                      param_count,
+                                                      h2->pending_synth,
+                                                      h2->pending_route_params)
+                           : 0;
+    h2->pending_route_param_count = range_int{stored}
+                                        .max(range_constant<0>())
+                                        .min(range_constant<kMaxRouteParams>())
+                                        .to<decltype(h2->pending_route_param_count)>();
     h2->pending_stream = stream_id;
     h2->pending_is_head = req.method == HttpMethod::HEAD;
     return true;
@@ -1802,13 +1776,19 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         const bool is_head = h2->pending_local_is_head;
         const ForwardLoadBalance load_balance = h2->pending_load_balance;
         const RouteConfig* cfg = h2->pending_local_cfg.config_ptr();
-        const bool mutation_overflow =
+        bool mutation_overflow =
             h2->pending_local_mutation_overflow ||
             h2->pending_local_mutation_count > Connection::kMaxRespHeaderMutations;
         const u8 saved_mutation_count = h2->pending_local_mutation_count;
         range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> mutation_count;
         if (!mutation_overflow && !mutation_count.try_set(saved_mutation_count))
             RUT_TRAP("HTTP/2 pending mutation count exceeds capacity");
+        using MutationExtent = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;
+        MutationExtent mutation_bytes;
+        if (!mutation_bytes.try_set(h2->pending_local_mutation_bytes)) {
+            mutation_overflow = true;
+            mutation_count = {};
+        }
         Http2Conn::PendingRespMutation mutations[Connection::kMaxRespHeaderMutations];
         for (range_int<0, Connection::kMaxRespHeaderMutations> i;
              i.value() < mutation_count.value();) {
@@ -1822,16 +1802,27 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         conn->forward_load_balance = load_balance;
         for (range_int<0, Connection::kMaxRespHeaderMutations> i;
              i.value() < mutation_count.value();) {
-            auto& dst = conn->resp_header_mutations[i.index()];
-            dst.name = {reinterpret_cast<const char*>(
-                            h2->pending_synth +
-                            range_int{mutations[i.index()].name_offset}.template to<i64>()),
-                        mutations[i.index()].name_len};
-            dst.value = {reinterpret_cast<const char*>(
-                             h2->pending_synth +
-                             range_int{mutations[i.index()].value_offset}.template to<i64>()),
-                         mutations[i.index()].value_len};
-            dst.mode = Connection::RespHeaderMutationMode{mutations[i.index()].mode};
+            const auto& saved = i.at(mutations);
+            auto anchor = [&](auto start, auto length) -> const char* {
+                MutationExtent offset;
+                if (!offset.try_set_at_most(range_int{start}, mutation_bytes - range_int{length}))
+                    return nullptr;
+                range_int<0, Http2Conn::kBodySynthCap> slot;
+                const u8* const data = slot.try_set(offset.value())
+                                           ? h2->pending_synth + slot.index()
+                                           : h2->pending_synth + offset.index();
+                return reinterpret_cast<const char*>(data);
+            };
+            const char* const name = anchor(saved.name_offset, saved.name_len);
+            const char* const value = anchor(saved.value_offset, saved.value_len);
+            if (name == nullptr || value == nullptr) {
+                mutation_overflow = true;
+                break;
+            }
+            auto& dst = i.at(conn->resp_header_mutations);
+            dst.name = {name, saved.name_len};
+            dst.value = {value, saved.value_len};
+            dst.mode = Connection::RespHeaderMutationMode{saved.mode};
             if (!i.try_set((i + range_constant<1>()).value())) break;
         }
         conn->resp_header_mutation_count = mutation_overflow ? 0 : saved_mutation_count;
