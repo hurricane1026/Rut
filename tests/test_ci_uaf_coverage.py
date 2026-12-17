@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -69,6 +70,54 @@ class CoverageTests(unittest.TestCase):
             self.assertRegex(source, r'(?m)^  pull_request:\n(?!    )')
             self.assertIn('--uaf-coverage ' + report, source)
             self.assertIn('            ' + report + '\n', source)
+            self.assertIn('--audit-re2 re2-uaf-coverage.json', source)
+            self.assertIn('            re2-uaf-coverage.json\n', source)
             self.assertNotIn('--allow-uaf-', source)
             for category in ('pointers', 'allocators', 'heap', 'cfg'):
                 self.assertIn('--strict-uaf-' + category, source)
+
+    def test_re2_target_sources_and_native_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve()
+            root = build / 'fork'
+            (root / 're2').mkdir(parents=True)
+            (root / 're2/re2.h').touch()
+            sources = [root / 're2/re2.cc', root / 're2/runtime.cc',
+                       build / 'src/rut_re2_libcxx/prog.cc']
+            args = SimpleNamespace(build=build, clang='clang', audit_re2=build / 'report.json')
+            manifest = build / 're2-sources.txt'
+            manifest.write_text('\n'.join(map(str, [root, *sources])))
+            entries = [{'file': str(path), 'directory': str(build),
+                        'arguments': ['clang++', '-c', str(path), '-o', 'file.o']}
+                       for path in sources]
+            database = build / 'compile_commands.json'
+            database.write_text(json.dumps(entries[:-1]))
+            headers = ['re2/re2.h', 'util/strutil.h', 'util/utf.h']
+            trace = ''.join(f'. {root}/{name}\n' for name in headers)
+            result = subprocess.CompletedProcess([], 0, stderr=trace)
+            with patch.object(audit.subprocess, 'run', return_value=result) as clang, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(audit.audit_re2(args, ['-fsyntax-only']))
+                self.assertEqual(json.loads(args.audit_re2.read_text())['missing'],
+                                 ['generated/src/rut_re2_libcxx/prog.cc'])
+                database.write_text(json.dumps(entries))
+                self.assertFalse(audit.audit_re2(args, ['-fsyntax-only']))
+                report = json.loads(args.audit_re2.read_text())
+                self.assertEqual(report['compile_commands'], 3)
+                self.assertEqual(report['included_headers'], headers)
+                (root / 're2/new.h').touch()
+                self.assertTrue(audit.audit_re2(args, []))
+                self.assertEqual(json.loads(args.audit_re2.read_text())['missing_headers'],
+                                 ['re2/new.h'])
+                (root / 're2/new.h').unlink()
+                for flag in (*audit.BORROW_FLAGS, '-Werror=dangling'):
+                    self.assertIn(flag, clang.call_args.args[0])
+                result.returncode = 1
+                self.assertTrue(audit.audit_re2(args, []))
+                self.assertEqual(len(json.loads(args.audit_re2.read_text())['failed']), 3)
+                result.returncode = 0
+                result.stderr = 'warning: ' + audit.UAF_CFG_MESSAGES[0]
+                self.assertTrue(audit.audit_re2(args, []))
+                manifest.write_text(f'{root}\n{sources[0]}\n')
+                with self.assertRaisesRegex(SystemExit, 'rut_re2_runtime'):
+                    audit.audit_re2(args, [])

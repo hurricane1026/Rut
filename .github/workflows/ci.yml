@@ -357,6 +357,8 @@ jobs:
         run: |
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
+          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
+            --audit-re2 re2-uaf-coverage.json
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-23
@@ -561,6 +563,7 @@ jobs:
             uaf-heap-calls.jsonl
             uaf-cfg-findings.jsonl
             uaf-coverage.json
+            re2-uaf-coverage.json
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt

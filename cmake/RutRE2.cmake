@@ -107,3 +107,10 @@ endif()
 if(NOT UNIX)
     message(FATAL_ERROR "The runtime-free RE2 port currently supports POSIX systems")
 endif()
+
+# Record the target inputs independently of compile_commands.json. On macOS
+# these include the generated libc++ variants of prog.cc and dfa.cc.
+if(CMAKE_EXPORT_COMPILE_COMMANDS AND TARGET rut_re2_runtime)
+    file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/re2-sources.txt"
+        CONTENT "${rut_re2_SOURCE_DIR}\n$<JOIN:$<TARGET_PROPERTY:re2,SOURCES>,\n>\n$<JOIN:$<TARGET_PROPERTY:rut_re2_runtime,SOURCES>,\n>\n")
+endif()
