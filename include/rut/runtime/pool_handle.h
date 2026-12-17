@@ -40,7 +40,7 @@ struct PoolHandle {
 
 static_assert(sizeof(PoolHandle<void>) == 16);
 static_assert(__is_trivially_constructible(PoolHandle<void>));
-static_assert(__is_trivially_destructible(PoolHandle<void>));
+static_assert(kTriviallyDestructible<PoolHandle<void>>);
 
 // Advance a slot's generation counter without wrapping. Returns false once the
 // counter has already issued max_gen so the caller can quarantine the slot.
@@ -238,7 +238,7 @@ struct SlabSlot {
 };
 
 static_assert(__is_trivially_constructible(SlabSlot<void>));
-static_assert(__is_trivially_destructible(SlabSlot<void>));
+static_assert(kTriviallyDestructible<SlabSlot<void>>);
 
 struct ConnectionBase;
 struct Http2Conn;

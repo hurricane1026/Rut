@@ -51,3 +51,15 @@
 #define RUT_BORROW_END
 #define RUT_UNBORROWED(...)
 #endif
+
+namespace rut {
+// Older GCC versions used by the standalone model build expose only the
+// legacy spelling of the trivial destructor query.
+template <typename T>
+inline constexpr bool kTriviallyDestructible =
+#if __has_builtin(__is_trivially_destructible)
+    __is_trivially_destructible(T);
+#else
+    __has_trivial_destructor(T);
+#endif
+}  // namespace rut
