@@ -129,7 +129,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     struct Database {
         char* data;
         u64 size;
-        void* handle;
+        bool mapped;
     };
     auto* databases = arena.alloc_array<Database>(regex_slots.size());
     if (regex_count && !databases) return false;
@@ -140,15 +140,15 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             // A failed serializer can still leave bytes in its slot.
             for (const auto slot : slots) {
                 const auto& database = databases[slot.index()];
-                rut_helper_regex_serialized_free(database.handle, database.data, database.size);
+                rut_helper_regex_serialized_free(database.data, database.size, database.mapped);
             }
         }
     } database_cleanup{databases, regex_slots};
     ArtifactBytes regex_bytes;
     for (const auto slot : regex_slots) {
         auto& database = databases[slot.index()];
-        database.handle = p.engine.regex_slots[slot.index()]->db;
-        if (!rut_helper_regex_serialize(database.handle, &database.data, &database.size))
+        auto* handle = p.engine.regex_slots[slot.index()]->db;
+        if (!rut_helper_regex_serialize(handle, &database.data, &database.size, &database.mapped))
             return false;
         ArtifactBytes size;
         if (!size.try_set(database.size) ||

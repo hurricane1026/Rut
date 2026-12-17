@@ -4,11 +4,6 @@
 
 using namespace rut;
 namespace {
-struct Program {
-    void* value;
-    explicit Program(Str pattern) : value(capture_regex_compile(pattern)) {}
-    ~Program() { capture_regex_destroy(value); }
-};
 struct MatchArena {
     SlicePool pool;
     SliceArena arena;
@@ -21,83 +16,75 @@ struct MatchArena {
 }  // namespace
 
 TEST(regex_capture, first_match_greedy_alternation_and_named_group_ordinals) {
-    Program program({"(?<name>a+)(b|c)?", 17});
-    REQUIRE(program.value);
-    CHECK_EQ(capture_regex_group_count(program.value), 2u);
-    MatchArena memory;
-    REQUIRE(memory.init());
-    Str output;
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {"xx aaac yy", 10}, 0, &output), 1);
-    CHECK(output.eq({"aaac", 4}));
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {"xx aaac yy", 10}, 1, &output), 1);
-    CHECK(output.eq({"aaa", 3}));
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {"xx aaac yy", 10}, 2, &output), 1);
-    CHECK(output.eq({"c", 1}));
-    Program greedy({"^(.*)(a)$", 9});
-    REQUIRE(greedy.value);
-    CHECK_EQ(capture_regex_match(greedy.value, memory.arena, {"abaa", 4}, 1, &output), 1);
-    CHECK(output.eq({"aba", 3}));
+    auto program = capture_regex_compile(lit_str("(?<name>a+)(b|c)?"));
+    REQUIRE(program);
+    CHECK_EQ(capture_regex_group_count(*program), 2);
+    CaptureRegexSpan span;
+    const auto kInput = lit_str("xx aaac yy");
+    CHECK_EQ(capture_regex_match(*program, kInput, 0, &span), 1);
+    CHECK_EQ(span.begin.value(), 3);
+    CHECK_EQ(span.length.value(), 4);
+    CHECK_EQ(capture_regex_match(*program, kInput, 1, &span), 1);
+    CHECK_EQ(span.begin.value(), 3);
+    CHECK_EQ(span.length.value(), 3);
+    CHECK_EQ(capture_regex_match(*program, kInput, 2, &span), 1);
+    CHECK_EQ(span.begin.value(), 6);
+    CHECK_EQ(span.length.value(), 1);
+
+    auto greedy = capture_regex_compile(lit_str("^(.*)(a)$"));
+    REQUIRE(greedy);
+    CHECK_EQ(capture_regex_match(*greedy, lit_str("abaa"), 1, &span), 1);
+    CHECK_EQ(span.begin.value(), 0);
+    CHECK_EQ(span.length.value(), 3);
 }
 
 TEST(regex_capture, missing_optional_and_empty_participation_are_distinct) {
-    Program optional({"^a(b)?$", 7});
-    Program empty({"^a(b*)$", 7});
-    REQUIRE(optional.value && empty.value);
-    MatchArena memory;
-    REQUIRE(memory.init());
-    Str output;
-    CHECK_EQ(capture_regex_match(optional.value, memory.arena, {"a", 1}, 1, &output), 0);
-    CHECK(output.ptr == nullptr);
-    CHECK_EQ(capture_regex_match(empty.value, memory.arena, {"a", 1}, 1, &output), 1);
-    CHECK_EQ(output.len.value(), 0u);
-    CHECK(output.ptr != nullptr);
-    CHECK_EQ(capture_regex_match(empty.value, memory.arena, {"z", 1}, 1, &output), 0);
+    auto optional = capture_regex_compile(lit_str("^a(b)?$"));
+    auto empty = capture_regex_compile(lit_str("^a(b*)$"));
+    REQUIRE(optional && empty);
+    CaptureRegexSpan span;
+    REQUIRE(span.begin.try_set(19));
+    REQUIRE(span.length.try_set(20));
+    CHECK_EQ(capture_regex_match(*optional, lit_str("a"), 1, &span), 0);
+    CHECK_EQ(span.begin.value(), 0);
+    CHECK_EQ(span.length.value(), 0);
+    CHECK_EQ(capture_regex_match(*empty, lit_str("a"), 1, &span), 1);
+    CHECK_EQ(span.begin.value(), 1);
+    CHECK_EQ(span.length.value(), 0);
+    CHECK_EQ(capture_regex_match(*empty, lit_str("z"), 1, &span), 0);
+    CHECK_EQ(span.begin.value(), 0);
 }
 
-TEST(regex_capture, input_pattern_group_and_connection_bounds_fail_closed) {
-    CHECK(capture_regex_compile({"(", 1}) == nullptr);
-    CHECK(capture_regex_compile({"()()()()()()()()()", 18}) == nullptr);
-    Program program({"(a)", 3});
-    REQUIRE(program.value);
-    MatchArena memory;
-    REQUIRE(memory.init(1));
-    Str output;
+TEST(regex_capture, input_pattern_and_group_bounds_fail_closed) {
+    CHECK(capture_regex_compile(lit_str("(")) == nullptr);
+    CHECK(capture_regex_compile(lit_str("()()()()()()()()()")) == nullptr);
+    auto program = capture_regex_compile(lit_str("(a)"));
+    REQUIRE(program);
+    CaptureRegexSpan span;
     char large[8193]{};
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {large, sizeof(large)}, 1, &output),
-             2);
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {"a", 1}, 2, &output), 2);
-    REQUIRE(memory.arena.alloc(memory.arena.current->remaining()) != nullptr);
-    // RE2 does not use the request Arena for its internal scratch allocations.
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {"a", 1}, 1, &output), 1);
-    CHECK(output.eq({"a", 1}));
-    memory.arena.backend.pool = nullptr;
-    CHECK_EQ(capture_regex_match(program.value, memory.arena, {"a", 1}, 1, &output), 2);
-    memory.arena.backend.pool = &memory.pool;
-    CHECK(output.ptr == nullptr);
-    memory.arena.destroy();
-    CHECK_EQ(memory.pool.count - memory.pool.available(), 0u);
+    CHECK_EQ(capture_regex_match(*program, {large, sizeof(large)}, 1, &span), 2);
+    CHECK_EQ(capture_regex_match(*program, lit_str("a"), 2, &span), 2);
+    CHECK_EQ(capture_regex_match(*program, lit_str("a"), 1, &span), 1);
+    CHECK_EQ(span.length.value(), 1);
+    CHECK_EQ(capture_regex_match(*program, {}, 1, &span), 2);
+    CHECK_EQ(span.length.value(), 0);
 }
 
 TEST(regex_capture, re2_rejects_backreferences_and_lookaround_at_compile_time) {
-    CHECK(capture_regex_compile({"(a)\\1", 5}) == nullptr);
-    CHECK(capture_regex_compile({"a(?=b)", 6}) == nullptr);
-    CHECK(capture_regex_compile({"a(?!b)", 6}) == nullptr);
+    CHECK(capture_regex_compile(lit_str("(a)\\1")) == nullptr);
+    CHECK(capture_regex_compile(lit_str("a(?=b)")) == nullptr);
+    CHECK(capture_regex_compile(lit_str("a(?!b)")) == nullptr);
 }
 
 TEST(regex_capture, ambiguous_failure_is_an_ordinary_nonmatch) {
-    Program program({"^(a+)+$", 7});
-    REQUIRE(program.value);
-    MatchArena memory;
-    REQUIRE(memory.init());
+    auto program = capture_regex_compile(lit_str("^(a+)+$"));
+    REQUIRE(program);
     char subject[129];
     __builtin_memset(subject, 'a', sizeof(subject));
     subject[128] = '!';
-    Str output;
-    CHECK_EQ(
-        capture_regex_match(program.value, memory.arena, {subject, sizeof(subject)}, 1, &output),
-        0);
-    CHECK(output.ptr == nullptr);
-    CHECK_EQ(memory.arena.space_used(), 0u);
+    CaptureRegexSpan span;
+    CHECK_EQ(capture_regex_match(*program, {subject, sizeof(subject)}, 1, &span), 0);
+    CHECK_EQ(span.length.value(), 0);
 }
 
 int main(int argc, char** argv) {
@@ -123,12 +110,12 @@ TEST(regex_capture, replacement_preserves_anchor_context_and_literal_bytes) {
         {lit_str("(a|b)+"), lit_str("caabbc"), lit_str(""), lit_str("cc")},
     };
     for (const auto& item : cases) {
-        Program program(item.pattern);
-        REQUIRE(program.value);
+        auto program = capture_regex_compile(item.pattern);
+        REQUIRE(program);
         Str output;
-        REQUIRE_EQ(capture_regex_replace(
-                       program.value, memory.arena, item.input, item.replacement, &output),
-                   1);
+        REQUIRE_EQ(
+            capture_regex_replace(*program, memory.arena, item.input, item.replacement, &output),
+            1);
         CHECK(output.eq(item.expected));
         CHECK(output.ptr != item.input.ptr);
         memory.arena.reset();
@@ -138,14 +125,13 @@ TEST(regex_capture, replacement_preserves_anchor_context_and_literal_bytes) {
 TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
     MatchArena memory;
     REQUIRE(memory.init(2));
-    Program program(lit_str("a"));
-    REQUIRE(program.value);
+    auto program = capture_regex_compile(lit_str("a"));
+    REQUIRE(program);
     char input[8193];
     for (auto& c : input) c = 'a';
     Str output;
     const auto failure = [&](Str subject, Str replacement) {
-        CHECK_EQ(capture_regex_replace(program.value, memory.arena, subject, replacement, &output),
-                 0);
+        CHECK_EQ(capture_regex_replace(*program, memory.arena, subject, replacement, &output), 0);
         CHECK(output.ptr == nullptr);
         CHECK_EQ(output.len.value(), 0u);
         CHECK_EQ(memory.arena.space_used(), 0u);
@@ -155,13 +141,13 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
     failure({nullptr, 1}, lit_str("x"));
     failure(lit_str("a"), {input, 8193});
     failure(lit_str("aaa"), {input, 8192});
-    REQUIRE_EQ(
-        capture_regex_replace(program.value, memory.arena, {input, 64}, lit_str("b"), &output), 1);
+    REQUIRE_EQ(capture_regex_replace(*program, memory.arena, {input, 64}, lit_str("b"), &output),
+               1);
     CHECK_EQ(output.len.value(), 64u);
     for (auto& c : input) c = 'z';
     for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
     SliceArena absent;
-    CHECK_EQ(capture_regex_replace(program.value, absent, lit_str("a"), {}, &output), 0);
+    CHECK_EQ(capture_regex_replace(*program, absent, lit_str("a"), {}, &output), 0);
     CHECK(output.ptr == nullptr);
 }
 

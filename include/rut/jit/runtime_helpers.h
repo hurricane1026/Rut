@@ -692,9 +692,12 @@ const char* rut_helper_regex_last_compile_error();
 void rut_helper_regex_free(void* db);
 
 // Startup artifact support. adopt takes ownership of an hs_database_t even
-// on failure; serialized bytes use Vectorscan's existing miscellaneous allocator.
+// on failure. Serialized bytes carry their own cleanup information.
 void* rut_helper_regex_adopt(void* database);
-bool rut_helper_regex_serialize(void* db, char** bytes, rut::u64* length);
+[[nodiscard]] bool rut_helper_regex_serialize(void* db,
+                                              char** bytes,
+                                              rut::u64* length,
+                                              bool* mapped);
 void* rut_helper_regex_deserialize(const char* bytes, rut::u64 length);
 
 // Full regular-expression match using a precompiled database.
@@ -714,7 +717,7 @@ rut::u8 rut_helper_regex_backend_available();
                                                rut::u32 group,
                                                const char** output,
                                                rut::i64* output_length);
-void rut_helper_regex_serialized_free(void* database, char* bytes, rut::u64 length);
+void rut_helper_regex_serialized_free(char* bytes, rut::u64 length, bool mapped);
 
 // Byte-exact suffix predicate; empty needle matches any valid String.
 [[nodiscard]] rut::u8 rut_helper_str_has_suffix(const char* text,

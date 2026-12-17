@@ -13458,9 +13458,11 @@ a pinned static runtime-free RE2 fork at
 `f18f70fc614a3abdc74fc6fcb1607c159141f3d1` is used only for captures, leaving
 Boolean matching unchanged. Its source archive is verified by SHA-256
 `c6f1f1b019479be26edb8114d4da525d4c7f802a02da0ff1beb872e407a0ceac`. The
-engine is isolated behind `regex_capture.h`; callers and native artifacts never
-expose RE2 types. Native artifacts save/recompile bounded source at startup
-(RUTCAP2 marker). Matching uses Latin-1 byte semantics, leftmost-first captures
+engine is isolated behind `regex_capture.h`. The adapter returns checked byte
+offsets and the JIT constructs the capture view from its subject. Native
+artifacts save and recompile bounded source at startup (RUTCAP2 marker). The
+serialized bytes have their own storage and cleanup information. Matching
+uses Latin-1 byte semantics, leftmost-first captures
 and no backreferences or lookaround. The configured 1 MiB budget bounds
 compiled programs/DFA caches, not total allocations. Input/pattern/group limits
 are 8192/1024/8.

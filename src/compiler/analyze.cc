@@ -8230,12 +8230,11 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         if (replace) {
             if (expr.args[0]->kind == AstExprKind::RegexLit) {
                 pattern = expr.args[0]->str_value;
-                void* compiled = capture_regex_compile(pattern);
+                auto compiled = capture_regex_compile(pattern);
                 if (!compiled)
                     return frontend_error(FrontendError::InvalidRegex,
                                           expr.args[0]->span,
                                           lit_str("replace requires a bounded RE2 regex literal"));
-                capture_regex_destroy(compiled);
                 mode = 3;
             } else {
                 arg0_guard_begin = checked_guard_count(route->guards.len);
@@ -17794,11 +17793,9 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!subject || subject->type != HirTypeKind::Str || subject->may_nil ||
             subject->may_error || group < 0 || group > 8)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        void* compiled = capture_regex_compile(expr.args[1]->str_value);
+        auto compiled = capture_regex_compile(expr.args[1]->str_value);
         if (!compiled) return frontend_error(FrontendError::InvalidRegex, expr.span, detail);
-        const bool valid = range_int{group}.max(range_constant<0>()).to_u64() <=
-                           capture_regex_group_count(compiled);
-        capture_regex_destroy(compiled);
+        const bool valid = group <= capture_regex_group_count(*compiled);
         if (!valid) return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         HirExpr out{};
         out.kind = HirExprKind::RegexCapture;
