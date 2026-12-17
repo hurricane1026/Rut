@@ -201,8 +201,8 @@ constexpr bool strict_local_response_status_supported(u16 status_code) {
 // Closed vocabulary derived from the complete semantic tuple. Status 204 is
 // never sufficient by itself: every public trust boundary validates the full
 // tuple below before admitting the derived no-content profile.
-inline StrictLocalResponseProfile strict_local_response_policy_profile(
-    const StrictLocalResponsePolicySpec& policy) {
+[[nodiscard]] inline StrictLocalResponseProfile strict_local_response_policy_profile(
+    const StrictLocalResponsePolicySpec& policy RUT_NOESCAPE) {
     const auto profile = strict_local_response_profile(policy.status_code);
     if (policy.reserved0 != 0 || policy.version != StrictLocalResponseVersion::Http11 ||
         policy.date != StrictLocalResponseDate::Current ||
@@ -250,7 +250,8 @@ inline StrictLocalResponseProfile strict_local_response_policy_profile(
     return profile;
 }
 
-inline bool strict_local_response_policy_spec_valid(const StrictLocalResponsePolicySpec& policy) {
+[[nodiscard]] inline bool strict_local_response_policy_spec_valid(
+    const StrictLocalResponsePolicySpec& policy RUT_NOESCAPE) {
     const auto profile = strict_local_response_policy_profile(policy);
     return profile == StrictLocalResponseProfile::Representation200 ||
            profile == StrictLocalResponseProfile::LegacyError ||
@@ -261,8 +262,8 @@ inline bool strict_local_response_policy_spec_valid(const StrictLocalResponsePol
 // Retained explicit entry point for the staged compiler/config propagation
 // contract. Public validation now accepts the same closed vocabulary, while
 // this name remains source-compatible with the reviewed internal pipeline.
-inline bool strict_local_response_policy_spec_valid_for_internal_propagation(
-    const StrictLocalResponsePolicySpec& policy) {
+[[nodiscard]] inline bool strict_local_response_policy_spec_valid_for_internal_propagation(
+    const StrictLocalResponsePolicySpec& policy RUT_NOESCAPE) {
     return strict_local_response_policy_profile(policy) != StrictLocalResponseProfile::Invalid;
 }
 
@@ -372,10 +373,13 @@ namespace detail {
                 ? !strict_local_response_policy_spec_valid_for_internal_propagation(policy)
                 : !strict_local_response_policy_spec_valid(policy))
             return false;
-        const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
-        for (const Str field : fields) {
+        const i64 lengths[] = {policy.reason.len.value(),
+                               policy.content_type.len.value(),
+                               policy.server.len.value(),
+                               policy.body.len.value()};
+        for (const i64 length : lengths) {
             range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> field_len;
-            if (!field_len.try_set(field.len.value())) return false;
+            if (!field_len.try_set(length)) return false;
             const auto kFieldEnd = total_bytes + field_len;
             if (kFieldEnd > kMaxStrictLocalResponsePolicyBytes) return false;
             if (!total_bytes.try_set(kFieldEnd.value())) return false;
@@ -415,7 +419,7 @@ namespace detail {
             return false;
     }
     for (i64 i = 0; i < exact_binding_capacity; i++) {
-        const auto& binding = exact_bindings[i];
+        const auto binding = exact_bindings[i];
         if (i >= exact_binding_count) {
             if (!exact_strict_local_response_binding_is_neutral(binding)) return false;
             continue;

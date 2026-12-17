@@ -6188,7 +6188,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
         if (offset && call->getArg(0) == argument)
             return is_borrow_guard(method->getParent()) ||
-                   method->getOverloadedOperator() == OO_Call;
+                   method->getOverloadedOperator() == OO_Call ||
+                   (method->getOverloadedOperator() == OO_Subscript &&
+                    method->getParent()->getQualifiedNameAsString() == "rut::FixedVec");
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
             const unsigned param = i - offset;
@@ -6198,7 +6200,32 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return false;
     }
 
-    bool checked_parameter(const ValueDecl* decl) const {
+    enum class BorrowSource { Guard, Parameter, Element, OverloadedIndex };
+    llvm::DenseMap<const VarDecl*, BorrowSource> borrowed_elements;
+
+    // MIR lowering stores element pointers in frame-local scratch objects.
+    // Recognize only concrete local destinations, never output parameters.
+    static const VarDecl* local_destination(const Expr* expr, unsigned depth = 0) {
+        if (depth >= 32) return nullptr;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* member = dyn_cast<MemberExpr>(expr))
+            return member->isArrow() ? nullptr : local_destination(member->getBase(), depth + 1);
+        if (const auto* index = dyn_cast<ArraySubscriptExpr>(expr)) {
+            const auto* base = index->getBase()->IgnoreParenImpCasts();
+            return base->getType()->isArrayType() ? local_destination(base, depth + 1) : nullptr;
+        }
+        const auto* ref = dyn_cast<DeclRefExpr>(expr);
+        const auto* var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!var || !var->hasLocalStorage() || isa<ParmVarDecl>(var)) return nullptr;
+        if (var->getType()->isReferenceType())
+            return var->hasInit() ? local_destination(var->getInit(), depth + 1) : nullptr;
+        return var;
+    }
+
+    bool checked_borrow(const ValueDecl* decl) const {
+        if (const auto* var = dyn_cast<VarDecl>(decl);
+            var && borrowed_elements.contains(var->getCanonicalDecl()))
+            return true;
         const auto* param = dyn_cast<ParmVarDecl>(decl);
         if (!param || !param->hasAttr<NoEscapeAttr>()) return false;
         const auto& source = context.getSourceManager();
@@ -6241,16 +6268,39 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // Follow only expressions preserving an address or designating a subobject.
     // Value loads stop the walk. Propagate through pointer/reference results
     // of calls too, since they may forward the borrowed address.
-    void check_borrow_use(const Expr* expr, bool parameter = false) {
+    void check_borrow_use(const Expr* expr, BorrowSource source = BorrowSource::Guard) {
+        const bool indexed = source == BorrowSource::OverloadedIndex;
+        const bool element = source == BorrowSource::Element || indexed;
+        const bool parameter = source != BorrowSource::Guard;
         const auto parents = context.getParents(*expr);
         for (const auto& parent : parents) {
             if (const auto* var = parent.get<VarDecl>()) {
+                if (element && var->hasLocalStorage() &&
+                    (var->getType()->isReferenceType() ||
+                     (indexed && var->getType()->isPointerType()))) {
+                    borrowed_elements[var->getCanonicalDecl()] = source;
+                    continue;
+                }
                 if (var->getType()->isReferenceType() || var->getType()->isPointerType())
                     reject_borrow_escape(expr->getExprLoc());
                 continue;
             }
             // Direct captures of a parameter are checked at the closure's use.
             if (parameter && parent.get<LambdaExpr>() && isa<DeclRefExpr>(expr)) continue;
+            // Clang exposes the original initializer as well as the converted
+            // value. Only a pointer or reference slot can retain this address.
+            if (const auto* init = parent.get<InitListExpr>();
+                element && init && !expr->getType()->isPointerType()) {
+                const auto* form = init->isSemanticForm() ? init : init->getSemanticForm();
+                if (form && !form->getType().isNull()) {
+                    const auto* record = form->getType()->getAsCXXRecordDecl();
+                    if (record && !record->getNumBases() &&
+                        llvm::none_of(record->fields(), [](const FieldDecl* field) {
+                            return field->getType()->isReferenceType();
+                        }))
+                        continue;
+                }
+            }
             if (parent.get<ReturnStmt>() || parent.get<InitListExpr>() ||
                 parent.get<LambdaExpr>() || parent.get<CXXCtorInitializer>()) {
                 reject_borrow_escape(expr->getExprLoc());
@@ -6260,30 +6310,46 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (!next) continue;
             if (const auto* op = dyn_cast<BinaryOperator>(next)) {
                 if (op->isAssignmentOp()) {
-                    if (op->getRHS() == expr) reject_borrow_escape(expr->getExprLoc());
+                    if (op->getRHS() != expr) continue;
+                    if (indexed) {
+                        if (const auto* local = local_destination(op->getLHS())) {
+                            if (local->getType()->isPointerType())
+                                borrowed_elements[local->getCanonicalDecl()] = source;
+                            continue;
+                        }
+                    }
+                    reject_borrow_escape(expr->getExprLoc());
                     continue;
                 }
                 if (op->getOpcode() == BO_Comma && op->getLHS() == expr) continue;
             }
-            // The callee contract tracks the parameter and direct subobjects.
-            // Element accesses are a separate borrowing boundary.
-            if (parameter && isa<ArraySubscriptExpr>(next)) {
-                // Local element references are common in table validators.
-                // Keep following explicit addresses and direct returns.
-                for (const auto& use : context.getParents(*next)) {
-                    if (const auto* op = use.get<UnaryOperator>();
-                        op && op->getOpcode() == UO_AddrOf)
-                        check_borrow_use(op, true);
-                    if (use.get<ReturnStmt>()) reject_borrow_escape(next->getExprLoc());
+            // Bound member functions are prvalues. Follow the receiver through
+            // the member call only when the result can alias its storage.
+            if (const auto* member = dyn_cast<MemberExpr>(next);
+                member && isa<CXXMethodDecl>(member->getMemberDecl())) {
+                for (const auto& use : context.getParents(*member)) {
+                    const auto* call = use.get<CXXMemberCallExpr>();
+                    if (call && (call->isGLValue() || call->getType()->isPointerType()))
+                        check_borrow_use(
+                            call,
+                            source == BorrowSource::Parameter ? BorrowSource::Element : source);
                 }
                 continue;
             }
-            if (parameter) {
-                const auto* op = dyn_cast<CXXOperatorCallExpr>(next);
-                if (op && op->getOperator() == OO_Subscript && op->getArg(0) == expr) continue;
-            }
             if (const auto* call = dyn_cast<CallExpr>(next)) {
-                if (!accepts_borrow(call, expr)) {
+                if (const auto* op = dyn_cast<CXXOperatorCallExpr>(call);
+                    parameter && op && op->getOperator() == OO_Subscript && op->getArg(0) == expr) {
+                    if (call->isGLValue() || call->getType()->isPointerType())
+                        check_borrow_use(call,
+                                         source == BorrowSource::Parameter
+                                             ? BorrowSource::OverloadedIndex
+                                             : source);
+                    continue;
+                }
+                // Visible helpers consuming overloaded subscript results still
+                // need individual noescape contracts. Reject opaque calls now.
+                const auto* callee = call->getDirectCallee();
+                if (!accepts_borrow(call, expr) && !(indexed && callee && callee->hasBody())) {
                     reject_borrow_escape(expr->getExprLoc());
                     continue;
                 }
@@ -6293,8 +6359,12 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                     reject_borrow_escape(expr->getExprLoc());
                 continue;
             }
-            if (next->isGLValue() || next->getType()->isPointerType())
-                check_borrow_use(next, parameter);
+            if (next->isGLValue() || next->getType()->isPointerType()) {
+                check_borrow_use(next,
+                                 source == BorrowSource::Parameter && isa<ArraySubscriptExpr>(next)
+                                     ? BorrowSource::Element
+                                     : source);
+            }
         }
     }
 
@@ -6308,8 +6378,11 @@ public:
         if (const auto* var = dyn_cast<VarDecl>(ref->getDecl());
             var && borrowed_closures.contains(var->getCanonicalDecl()))
             check_closure_use(ref);
-        else if (checked_parameter(ref->getDecl()))
-            check_borrow_use(ref, true);
+        else if (checked_borrow(ref->getDecl()))
+            check_borrow_use(ref,
+                             isa<ParmVarDecl>(ref->getDecl())
+                                 ? BorrowSource::Parameter
+                                 : borrowed_elements.lookup(var->getCanonicalDecl()));
         else if (is_borrow_guard(ref->getType()->getAsCXXRecordDecl()))
             check_borrow_use(ref);
         return true;
@@ -6333,7 +6406,7 @@ public:
         if (!lambda) return true;
         for (const auto& capture : lambda->captures()) {
             if (!capture.capturesVariable()) continue;
-            if (checked_parameter(capture.getCapturedVar()) &&
+            if (checked_borrow(capture.getCapturedVar()) &&
                 (capture.getCaptureKind() == LCK_ByRef ||
                  capture.getCapturedVar()->getType()->isPointerType()))
                 check_closure_use(lambda);

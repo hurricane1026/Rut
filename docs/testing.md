@@ -139,10 +139,24 @@ a corresponding `RUT_NOESCAPE` parameter. This expands to
 The plugin checks project definitions of annotated parameters for direct
 storage, returns and forwarding to unannotated parameters. A local lambda
 may capture the parameter for synchronous invocation. Returning that
-closure or passing it to an unchecked callback fails the gate. The audit
-relies on external declarations and does not model arbitrary aliases
-through container accessors. The coverage job verifies the `escape-error`
-cases in [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
+closure or passing it to an unchecked callback fails the gate.
+
+For annotated parameters the plugin follows built-in subscripts and
+pointer or reference results of member calls such as `at()` and `data()`.
+It tracks local element references through further aliases. For example,
+`const auto& entry = table.at(i)` permits synchronous reads, while
+`return &entry` and escaping reference captures fail the gate.
+
+Overloaded subscripts on annotated parameters have partial coverage. The
+plugin tracks direct local reference and pointer aliases and rejects
+returns, nonlocal stores, escaping captures and calls without a visible
+definition or a noescape contract. It does not prove that visible helpers
+preserve these elements or follow later copies of local scratch objects
+containing element pointers. The audit also relies on external declarations
+and does not check the implementation of arbitrary accessor receivers.
+
+The coverage job verifies the `escape-error` cases in
+[borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.
 
 The CFG gate follows direct calls through visible forwarding helpers. It
