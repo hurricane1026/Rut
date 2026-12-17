@@ -94,7 +94,7 @@ struct SlabPool {
         }
 
         if constexpr (Cap > 0) {
-            for (range_int<0, Cap> slot;;) {
+            for (SlotIndex slot;;) {
                 free_stack[slot.index()] = slot.template to<decltype(free_top)>();
                 if (!slot.try_set((slot + range_constant<1>()).value())) break;
             }
@@ -116,13 +116,14 @@ struct SlabPool {
             out_idx = 0;
             return nullptr;
         }
-        out_idx = slot.to<decltype(free_top)>();
+        out_idx = slot.template to<decltype(free_top)>();
         return &objects[slot.index()];
     }
 
     [[nodiscard]] PoolHandle<T> alloc_handle() {
+        if constexpr (Cap == 0) return PoolHandle<T>::invalid();
         while (free_top != 0) {
-            const auto remaining =
+            const SlotIndex remaining =
                 checked_free_count().max(range_constant<1>()) - range_constant<1>();
             free_top = remaining.template to<decltype(free_top)>();
             SlotIndex slot;
@@ -179,11 +180,9 @@ struct SlabPool {
     }
 
     [[nodiscard]] PoolHandle<T> handle_of(const T* obj) const {
-        const auto raw_idx = index_of(obj);
-        if (raw_idx == kInvalidIndex || in_use_map == nullptr || !generations.initialized())
-            return PoolHandle<T>::invalid();
         SlotIndex slot;
-        if (!try_slot(raw_idx, &slot) || in_use_map[slot.index()] == 0)
+        if (!try_index_of(obj, &slot) || in_use_map == nullptr || !generations.initialized() ||
+            in_use_map[slot.index()] == 0)
             return PoolHandle<T>::invalid();
         const i64 gen = generations.data()[slot.index()];
         if (gen <= 0) return PoolHandle<T>::invalid();
@@ -207,8 +206,8 @@ struct SlabPool {
             range_int<1, __int128_t{Cap} + 1> next;
             if (!next.try_set((count + range_constant<1>()).value()))
                 RUT_TRAP("SlabPool free count exceeds capacity");
-            const auto position = next - range_constant<1>();
-            free_stack[position.index()] = slot.to<decltype(free_top)>();
+            const SlotIndex position = next - range_constant<1>();
+            free_stack[position.index()] = slot.template to<decltype(free_top)>();
             free_top = next.template to<decltype(free_top)>();
         }
     }
@@ -230,15 +229,9 @@ struct SlabPool {
 
     static constexpr u32 kInvalidIndex = UINT32_MAX;
     [[nodiscard]] u32 index_of(const T* obj) const {
-        if (obj == nullptr || objects == nullptr) return kInvalidIndex;
-        uintptr_t offset;
-        if (sub_overflow(
-                reinterpret_cast<uintptr_t>(obj), reinterpret_cast<uintptr_t>(objects), &offset) ||
-            offset >= objects_size || offset % sizeof(T) != 0)
-            return kInvalidIndex;
-        range_int<0, __int128_t{Cap} + 1> index;
-        if (!index.try_set(offset / sizeof(T))) return kInvalidIndex;
-        return index.template to<u32>();
+        SlotIndex slot;
+        if (!try_index_of(obj, &slot)) return kInvalidIndex;
+        return slot.template to<decltype(free_top)>();
     }
 
     u32 capacity() const { return Cap; }
@@ -274,23 +267,31 @@ struct SlabPool {
     }
 
 private:
-    using SlotIndex = range_int<0, UINT32_MAX>;
+    // Zero capacity needs a representable type, but admits no slots.
+    using SlotIndex = range_int<0, Cap == 0 ? 1 : Cap>;
+    using FreeCount = range_int<0, __int128_t{Cap} + 1>;
 
     [[nodiscard]] bool try_slot(i64 idx, SlotIndex* out_slot) const {
-        constexpr i64 kCap = Cap;
-        if (out_slot == nullptr || idx < 0 || idx >= kCap) return false;
-        return out_slot->try_set(idx);
+        if constexpr (Cap == 0) return false;
+        return out_slot != nullptr && out_slot->try_set(idx);
+    }
+
+    [[nodiscard]] bool try_index_of(const T* obj, SlotIndex* out_slot) const {
+        if constexpr (Cap == 0) return false;
+        if (obj == nullptr || objects == nullptr) return false;
+        uintptr_t offset;
+        if (sub_overflow(
+                reinterpret_cast<uintptr_t>(obj), reinterpret_cast<uintptr_t>(objects), &offset) ||
+            offset >= objects_size || offset % sizeof(T) != 0)
+            return false;
+        return out_slot->try_set(offset / sizeof(T));
     }
 
     void quarantine_slot() {
-        constexpr i64 kCap = Cap;
         SlotIndex q;
-        if (!q.try_set(quarantined_count) || q.value() >= kCap)
-            RUT_TRAP("SlabPool quarantined count invalid");
-        quarantined_count = (q + range_int<1, 2>{}).value();
+        if (!try_slot(quarantined_count, &q)) RUT_TRAP("SlabPool quarantined count invalid");
+        quarantined_count = (q + range_constant<1>()).value();
     }
-
-    using FreeCount = range_int<0, __int128_t{Cap} + 1>;
 
     [[nodiscard]] FreeCount checked_free_count() const {
         FreeCount count;
