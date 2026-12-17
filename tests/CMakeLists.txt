@@ -5096,7 +5096,8 @@ add_executable(test_parse_integer test_parse_integer.cc)
 target_link_libraries(test_parse_integer PRIVATE rut_integer_parser)
 target_include_directories(test_parse_integer PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing)
 add_test(NAME test_parse_integer COMMAND test_parse_integer)
-set_tests_properties(test_parse_integer PROPERTIES LABELS "unit")
+# Debug builds take longer to scan the integer cases above the 32-bit length limit.
+set_tests_properties(test_parse_integer PROPERTIES LABELS "unit" TIMEOUT 300)
 
 # Strict IPv4 parser; no LLVM dependency.
 add_executable(test_parse_ip test_parse_ip.cc)
