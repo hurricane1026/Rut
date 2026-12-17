@@ -6449,8 +6449,11 @@ template <typename Predicate>
                                          : yield_kind_abi(wait.event_kind);
                 slot.at(arm_mask_list) = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
             }
-            if (!b.set_yield_payload(
-                    fn.value(), ms_list, wait_slots.size().to<u32>(), kind_list, arm_mask_list)) {
+            if (!b.set_yield_payload(fn.value(),
+                                     ms_list,
+                                     wait_slots.size().to<decltype(fn.value()->yield_count)>(),
+                                     kind_list,
+                                     arm_mask_list)) {
                 out.destroy();
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
@@ -7066,8 +7069,8 @@ template <typename Predicate>
             bool error_reachable[MirFunction::kMaxBlocks]{};
             BlockSlot stack[MirFunction::kMaxBlocks]{};
             BlockSlots::count_type pending;
-            auto enqueue = [&](u32 id) {
-                if (id >= slots.size().to<u32>()) return true;
+            auto enqueue = [&](i64 id) {
+                if (id >= slots.size().value()) return true;
                 BlockSlot node;
                 if (!node.try_set(id)) return false;
                 if (node.at(error_reachable)) return true;

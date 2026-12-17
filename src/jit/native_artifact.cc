@@ -61,10 +61,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     using ArtifactSlot = range_int<0, UINT32_MAX>;
     ArtifactBytes views;
     ArtifactBytes string_bytes;
-    constexpr auto kConfigBytes = range_constant<sizeof(c)>().to<u32>();
+    constexpr auto kConfigBytes =
+        range_constant<sizeof(c)>().to<decltype(native::Header::config_size)>();
     auto internal = [&](const char* ptr, u32 len) {
-        u32 offset;
-        return byte_span_offset_within<u32>(&c, kConfigBytes, ptr, len, &offset);
+        native::ArtifactConfigOffset offset;
+        return byte_span_offset_within(&c, kConfigBytes, ptr, len, &offset);
     };
     if (!native::visit_views(c, [&](const char* ptr, i64 length) {
             ArtifactBytes checked;
@@ -94,8 +95,9 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         return false;
     checked_index_range<UINT32_MAX> regex_slots;
     if (!decltype(regex_slots)::try_make(regex_count, &regex_slots)) return false;
-    const u32 kEbpfBytes =
-        p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<u32>() : u32{0};
+    using EbpfPlanSize = decltype(native::Header::ebpf_plan_size);
+    const auto kEbpfBytes =
+        p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<EbpfPlanSize>() : EbpfPlanSize{0};
     constexpr auto header_extent = range_constant<sizeof(native::Header)>();
     const auto route_extent = route_slots.size().scaled_by<sizeof(RouteEntry)>();
     const auto metadata_extent = range_int{native::metadata_size(c)};
@@ -170,7 +172,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
           native::kVersion,
           sizeof(c),
           size,
-          metadata_extent.to<u32>(),
+          metadata_extent.to<native::ArtifactMetadataSize>(),
           c.route_count,
           view_count,
           symbol_count,
@@ -207,11 +209,13 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     const auto regex_end = pos;
     auto field = [&](const void* ptr) {
         decltype(relocs->field) offset;
-        if (!byte_span_offset_within<u32>(&c, kConfigBytes, ptr, u32{0}, &offset))
+        if (!byte_span_offset_within(
+                &c, kConfigBytes, ptr, native::ArtifactConfigOffset{0}, &offset))
             return decltype(offset){0};
         return offset;
     };
-    auto field_address = [&](u32 offset, auto width, bool metadata_only) -> u8* {
+    auto field_address =
+        [&](native::ArtifactConfigOffset offset, auto width, bool metadata_only) -> u8* {
         static_assert(decltype(width){}.value() > 0);
         const auto absolute = range_int{offset};
         if (!metadata_only && absolute < route_extent.value()) {
@@ -225,7 +229,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             return nullptr;
         return metadata + relative.index();
     };
-    auto clear_field = [&](u32 offset) {
+    auto clear_field = [&](native::ArtifactConfigOffset offset) {
         constexpr auto width = range_constant<sizeof(void*)>();
         auto* destination = field_address(offset, width, /*metadata_only=*/false);
         if (!destination) return false;
@@ -296,7 +300,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (route.ws_frame_handler) {
             char name[64];
             // WS handlers are emitted in dense HIR order and attached to routes in that order.
-            const auto id = ws_ordinal.to<u32>();
+            const auto id = ws_ordinal.to<native::ArtifactRouteCount>();
             jit::format_ws_handler_symbol(id, name, sizeof(name));
             if (!add_symbol(reinterpret_cast<const void*>(&route.ws_frame_handler), name))
                 return false;
@@ -331,7 +335,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     }
     // File descriptors are process local; the serving loader recreates them.
     for (const auto slot : response_body_slots) {
-        const u32 zero = 0;
+        const decltype(RouteConfig::ResponseBody::file_ref) zero = 0;
         constexpr auto width = range_constant<sizeof(zero)>();
         auto* destination = field_address(
             field(&slot.at(c.response_bodies).file_ref), width, /*metadata_only=*/true);
@@ -348,7 +352,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         snprintf(
             regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[slot.index()]->symbol);
         regex.database_offset = start.to_u64();
-        regex.database_size = database_size.to<u32>();
+        regex.database_size = database_size.to<decltype(regex.database_size)>();
         if (database_size != 0) {
             ArtifactSlot destination;
             if (!destination.try_set(start.value())) return false;
@@ -363,8 +367,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         regex_pos != regex_end.value())
         return false;
     auto ctx = LLVMGetModuleContext(p.native_module);
-    auto data =
-        LLVMConstStringInContext(ctx, reinterpret_cast<const char*>(bytes), blob_size.to<u32>(), 1);
+    auto data = LLVMConstStringInContext(
+        ctx, reinterpret_cast<const char*>(bytes), blob_size.to<unsigned int>(), 1);
     auto global = LLVMAddGlobal(p.native_module, LLVMTypeOf(data), "rut_native_config");
     LLVMSetInitializer(global, data);
     LLVMSetGlobalConstant(global, 1);

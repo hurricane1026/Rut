@@ -127,7 +127,7 @@ bool basic_matches(Str authorization, Str credentials) {
         ((range_constant<kMaxBasicCredentialBytes>() + range_constant<2>()).divided_by<3>() *
          range_constant<4>()) +
         range_constant<1>();
-    u8 encoded[kEncodedCapacity.to<u32>()];
+    u8 encoded[kEncodedCapacity.value()];
     u32 written = 0;
     const bool encoded_ok =
         rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(credentials.ptr),
@@ -136,7 +136,7 @@ bool basic_matches(Str authorization, Str credentials) {
                                     sizeof(encoded),
                                     &written);
     const bool kMatches =
-        encoded_ok && written == kExpectedLength.value() &&
+        encoded_ok && range_int{written} == kExpectedLength.value() &&
         rut_crypto_equal_v1(reinterpret_cast<const u8*>(kToken.ptr), encoded, written);
     rut_crypto_clear_v1(encoded, sizeof(encoded));
     return kMatches;

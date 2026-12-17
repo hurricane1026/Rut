@@ -104,7 +104,7 @@ namespace {
             *length = written.value();
         }
     }
-    constexpr u32 kUnusedBitMasks[] = {0, 1, 3, 7, 15, 31, 63, 127};
+    constexpr decltype(accumulator) kUnusedBitMasks[] = {0, 1, 3, 7, 15, 31, 63, 127};
     return written >= 256 && output[0] != 0 && (accumulator & pending.at(kUnusedBitMasks)) == 0;
 }
 }  // namespace

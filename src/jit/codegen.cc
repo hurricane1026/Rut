@@ -5958,7 +5958,7 @@ u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
         if (!digit_index.try_set(next_digit.value()) || !pos.try_set(next_pos.value())) return 0;
     }
     out[pos.index()] = '\0';
-    return pos.to<u32>();
+    return pos.to<decltype(out_size)>();
 }
 
 u32 format_ws_callback_symbol(u32 id, WsCallbackPhase phase, char* out, u32 out_size) {

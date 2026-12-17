@@ -60,13 +60,15 @@ struct Header {
 static_assert(sizeof(ArtifactMetadataSize) == 4 && __builtin_offsetof(Header, metadata_size) == 24);
 static_assert(__builtin_offsetof(Header, route_count) == 28);
 static_assert(sizeof(RouteConfig) <= UINT32_MAX - 7);  // Leave room for eight-byte padding.
+using ArtifactConfigOffset = u32;  // RUT_32BIT: ABI version 47 RouteConfig offsets.
+static_assert(sizeof(ArtifactConfigOffset) == 4);
 struct Relocation {
-    u32 field;  // byte offset in RouteConfig
-    u32 config_offset;
+    ArtifactConfigOffset field;  // byte offset in RouteConfig
+    ArtifactConfigOffset config_offset;
     u64 blob_offset;  // zero selects config_offset
 };
 struct alignas(8) Symbol {
-    u32 field;
+    ArtifactConfigOffset field;
     char name[256];
 };
 struct Regex {

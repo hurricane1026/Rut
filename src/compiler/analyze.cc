@@ -4478,7 +4478,7 @@ using WsOutputDepth = range_int<0, kWsOutputMaxDepth + 2>;
         const auto kRhs =
             ws_output_literal_bounds(*value.rhs, locals, local_slots, visits, next_depth);
         const auto kSize = range_int{kLhs.minimum} + range_int{kRhs.minimum};
-        return {kSize.min(range_constant<UINT32_MAX>()).to<u32>(),
+        return {kSize.min(range_constant<UINT32_MAX>()).to<decltype(kLhs.minimum)>(),
                 kLhs.valid_utf8 && kRhs.valid_utf8,
                 kLhs.complete && kRhs.complete};
     }
@@ -9739,7 +9739,7 @@ struct LexicalCallArguments {
                                    route,
                                    mod,
                                    call_args,
-                                   call_arg_count.to<u32>(),
+                                   call_arg_count.value(),
                                    impl_bindings,
                                    impl_binding_count,
                                    expr.span,
@@ -14882,7 +14882,7 @@ static FrontendResult<Str> decoded_expression_string(Str raw, const HirModule& m
                                           lit_str("invalid Unicode scalar escape"));
                 char bytes[4];
                 json::Writer out{bytes};
-                out.utf8(cp.to<u32>());
+                out.utf8(cp.to<json::CodePoint>());
                 range_int<0, 5> physical_length;
                 if (!physical_length.try_set(out.len))
                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -20690,7 +20690,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                 !decltype(indices)::try_make(count.value(), &indices))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             MappedArray<u8> payload;
-            if (!payload.init(count.to<u32>()))
+            if (!payload.init(count.to<decltype(payload.size())>()))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
             for (const auto i : indices) {
                 const auto block = i.divided_by<kBlockBytes>();
@@ -29222,9 +29222,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
         }
         if (digit_count == 0 || octet_idx != 3) return false;
         octet_idx.at(octets) = cur.to<u8>();
-        *out_ip = range_int{octets[0]}.scaled_by<0x01000000>().to<u32>() |
-                  range_int{octets[1]}.scaled_by<0x00010000>().to<u32>() |
-                  range_int{octets[2]}.scaled_by<0x00000100>().to<u32>() | octets[3];
+        *out_ip = range_int{octets[0]}.scaled_by<0x01000000>().to<decltype(HirUpstream::ip)>() |
+                  range_int{octets[1]}.scaled_by<0x00010000>().to<decltype(HirUpstream::ip)>() |
+                  range_int{octets[2]}.scaled_by<0x00000100>().to<decltype(HirUpstream::ip)>() |
+                  octets[3];
         return true;
     };
 
