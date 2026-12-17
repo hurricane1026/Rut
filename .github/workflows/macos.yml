@@ -92,6 +92,11 @@ jobs:
             --strict-uaf-heap \
             --uaf-cfg-inventory kqueue-uaf-cfg.jsonl \
             --strict-uaf-cfg --uaf-coverage kqueue-uaf-coverage.json
+      - name: Check native RE2 compile coverage
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          python3 scripts/check_u64_to_i64.py build build-policy/check_u64_to_i64.so \
+            --clang "$(brew --prefix llvm@20)/bin/clang" --audit-re2 re2-uaf-coverage.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -104,6 +109,7 @@ jobs:
             kqueue-uaf-heap.jsonl
             kqueue-uaf-cfg.jsonl
             kqueue-uaf-coverage.json
+            re2-uaf-coverage.json
           if-no-files-found: ignore
       - name: Build and test native developer environment
         env:

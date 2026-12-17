@@ -667,6 +667,72 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                 strict_heap_rejected or strict_cfg_rejected)
 
 
+def audit_re2(args, plugin_args):
+    build = args.build.resolve()
+    root, *sources = (build / 're2-sources.txt').read_text().splitlines()
+    root = Path(root).resolve()
+    expected = {Path(path).resolve() for path in sources}
+    if not {root / 're2/re2.cc', root / 're2/runtime.cc'} <= expected:
+        raise SystemExit('RE2 coverage requires both re2 and rut_re2_runtime targets')
+
+    def label(path):
+        if path.is_relative_to(root):
+            return str(path.relative_to(root))
+        return 'generated/' + str(path.relative_to(build))
+
+    seen = set()
+    headers = set()
+    failed = set()
+    commands = 0
+    messages = (*UAF_POINTER_MESSAGES, *UAF_ALLOCATOR_MESSAGES, *UAF_HEAP_MESSAGES,
+                *UAF_CFG_MESSAGES)
+    for entry in json.loads((build / 'compile_commands.json').read_text()):
+        cwd = Path(entry['directory'])
+        source = (cwd / entry['file']).resolve()
+        if source not in expected:
+            continue
+        flags = command_flags(entry)
+        if not any((cwd / arg).resolve() == source for arg in flags if not arg.startswith('-')):
+            raise SystemExit(f'RE2 compile command does not compile {source}')
+        commands += 1
+        run = subprocess.run([args.clang, *flags, *plugin_args, *BORROW_FLAGS,
+                              '-Werror=dangling', '-H', '-fno-color-diagnostics'],
+                             cwd=cwd, text=True, capture_output=True)
+        if run.returncode or any(f'warning: {msg}' in run.stderr for msg in messages):
+            failed.add(source)
+            print(run.stderr)
+            continue
+        seen.add(source)
+        for line in run.stderr.splitlines():
+            depth, _, header = line.partition(' ')
+            if depth and not depth.strip('.'):
+                path = (cwd / header).resolve()
+                if path.is_relative_to(root):
+                    headers.add(str(path.relative_to(root)))
+
+    # The fork ships optional PCRE and test helpers under util/. Require
+    # only the production utility headers alongside all core RE2 headers.
+    required_headers = {str(p.relative_to(root)) for p in (root / 're2').glob('*.h')}
+    required_headers.update(('util/strutil.h', 'util/utf.h'))
+    missing_headers = required_headers - headers
+    missing = expected - seen - failed
+    report = {
+        'compile_commands': commands,
+        'seen': sorted(map(label, seen)),
+        'missing': sorted(map(label, missing)),
+        'failed': sorted(map(label, failed)),
+        'included_headers': sorted(headers),
+        'missing_headers': sorted(missing_headers),
+    }
+    args.audit_re2.write_text(json.dumps(report, indent=2) + '\n')
+    print(f'RE2: {len(seen)}/{len(expected)} sources compiled, {len(headers)} included headers')
+    for name in report['missing']:
+        print(f'{name}: missing RE2 compile command')
+    for name in report['missing_headers']:
+        print(f'{name}: missing RE2 include trace')
+    return bool(missing or failed or missing_headers)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
@@ -729,6 +795,8 @@ def main():
                         help='write existing mixed signed/unsigned integer comparison diagnostics')
     parser.add_argument('--uaf-pointer-base',
                         help='reject UAF-prone raw pointer fields in runtime structs changed since this commit')
+    parser.add_argument('--audit-re2', type=Path, metavar='REPORT',
+                        help='check the pinned RE2 target separately and write its compile coverage')
     parser.add_argument('--uaf-coverage', type=Path,
                         help='require all tracked project C/C++ inputs in the platform audit')
     parser.add_argument('--uaf-pointer-inventory', type=Path,
@@ -796,6 +864,11 @@ def main():
             parser.error('--uaf-coverage requires all four strict UAF gates')
         if allowed_uaf_files or allowed_escape_files or allowed_heap_files or allowed_cfg_files:
             parser.error('--uaf-coverage does not permit file exceptions')
+    if args.audit_re2:
+        if args.audit_kqueue_parameters or args.uaf_coverage:
+            parser.error('--audit-re2 must run separately from the project audit')
+        return audit_re2(args, [*load_plugin, *uaf_pointer_check, *uaf_allocator_check,
+                                *uaf_heap_check, *uaf_cfg_check])
     if args.audit_kqueue_parameters:
         if not args.u32_parameter_base:
             parser.error('the native kqueue audit requires a parameter comparison base')

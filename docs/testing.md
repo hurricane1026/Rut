@@ -103,6 +103,27 @@ instantiated by tests. A test source in `seen` does not imply its local
 functions are eligible for that policy. File counts also cannot measure
 inactive preprocessor branches or uninstantiated templates.
 
+### Pinned RE2 fork
+
+The Linux and macOS JIT jobs run a separate audit of the unsanitized
+`re2` and `rut_re2_runtime` targets. CMake writes their source paths to
+`re2-sources.txt`, including the two generated libc++ copies on macOS.
+The driver replays their compile commands with the four plugins and makes
+Clang's dangling and borrow diagnostics fatal. The runtime-specific plugin
+filters still apply. The report covers the library that Rut builds, excluding
+the fork's own applications, benchmarks, tests and optional PCRE adapter.
+
+`re2-uaf-coverage.json` lists compiled, missing and failed sources and
+the headers observed under the fork, including nested dependencies.
+Missing source commands or missing traces for core `re2/*.h`, `util/utf.h`
+and `util/strutil.h` fail the audit. To run it after building the Clang
+plugin in a JIT build with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, use
+
+```bash
+python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
+  --clang clang-22 --audit-re2 re2-uaf-coverage.json
+```
+
 ### Ownership rules
 
 The CFG gate follows direct calls through visible forwarding helpers. It
