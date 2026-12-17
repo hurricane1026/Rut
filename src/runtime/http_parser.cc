@@ -328,11 +328,14 @@ template <bool Response, typename Message, typename End>
     const u8* buf, Offset length, Offset pos, Message* msg, End* header_end) {
     range_int<0, __int128_t{kMaxHeaders} + 1> count;
     for (;;) {
-        const auto after_pair = pos + range_constant<2>();
-        if (UNLIKELY(after_pair > length.value())) return ParseStatus::Incomplete;
-        if (buf[pos.index()] == '\r') {
-            if (buf[(pos + range_constant<1>()).index()] != '\n') return ParseStatus::Error;
+        range_int<0, UINT32_MAX - 1> pair_start;
+        if (UNLIKELY(!pair_start.try_set_at_most(pos, length - range_constant<2>())))
+            return ParseStatus::Incomplete;
+        if (buf[pair_start.index()] == '\r') {
+            const ScanSlot pair_lf = pair_start + range_constant<1>();
+            if (buf[pair_lf.index()] != '\n') return ParseStatus::Error;
             msg->header_count = count.template to<decltype(msg->header_count)>();
+            const auto after_pair = pair_start + range_constant<2>();
             if (!after_pair.to(header_end)) return ParseStatus::Error;
             return ParseStatus::Complete;
         }
@@ -353,8 +356,9 @@ template <bool Response, typename Message, typename End>
         const auto start = field.pos;
         Offset cr;
         if (!cr.try_set(simd::scan_header_value(buf, start, length))) return ParseStatus::Error;
-        const auto lf = cr + range_constant<1>();
-        if (UNLIKELY(lf >= length.value())) return incomplete_or_error(buf, length);
+        ScanSlot lf;
+        if (UNLIKELY(!lf.try_set_at_most(cr + range_constant<1>(), length - range_constant<1>())))
+            return incomplete_or_error(buf, length);
         if (UNLIKELY(buf[lf.index()] != '\n' || cr < start.value())) return ParseStatus::Error;
         const auto end = trim_end(buf, start, cr);
         const auto name_len = colon - name;
@@ -381,7 +385,7 @@ template <bool Response, typename Message, typename End>
         if (!apply_semantic_header<Response>(
                 name_ptr, name_len.value(), value_ptr, {value_len}, msg))
             return ParseStatus::Error;
-        if (!pos.try_set((lf + range_constant<1>()).value())) return ParseStatus::Error;
+        pos = lf + range_constant<1>();
     }
 }
 }  // namespace
@@ -538,13 +542,14 @@ template <bool Response, typename Message, typename End>
     if (buf[12] == ' ') reason = range_constant<13>();
     FieldCursor line{scan_length, reason};
     line.skip_while(buf, [](u8 ch) { return ch != '\r'; });
-    const auto lf = line.pos + range_constant<1>();
-    if (UNLIKELY(lf >= len)) return ParseStatus::Incomplete;
+    ScanSlot lf;
+    if (UNLIKELY(
+            !lf.try_set_at_most(line.pos + range_constant<1>(), scan_length - range_constant<1>())))
+        return ParseStatus::Incomplete;
     if (UNLIKELY(buf[lf.index()] != '\n')) return ParseStatus::Error;
     resp->reason = {reinterpret_cast<const char*>(buf + reason.index()),
                     (line.pos - reason).value()};
-    return parse_headers<true>(
-        buf, scan_length, (lf + range_constant<1>()).min(scan_length), resp, &header_end);
+    return parse_headers<true>(buf, scan_length, lf + range_constant<1>(), resp, &header_end);
 }
 
 // ============================================================================
