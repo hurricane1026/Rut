@@ -101,7 +101,7 @@ public:
     }
 
     u32 shard_count() const { return shard_count_; }
-    void attach(u32 shard, ShardWakeChannel& wake) {
+    void attach(i64 shard, ShardWakeChannel& wake) {
         range_int<0, kMaxShards> index;
         if (!index.try_set(shard)) return;
         index.at(targets_).wake = &wake;
@@ -125,9 +125,9 @@ public:
         return true;
     }
 
-    bool has_incoming(u32 shard) const {
+    [[nodiscard]] bool has_incoming(i64 shard) const {
         range_int<0, kMaxShards> index;
-        if (!index.try_set(shard) || shard >= shard_count_) return false;
+        if (!index.try_set(shard) || index >= range_int{shard_count_}.value()) return false;
         return index.at(targets_).ring.has_incoming();
     }
 

@@ -68,12 +68,12 @@ struct IoUringRingSizes {
 constexpr u32 io_uring_next_pow2(u32 n) {
     constexpr i64 kLimit = 1LL << 31;
     range_int<1, kLimit + 1> power;
-    while (power.value() < n && power.value() < kLimit) {
+    while (power < range_int{n}.value() && power < kLimit) {
         const auto next = power.scaled_by<2>();
         if (!power.try_set(next.value()))
-            return range_int<1, kLimit + 1>::template constant<kLimit>().to<u32>();
+            return range_constant<kLimit>().to<decltype(IoUringRingSizes::sq_entries)>();
     }
-    return power.to<u32>();
+    return power.to<decltype(IoUringRingSizes::sq_entries)>();
 }
 
 constexpr IoUringRingSizes io_uring_ring_sizes(u32 capacity) {

@@ -623,7 +623,7 @@ template <typename EventLoopType>
     // If port==0 (ephemeral), create shard 0 first to get the assigned port,
     // then create remaining sockets on that concrete port.
     for (const auto slot : shard_slots) {
-        const auto shard_id = slot.to<u32>();
+        const auto shard_id = slot.to<decltype(Shard<EventLoopType>::id)>();
         ListenerContext derived_context{};
         const ListenerContext* expected_context = slot == 0 ? nullptr : &bound_listener_context;
         auto lfd_result = bind_listener_shard(
@@ -1964,8 +1964,9 @@ int main(int argc, char** argv) {
                 for (const auto address : address_slots)
                     address.at(addresses) = address.at(target.addrs).sin_addr.s_addr;
                 const auto expires = upstream.at(program.dns_expires);
-                if (!slot.snapshot.set(
-                        addresses, address_slots.size().to<u32>(), live_dns_deadline(expires))) {
+                if (!slot.snapshot.set(addresses,
+                                       address_slots.size().to<decltype(slot.snapshot.count)>(),
+                                       live_dns_deadline(expires))) {
                     write_str("invalid live upstream DNS addresses\n");
                     program.destroy();
                     destroy_tls_server_context(tls_server);
