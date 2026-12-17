@@ -24,110 +24,111 @@ public:
 private:
     static constexpr i32 kRingCapacity = 32;
     using Ring = ShardSpscRing<CacheNotifyMessage, kRingCapacity>;
+    using ShardCount = range_int<0, kMaxShards + 1>;
+    using ShardSlot = range_int<0, kMaxShards>;
 
     struct Endpoint {
         ShardWakeChannel* wake = nullptr;
         std::atomic<bool> closed{false};
-        range_int<0, 65> next_source;
+        ShardSlot next_source;
     };
 
     MappedArray<Ring> rings_;
     Endpoint endpoints_[kMaxShards];
-    u32 shard_count_ = 0;
+    ShardCount shard_count_;
     Apply apply_ = nullptr;
 
-    Ring* ring(u32 source, u32 destination) {
-        if (source >= shard_count_ || destination >= shard_count_) return nullptr;
-        range_int<0, 65> bounded_source;
-        range_int<0, 65> bounded_destination;
-        range_int<0, 65> bounded_count;
-        if (!bounded_source.try_set(source) || !bounded_destination.try_set(destination) ||
-            !bounded_count.try_set(shard_count_))
-            return nullptr;
-        const auto flattened = bounded_destination * bounded_count + bounded_source;
-        range_int<0, 4096> bounded_index;
-        if (!bounded_index.try_set(flattened.value())) return nullptr;
-        return &rings_[bounded_index.to<u32>()];
+    [[nodiscard]] Ring* row(ShardSlot destination) {
+        return rings_.data() + (destination * shard_count_).index();
+    }
+
+    [[nodiscard]] Ring& ring(ShardSlot source, ShardSlot destination) {
+        return row(destination)[source.index()];
     }
 
 public:
     bool init(u32 shard_count, Apply apply_operation) {
-        range_int<0, 65> bounded_count;
+        ShardCount bounded_count;
         if (!apply_operation || !bounded_count.try_set(shard_count) || bounded_count == 0)
             return false;
         const auto ring_count = bounded_count * bounded_count;
-        if (!rings_.init(ring_count.to<u32>())) return false;
-        shard_count_ = bounded_count.to<u32>();
+        if (!rings_.init(ring_count.to<decltype(rings_.size())>())) return false;
+        shard_count_ = bounded_count;
         apply_ = apply_operation;
         return true;
     }
 
-    u32 shard_count() const { return shard_count_; }
+    [[nodiscard]] decltype(rings_.size()) shard_count() const {
+        return shard_count_.to<decltype(rings_.size())>();
+    }
 
-    void attach(u32 destination, ShardWakeChannel& wake) {
-        if (destination < shard_count_) endpoints_[destination].wake = &wake;
+    void attach(i64 destination, ShardWakeChannel& wake) {
+        ShardSlot slot;
+        if (slot.try_set(destination) && slot < shard_count_.value())
+            slot.at(endpoints_).wake = &wake;
     }
 
     void close(u32 destination) {
-        if (destination < shard_count_)
-            endpoints_[destination].closed.store(true, std::memory_order_release);
+        ShardSlot slot;
+        if (slot.try_set(destination) && slot < shard_count_.value())
+            slot.at(endpoints_).closed.store(true, std::memory_order_release);
     }
 
     bool send(u32 source, i64 target_shard, const CacheNotifyMessage& message) {
-        if (source >= shard_count_) return false;
-        range_int<0, 65> destination;
-        if (!destination.try_set(target_shard) || destination.value() >= shard_count_) return false;
-        const u32 destination_index = destination.to<u32>();
-        if (destination_index == source) return apply_(message) == CacheNotifyApplyResult::Applied;
-        auto& endpoint = endpoints_[destination_index];
-        auto* queue = ring(source, destination_index);
-        if (!queue || !endpoint.wake) return false;
-        if (endpoint.closed.load(std::memory_order_acquire) || !queue->stage(message)) return false;
-        queue->publish();
+        ShardSlot source_slot, destination;
+        if (!source_slot.try_set(source) || source_slot >= shard_count_.value() ||
+            !destination.try_set(target_shard) || destination >= shard_count_.value())
+            return false;
+        if (destination == source_slot.value())
+            return apply_(message) == CacheNotifyApplyResult::Applied;
+        auto& endpoint = destination.at(endpoints_);
+        if (!endpoint.wake) return false;
+        auto& queue = ring(source_slot, destination);
+        if (endpoint.closed.load(std::memory_order_acquire) || !queue.stage(message)) return false;
+        queue.publish();
         endpoint.wake->notify_published();
         return true;
     }
 
     bool has_incoming(u32 destination) {
-        if (destination >= shard_count_) return false;
-        range_int<0, 65> source;
-        while (source.value() < shard_count_) {
-            if (source.value() != destination) {
-                auto* queue = ring(source.to<u32>(), destination);
-                if (!queue) return false;
-                if (queue->has_incoming()) return true;
-            }
-            if (!source.try_set((source + range_constant<1>()).value())) return false;
+        ShardSlot target;
+        if (!target.try_set(destination) || target >= shard_count_.value()) return false;
+        const auto* queues = row(target);
+        for (ShardSlot source;;) {
+            if (source != target.value() && queues[source.index()].has_incoming()) return true;
+            const auto next = source + range_constant<1>();
+            if (next == shard_count_.value()) return false;
+            if (!source.try_set(next.value())) return false;
         }
-        return false;
     }
 
     void drain(u32 destination) {
         constexpr i32 kPerTurn = 16;
         constexpr i32 kPerSource = 4;
-        if (destination >= shard_count_) return;
-        auto& next = endpoints_[destination].next_source;
+        ShardSlot target;
+        if (!target.try_set(destination) || target >= shard_count_.value()) return;
+        auto* queues = row(target);
+        auto& next = target.at(endpoints_).next_source;
         range_int<0, 17> remaining = range_constant<kPerTurn>();
-        range_int<0, 65> visited;
-        while (visited.value() < shard_count_ && remaining.value() > 0) {
-            if (next.value() >= shard_count_) return;
-            const u32 source = next.to<u32>();
-            const auto advanced = next + range_constant<1>();
-            if (advanced == shard_count_ || !next.try_set(advanced.value()))
+        ShardCount visited;
+        while (visited < shard_count_.value() && remaining != 0) {
+            if (next >= shard_count_.value()) return;
+            const auto source = next;
+            const auto advanced = source + range_constant<1>();
+            if (advanced == shard_count_.value() || !next.try_set(advanced.value()))
                 next = range_constant<0>();
-            if (source == destination) {
+            if (source == target.value()) {
                 if (!visited.try_set((visited + range_constant<1>()).value())) return;
                 continue;
             }
-            auto* queue = ring(source, destination);
-            if (!queue) return;
+            auto& queue = queues[source.index()];
             range_int<0, 5> count;
             while (count.value() < kPerSource && count.value() < remaining.value()) {
                 CacheNotifyMessage message{};
-                if (!queue->peek(message)) break;
+                if (!queue.peek(message)) break;
                 const CacheNotifyApplyResult result = apply_(message);
                 if (result == CacheNotifyApplyResult::Retry) break;
-                queue->consume_one();
+                queue.consume_one();
                 if (!count.try_set((count + range_constant<1>()).value())) return;
             }
             if (!remaining.try_set((remaining - count).value())) return;
