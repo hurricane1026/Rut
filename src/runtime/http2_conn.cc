@@ -1415,7 +1415,7 @@ struct FrameResult {
             goaway_sent = w.emit<kLongControlFrame>(
                               write_goaway, last_stream_id, Http2Error::InternalError) ||
                           goaway_sent;
-            *out_written = w.used().value();
+            *out_written = w.len();
             return {pos.value(), true};
         }
         for (const auto slot : slots) {

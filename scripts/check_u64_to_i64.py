@@ -912,17 +912,17 @@ def main():
                         '-isystem', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/uaf_pointer_gate_cases.cc'], check=True)
     uaf_allocator_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-allocator-gate']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *uaf_allocator_verify_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/uaf_allocator_gate_cases.cc'], check=True)
     uaf_heap_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-heap-gate']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *uaf_heap_verify_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/uaf_heap_gate_cases.cc'], check=True)
     uaf_cfg_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-cfg-gate']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *uaf_cfg_verify_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/uaf_cfg_gate_cases.cc'], check=True)
