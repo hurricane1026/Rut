@@ -12382,9 +12382,9 @@ Regex capture results use the native `regexCapture(str, re"literal", group)`
 builtin with an optional string result. This does not implement an approximate
 Swift Regex.Match carrier. Vectorscan cannot expose capturing subexpressions;
 a pinned static runtime-free RE2 fork at
-`1779541d8af3439c1946934f135d5e368929c860` is used only for captures, leaving
+`f18f70fc614a3abdc74fc6fcb1607c159141f3d1` is used only for captures, leaving
 Boolean matching unchanged. Its source archive is verified by SHA-256
-`571e8a57b49830b5e6a55ff1034c8ae88567c63fc4823087e468010e15c07603`. The
+`c6f1f1b019479be26edb8114d4da525d4c7f802a02da0ff1beb872e407a0ceac`. The
 engine is isolated behind `regex_capture.h`; callers and native artifacts never
 expose RE2 types. Native artifacts save/recompile bounded source at startup
 (RUTCAP2 marker). Matching uses Latin-1 byte semantics, leftmost-first captures
