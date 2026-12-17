@@ -11309,28 +11309,30 @@ TEST(jit, vectorscan_matches_supports_patterns_longer_than_capture_limit) {
     rir.destroy();
 }
 
-TEST(jit, regex_slot_growth_preserves_entries_and_rejects_overflow) {
+TEST(jit, regex_slot_growth_preserves_entries_and_reuses_rolled_back_slots) {
     JitEngine engine;
     auto* first = engine.alloc_regex_slot();
     REQUIRE(first != nullptr);
-    CHECK_EQ(engine.regex_slot_count, 1u);
-    CHECK_EQ(engine.regex_slot_cap, 16u);
-    for (i64 i = 1; i < 17; ++i) REQUIRE(engine.alloc_regex_slot() != nullptr);
-    CHECK_EQ(engine.regex_slot_count, 17u);
-    CHECK_EQ(engine.regex_slot_cap, 32u);
-    CHECK_EQ(engine.regex_slots[0], first);
-    engine.shutdown();
+    CHECK_EQ(engine.regex_slot_count(), 1);
+    for (i64 i = 1; i < 32; ++i) REQUIRE(engine.alloc_regex_slot() != nullptr);
+    auto* boundary = engine.alloc_regex_slot();
+    REQUIRE(boundary != nullptr);
+    boundary->symbol[0] = 'x';
 
-    JitEngine exhausted;
-    exhausted.regex_slot_count = 0x80000000u;
-    exhausted.regex_slot_cap = 0x80000000u;
-    CHECK(exhausted.alloc_regex_slot() == nullptr);
-    CHECK(exhausted.regex_slots == nullptr);
-    CHECK_EQ(exhausted.regex_slot_count, 0x80000000u);
-    CHECK_EQ(exhausted.regex_slot_cap, 0x80000000u);
-    exhausted.regex_slot_count = 0;
-    exhausted.regex_slot_cap = 0;
-    exhausted.shutdown();
+    CHECK_EQ(engine.regex_slot_count(), 33);
+    CHECK_EQ(engine.regex_slot(0), first);
+    CHECK_EQ(engine.regex_slot(32), boundary);
+    CHECK(engine.regex_slot(33) == nullptr);
+    CHECK(engine.regex_slot(-1) == nullptr);
+
+    engine.rollback_regex_symbols(32);
+    CHECK_EQ(engine.regex_slot_count(), 32);
+    CHECK(engine.regex_slot(32) == nullptr);
+    CHECK_EQ(engine.alloc_regex_slot(), boundary);
+    CHECK_EQ(engine.regex_slot(32)->symbol[0], '\0');
+    engine.shutdown();
+    CHECK_EQ(engine.regex_slot_count(), 0);
+    CHECK(engine.regex_slot(0) == nullptr);
 }
 
 TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
@@ -11363,7 +11365,7 @@ TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    CHECK(engine.regex_slot_count == 1);
+    CHECK(engine.regex_slot_count() == 1);
 
     engine.shutdown();
     tc.destroy();
@@ -11483,7 +11485,7 @@ TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     JitEngine engine;
     REQUIRE(engine.init());
     CHECK(!engine.compile(cg.mod, cg.ctx));
-    CHECK(engine.regex_slot_count == 0);
+    CHECK(engine.regex_slot_count() == 0);
 
     TestContext tc_valid;
     REQUIRE(tc_valid.init());
@@ -11505,7 +11507,7 @@ TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     auto cg_valid = codegen(tc_valid.mod);
     REQUIRE(cg_valid.ok);
     REQUIRE(engine.compile(cg_valid.mod, cg_valid.ctx));
-    CHECK(engine.regex_slot_count == 1);
+    CHECK(engine.regex_slot_count() == 1);
 
     engine.shutdown();
     tc_valid.destroy();

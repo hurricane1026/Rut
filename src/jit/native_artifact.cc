@@ -90,9 +90,9 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!counted_symbols.try_set((counted_symbols + route_symbols).value())) return false;
     }
 
-    const u32 regex_count = p.engine.regex_slot_count;
-    if (regex_count > p.engine.regex_slot_cap || (regex_count != 0 && !p.engine.regex_slots))
-        return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> regex_count_checked;
+    if (!regex_count_checked.try_set(p.engine.regex_slot_count())) return false;
+    const u32 regex_count = regex_count_checked.to<u32>();
     constexpr auto kArtifactRegexCap =
         range_constant<UINT32_MAX>().divided_by<sizeof(native::Regex)>();
     checked_index_range<kArtifactRegexCap.value()> regex_slots;
@@ -122,8 +122,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (!blob_size.try_set(fixed_extent.value())) return false;
     const auto regex_budget = range_constant<UINT32_MAX>() - blob_size;
     for (const auto slot : regex_slots) {
-        const auto* regex = p.engine.regex_slots[slot.index()];
-        if (!regex || !regex->db) return false;
+        const auto* regex = p.engine.regex_slot(slot.index());
+        if (!regex || !regex->database()) return false;
     }
 
     struct Database {
@@ -147,7 +147,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     ArtifactBytes regex_bytes;
     for (const auto slot : regex_slots) {
         auto& database = databases[slot.index()];
-        auto* handle = p.engine.regex_slots[slot.index()]->db;
+        auto* handle = p.engine.regex_slot(slot.index())->database();
         if (!rut_helper_regex_serialize(handle, &database.data, &database.size, &database.mapped))
             return false;
         ArtifactBytes size;
@@ -358,7 +358,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!reserve(regex_pos, regex_end, database_size)) return false;
         auto& regex = regexes[slot.index()];
         snprintf(
-            regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[slot.index()]->symbol);
+            regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slot(slot.index())->symbol);
         regex.database_offset = start.to_u64();
         regex.database_size = database_size.to<decltype(regex.database_size)>();
         if (database_size != 0) {
