@@ -3178,19 +3178,20 @@ struct RegexScratchCache {
         hs_scratch_t* scratch = nullptr;
         if (hs_alloc_scratch(handle->db, &scratch) != HS_SUCCESS || !scratch) return nullptr;
         const auto current = checked_count();
-        SlotCount next_count;
-        if (!next_count.try_set((current + range_constant<1>()).value()) ||
-            !reserve(next_count.to<decltype(count)>())) {
+        constexpr auto one = range_constant<1>();
+        range_int<0, 1LL << 30> position;
+        if (!position.try_set(current.value()) ||
+            !reserve((position + one).to<decltype(count)>())) {
             hs_free_scratch(scratch);
             return nullptr;
         }
-        slots[current.index()] = {handle, handle->generation, scratch};
-        if (!insert_index(handle->generation, current.to<decltype(count)>())) {
-            slots[current.index()] = {};
+        slots[position.index()] = {handle, handle->generation, scratch};
+        if (!insert_index(handle->generation, position.to<decltype(count)>())) {
+            slots[position.index()] = {};
             hs_free_scratch(scratch);
             return nullptr;
         }
-        count = next_count.to<decltype(count)>();
+        count = (position + one).to<decltype(count)>();
         return scratch;
     }
 
