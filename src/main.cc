@@ -862,7 +862,7 @@ template <typename EventLoopType>
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
-        const u32 ring_count = source_live_ring_count.to<u32>();
+        const auto ring_count = source_live_ring_count.to<decltype(shard_count)>();
         auto started =
             source_live_host_profile
                 ? source_live_session.start_host(static_cast<SourceAccessLogFd&&>(*source_live_fd),

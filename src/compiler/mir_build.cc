@@ -1723,7 +1723,7 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
 }
 
 // Equal source positions retain emission order unless the caller supplies a tie-breaker.
-template <typename Step, u32 Cap, typename Before>
+template <typename Step, auto Cap, typename Before>
 [[nodiscard]] static bool sort_route_steps(FixedVec<Step, Cap>& steps, Before before) {
     checked_index_range<Cap> slots;
     if (!decltype(slots)::try_make(steps.len, &slots)) return false;

@@ -304,12 +304,12 @@ static const rir::Type* payload_opt_type(const VariantLoweringInfo& info, MirTyp
     ErrorLoweringInfo info{};
     Str stable_name = name;
     if (name.len.value() != 0) {
-        u32 name_size = 0;
-        if (!name.ptr || !name.len.to(&name_size))
+        range_int<0, __int128_t{UINT32_MAX} + 1> name_size;
+        if (!name.ptr || !name_size.try_set(name.len.value()))
             return frontend_error(FrontendError::OutOfMemory);
         char* name_copy = builder.mod->arena->alloc_array<char>(name_size);
         if (!name_copy) return frontend_error(FrontendError::OutOfMemory);
-        __builtin_memcpy(name_copy, name.ptr, name_size);
+        __builtin_memcpy(name_copy, name.ptr, name_size.to_u64());
         stable_name = {name_copy, name.len};
     }
     auto error_opt_ty = builder.make_type(rir::TypeKind::Optional, error_type);

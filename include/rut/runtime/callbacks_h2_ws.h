@@ -169,7 +169,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     GrpcExchange& x,
     const ParsedResponse& response,
     hpack::Header (&headers)[Http2Conn::kMaxHeadersPerReq],
-    u32* count,
+    i64* count,
     char* names,
     i64 capacity) {
     checked_index_range<kMaxHeaders> response_slots;
@@ -190,7 +190,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
     status[2] = last_decimal_digit(range_int{c.resp_status}.to_u64());
     headers[0] = {{":status", 7}, {status, 3}};
     range_int<1, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> written;
-    *count = written.to<u32>();
+    *count = written.value();
     StrLength remaining = scratch - range_constant<3>();
     for (const auto i : response_slots) {
         const auto& h = i.at(response.headers);
@@ -234,7 +234,7 @@ void h2ws_h1_drive(Loop* loop, Connection& c) {
         }
         slot.at(headers) = {{name, h.name.len}, h.value};
         written = slot + range_constant<1>();
-        *count = written.to<u32>();
+        *count = written.value();
         remaining = next_remaining;
     }
     if (!kUpgraded) {
@@ -295,7 +295,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         }
         hpack::Header headers[Http2Conn::kMaxHeadersPerReq];
         char names[Http2Conn::kHeaderScratchCap];
-        u32 count = 0;
+        i64 count = 0;
         if (!h2ws_h1_response_headers(c, *x, response, headers, &count, names, sizeof(names))) {
             x->failure = 13;
             x->response_end = true;

@@ -1448,7 +1448,7 @@ TEST(http2_websocket, http1_response_header_slots_and_name_scratch) {
     GrpcExchange x{};
     hpack::Header headers[Http2Conn::kMaxHeadersPerReq]{};
     char names[(kScratchSize + range_constant<1>()).value()];
-    u32 count = 0;
+    i64 count = 0;
     memset(names, '#', sizeof(names));
     REQUIRE(h2ws_h1_response_headers(c, x, response, headers, &count, names, kScratchSize.value()));
     CHECK_EQ(count, Http2Conn::kMaxHeadersPerReq);
@@ -1497,7 +1497,7 @@ TEST(http2_websocket, http1_response_connection_nomination_matches_exact_tokens)
     GrpcExchange x{};
     hpack::Header headers[Http2Conn::kMaxHeadersPerReq]{};
     char names[16];
-    u32 count = 0;
+    i64 count = 0;
     REQUIRE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
     REQUIRE(count == 2);
     CHECK(headers[1].name.eq(lit_str("x-version")));
@@ -2461,7 +2461,7 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
         h2.init_client();
         h2.grpc.upstream = from_client;
         h2.grpc.preface_sent = h2.peer_settings_seen = true;
-        connection.h2 = &h2;
+        loop.bind_h2(connection, &h2);
         auto* stream = h2.open_stream(1);
         REQUIRE(stream != nullptr);
         stream->send_window = kPayload;
@@ -2540,6 +2540,7 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
         CHECK_EQ(buffered, 0);
         CHECK_EQ(exchange.staged_response_bytes, from_client ? 0u : kPayload);
         CHECK_EQ(exchange.failure, 0u);
+        loop.unbind_h2(connection);
     };
     check_direction(true);
     check_direction(false);

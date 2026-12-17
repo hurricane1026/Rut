@@ -148,8 +148,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             return false;
     }
     if (!blob_size.try_set((blob_size + regex_bytes).value())) return false;
-    const u32 view_count = views.to<u32>();
-    const u32 symbol_count = counted_symbols.to<u32>();
+    const auto view_count = views.to<decltype(native::Header::relocation_count)>();
+    const auto symbol_count = counted_symbols.to<decltype(native::Header::symbol_count)>();
     const u64 size = blob_size.to_u64();
     auto* bytes = reinterpret_cast<u8*>(arena.alloc(blob_size));
     if (!bytes) return false;

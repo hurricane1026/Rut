@@ -9207,7 +9207,6 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     if (!body.try_set(req.has_content_length ? req.content_length : 0) ||
         !request_end.try_set_at_most(body_start + body, total))
         return false;
-    const u32 body_len = body.to<u32>();
     const auto suffix = (total - request_end).max(range_constant<0>());
     const u8* end = data + body_start.index();
     const u8* line_end = data;
@@ -9656,7 +9655,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                         // from the parsed integer. A validated
                         // `Content-Length` value such as `0004` therefore
                         // reaches the upstream unchanged, not renumbered to
-                        // `4`. `body_len` (parsed from this same, already
+                        // `4`. `body` (parsed from this same, already
                         // OWS-trimmed `value_start`/`value_end` via
                         // `parse_uint`, which accepts only the digits
                         // `0`-`9` -- a leading `+` or embedded whitespace
@@ -9710,8 +9709,9 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     if (conn.recv_buf.write(conn.send_buf.data(), conn.send_buf.len()) != conn.send_buf.len())
         return false;
     conn.req_header_end = new_header_len;
-    conn.req_initial_send_len = wrapping_add(range_int{new_header_len}.template to<u32>(),
-                                             range_int{body_len}.template to<u32>());
+    conn.req_initial_send_len =
+        wrapping_add(range_int{new_header_len}.template to<decltype(conn.req_header_end)>(),
+                     body.to<decltype(conn.req_header_end)>());
     conn.req_size = conn.req_initial_send_len;
     conn.req_keep_alive = true;
     conn.request_policy_id = policy_id;
