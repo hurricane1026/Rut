@@ -70,12 +70,14 @@ struct ResponseBodyChain {
         return reinterpret_cast<const u8*>(node) + range_constant<kHeader>().index();
     }
 
-    // A retained empty node may still name its terminal payload position.
     template <typename NodeType>
     [[nodiscard]] static auto payload_at(NodeType* node, detail::PhysicalExtent offset) {
         constexpr auto max_payload =
             range_constant<SlicePool::kBulkSliceSize>() - range_constant<kHeader>();
-        return payload(node) + range_int{offset}.min(max_payload).index();
+        range_int<0, max_payload.value()> slot;
+        if (slot.try_set(offset)) return payload(node) + slot.index();
+        // Only an empty span can reach the largest payload's endpoint.
+        return payload(node) + max_payload.index();
     }
 
     static u32 payload_capacity(const SlicePool& pool, const Node* node) {
