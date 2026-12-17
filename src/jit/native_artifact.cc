@@ -4,13 +4,13 @@
 #include "rut/common/range_int.h"
 #include "rut/jit/codegen.h"
 #include "rut/jit/runtime_helpers.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/serve_loader.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <llvm-c/Core.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -54,31 +54,14 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     range_int<0, __int128_t{UINT32_MAX} + 1> regex_count_checked;
     if (!regex_count_checked.try_set(p.engine.regex_slot_count())) return false;
     const u32 regex_count = regex_count_checked.to<u32>();
-    struct Database {
-        char* data;
-        u64 size;
-        bool mapped;
-    };
-    auto* databases = arena.alloc_array<Database>(regex_count);
-    if (regex_count && !databases) return false;
-    struct DatabaseCleanup {
-        Database* databases;
-        u32 count;
-        ~DatabaseCleanup() {
-            for (u32 i = 0; i < count; i++)
-                rut_helper_regex_serialized_free(
-                    databases[i].data, databases[i].size, databases[i].mapped);
-        }
-    } database_cleanup{databases, regex_count};
+    MappedArray<SerializedRegex> databases;
+    if (regex_count && !databases.init(regex_count)) return false;
     u64 regex_bytes = 0;
     for (u32 i = 0; i < regex_count; i++) {
         const auto* slot = p.engine.regex_slot(i);
-        if (!slot) return false;
-        if (!rut_helper_regex_serialize(
-                slot->database(), &databases[i].data, &databases[i].size, &databases[i].mapped))
-            return false;
-        if (databases[i].size > 0xffffffffu) return false;
-        regex_bytes += databases[i].size;
+        if (!slot || !databases[i].encode(slot->database())) return false;
+        if (databases[i].size() > 0xffffffffu) return false;
+        regex_bytes += databases[i].size();
     }
     u32 symbol_count = c.timer_count;
     for (u32 i = 0; i < c.route_count; i++) {
@@ -226,9 +209,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!slot) return false;
         snprintf(regex.symbol, sizeof(regex.symbol), "%s", slot->symbol);
         regex.database_offset = pos;
-        regex.database_size = static_cast<u32>(databases[i].size);
-        memcpy(bytes + pos, databases[i].data, databases[i].size);
-        pos += databases[i].size;
+        range_int<0, __int128_t{UINT32_MAX} + 1> database_size;
+        if (!database_size.try_set(databases[i].size())) return false;
+        regex.database_size = database_size.to<u32>();
+        memcpy(bytes + pos, databases[i].data(), databases[i].size());
+        pos += databases[i].size();
         auto db = LLVMGetNamedGlobal(p.native_module, regex.symbol);
         if (!db) return false;
         LLVMSetInitializer(db, LLVMConstNull(LLVMGlobalGetValueType(db)));

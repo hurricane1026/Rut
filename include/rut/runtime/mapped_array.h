@@ -9,9 +9,9 @@
 
 namespace rut {
 
-// Stable-address, mmap-backed storage for fixed-capacity runtime tables.
+// mmap-backed tables with stable addresses until destruction or explicit growth.
 // Constructing a default instance allocates nothing. init() is idempotent only
-// for the same size; changing size requires destroy() first.
+// for the same size.
 template <typename T>
 class MappedArray {
 public:
@@ -52,6 +52,31 @@ public:
         ptr_ = static_cast<T*>(region);
         count_ = count;
         return {};
+    }
+
+    // Grow a movable table of trivial elements. Any views into its old
+    // storage expire on success. A failed growth leaves the old table intact.
+    [[nodiscard]] bool reserve_trivial(i64 count)
+        requires(__is_trivially_copyable(T))
+    {
+        range_int<0, __int128_t{UINT32_MAX} + 1> requested;
+        if (!requested.try_set(count)) return false;
+        if (requested <= count_) return true;
+
+        MappedArray next;
+        if (!next.init_lazy(requested.to<u32>())) return false;
+        if (constructed_) {
+            next.construct_to(constructed_);
+            // The old mapping bounds the entire constructed prefix.
+            __builtin_memcpy(next.ptr_, ptr_, range_int{constructed_}.to_u64() * sizeof(T));
+        }
+
+        destroy();
+        ptr_ = next.ptr_;
+        count_ = next.count_;
+        constructed_ = next.constructed_;
+        next.ptr_ = nullptr;
+        return true;
     }
 
     // Maps the region with MAP_POPULATE (when supported) without running

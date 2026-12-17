@@ -14,6 +14,7 @@
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
@@ -23,7 +24,6 @@
 #include <llvm-c/Core.h>
 #include <llvm-c/Linker.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 namespace rut::jit {
@@ -195,9 +195,8 @@ struct Ctx {
         LLVMValueRef db_global;
         bool capture = false;
     };
-    RegexGlobalEntry* regex_globals;
+    MappedArray<RegexGlobalEntry> regex_globals;
     u32 regex_global_count;
-    u32 regex_global_cap;
     bool failed = false;
 
     void init_types() {
@@ -932,16 +931,19 @@ struct Ctx {
 
         LLVMValueRef db_global = LLVMAddGlobal(llvm_mod, ptr_ty, db_name);
         LLVMSetLinkage(db_global, LLVMExternalLinkage);
-        if (regex_global_count == regex_global_cap) {
-            u32 new_cap = regex_global_cap ? regex_global_cap * 2 : 32;
-            void* p = realloc(regex_globals, sizeof(RegexGlobalEntry) * new_cap);
-            if (p) {
-                regex_globals = static_cast<RegexGlobalEntry*>(p);
-                regex_global_cap = new_cap;
+        const auto kCapacity = range_int{regex_globals.size()};
+        const i64 kNextCapacity = kCapacity.value() ? kCapacity.scaled_by<2>().value() : 32;
+        // The table is a deduplication cache. An uncached global remains valid
+        // when there is no space to remember it.
+        if (range_int{regex_global_count}.value() < kCapacity.value() ||
+            regex_globals.reserve_trivial(kNextCapacity)) {
+            range_int<0, UINT32_MAX> index;
+            if (index.try_set(regex_global_count)) {
+                const auto next_count = (index + range_constant<1>()).to<u32>();
+                regex_globals.construct_to(next_count);
+                regex_globals[index.to<u32>()] = {pattern, db_global, capture};
+                regex_global_count = next_count;
             }
-        }
-        if (regex_global_count < regex_global_cap) {
-            regex_globals[regex_global_count++] = {pattern, db_global, capture};
         }
         return LLVMBuildLoad2(builder, ptr_ty, db_global, "regex.db");
     }
@@ -5813,9 +5815,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.type_cache_count = 0;
     c.regex_module_id = next_regex_module_id.fetch_add(1);
     c.regex_count = 0;
-    c.regex_globals = nullptr;
     c.regex_global_count = 0;
-    c.regex_global_cap = 0;
 
     c.init_types();
 
@@ -5828,7 +5828,6 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     }
 
     LLVMDisposeBuilder(c.builder);
-    free(c.regex_globals);
 
     if (!ok) {
         LLVMDisposeModule(c.llvm_mod);

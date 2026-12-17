@@ -3,6 +3,7 @@
 // SliceArena: SlicePool-backed, fixed 16KB blocks (runtime hot path).
 #include "fault_injection.h"
 #include "rut/runtime/arena.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/response_body_chain.h"
 #include "rut/runtime/slab_pool.h"
 #include "rut/runtime/slice_pool.h"
@@ -378,6 +379,26 @@ TEST(block, three_block_chain) {
 // ============================================================
 // Basic allocation (from clapdb ArenaTest.AllocateTest)
 // ============================================================
+
+TEST(arena, mapped_array_growth_preserves_constructed_prefix) {
+    MappedArray<i64> entries;
+    REQUIRE(entries.init_lazy(2));
+    entries.construct_to(1);
+    entries[0] = 17;
+    {
+        ScopedMemoryFault fault(1);
+        CHECK(!entries.reserve_trivial(4));
+    }
+    CHECK_EQ(entries.size(), 2u);
+    CHECK_EQ(entries[0], 17);
+
+    REQUIRE(entries.reserve_trivial(4));
+    CHECK_EQ(entries.size(), 4u);
+    CHECK_EQ(entries.constructed(), 1u);
+    CHECK_EQ(entries[0], 17);
+    entries.construct_to(3);
+    CHECK_EQ(entries[2], 0);
+}
 
 TEST(arena, init_succeeds) {
     MmapArena a;
