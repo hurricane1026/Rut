@@ -46,6 +46,20 @@ static constexpr u64 provided_buffer_ring_size(u32 count) {
     return (kHeader + range_int(count).scaled_by<sizeof(io_uring_buf)>()).to_u64();
 }
 
+using IoUringRingWord =
+    decltype(io_sqring_offsets::head);  // RUT_32BIT: ABI Linux io_uring ring word and offset.
+template <typename T, i64 Begin, __int128_t End>
+[[nodiscard]] static T* checked_ring_field(u8* base,
+                                           IoUringRingWord offset,
+                                           range_int<Begin, End> extent) {
+    const auto position = range_int{offset};
+    range_int<0, End> start;
+    if (bounded_remainder<alignof(T)>(position.to_u64()) != 0 ||
+        !start.try_set_at_most(position, extent - range_constant<sizeof(T)>()))
+        return nullptr;
+    return reinterpret_cast<T*>(base + start.index());
+}
+
 static_assert([] {
     IoUringPosition head{UINT32_MAX};
     if (head.distance_to(0) != 1 || head.advanced_by(2).slot(7) != 1) return false;
@@ -373,9 +387,9 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     cq_ring_entries = params.cq_entries;
 
     // Map SQ ring
-    sq_ring_sz =
-        (range_int(params.sq_off.array) + range_int(params.sq_entries).scaled_by<sizeof(u32)>())
-            .to_u64();
+    const auto sq_extent = range_int(params.sq_off.array) +
+                           range_int(params.sq_entries).scaled_by<sizeof(IoUringRingWord)>();
+    sq_ring_sz = sq_extent.to_u64();
     if (sq_ring_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -395,12 +409,16 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     sq_ring_ptr = reinterpret_cast<char*>(sq_mem);
 
     auto* sq_base = reinterpret_cast<u8*>(sq_ring_ptr);
-    sq_head = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.head}.template to<i64>());
-    sq_tail = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.tail}.template to<i64>());
-    sq_flags = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.flags}.template to<i64>());
-    sq_ring_mask =
-        reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.ring_mask}.template to<i64>());
-    sq_array = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.array}.template to<i64>());
+    sq_head = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.head, sq_extent);
+    sq_tail = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.tail, sq_extent);
+    sq_flags = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.flags, sq_extent);
+    sq_ring_mask = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.ring_mask, sq_extent);
+    sq_array = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.array, sq_extent);
+    if (!sq_head || !sq_tail || !sq_flags || !sq_ring_mask || !sq_array) {
+        last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
+        shutdown();
+        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+    }
 
     // Map SQEs
     sqes_sz = range_int{params.sq_entries}.scaled_by<sizeof(io_uring_sqe)>().to_u64();
@@ -424,9 +442,9 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     sq_entries = sqes_ptr;
 
     // Map CQ ring
-    cq_ring_sz = (range_int(params.cq_off.cqes) +
-                  range_int(params.cq_entries).scaled_by<sizeof(io_uring_cqe)>())
-                     .to_u64();
+    const auto cq_extent = range_int(params.cq_off.cqes) +
+                           range_int(params.cq_entries).scaled_by<sizeof(io_uring_cqe)>();
+    cq_ring_sz = cq_extent.to_u64();
     if (cq_ring_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -446,12 +464,15 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     cq_ring_ptr = reinterpret_cast<char*>(cq_mem);
 
     auto* cq_base = reinterpret_cast<u8*>(cq_ring_ptr);
-    cq_head = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.head}.template to<i64>());
-    cq_tail = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.tail}.template to<i64>());
-    cq_ring_mask =
-        reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.ring_mask}.template to<i64>());
-    cq_entries =
-        reinterpret_cast<io_uring_cqe*>(cq_base + range_int{params.cq_off.cqes}.template to<i64>());
+    cq_head = checked_ring_field<IoUringRingWord>(cq_base, params.cq_off.head, cq_extent);
+    cq_tail = checked_ring_field<IoUringRingWord>(cq_base, params.cq_off.tail, cq_extent);
+    cq_ring_mask = checked_ring_field<IoUringRingWord>(cq_base, params.cq_off.ring_mask, cq_extent);
+    cq_entries = checked_ring_field<io_uring_cqe>(cq_base, params.cq_off.cqes, cq_extent);
+    if (!cq_head || !cq_tail || !cq_ring_mask || !cq_entries) {
+        last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
+        shutdown();
+        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+    }
 
     // Terminal-recv quarantine inventory (see the header): a FIFO ring sized for
     // the worst case of one window per CQ slot, plus an 8-byte-per-connection
