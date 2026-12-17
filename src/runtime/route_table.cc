@@ -398,30 +398,46 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
     // numerically inside the source pool without C++ array provenance, so
     // native pointer subtraction would itself be undefined even after the
     // address-range validation above.
-    u32 offsets[kMaxStrictLocalResponsePolicies][4]{};
-    const u32 used = range_int(source.strict_local_response_bytes_used)
-                         .min(range_int(kStrictLocalResponseBytesPoolBytes))
-                         .to<u32>();
-    auto checked_offset = [&] [[nodiscard]] (Str value, u32 * out) {
-        return byte_span_offset_within(
-            source.strict_local_response_bytes, used, value.ptr, value.len.value(), out);
+    using Extent = range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1>;
+    using Policies = checked_index_range<kMaxStrictLocalResponsePolicies>;
+    Extent offsets[kMaxStrictLocalResponsePolicies][4]{};
+    Extent used;
+    Policies policies;
+    if (!used.try_set(source.strict_local_response_bytes_used) ||
+        !Policies::try_make(source.strict_local_response_policy_count, &policies))
+        return false;
+    auto checked_offset = [&] [[nodiscard]] (Str value, Extent * out) {
+        decltype(strict_local_response_bytes_used) offset;
+        return byte_span_offset_within(source.strict_local_response_bytes,
+                                       used.value(),
+                                       value.ptr,
+                                       value.len.value(),
+                                       &offset) &&
+               out->try_set(offset);
     };
-    for (u32 i = 0; i < source.strict_local_response_policy_count; i++) {
-        const auto& src = source.strict_local_response_policies[i];
-        if (!checked_offset(src.reason, &offsets[i][0]) ||
-            !checked_offset(src.content_type, &offsets[i][1]) ||
-            !checked_offset(src.server, &offsets[i][2]) ||
-            !checked_offset(src.body, &offsets[i][3]))
+    for (auto i : policies) {
+        const auto& src = i.at(source.strict_local_response_policies);
+        auto& fields = i.at(offsets);
+        if (!checked_offset(src.reason, &fields[0]) ||
+            !checked_offset(src.content_type, &fields[1]) ||
+            !checked_offset(src.server, &fields[2]) || !checked_offset(src.body, &fields[3]))
             return false;
     }
 
-    if (source.strict_local_response_bytes_used != 0)
-        __builtin_memcpy(strict_local_response_bytes,
-                         source.strict_local_response_bytes,
-                         source.strict_local_response_bytes_used);
-    for (u32 i = 0; i < source.strict_local_response_policy_count; i++) {
-        const auto& src = source.strict_local_response_policies[i];
-        auto& dst = strict_local_response_policies[i];
+    if (used != 0)
+        __builtin_memcpy(
+            strict_local_response_bytes, source.strict_local_response_bytes, used.to_u64());
+    auto anchor = [&](Extent offset, Str view) {
+        range_int<0, kStrictLocalResponseBytesPoolBytes> slot;
+        const char* const data = slot.try_set(offset.value())
+                                     ? strict_local_response_bytes + slot.index()
+                                     : strict_local_response_bytes + offset.index();
+        return Str{data, view.len.value()};
+    };
+    for (auto i : policies) {
+        const auto& src = i.at(source.strict_local_response_policies);
+        auto& dst = i.at(strict_local_response_policies);
+        const auto& fields = i.at(offsets);
         dst.version = src.version;
         dst.reserved0 = src.reserved0;
         dst.status_code = src.status_code;
@@ -429,18 +445,14 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
         dst.connection = src.connection;
         dst.head_mode = src.head_mode;
         dst.header_order = src.header_order;
-        dst.reason = {strict_local_response_bytes + range_int{offsets[i][0]}.template to<i64>(),
-                      src.reason.len.value()};
-        dst.content_type = {
-            strict_local_response_bytes + range_int{offsets[i][1]}.template to<i64>(),
-            src.content_type.len.value()};
-        dst.server = {strict_local_response_bytes + range_int{offsets[i][2]}.template to<i64>(),
-                      src.server.len.value()};
-        dst.body = {strict_local_response_bytes + range_int{offsets[i][3]}.template to<i64>(),
-                    src.body.len.value()};
+        dst.reason = anchor(fields[0], src.reason);
+        dst.content_type = anchor(fields[1], src.content_type);
+        dst.server = anchor(fields[2], src.server);
+        dst.body = anchor(fields[3], src.body);
     }
-    strict_local_response_bytes_used = source.strict_local_response_bytes_used;
-    strict_local_response_policy_count = source.strict_local_response_policy_count;
+    strict_local_response_bytes_used = used.to<decltype(strict_local_response_bytes_used)>();
+    strict_local_response_policy_count =
+        policies.size().to<decltype(strict_local_response_policy_count)>();
     for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
         pre_route_policy_ids[i] = source.pre_route_policy_ids[i];
         unmatched_policy_ids[i] = source.unmatched_policy_ids[i];
