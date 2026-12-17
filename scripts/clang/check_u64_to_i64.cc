@@ -15,6 +15,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/MD5.h"
@@ -5274,12 +5275,92 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return expr;
     }
 
-    void invalidate_consumed_lease_args(const FunctionDecl* callee,
-                                        llvm::ArrayRef<const Expr*> args,
-                                        unsigned arg_offset,
-                                        CfgState& state,
-                                        const Stmt* origin) {
+    // Summarize only direct forwarding bodies. A sole call executes on every
+    // normal return, so its parameter effects can be applied at the caller.
+    // Store positions, not ParmVarDecl identities: the caller may see a prototype.
+    using ForwardedEffects = llvm::SmallVector<unsigned, 2>;
+    llvm::DenseMap<const FunctionDecl*, ForwardedEffects> forwarded_effects;
+
+    static unsigned call_arg_offset(const CallExpr* call, const FunctionDecl* callee) {
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(callee);
+        return isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction()
+                   ? 1
+                   : 0;
+    }
+
+    ForwardedEffects forwarding_effects(const FunctionDecl* fn) {
+        const auto* key = fn->getCanonicalDecl();
+        if (auto it = forwarded_effects.find(key); it != forwarded_effects.end()) return it->second;
+        // A recursive cycle of pure forwarders has no terminal operation.
+        forwarded_effects.try_emplace(key);
+        const auto* method = dyn_cast<CXXMethodDecl>(fn);
+        if (method && method->isVirtual()) return {};
+        const FunctionDecl* definition = nullptr;
+        const auto* body = dyn_cast_or_null<CompoundStmt>(fn->getBody(definition));
+        if (!body || body->size() != 1) return {};
+        const Stmt* stmt = body->body_front();
+        const auto* ret = dyn_cast<ReturnStmt>(stmt);
+        const auto* expr = ret ? ret->getRetValue() : dyn_cast<Expr>(stmt);
+        const auto* call = dyn_cast_or_null<CallExpr>(strip_wrappers(expr));
+        if (!call) return {};
+        const auto* target = call->getDirectCallee();
+        if (!target) return {};
+
+        ForwardedEffects effects;
+        auto record = [&](const Expr* arg) {
+            const auto* param = dyn_cast_or_null<ParmVarDecl>(extract_direct_var(arg));
+            if (!param || param->getDeclContext() != definition) return;
+            QualType type = param->getType();
+            if (!type->isReferenceType() && !type->isPointerType()) return;
+            if (!is_tracked_owner_type(type) && !is_tracked_conn_type(type)) return;
+            unsigned index = param->getFunctionScopeIndex();
+            if (!llvm::is_contained(effects, index)) effects.push_back(index);
+        };
+        auto record_receiver = [&](const Expr* expr) {
+            const auto* member = dyn_cast_or_null<CXXMemberCallExpr>(strip_wrappers(expr));
+            if (!member || !is_consuming_method(member->getMethodDecl())) return;
+            const auto* obj = member->getImplicitObjectArgument();
+            if (obj && is_tracked_owner_type(obj->getType())) record(obj);
+        };
+        record_receiver(call);
+        const unsigned offset = call_arg_offset(call, target);
+        const bool closes = target->getIdentifier() && is_conn_destroy_method(target->getName());
+        bool forwarded = false;
+        for (unsigned i = 0; i < target->getNumParams() && i + offset < call->getNumArgs(); ++i) {
+            const auto* arg = call->getArg(i + offset);
+            // The input can itself be a consuming call, e.g. sink(lease.transfer()).
+            record_receiver(arg);
+            if (closes && is_tracked_conn_type(arg->getType())) {
+                record(arg);
+                break;
+            }
+            if (is_consuming_lease_param(target->getParamDecl(i)))
+                record(unwrap_consuming_arg(arg));
+            if (is_tracked_conn_type(arg->getType()) || is_tracked_owner_type(arg->getType()))
+                forwarded = true;
+        }
+        if (!closes && forwarded) {
+            for (unsigned i : forwarding_effects(target))
+                if (i + offset < call->getNumArgs()) record(call->getArg(i + offset));
+        }
+        forwarded_effects[key] = effects;
+        return effects;
+    }
+
+    void invalidate_consumed_args(const FunctionDecl* callee,
+                                  llvm::ArrayRef<const Expr*> args,
+                                  unsigned arg_offset,
+                                  CfgState& state,
+                                  const Stmt* origin) {
         if (!callee) return;
+        for (unsigned i : forwarding_effects(callee)) {
+            if (i + arg_offset >= args.size()) continue;
+            const auto* arg = args[i + arg_offset];
+            if (is_tracked_conn_type(arg->getType()))
+                invalidate_conns_from_expr(arg, state);
+            else if (is_tracked_owner_type(arg->getType()))
+                invalidate_owners(extract_owner_keys(arg, state), state, origin);
+        }
         const unsigned num_params = callee->getNumParams();
         for (unsigned i = 0; i < num_params && (i + arg_offset) < args.size(); ++i) {
             if (!is_consuming_lease_param(callee->getParamDecl(i))) continue;
@@ -5808,7 +5889,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 } else {
                     invalidate_conn_destroy_call(method, args, state);
                 }
-                invalidate_consumed_lease_args(method, args, 0, state, mcall);
+                invalidate_consumed_args(method, args, 0, state, mcall);
             }
             return;
         }
@@ -5818,12 +5899,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             for (const Expr* arg : call->arguments())
                 eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
             const FunctionDecl* callee = call->getDirectCallee();
-            unsigned arg_offset = 0;
+            const unsigned arg_offset = call_arg_offset(call, callee);
             if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(call)) {
-                if (const auto* method = dyn_cast_or_null<CXXMethodDecl>(callee);
-                    method && !method->isStatic()) {
-                    arg_offset = 1;
-                }
                 if (ocall->getOperator() == OO_Equal && ocall->getNumArgs() >= 1 &&
                     is_tracked_owner_type(ocall->getArg(0)->getType())) {
                     invalidate_owners(extract_owner_keys(ocall->getArg(0), state), state, ocall);
@@ -5831,7 +5908,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             }
             if (callee) {
                 const llvm::ArrayRef<const Expr*> args(call->getArgs(), call->getNumArgs());
-                invalidate_consumed_lease_args(callee, args, arg_offset, state, call);
+                invalidate_consumed_args(callee, args, arg_offset, state, call);
                 invalidate_conn_destroy_call(callee, args, state);
             }
             return;
@@ -5841,7 +5918,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             for (const Expr* arg : ctor_expr->arguments())
                 eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
             if (const CXXConstructorDecl* ctor = ctor_expr->getConstructor()) {
-                invalidate_consumed_lease_args(
+                invalidate_consumed_args(
                     ctor,
                     llvm::ArrayRef<const Expr*>(ctor_expr->getArgs(), ctor_expr->getNumArgs()),
                     0,

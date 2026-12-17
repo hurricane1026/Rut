@@ -72,6 +72,14 @@ and checks that all four reports are present and empty on Linux Clang Debug.
 A clean report covers the patterns recognized by the checks. It does not
 prove that every runtime path is free of lifetime errors.
 
+The CFG gate follows direct calls through helpers whose visible body consists
+of one call or a return of that call. It maps pointer and reference parameters
+back to the caller, including reordered arguments and nested forwarders.
+For example, after a helper calls `slot.release(pool)`, the caller must stop
+using aliases obtained from that slot. A helper that only reads the slot
+leaves those aliases valid. This inference does not cover conditional bodies,
+indirect calls, virtual dispatch or definitions in other translation units.
+
 The C++ runtime check treats
 `rut_crypto_span_v1` as a synchronous borrow. The C ABI keeps its
 `const uint8_t* data` member in [crypto_c.h](../include/rut/runtime/crypto_c.h).
