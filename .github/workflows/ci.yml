@@ -422,7 +422,7 @@ jobs:
             --uaf-heap-inventory uaf-heap-calls.jsonl \
             --strict-uaf-heap \
             --uaf-cfg-inventory uaf-cfg-findings.jsonl \
-            --strict-uaf-cfg --uaf-coverage uaf-coverage.json \
+            --strict-uaf-cfg --uaf-coverage uaf-coverage.json --llvm-config llvm-config-22 \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \

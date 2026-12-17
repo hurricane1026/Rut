@@ -131,6 +131,7 @@ struct FakeLoop {
     void close_conn(Connection&) {}
     void free_conn(Connection&) {}
     Connection* resolve_conn(i64) { return nullptr; }
+    // typestate-error@+1 {{parameter 'slice' not in expected state}}
     void free_ws_handshake_slice([[clang::param_typestate(unconsumed)]] [[clang::return_typestate(
         consumed)]] SliceLease&& slice) {
         slice.release(pool);
@@ -461,6 +462,7 @@ inline void bad_direct_consuming_lease_store(SlicePool& pool, FakeLoop* loop, Co
 
     SliceLease ws_lease{nullptr};
     u8* ws_ptr = ws_lease.data();
+    // typestate-error@+1 {{argument not in expected state}}
     loop->free_ws_handshake_slice(static_cast<SliceLease&&>(ws_lease));
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     ws_ptr[0] = 3;

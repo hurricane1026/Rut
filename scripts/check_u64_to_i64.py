@@ -165,8 +165,9 @@ def tracked_gate_inputs():
     # A new source directory must not silently fall outside the build.
     names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
     return {ROOT / name for name in names.decode().split('\0')
-            if not name.startswith(('third_party/', 'scripts/')) and
-            Path(name).suffix in GATE_EXTENSIONS}
+            if not name.startswith('third_party/') and
+            (Path(name).suffix in GATE_EXTENSIONS or
+             (name.endswith('.in') and Path(name[:-3]).suffix in GATE_EXTENSIONS))}
 
 
 def write_gate_coverage(output, expected, seen, command_count, platform):
@@ -671,6 +672,7 @@ def main():
     parser.add_argument('build', type=Path)
     parser.add_argument('plugin', type=Path)
     parser.add_argument('--clang', default='clang')
+    parser.add_argument('--llvm-config', default='llvm-config')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--inventory', type=Path)
     parser.add_argument('--arithmetic-inventory', type=Path,
@@ -1051,13 +1053,30 @@ def main():
     if args.uaf_coverage:
         # Only the syscall implementation requires the native macOS SDK.
         gate_inputs = tracked_gate_inputs() - {ROOT / 'src/runtime/kqueue_backend.cc'}
-        # Standalone examples and the optional allocator probe have no
-        # compile command in a normal build. Parse them without linking.
+        # Reuse the toolchain flags of the CI plugin build. Standalone
+        # tools and examples have no compile commands in a normal build.
+        tool_flags = shlex.split(subprocess.check_output(
+            [args.llvm_config, '--cxxflags'], text=True))
         for path in gate_inputs:
             if path.suffix not in TU_EXTENSIONS:
                 continue
             if path.is_relative_to(ROOT / 'examples'):
                 flags = ('-std=c17' if path.suffix == '.c' else '-std=c++23', '-Iinclude')
+            elif path.parent == ROOT / 'scripts/clang':
+                flags = ('-std=c++23', '-Iinclude')
+                if path.name in ('check_ring_iterator.cc', 'check_u64_to_i64.cc'):
+                    flags = (*tool_flags, '-std=c++17')
+                elif path.name == 'native_size_range_cases.cc':
+                    flags += ('--target=arm64-apple-darwin', '-ffreestanding')
+                elif path.name == 'borrow_cases.cc':
+                    flags += ('-Xclang', '-verify')
+                elif path.name == 'uaf_cfg_gate_cases.cc':
+                    flags += ('-Xclang', '-verify=typestate')
+            elif path.parent == ROOT / 'scripts/musl_derisk':
+                generated = args.build.resolve() / 'src/third_party'
+                flags = ('-std=gnu17', '-Ithird_party/vectorscan/src',
+                         f'-I{generated / "vectorscan"}', '-isystem',
+                         str(generated / 'openssl/install/include'))
             elif path == ROOT / 'tests/test_kqueue.cc':
                 flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-Iinclude', '-Itesting')
             elif path == ROOT / 'tests/simdjson/allocator_probe.cc':
@@ -1069,6 +1088,13 @@ def main():
         commands.update(gate_only)
     # A .cc included as text cannot stand in for its own compile command.
     gate_headers = {p for p in gate_inputs if p.suffix not in TU_EXTENSIONS | {'.C'}}
+    # CMake renders include/rut/*.h.in into the build's generated/rut tree.
+    # Require the rendered header to appear in an actual include trace.
+    generated_headers = {
+        args.build.resolve() / 'generated' / p.relative_to(ROOT / 'include').with_suffix(''): p
+        for p in gate_headers if p.suffix == '.in' and p.is_relative_to(ROOT / 'include')
+    }
+    gate_headers.update(generated_headers)
     gate_names = {p.name for p in gate_headers}
     production_count = sum(production for _, _, _, production in commands)
     if not production_count:
@@ -1159,6 +1185,7 @@ def main():
             for site, keys in observed_keys.items():
                 parameter_keys[site] |= keys
     sites = sorted(sites)
+    gate_seen.update(template for header, template in generated_headers.items() if header in gate_seen)
     missing_gate_inputs = args.uaf_coverage and write_gate_coverage(
         args.uaf_coverage, gate_inputs, gate_seen, len(commands), 'Linux')
     missing_strict_functions = [name for name in args.strict_signed_buffer_function

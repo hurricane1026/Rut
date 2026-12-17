@@ -78,18 +78,20 @@ The [Clang driver](../scripts/check_u64_to_i64.py) accepts
 `--uaf-coverage FILE` with all four strict gates enabled and no file
 exceptions. Linux writes `uaf-coverage.json`. The native macOS job writes
 `kqueue-uaf-coverage.json` for the backend source, its two headers and
-`tests/test_kqueue.cc`. Changes to kqueue or the gate implementation also
-trigger that job on pull requests.
+`tests/test_kqueue.cc`. Every pull request runs both platform checks,
+including changes to shared headers.
 
 The input list comes from Git and includes project C/C++ sources, headers
-and include fragments outside `third_party/` and `scripts/`. Compiler tools,
-intentional diagnostic fixtures and standalone portability experiments in
-`scripts/` have separate build requirements. Linux uses the JIT and GeoIP
+and include fragments outside `third_party/`. Linux syntax-checks the Clang tools
+with `--llvm-config` from the plugin build, verifies the borrow fixture and
+parses the musl probes against the build headers on the Linux host. This
+does not execute the probes on musl. Linux uses the JIT and GeoIP
 build, SIMD profiles, eBPF planner, standalone headers, benchmark fallbacks,
 examples and the simdjson probe. Linux also syntax-checks the kqueue test
 and both headers. Only `src/runtime/kqueue_backend.cc` needs the native
 macOS SDK. Each translation unit needs a compile
-command. Clang include traces supply header coverage. A new input missing
+command. Clang include traces supply header coverage, including the
+generated header for `include/rut/native_build_id.h.in`. A new input missing
 from the platform build fails the job.
 
 The report lists `seen` and `missing` files and separates `runtime_files`
