@@ -4003,7 +4003,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             const bool headers_only = conn.req_method == static_cast<u8>(LogHttpMethod::Head);
             if (rate_limit.retry_known) {
                 char retry_after[20];
-                const u32 retry_len =
+                const i64 retry_len =
                     rate_limit_retry_after_value(rate_limit.next_wait_us, retry_after);
                 const char* reason = status_reason(429);
                 Http1BufferExtent reason_len;

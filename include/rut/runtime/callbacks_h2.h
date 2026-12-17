@@ -647,7 +647,7 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
         return;
     }
     char retry_after[20];
-    const u32 retry_len = rate_limit_retry_after_value(decision.next_wait_us, retry_after);
+    const i64 retry_len = rate_limit_retry_after_value(decision.next_wait_us, retry_after);
     static constexpr char kRetryAfter[] = "retry-after";
     hpack::Header header{{kRetryAfter, sizeof(kRetryAfter) - 1}, {retry_after, retry_len}};
     const i64 before = d.resp_len;

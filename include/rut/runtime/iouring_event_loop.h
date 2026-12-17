@@ -5184,12 +5184,11 @@ public:
         c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
         if (response_read_deadline_uses_precise_timer(c)) {
             timer.remove(&c);
+            const auto timeout_ms = range_int{c.response_read_deadline_seconds}
+                                        .scaled_by<1000>()
+                                        .to<RouteConfig::NativeTimerInterval>();
             const bool precise_timer_ok = backend.add_response_read_timer(
-                c.id,
-                c,
-                range_int{c.response_read_deadline_seconds}.scaled_by<1000>().to<u32>(),
-                c.response_read_deadline_generation,
-                c.upstream_episode);
+                c.id, c, timeout_ms, c.response_read_deadline_generation, c.upstream_episode);
             if (!precise_timer_ok) {
                 c.clear_response_read_deadline();
                 return false;
@@ -5434,12 +5433,11 @@ public:
         if (!c.response_read_timer_owner_is_neutral()) return false;
         timer.remove(&c);
         c.response_read_timer_last_progress_ns = monotonic_ns();
+        const auto timeout_ms = range_int{c.response_read_deadline_seconds}
+                                    .scaled_by<1000>()
+                                    .to<RouteConfig::NativeTimerInterval>();
         return backend.add_response_read_timer(
-            c.id,
-            c,
-            range_int{c.response_read_deadline_seconds}.scaled_by<1000>().to<u32>(),
-            c.response_read_deadline_generation,
-            c.upstream_episode);
+            c.id, c, timeout_ms, c.response_read_deadline_generation, c.upstream_episode);
     }
 
     void disarm_response_read_deadline(Connection& c) {
@@ -7988,7 +7986,7 @@ public:
         const u32 used = head.distance_to(tail);
         return (range_int{backend.sq_ring_entries} - range_int{used} - range_constant<16>())
             .max(range_constant<0>())
-            .to<u32>();
+            .to<decltype(backend.sq_ring_entries)>();
     }
 
     void free_health_probe(Connection& c) {
@@ -8338,10 +8336,10 @@ public:
         const auto milliseconds = bounded_quotient<1'000'000>(delay_ns);
         range_int<0, 2> round_up;
         if (bounded_remainder<1'000'000>(delay_ns) != 0) round_up = range_constant<1>();
-        const u32 ms = (milliseconds + round_up)
-                           .max(range_constant<1>())
-                           .min(range_constant<UINT32_MAX>())
-                           .to<u32>();
+        const auto ms = (milliseconds + round_up)
+                            .max(range_constant<1>())
+                            .min(range_constant<UINT32_MAX>())
+                            .to<RouteConfig::NativeTimerInterval>();
         if (backend.add_yield_timeout(conn.id, conn, ms)) {
             conn.yield_armed = true;
             conn.yield_timeout_armed = true;

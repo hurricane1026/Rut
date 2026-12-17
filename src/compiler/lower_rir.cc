@@ -1669,7 +1669,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!array_type || array_type.value()->kind != rir::TypeKind::Array)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto allocated =
-            b.emit_array_new(array_type.value()->inner, slots.size().to<u32>(), location);
+            b.emit_array_new(array_type.value()->inner, slots.size().value(), location);
         if (!allocated) return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto fail = b.create_block(b.cur_func, lit("collect.fail"));
         auto success = b.create_block(b.cur_func, lit("collect.success"));
@@ -7464,7 +7464,9 @@ template <typename Predicate>
             }
             if (has_error_prelude) range_constant<0>().at(resume_blocks) = prelude_block;
             if (!b.set_explicit_resume_blocks(
-                    fn.value(), resume_blocks, resume_slots.size().to<u32>())) {
+                    fn.value(),
+                    resume_blocks,
+                    resume_slots.size().to<decltype(fn.value()->yield_count)>())) {
                 out.destroy();
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
@@ -7956,16 +7958,18 @@ template <typename Predicate>
                     // handlers without frame slots by leaving ctx.slot_count==0.
                     // Codegen defends against this by guarding slot writes with
                     // the stored slot_count.
+                    using HandlerSlot = decltype(jit::HandlerCtx::slot_count);
                     auto kind = b.emit_resume_event_kind({store_span.line, store_span.col});
-                    if (!kind || !b.emit_ctx_store_slot_i32(wait_kind_slot(wait_index).to<u32>(),
-                                                            kind.value(),
-                                                            {store_span.line, store_span.col})) {
+                    if (!kind ||
+                        !b.emit_ctx_store_slot_i32(wait_kind_slot(wait_index).to<HandlerSlot>(),
+                                                   kind.value(),
+                                                   {store_span.line, store_span.col})) {
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, store_span);
                     }
                     auto result = b.emit_resume_event_result({store_span.line, store_span.col});
                     if (!result ||
-                        !b.emit_ctx_store_slot_i32(wait_result_slot(wait_index).to<u32>(),
+                        !b.emit_ctx_store_slot_i32(wait_result_slot(wait_index).to<HandlerSlot>(),
                                                    result.value(),
                                                    {store_span.line, store_span.col})) {
                         out.destroy();

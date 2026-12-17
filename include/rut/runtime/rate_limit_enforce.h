@@ -14,7 +14,7 @@
 
 namespace rut {
 
-inline u32 rate_limit_retry_after_value(u64 wait_us, char* out) {
+[[nodiscard]] inline i64 rate_limit_retry_after_value(u64 wait_us, char* out) {
     const auto quotient = bounded_quotient<1'000'000>(wait_us);
     const auto remainder = bounded_remainder<1'000'000>(wait_us);
     range_int<0, __int128_t{UINT64_MAX / 1'000'000} + 2> seconds;
@@ -28,7 +28,7 @@ inline u32 rate_limit_retry_after_value(u64 wait_us, char* out) {
     range_int<1, 21> length;
     if (!length.try_set(digits.len.value())) return 0;
     __builtin_memcpy(out, digits.ptr, length.to_u64());
-    return length.to<u32>();
+    return length.value();
 }
 
 inline bool rate_limit_reason_precedes(RateLimitRejectReason a, RateLimitRejectReason b) {
