@@ -5111,7 +5111,7 @@ with at most 8 groups. Input is at most 8192 bytes. Compilation occurs during
 configuration/startup, never from runtime input. Captures borrow their subject;
 `set_path:` copies the final target into request Arena storage. Capture matching
 uses the pinned runtime-free RE2 fork at
-`8564f878c882b4b3782890cafdb291ae5f4a9b6e`, with Latin-1 byte semantics and an
+`1779541d8af3439c1946934f135d5e368929c860`, with Latin-1 byte semantics and an
 approximate 1 MiB compiled-program/DFA-cache budget. Backreferences and
 lookaround are not supported and reject at compile time. The fork does not
 require the C++ standard runtime, but it uses C heap allocation, including on
