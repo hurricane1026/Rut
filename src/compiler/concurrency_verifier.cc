@@ -8,6 +8,11 @@
 namespace rut::verify {
 namespace {
 
+// Stored graph references carry the full unsigned 32-bit domain including kNoIndex.
+template <typename T>
+concept PackedOrdinal = detail::RangeSource<T> && detail::kRangeSourceBegin<T> >= 0 &&
+                        detail::kRangeSourceEnd<T> <= __int128_t{UINT32_MAX} + 1;
+
 struct Node {
     State state{};
     u32 parent = kNoIndex;
@@ -58,6 +63,7 @@ struct Explorer {
     using StateId = decltype(Node::parent);
     using GraphId = range_int<0, __int128_t{UINT32_MAX} + 1>;
     using ActionId = decltype(Model::action_count);
+    using StoredActionId = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
     template <typename Index>
     struct Cursor {
@@ -99,7 +105,8 @@ struct Explorer {
     ActionSlots action_slots{};
     InvariantSlots invariant_slots{};
 
-    [[nodiscard]] bool load_state(u32 raw, StateCursor* out) const {
+    template <PackedOrdinal Stored>
+    [[nodiscard]] bool load_state(Stored raw, StateCursor* out) const {
         if (raw == kNoIndex) {
             out->has_value = false;
             return true;
@@ -111,7 +118,8 @@ struct Explorer {
         return true;
     }
 
-    [[nodiscard]] bool load_edge(u32 raw, EdgeCursor* out) const {
+    template <PackedOrdinal Stored>
+    [[nodiscard]] bool load_edge(Stored raw, EdgeCursor* out) const {
         if (raw == kNoIndex) {
             out->has_value = false;
             return true;
@@ -123,7 +131,8 @@ struct Explorer {
         return true;
     }
 
-    [[nodiscard]] bool load_action(u32 raw, ActionCursor* out) const {
+    template <PackedOrdinal Stored>
+    [[nodiscard]] bool load_action(Stored raw, ActionCursor* out) const {
         if (raw == kNoIndex) {
             out->has_value = false;
             return true;
@@ -179,13 +188,13 @@ struct Explorer {
         return false;
     }
 
-    void append(u32 action, StateIndex state) {
+    void append(StoredActionId action, StateIndex state) {
         range_int<0, Result::kMaxTrace> slot;
         if (!slot.try_set(result.trace_count)) {
             result.trace_truncated = true;
             return;
         }
-        slot.at(result.trace) = {action, nodes[state.index()].state};
+        slot.at(result.trace) = {action.to<ActionId>(), nodes[state.index()].state};
         result.trace_count = (slot + range_constant<1>()).to<decltype(result.trace_count)>();
     }
 
@@ -203,7 +212,7 @@ struct Explorer {
             if (!pop(scratch, &count, &at)) return false;
             StateCursor checked;
             if (!load_state(at, &checked) || !checked.has_value) return false;
-            append(nodes[checked.index.index()].parent_action, checked.index);
+            append(StoredActionId{nodes[checked.index.index()].parent_action}, checked.index);
         }
         return true;
     }
@@ -477,7 +486,7 @@ struct Explorer {
             ActionCursor action;
             if (!load_action(path_action[checked.index.index()], &action) || !action.has_value)
                 return false;
-            append(path_action[checked.index.index()], checked.index);
+            append(action.index, checked.index);
         }
         return true;
     }
@@ -545,7 +554,7 @@ struct Explorer {
                     !load_action(selected.action, &action) || !action.has_value)
                     return false;
                 at = target.index;
-                append(selected.action, target.index);
+                append(action.index, target.index);
             }
         }
         // Even a cycle with no fairness obligations needs one non-empty step.
@@ -562,7 +571,7 @@ struct Explorer {
                 return false;
             edge_cursor = next_edge;
             if (nodes[target.index.index()].component != component) continue;
-            append(edge.action, target.index);
+            append(action.index, target.index);
             at = target.index;
             break;
         }
