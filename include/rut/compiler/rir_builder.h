@@ -527,7 +527,9 @@ struct Builder {
             inst->operands[i] = ops[i];
         }
         for (Index i; i < extra.value();) {
-            const auto source = range_constant<kMaxInlineOperands>() + i;
+            Index source;
+            if (!source.try_set((range_constant<kMaxInlineOperands>() + i).value()))
+                return err(RirError::InvalidState);
             extra_ops[i.index()] = ops[source.index()];
             if (!i.try_set((i + range_constant<1>()).value())) return err(RirError::InvalidState);
         }
