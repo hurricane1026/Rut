@@ -127,6 +127,32 @@ def test_kqueue_uaf_gate(plugin, clang):
             raise RuntimeError('kqueue UAF baseline failed:\n' +
                                baseline.stdout + baseline.stderr)
 
+        # Native coverage also requires the test translation unit. Its absence
+        # must fail even when both platform headers already appeared in callbacks.
+        coverage = root / 'coverage.json'
+        strict = [*driver, '--strict-uaf-pointers', '--strict-uaf-allocators',
+                  '--strict-uaf-heap', '--strict-uaf-cfg', '--uaf-coverage', str(coverage)]
+        backend_h.write_text(backend_h_baseline.replace('    void* legacy_ctx = nullptr;', ''))
+        missing = run(strict, cwd=root)
+        if (missing.returncode != 1 or
+                json.loads(coverage.read_text())['missing'] != ['tests/test_kqueue.cc']):
+            raise RuntimeError('missing kqueue test was not reported\n' + missing.stdout + missing.stderr)
+        test_cc = root / 'tests' / 'test_kqueue.cc'
+        test_cc.parent.mkdir()
+        test_cc.write_text('#include "rut/runtime/kqueue_event_loop.h"\n')
+        test_command = dict(directory=str(root), file=str(test_cc),
+                            arguments=[clang, '-std=c++23', '-Iinclude', '-c', str(test_cc),
+                                       '-o', 'build/test.o'])
+        database = root / 'build' / 'compile_commands.json'
+        database.write_text(json.dumps([*commands, test_command]))
+        complete = run(strict, cwd=root)
+        data = json.loads(coverage.read_text())
+        if (complete.returncode or data['missing'] or len(data['seen']) != 4 or
+                data['other_files'] != ['tests/test_kqueue.cc']):
+            raise RuntimeError('kqueue coverage mismatch\n' + complete.stdout + complete.stderr)
+        database.write_text(json.dumps(commands))
+        backend_h.write_text(backend_h_baseline)
+
         # Adding a new Connection* field in KqueueEventLoop must fail.
         loop_h.write_text(
             loop_h_baseline.replace('};\n}  // namespace rut',

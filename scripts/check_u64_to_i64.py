@@ -154,6 +154,44 @@ def in_runtime_scope(path):
     return any(path.is_relative_to(ROOT / folder) for folder in ('include/rut/runtime', 'src/runtime'))
 
 
+# Match the diagnostics required by CMake even for standalone syntax checks.
+BORROW_FLAGS = ('-Werror=consumed', '-Werror=thread-safety', '-Werror=return-stack-address')
+GATE_EXTENSIONS = SOURCE_EXTENSIONS | {'.C', '.H', '.ipp', '.inl', '.tpp'}
+KQUEUE_INPUTS = ('src/runtime/kqueue_backend.cc', 'include/rut/runtime/kqueue_backend.h',
+                  'include/rut/runtime/kqueue_event_loop.h', 'tests/test_kqueue.cc')
+
+
+def tracked_gate_inputs():
+    # A new source directory must not silently fall outside the build.
+    names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
+    return {ROOT / name for name in names.decode().split('\0')
+            if not name.startswith(('third_party/', 'scripts/')) and
+            Path(name).suffix in GATE_EXTENSIONS}
+
+
+def write_gate_coverage(output, expected, seen, command_count, platform):
+    # Compile coverage is distinct from diagnostic eligibility. The plugins
+    # retain their location and type filters even for a successfully parsed TU.
+    def relative(paths):
+        return sorted(str(p.relative_to(ROOT)) for p in paths)
+
+    missing = expected - seen
+    report = {
+        'platform': platform,
+        'compile_commands': command_count,
+        'seen': relative(expected & seen),
+        'missing': relative(missing),
+        'runtime_files': relative(p for p in expected & seen if in_runtime_scope(p)),
+        'other_files': relative(p for p in expected & seen if not in_runtime_scope(p)),
+    }
+    output.write_text(json.dumps(report, indent=2) + '\n')
+    print(f'{platform}: {len(expected & seen)}/{len(expected)} tracked files compiled '
+          f'with UAF plugins in {command_count} commands')
+    for path in report['missing']:
+        print(f'{path}: missing UAF plugin compile coverage')
+    return bool(missing)
+
+
 def check_builtin_locations():
     tracked = subprocess.check_output(
         ['git', 'ls-files', '-z', '--', 'src', 'include', 'tests'], cwd=ROOT
@@ -388,11 +426,13 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
         allowed_heap_files = resolve_uaf_heap_allowlist(args)
     if allowed_cfg_files is None:
         allowed_cfg_files = resolve_uaf_cfg_allowlist(args)
-    paths = {ROOT / path for path in ('src/runtime/kqueue_backend.cc',
-                                      'include/rut/runtime/kqueue_backend.h',
-                                      'include/rut/runtime/kqueue_event_loop.h')}
+    coverage = getattr(args, 'uaf_coverage', None)
+    paths = {ROOT / path for path in KQUEUE_INPUTS if in_runtime_scope(ROOT / path)}
+    if coverage:
+        paths.update(ROOT / path for path in KQUEUE_INPUTS)
     names = {path.name for path in paths}
-    sources = {ROOT / 'src/runtime/kqueue_backend.cc', ROOT / 'src/runtime/callbacks.cc'}
+    sources = {path for path in paths if path.suffix in TU_EXTENSIONS}
+    sources.add(ROOT / 'src/runtime/callbacks.cc')
     uaf_tracked_files = (paths | sources | strict_uaf_files | allowed_uaf_files |
                          allowed_escape_files | allowed_heap_files | allowed_cfg_files)
     uaf_tracked_names = {path.name for path in uaf_tracked_files}
@@ -408,7 +448,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     missing_sources = sources - {path for _, path, _ in commands}
     for path in sorted(missing_sources):
         print(f'{path.relative_to(ROOT)}: missing native kqueue compile command')
-    if missing_sources:
+    if missing_sources and not coverage:
         return True
 
     covered = set()
@@ -421,7 +461,8 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     kqueue_messages = (*PARAMETER_MESSAGES, *FIELD_MESSAGES, *UAF_POINTER_MESSAGES,
                        *UAF_ALLOCATOR_MESSAGES, *UAF_HEAP_MESSAGES, *UAF_CFG_MESSAGES)
     for cwd, path, flags in sorted(commands):
-        run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error',
+        borrow_flags = BORROW_FLAGS if coverage else ()
+        run = subprocess.run([args.clang, *flags, *plugin_args, '-H', '-Wno-error', *borrow_flags,
                               '-fno-color-diagnostics', '-fno-caret-diagnostics',
                               '-fdiagnostics-print-source-range-info'],
                              cwd=cwd, text=True, capture_output=True)
@@ -438,7 +479,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
             raise RuntimeError(f'could not read native kqueue parameter diagnostics\n{run.stderr}')
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
-            if (reported in paths or
+            if ((reported in paths and in_runtime_scope(reported)) or
                     (message in UAF_FIELD_MESSAGES and
                      (reported in uaf_tracked_files or
                       (strict_uaf_pointers and in_runtime_scope(reported)))) or
@@ -455,6 +496,9 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                 span = tuple(map(int, (first, start, last, end))) if first else ()
                 findings.add((reported, int(line), int(column), span, message, identity))
 
+    if coverage:
+        covered.difference_update(missing_sources)
+        write_gate_coverage(coverage, paths, covered, len(commands), 'macOS')
     uncovered = paths - covered
     for path in sorted(uncovered):
         print(f'{path.relative_to(ROOT)}: missing native kqueue parameter coverage')
@@ -615,7 +659,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
     if strict_cfg_rejected:
         summary += f', {strict_cfg_rejected} strict UAF CFG sites rejected'
     print(summary)
-    return bool(uncovered or uncovered_uaf or uncovered_escape or uncovered_heap or
+    return bool(missing_sources or uncovered or uncovered_uaf or uncovered_escape or uncovered_heap or
                 uncovered_cfg or stale_uaf_allowlist or stale_escape_allowlist or
                 stale_heap_allowlist or stale_cfg_allowlist or
                 rejected or strict_uaf_rejected or strict_alloc_rejected or
@@ -683,6 +727,8 @@ def main():
                         help='write existing mixed signed/unsigned integer comparison diagnostics')
     parser.add_argument('--uaf-pointer-base',
                         help='reject UAF-prone raw pointer fields in runtime structs changed since this commit')
+    parser.add_argument('--uaf-coverage', type=Path,
+                        help='require all tracked project C/C++ inputs in the platform audit')
     parser.add_argument('--uaf-pointer-inventory', type=Path,
                         help='write existing UAF-prone raw pointer fields in runtime structs as JSONL')
     parser.add_argument('--strict-uaf-pointers', action='store_true',
@@ -742,6 +788,12 @@ def main():
     allowed_escape_files = resolve_uaf_escape_allowlist(args, parser)
     allowed_heap_files = resolve_uaf_heap_allowlist(args, parser)
     allowed_cfg_files = resolve_uaf_cfg_allowlist(args, parser)
+    if args.uaf_coverage:
+        if not (args.strict_uaf_pointers and args.strict_uaf_allocators and
+                args.strict_uaf_heap and args.strict_uaf_cfg):
+            parser.error('--uaf-coverage requires all four strict UAF gates')
+        if allowed_uaf_files or allowed_escape_files or allowed_heap_files or allowed_cfg_files:
+            parser.error('--uaf-coverage does not permit file exceptions')
     if args.audit_kqueue_parameters:
         if not args.u32_parameter_base:
             parser.error('the native kqueue audit requires a parameter comparison base')
@@ -994,6 +1046,27 @@ def main():
             standard = '-std=c17' if path.suffix == '.c' else '-std=c++23'
             commands.add((ROOT, path, (standard, '-Iinclude', '-Itesting', str(path)), False))
 
+    gate_inputs = set()
+    gate_only = set()
+    if args.uaf_coverage:
+        gate_inputs = tracked_gate_inputs() - {ROOT / path for path in KQUEUE_INPUTS}
+        # Standalone examples and the optional allocator probe have no
+        # compile command in a normal build. Parse them without linking.
+        for path in gate_inputs:
+            if path.suffix not in TU_EXTENSIONS:
+                continue
+            if path.is_relative_to(ROOT / 'examples'):
+                flags = ('-std=c17' if path.suffix == '.c' else '-std=c++23', '-Iinclude')
+            elif path == ROOT / 'tests/simdjson/allocator_probe.cc':
+                flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-DSIMDJSON_EXCEPTIONS=0',
+                         '-DSIMDJSON_RUT_ALLOCATOR=1', '-Ithird_party/simdjson/include')
+            else:
+                continue
+            gate_only.add((ROOT, path, (*flags, str(path)), False))
+        commands.update(gate_only)
+    # A .cc included as text cannot stand in for its own compile command.
+    gate_headers = {p for p in gate_inputs if p.suffix not in TU_EXTENSIONS | {'.C'}}
+    gate_names = {p.name for p in gate_headers}
     production_count = sum(production for _, _, _, production in commands)
     if not production_count:
         raise SystemExit('no production translation units for u64 to i64 conversion audit')
@@ -1006,15 +1079,19 @@ def main():
                     '-fdiagnostics-print-source-range-info']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check,
-                         *mixed_sign_compare_check, *uaf_pointer_check, *uaf_allocator_check,
-                         *uaf_heap_check, *uaf_cfg_check,
-                         *overflow_check, *arithmetic_check, *nodiscard_check, *address_check]
-            compiler += parameter_width_check
-            if parameter_files:
-                compiler.append('-H')
+                         *mixed_sign_compare_check, *overflow_check, *arithmetic_check,
+                         *nodiscard_check, *address_check, *parameter_width_check]
         else:
             compiler += load_plugin
-        run = subprocess.run([*compiler, *cast_check], cwd=cwd,
+        if production or args.uaf_coverage:
+            compiler += [*uaf_pointer_check, *uaf_allocator_check, *uaf_heap_check, *uaf_cfg_check]
+        if args.uaf_coverage and input_file.suffix != '.c':
+            compiler += BORROW_FLAGS
+        if (production and parameter_files) or args.uaf_coverage:
+            compiler.append('-H')
+        if command not in gate_only:
+            compiler += cast_check
+        run = subprocess.run(compiler, cwd=cwd,
                              text=True, capture_output=True)
         if run.returncode:
             raise RuntimeError(f'Clang conversion audit failed\n{run.stderr}')
@@ -1058,20 +1135,29 @@ def main():
         if production and parameter_files:
             covered = included_parameter_files(
                 cwd, input_file, run.stderr, parameter_files, parameter_file_names)
-        return sites, covered, parameter_keys, strict_observed
+        gate_seen = set()
+        if args.uaf_coverage:
+            gate_seen = included_parameter_files(cwd, input_file, run.stderr, gate_headers, gate_names)
+            gate_seen.add(input_file)
+        return sites, covered, parameter_keys, strict_observed, gate_seen
 
+    gate_seen = set()
     sites = set()
     covered = set()
     parameter_keys = defaultdict(Counter)
     strict_observed = set()
     with ThreadPoolExecutor(max_workers=args.jobs) as workers:
-        for observed_sites, observed_files, observed_keys, observed_functions in workers.map(inspect, sorted(commands)):
+        for result in workers.map(inspect, sorted(commands)):
+            observed_sites, observed_files, observed_keys, observed_functions, files = result
+            gate_seen.update(files)
             sites.update(observed_sites)
             covered.update(observed_files)
             strict_observed.update(observed_functions)
             for site, keys in observed_keys.items():
                 parameter_keys[site] |= keys
     sites = sorted(sites)
+    missing_gate_inputs = args.uaf_coverage and write_gate_coverage(
+        args.uaf_coverage, gate_inputs, gate_seen, len(commands), 'Linux')
     missing_strict_functions = [name for name in args.strict_signed_buffer_function
                                 if hashlib.md5(name.encode()).hexdigest() not in strict_observed]
     for name in missing_strict_functions:
@@ -1408,7 +1494,7 @@ def main():
         print(f'{path.relative_to(ROOT)}:{line}:{column}: {message}')
     conversions = sum(message == MESSAGE for *_, message in sites)
     print(f'{production_count} production compile commands, {conversions} unproven conversions')
-    print(f'{len(commands)} compile commands checked for explicit casts')
+    print(f'{len(commands - gate_only)} compile commands checked for explicit casts')
     if args.overflow_base:
         unchecked = sum(message == OVERFLOW_MESSAGE for *_, message in failures)
         print(f'{unchecked} unchecked arithmetic result paths on changed lines')
@@ -1425,7 +1511,7 @@ def main():
     return bool(failures or direct or uncovered or uncovered_uaf or uncovered_uaf_escape or
                 uncovered_uaf_heap or uncovered_uaf_cfg or stale_uaf_allowlist or
                 stale_uaf_escape or stale_uaf_heap or stale_uaf_cfg or uncovered_legacy or
-                uncovered_sources or missing_strict_functions)
+                uncovered_sources or missing_strict_functions or missing_gate_inputs)
 
 
 if __name__ == '__main__':
