@@ -132,12 +132,18 @@ capturing them. The plugin rejects binding a separate pointer or reference
 to the borrowed object or its members, returning that view, and capturing
 the guard by reference. This conservative rule includes local aliases and
 immediately invoked lambdas. It follows pointer and reference results of
-calls. Passing a derived pointer to a function requires a parameter marked
-`[[clang::noescape]]`. The plugin trusts that annotation and does not
-check whether a callee stores a reference parameter internally. The coverage
-job verifies the `escape-error` cases in
-[borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside Clang's
-built-in borrow diagnostics.
+calls. Passing a derived pointer or reference requires a direct call with
+a corresponding `RUT_NOESCAPE` parameter. This expands to
+`[[clang::noescape]]` on Clang. A scalar copy can still be passed by value.
+
+The plugin checks project definitions of annotated parameters for direct
+storage, returns and forwarding to unannotated parameters. A local lambda
+may capture the parameter for synchronous invocation. Returning that
+closure or passing it to an unchecked callback fails the gate. The audit
+relies on external declarations and does not model arbitrary aliases
+through container accessors. The coverage job verifies the `escape-error`
+cases in [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
+Clang's built-in borrow diagnostics.
 
 The CFG gate follows direct calls through visible forwarding helpers. It
 maps pointer and reference parameters back to the caller, including reordered
