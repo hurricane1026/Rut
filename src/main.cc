@@ -149,7 +149,10 @@ void live_dns_tick() {
                      live_dns_deadline(expires))) {
         slot.at(live_dns_control.slots).snapshot = snapshot;
         live_dns_pending_message = {
-            LiveDnsConfigToken::from_config(live_dns_config), slot.to<u32>(), snapshot, expires > now.to_u64() ? expires : retry};
+            LiveDnsConfigToken::from_config(live_dns_config),
+            slot.to<decltype(LiveDnsMessage::upstream)>(),
+            snapshot,
+            expires > now.to_u64() ? expires : retry};
         const bool delivered =
             !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
         live_dns_pending = !delivered;

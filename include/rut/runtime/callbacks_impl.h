@@ -5344,7 +5344,8 @@ void handle_jit_outcome(Loop* loop,
                     start.try_set(prefix.value()) ? body_bytes + start.index()
                                                   : body_bytes + prefix.index();
                 conn.local_body_cursor = View::Borrowed::from(cursor, remaining.value());
-                conn.local_body_remaining = remaining.template to<u32>();
+                conn.local_body_remaining =
+                    remaining.template to<decltype(conn.local_body_remaining)>();
                 conn.local_body_base = View::Borrowed::from(body_bytes, body.len);
                 conn.local_body_file_fd = body.file_fd();
             }
