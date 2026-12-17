@@ -180,7 +180,7 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
                    zero.value, memory.arena, {subject63, sizeof(subject63)}, lit_str("X"), &output),
                1);
     CHECK_EQ(output.len.value(), 127);
-    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], i % 2 == 0 ? 'X' : 'a');
+    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], i % 2 == 0 ? 'X' : 'a');
     memory.arena.reset();
     CHECK_EQ(capture_regex_replace(
                  zero.value, memory.arena, {subject64, sizeof(subject64)}, lit_str("X"), &output),
@@ -193,7 +193,7 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
             literal.value, memory.arena, {subject64, sizeof(subject64)}, lit_str("b"), &output),
         1);
     CHECK_EQ(output.len.value(), sizeof(subject64));
-    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
+    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
     memory.arena.reset();
     const Str empty_subject = lit_str("a");
     const u64 used_before_empty = memory.arena.space_used();
@@ -224,7 +224,7 @@ TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segment
                                      &output),
                1);
     CHECK_EQ(output.len.value(), 16384u);
-    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
+    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
     CHECK_EQ(bulk_arena.space_used(), 32768u);
     char three[] = {'x', 'a', 'a'};
     CHECK_EQ(capture_regex_replace(literal.value,
@@ -258,7 +258,7 @@ TEST(regex_capture, replacement_late_shrink_is_checked_after_complete_scan) {
                                      &output),
                1);
     CHECK_EQ(output.len.value(), 15000u);
-    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
+    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
 }
 
 TEST(regex_capture, replacement_budget_rejects_empty_output_without_arena_space) {
@@ -266,7 +266,7 @@ TEST(regex_capture, replacement_budget_rejects_empty_output_without_arena_space)
     SliceArena arena;
     REQUIRE(pool.init(64).has_value());
     REQUIRE(arena.init(&pool).has_value());
-    for (u32 i = 0; i < 32; ++i) REQUIRE(arena.alloc(8192) != nullptr);
+    for (i64 i = 0; i < 32; ++i) REQUIRE(arena.alloc(8192) != nullptr);
     CHECK_EQ(arena.space_used(), 262144u);
     Program program(lit_str("a"));
     REQUIRE(program.value);

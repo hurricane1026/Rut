@@ -875,7 +875,7 @@ TEST(hash, consistent_hash_bounded_cost_and_max_u16_weight) {
     REQUIRE(consistent_hash_digest(lit_str("bounded-cost"), 1, seed, spec.hash_digest));
 
     sockaddr_in addresses[2]{};
-    for (u32 i = 0; i < 2; ++i) {
+    for (i64 i = 0; i < 2; ++i) {
         addresses[i].sin_family = AF_INET;
         addresses[i].sin_addr.s_addr = htonl(0x7f000001);
         addresses[i].sin_port = htons(static_cast<u16>(9100 + i));

@@ -454,10 +454,10 @@ TEST(redirect_policy, each_text_cap_plus_one_and_last_duplicate_are_rejected) {
     char server[kMaxRedirectServerLen + 1];
     char content_type[kMaxRedirectContentTypeLen + 1];
     char path[kMaxRedirectTargetPathLen + 1];
-    for (u32 i = 0; i < sizeof(reason); ++i) reason[i] = 'r';
-    for (u32 i = 0; i < sizeof(server); ++i) server[i] = 's';
-    for (u32 i = 0; i < sizeof(content_type); ++i) content_type[i] = 'x';
-    for (u32 i = 0; i < sizeof(path); ++i) path[i] = 'a';
+    for (char& byte : reason) byte = 'r';
+    for (char& byte : server) byte = 's';
+    for (char& byte : content_type) byte = 'x';
+    for (char& byte : path) byte = 'a';
     path[0] = '/';
 
     auto invalid = policy();
@@ -474,7 +474,7 @@ TEST(redirect_policy, each_text_cap_plus_one_and_last_duplicate_are_rejected) {
     CHECK_FALSE(redirect_policy_spec_valid(invalid));
 
     RedirectPolicySpec specs[kMaxRedirectPolicies];
-    for (u32 i = 0; i < kMaxRedirectPolicies; ++i) {
+    for (i64 i = 0; i < kMaxRedirectPolicies; ++i) {
         specs[i] = policy();
         specs[i].status_code = static_cast<u16>(300 + i);
     }

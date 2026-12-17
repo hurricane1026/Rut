@@ -170,7 +170,7 @@ TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
     SliceArena budget_arena;
     REQUIRE(budget_arena.init(&budget_pool));
     REQUIRE(concat_bytes(&budget_arena, {}, {maximum, sizeof(maximum)}, 8192));
-    for (u32 i = 1; i < 31; ++i)
+    for (i64 i = 1; i < 31; ++i)
         REQUIRE(concat_bytes(&budget_arena, {maximum, sizeof(maximum)}, {}, 8192));
     CHECK_EQ(budget_arena.space_used(), 31u * 8192u);
     REQUIRE(concat_bytes(&budget_arena, {maximum, sizeof(maximum)}, {}, 8192));

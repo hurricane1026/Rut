@@ -532,24 +532,24 @@ TEST(h1_tls_upstream, exhausted_transport_retires_before_tls_setup) {
     spec.enabled = true;
     snprintf(spec.ca, sizeof(spec.ca), "%s", RUT_TLS_FIXTURES "/localhost_cert.pem");
     snprintf(spec.server_name, sizeof(spec.server_name), "%s", "localhost");
-    owner->request_config = &config;
+    owner->request_config.set_borrowed(&config);
     owner->upstream_idx = 0;
 
     REQUIRE_EQ(loop.free_conn_slots(), 2u);
     const auto transport_id = loop.free_stack[1];
     auto& transport = loop.conns.data()[transport_id.index()];
     transport.handler_gen = UINT32_MAX;
-    const u32 allocated_slices = loop.pool.in_use();
+    const auto allocated_slices = loop.pool.in_use();
     sockaddr_in destination{};
     destination.sin_family = AF_INET;
     destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     CHECK_FALSE(h1_tls_connect(&loop, *owner, &destination, sizeof(destination)));
-    CHECK_EQ(owner->h1_tls_upstream, nullptr);
+    CHECK_FALSE(owner->h1_tls_upstream.valid());
     CHECK_EQ(owner->upstream_fd, -1);
     CHECK_EQ(transport.handler_gen, UINT32_MAX);
     CHECK_EQ(transport.fd, -1);
-    CHECK_EQ(transport.h1_tls_transport, nullptr);
-    CHECK_EQ(transport.recv_slice, nullptr);
+    CHECK(transport.h1_tls_transport.empty());
+    CHECK(transport.recv_slice.empty());
     CHECK_EQ(loop.pool.in_use(), allocated_slices);
     CHECK_EQ(loop.handler_retired_count.value(), 1);
     CHECK_EQ(loop.active_count(), 1u);
@@ -558,7 +558,7 @@ TEST(h1_tls_upstream, exhausted_transport_retires_before_tls_setup) {
     auto* reused = loop.alloc_conn();
     REQUIRE(reused != nullptr);
     CHECK_NE(transport_id, reused->id);
-    const u32 available_id = reused->id;
+    const auto available_id = reused->id;
     loop.free_conn(*reused);
     reused = loop.alloc_conn();
     REQUIRE(reused != nullptr);

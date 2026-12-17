@@ -992,13 +992,13 @@ TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
 }
 
 TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
-    constexpr u32 kBoolCounts[] = {11, 12};
-    for (const u32 bool_count : kBoolCounts) {
+    constexpr i64 kBoolCounts[] = {11, 12};
+    for (const auto bool_count : kBoolCounts) {
         std::string source =
             "route GET \"/\" {\n"
             "let wide: int = int(parseInt(req.header(\"X-N\").or(\"0\")).or(0))\n"
             "let checked = wide / wide\n";
-        for (u32 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
+        for (i64 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
         source += "wait(1)\nreturn 204\n}\n";
 
         auto tokens = lex(lit(source.c_str()));
@@ -1041,8 +1041,8 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
         CHECK(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
         bool seen[kMaxJitHandlerSlots]{};
-        for (u32 bi = 0; bi < fn.block_count; ++bi) {
-            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
                 const auto& instruction = fn.blocks[bi].insts[ii];
                 if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
                 range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
@@ -13752,10 +13752,10 @@ TEST(frontend, build_mir_collects_max_route_guards_and_waits) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions[0].waits.len, 4u);
     REQUIRE(mir->functions[0].blocks.len >= 13u);
-    u32 yield_count = 0;
+    i64 yield_count = 0;
     u16 next_state = 1;
     i64 previous_span = -1;
-    for (u32 i = 0; i < 12; ++i) {
+    for (i64 i = 0; i < 12; ++i) {
         const auto& term = mir->functions[0].blocks[i].term;
         CHECK(term.span.start > previous_span);
         previous_span = term.span.start;
@@ -14002,7 +14002,7 @@ TEST(frontend, wait_and_timer_scaled_duration_boundaries) {
     }
     struct TimerDurationCase {
         const char* source;
-        u32 expected_ms;
+        i64 expected_ms;
     };
     const TimerDurationCase timer_durations[] = {
         {"timer tick, every: 1194h { return 204 }", UINT32_MAX},
@@ -48060,19 +48060,19 @@ TEST(frontend, workload_aggregate_budget_accepts_exact_limit_and_rejects_next_bo
     constexpr i64 kSourceCapacity = 1024;
     char source[kSourceCapacity]{};
     range_int<0, kSourceCapacity> used;
-    const auto append_route = [&](u32 route) {
+    const auto append_route = [&](range_int<0, 17> route) {
         const auto remaining = range_constant<kSourceCapacity>() - used;
         range_int<1, kSourceCapacity> written;
         return written.try_set(
                    snprintf(source + used.index(),
                             remaining.to_u64(),
-                            "route GET \"/body%u\" { return workload(bytes: 1048576) }\n",
-                            route)) &&
+                            "route GET \"/body%d\" { return workload(bytes: 1048576) }\n",
+                            route.to<int>())) &&
                used.try_set((used + written).value());
     };
     checked_index_range<16> routes;
     REQUIRE(decltype(routes)::try_make(16, &routes));
-    for (const auto route : routes) REQUIRE(append_route(route.to<u32>()));
+    for (const auto route : routes) REQUIRE(append_route(route));
     {
         auto tokens = lex(Str{source, used.value()});
         REQUIRE(tokens);
@@ -48085,7 +48085,7 @@ TEST(frontend, workload_aggregate_budget_accepts_exact_limit_and_rejects_next_bo
         CHECK_EQ(hir->generated_names->workload_bytes, 16777216u);
     }
 
-    REQUIRE(append_route(16));
+    REQUIRE(append_route(range_constant<16>()));
     auto tokens = lex(Str{source, used.value()});
     REQUIRE(tokens);
     auto ast = parse_file_heap(tokens.value());
@@ -54588,8 +54588,8 @@ TEST(frontend, mir_unrolls_for_loop_break_and_continue) {
 TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
     struct Case {
         const char* source;
-        u32 joins;
-        u32 predecessors;
+        i64 joins;
+        i64 predecessors;
     };
     const Case cases[] = {
         {"route GET \"/\" { var n = 0 for i in 0..<4 { "
@@ -54630,8 +54630,8 @@ TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
         auto mir = build_mir_heap(hir.value());
         REQUIRE(mir);
         const auto& mir_fn = mir->functions[0];
-        u32 incoming[MirFunction::kMaxBlocks]{};
-        for (u32 bi = 0; bi < mir_fn.blocks.len; ++bi) {
+        i64 incoming[MirFunction::kMaxBlocks]{};
+        for (i64 bi = 0; bi < mir_fn.blocks.len; ++bi) {
             const auto& term = mir_fn.blocks[bi].term;
             const bool branch = term.kind == MirTerminatorKind::Branch ||
                                 term.kind == MirTerminatorKind::LoopHeader;
@@ -54648,15 +54648,15 @@ TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
         REQUIRE(lower_to_rir(mir.value(), rir));
         CHECK(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
-        u32 join_count = 0;
-        u32 next_trampoline = mir_fn.blocks.len;
-        for (u32 bi = 0; bi < mir_fn.blocks.len; ++bi) {
+        i64 join_count = 0;
+        i64 next_trampoline = mir_fn.blocks.len;
+        for (i64 bi = 0; bi < mir_fn.blocks.len; ++bi) {
             if (mir_fn.blocks[bi].term.kind == MirTerminatorKind::LoopHeader || incoming[bi] <= 2)
                 continue;
             ++join_count;
             CHECK_EQ(incoming[bi], test.predecessors);
-            const u32 first = next_trampoline;
-            const u32 end = next_trampoline + incoming[bi] - 2;
+            const i64 first = next_trampoline;
+            const i64 end = next_trampoline + incoming[bi] - 2;
             REQUIRE_LE(end, fn.block_count);
             for (; next_trampoline < end; ++next_trampoline) {
                 const auto& trampoline = fn.blocks[next_trampoline];
@@ -54667,7 +54667,7 @@ TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
                     CHECK_EQ(trampoline.insts[0].imm.block_targets[0].id, next_trampoline - 1);
                 const auto* jump = trampoline.terminator();
                 REQUIRE(jump && jump->op == rir::Opcode::Jmp);
-                const u32 target = next_trampoline + 1 < end ? next_trampoline + 1 : bi;
+                const i64 target = next_trampoline + 1 < end ? next_trampoline + 1 : bi;
                 CHECK_EQ(jump->imm.block_targets[0].id, target);
             }
             const auto& join_block = fn.blocks[bi];
@@ -55564,9 +55564,9 @@ TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
 }
 
 TEST(frontend, upstream_backend_and_failover_append_limits) {
-    const auto endpoints = [](u32 first, u32 last, bool weighted) {
+    const auto endpoints = [](i64 first, i64 last, bool weighted) {
         std::string result;
-        for (u32 port = first; port <= last; ++port) {
+        for (i64 port = first; port <= last; ++port) {
             if (!result.empty()) result += ", ";
             result += "\"127.0.0.1:" + std::to_string(port) + "\"";
             if (weighted) result += ": " + std::to_string(port - 9000);
@@ -57547,8 +57547,8 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     MirLocal* mir_tuple = nullptr;
-    for (u32 fi = 0; fi < mir->functions.len; ++fi) {
-        for (u32 i = 0; i < mir->functions[fi].locals.len; ++i) {
+    for (i64 fi = 0; fi < mir->functions.len; ++fi) {
+        for (i64 i = 0; i < mir->functions[fi].locals.len; ++i) {
             if (mir->functions[fi].locals[i].name.eq(lit("tuple")) &&
                 mir->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
                 mir_tuple = &mir->functions[fi].locals[i];
@@ -57575,8 +57575,8 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     auto metadata10 = build_mir_heap(hir.value());
     REQUIRE(metadata10);
     MirLocal* metadata_tuple = nullptr;
-    for (u32 fi = 0; fi < metadata10->functions.len; ++fi) {
-        for (u32 i = 0; i < metadata10->functions[fi].locals.len; ++i) {
+    for (i64 fi = 0; fi < metadata10->functions.len; ++fi) {
+        for (i64 i = 0; i < metadata10->functions[fi].locals.len; ++i) {
             if (metadata10->functions[fi].locals[i].name.eq(lit("tuple")) &&
                 metadata10->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
                 metadata_tuple = &metadata10->functions[fi].locals[i];
@@ -57590,13 +57590,13 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     tuple.shape_index = original_shape_index;
 
     REQUIRE_EQ(hir->type_shapes[original_shape_index].type, HirTypeKind::Tuple);
-    const u32 existing_i32_shape_index =
+    const auto existing_i32_shape_index =
         hir->type_shapes[original_shape_index].tuple_elem_shape_indices[0];
     HirTypeShape bool_shape{};
     bool_shape.type = HirTypeKind::Bool;
     bool_shape.is_concrete = true;
     REQUIRE(hir->type_shapes.push(bool_shape));
-    const u32 bool_shape_index = hir->type_shapes.last_index();
+    const auto bool_shape_index = hir->type_shapes.last_index();
     auto& tuple_shape = hir->type_shapes[original_shape_index];
     tuple_shape.tuple_len = 10;
     tuple_shape.tuple_elem_shape_indices[8] = existing_i32_shape_index;
@@ -57607,8 +57607,8 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     auto metadata10_with_shape = build_mir_heap(hir.value());
     REQUIRE(metadata10_with_shape);
     MirLocal* metadata10_tuple = nullptr;
-    for (u32 fi = 0; fi < metadata10_with_shape->functions.len; ++fi) {
-        for (u32 i = 0; i < metadata10_with_shape->functions[fi].locals.len; ++i) {
+    for (i64 fi = 0; fi < metadata10_with_shape->functions.len; ++fi) {
+        for (i64 i = 0; i < metadata10_with_shape->functions[fi].locals.len; ++i) {
             if (metadata10_with_shape->functions[fi].locals[i].name.eq(lit("tuple")) &&
                 metadata10_with_shape->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
                 metadata10_tuple = &metadata10_with_shape->functions[fi].locals[i];
@@ -57664,13 +57664,17 @@ TEST(frontend, checked_index_range_forward_preflight_block_budget) {
     auto& function = mir->functions[0];
     const auto terminal = function.blocks[0].term;
     function.blocks.len = MirFunction::kMaxBlocks;
-    for (u32 i = 0; i < MirFunction::kMaxBlocks; ++i) {
+    checked_index_range<MirFunction::kMaxBlocks> blocks;
+    REQUIRE(decltype(blocks)::try_make(MirFunction::kMaxBlocks, &blocks));
+    for (const auto block : blocks) {
+        const auto i = block.index();
         function.blocks[i] = MirBlock{};
         if (i + 1 == MirFunction::kMaxBlocks) {
             function.blocks[i].term = terminal;
         } else {
             function.blocks[i].term.kind = MirTerminatorKind::Jump;
-            function.blocks[i].term.then_block = i + 1;
+            function.blocks[i].term.then_block =
+                (block + range_constant<1>()).to<decltype(function.blocks[i].term.then_block)>();
         }
     }
     FrontendRirModule rir{};
@@ -57678,10 +57682,10 @@ TEST(frontend, checked_index_range_forward_preflight_block_budget) {
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
 
-    for (u32 i = 0; i < MirFunction::kMaxBlocks; ++i)
+    for (i64 i = 0; i < MirFunction::kMaxBlocks; ++i)
         function.blocks[i].term.forward_response_read_timeout_seconds = 1;
     CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
-    for (u32 i = 0; i < MirFunction::kMaxBlocks; ++i)
+    for (i64 i = 0; i < MirFunction::kMaxBlocks; ++i)
         function.blocks[i].term.forward_response_read_timeout_seconds = 0;
     function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 1;
     CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
@@ -57746,11 +57750,11 @@ route GET "/struct-eq" { if same(Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6,
 
 TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit) {
     std::string source;
-    for (u32 i = 0; i < HirModule::kMaxFunctions; ++i) {
+    for (i64 i = 0; i < HirModule::kMaxFunctions; ++i) {
         source += "func f" + std::to_string(i) + "() -> i32 => " + std::to_string(i) + "\n";
     }
-    for (u32 i = 0; i < HirModule::kMaxAliases; ++i) {
-        const u32 target = i + 1 == HirModule::kMaxAliases ? HirModule::kMaxFunctions - 1 : 0;
+    for (i64 i = 0; i < HirModule::kMaxAliases; ++i) {
+        const i64 target = i + 1 == HirModule::kMaxAliases ? HirModule::kMaxFunctions - 1 : 0;
         source += "using a" + std::to_string(i) + " = v1.f" + std::to_string(target) + "\n";
     }
     source += "route GET \"/lookup\" {\n    if a" + std::to_string(HirModule::kMaxAliases - 1) +
@@ -57770,21 +57774,19 @@ TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit
     REQUIRE_EQ(hir->aliases.len, HirModule::kMaxAliases);
     const std::string last_function_name = "f" + std::to_string(HirModule::kMaxFunctions - 1);
     const std::string last_alias_name = "a" + std::to_string(HirModule::kMaxAliases - 1);
-    CHECK(hir->functions[HirModule::kMaxFunctions - 1].name.eq(
-        Str{last_function_name.c_str(), static_cast<u32>(last_function_name.size())}));
-    CHECK(hir->aliases[HirModule::kMaxAliases - 1].name.eq(
-        Str{last_alias_name.c_str(), static_cast<u32>(last_alias_name.size())}));
+    CHECK(hir->functions[HirModule::kMaxFunctions - 1].name.eq(lit(last_function_name.c_str())));
+    CHECK(hir->aliases[HirModule::kMaxAliases - 1].name.eq(lit(last_alias_name.c_str())));
     REQUIRE_EQ(hir->aliases[HirModule::kMaxAliases - 1].target_parts.len, 2u);
     CHECK(hir->aliases[HirModule::kMaxAliases - 1].target_parts[1].eq(
-        Str{last_function_name.c_str(), static_cast<u32>(last_function_name.size())}));
+        lit(last_function_name.c_str())));
 }
 
 TEST(frontend, analyze_lookup_caps_structs_and_variants_with_last_entries_used) {
     std::string source;
-    for (u32 i = 0; i < HirModule::kMaxStructs; ++i) {
+    for (i64 i = 0; i < HirModule::kMaxStructs; ++i) {
         source += "struct S" + std::to_string(i) + " { value: i32 }\n";
     }
-    for (u32 i = 0; i < HirModule::kMaxVariants; ++i) {
+    for (i64 i = 0; i < HirModule::kMaxVariants; ++i) {
         source += "variant V" + std::to_string(i) + " { hit, miss }\n";
     }
     const std::string last_struct_name = "S" + std::to_string(HirModule::kMaxStructs - 1);
@@ -57811,10 +57813,8 @@ TEST(frontend, analyze_lookup_caps_structs_and_variants_with_last_entries_used) 
     REQUIRE(hir);
     REQUIRE_EQ(hir->structs.len, HirModule::kMaxStructs);
     REQUIRE_EQ(hir->variants.len, HirModule::kMaxVariants);
-    CHECK(hir->structs[HirModule::kMaxStructs - 1].name.eq(
-        Str{last_struct_name.c_str(), static_cast<u32>(last_struct_name.size())}));
-    CHECK(hir->variants[HirModule::kMaxVariants - 1].name.eq(
-        Str{last_variant_name.c_str(), static_cast<u32>(last_variant_name.size())}));
+    CHECK(hir->structs[HirModule::kMaxStructs - 1].name.eq(lit(last_struct_name.c_str())));
+    CHECK(hir->variants[HirModule::kMaxVariants - 1].name.eq(lit(last_variant_name.c_str())));
 }
 
 TEST(frontend, lower_error_variant_names_reach_last_mir_variant) {

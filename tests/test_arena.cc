@@ -1667,13 +1667,13 @@ TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_withou
     auto* const tail = chain.tail;
     REQUIRE_NE(head, tail);
     const i64 valid_size = chain.size;
-    const u32 head_dirty = head->dirty_end;
-    constexpr u32 kHeadLength = sizeof(prefix);
-    constexpr u32 kOverBody = ResponseBodyChain::kMaxBody + 1;
+    const auto head_dirty = head->dirty_end;
+    constexpr decltype(head->len) kHeadLength = sizeof(prefix);
+    constexpr decltype(head->len) kOverBody = ResponseBodyChain::kMaxBody + 1;
     struct InvalidAccounting {
         i64 size;
-        u32 length;
-        u32 offset;
+        decltype(ResponseBodyChain::Node::len) length;
+        decltype(ResponseBodyChain::Node::offset) offset;
         i64 request;
     };
     const InvalidAccounting invalid[] = {
@@ -1755,9 +1755,9 @@ TEST(response_body_chain, append_rejects_invalid_sizes_without_mutation) {
     auto* const tail = chain.tail;
     const auto available = pool.available();
     auto* const owner = chain.owner;
-    const u32 tail_len = tail->len;
-    const u32 tail_dirty = tail->dirty_end;
-    const u32 chain_tail_dirty = chain.tail_dirty_end;
+    const auto tail_len = tail->len;
+    const auto tail_dirty = tail->dirty_end;
+    const auto chain_tail_dirty = chain.tail_dirty_end;
     const u8 first_byte = chain.data()[0];
     const auto check_unchanged = [&] {
         CHECK_EQ(chain.owner, owner);

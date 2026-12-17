@@ -272,9 +272,9 @@ TEST(serve_loader, response_body_file_ref_decodes_only_the_descriptor_domain) {
     body.file_ref = 1;
     CHECK_EQ(body.file_fd(), 0);
     constexpr auto kMaxEncoded = range_constant<INT32_MAX>() + range_constant<1>();
-    body.file_ref = kMaxEncoded.to<u32>();
+    body.file_ref = kMaxEncoded.to<decltype(body.file_ref)>();
     CHECK_EQ(body.file_fd(), INT32_MAX);
-    body.file_ref = (kMaxEncoded + range_constant<1>()).to<u32>();
+    body.file_ref = (kMaxEncoded + range_constant<1>()).to<decltype(body.file_ref)>();
     CHECK_EQ(body.file_fd(), -1);
     body.file_ref = UINT32_MAX;
     CHECK_EQ(body.file_fd(), -1);

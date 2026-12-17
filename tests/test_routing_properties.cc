@@ -138,21 +138,21 @@ TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
     CHECK_FALSE(route_host_pattern_valid({label64, 64}));
 
     char total253[254];
-    u32 total_length = 0;
-    const u32 total253_labels[] = {63, 63, 63, 61};
-    for (u32 label = 0; label < 4; ++label) {
+    i64 total_length = 0;
+    const i64 total253_labels[] = {63, 63, 63, 61};
+    for (i64 label = 0; label < 4; ++label) {
         if (label != 0) total253[total_length++] = '.';
-        for (u32 byte = 0; byte < total253_labels[label]; ++byte)
+        for (i64 byte = 0; byte < total253_labels[label]; ++byte)
             total253[total_length++] = char('a' + label);
     }
     CHECK_EQ(total_length, 253u);
     CHECK(route_host_pattern_valid({total253, total_length}));
     char total254[255];
     total_length = 0;
-    const u32 total254_labels[] = {63, 63, 63, 62};
-    for (u32 label = 0; label < 4; ++label) {
+    const i64 total254_labels[] = {63, 63, 63, 62};
+    for (i64 label = 0; label < 4; ++label) {
         if (label != 0) total254[total_length++] = '.';
-        for (u32 byte = 0; byte < total254_labels[label]; ++byte)
+        for (i64 byte = 0; byte < total254_labels[label]; ++byte)
             total254[total_length++] = char('a' + label);
     }
     CHECK_EQ(total_length, 254u);

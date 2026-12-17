@@ -507,7 +507,7 @@ TEST(json, configurable_limits_exceed_default_8kb_and_fail_closed_at_new_cap) {
 TEST(json, external_workspace_walks_past_default_node_cap) {
     constexpr i64 kCustomBytes = 65536;
     constexpr i64 kCustomNodes = 4096;
-    constexpr u32 kMembers = 1100;
+    constexpr i64 kMembers = 1100;
     rut::MappedArray<json::Node> nodes;
     rut::MappedArray<char> scratch;
     rut::MappedArray<char> other;

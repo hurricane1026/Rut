@@ -24,7 +24,7 @@ TEST(rate_limit_key_ranges, preserves_field_selection_and_empty_value_identity) 
         "X-Ab: \t value \t\r\nAuthorization: A\r\nAuthorization: B\r\n"
         "Cookie: noeq; k = one \t; empty= ; other=x\r\nCookie: k=two\r\n\r\n";
     RateLimitKeyInput input{};
-    input.req_buf = reinterpret_cast<const u8*>(request);
+    input.req_buf = request;
     input.req_header_end = (range_constant<sizeof(request)>() - range_constant<1>()).value();
     CHECK(rl_detail::header_value(input, "x-ab", 4).eq(Str{"value", 5}));
     CHECK_EQ(rl_detail::header_value(input, "Authorization", 13).ptr, nullptr);
@@ -39,7 +39,7 @@ TEST(rate_limit_key_ranges, every_truncation_returns_views_inside_admitted_input
     const char request[] =
         "GET /?k=one&other=two HTTP/1.1\r\nX: value\r\nCookie: k=one; b=two\r\n\r\n";
     RateLimitKeyInput input{};
-    input.req_buf = reinterpret_cast<const u8*>(request);
+    input.req_buf = request;
     range_int<0, sizeof(request)> length;
     do {
         input.req_header_end = length.value();
@@ -633,7 +633,7 @@ TEST(rate_limit_decision, retry_after_uses_integer_second_ceiling) {
     CHECK_EQ(rate_limit_retry_after_value(0, value), 1u);
     CHECK_EQ(value[0], '0');
     memset(value, 0x5a, sizeof(holder.value));
-    const u32 max_length = rate_limit_retry_after_value(UINT64_MAX, value);
+    const auto max_length = rate_limit_retry_after_value(UINT64_MAX, value);
     CHECK_EQ(max_length, 14u);
     CHECK_EQ(memcmp(value, "18446744073710", max_length), 0);
     range_int<0, sizeof(holder.value) + 1> tail;
