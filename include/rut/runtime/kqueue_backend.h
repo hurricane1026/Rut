@@ -6,8 +6,6 @@
 #include "rut/runtime/io_backend.h"
 #include <atomic>
 
-#include <sys/event.h>
-
 namespace rut {
 
 // macOS development backend. Independent EVFILT_READ / EVFILT_WRITE filters

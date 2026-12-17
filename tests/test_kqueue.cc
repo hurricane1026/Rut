@@ -1,4 +1,5 @@
 #include "fault_injection.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/kqueue_backend.h"
 #include "rut/runtime/kqueue_event_loop.h"
@@ -318,6 +319,32 @@ TEST(kqueue, send_backpressure_preserves_independent_read_filter) {
     CHECK_EQ(b.send_state[0].src.data(), nullptr);
 }
 
+TEST(kqueue, discard_upstream_send_preserves_downstream_borrow) {
+    const u8 bytes[] = {42};
+    auto loop = rut::make_mapped<KqueueEventLoop>();
+    REQUIRE(loop);
+    Connection conn{};
+    conn.id = 0;
+    auto& downstream = loop->backend.send_state[conn.id];
+    auto& upstream = loop->backend.upstream_send_state[conn.id];
+    downstream.src = View::Borrowed::from(bytes, 1);
+    downstream.remaining = 1;
+    upstream.src = View::Borrowed::from(bytes, 1);
+    upstream.fd = 3;
+    upstream.remaining = 1;
+    upstream.upstream_episode = 7;
+
+    loop->discard_upstream_send(conn);
+
+    CHECK_FALSE(upstream.src.valid());
+    CHECK_EQ(upstream.fd, -1);
+    CHECK_EQ(upstream.remaining, 0u);
+    CHECK_EQ(upstream.upstream_episode, 0u);
+    CHECK_EQ(upstream.type, IoEventType::UpstreamSend);
+    CHECK_EQ(downstream.src.data(), bytes);
+    CHECK_EQ(downstream.remaining, 1u);
+}
+
 TEST(kqueue, upstream_episode_detach_and_reuse) {
     Backend backend;
     REQUIRE(backend.init());
@@ -516,7 +543,7 @@ TEST(kqueue, full_proxy_buffer_waits_for_send_before_rearming_read) {
     conn.upstream_fd = pair.fd[0];
     u8 input[4];
     conn.upstream_recv_buf.bind(input, sizeof(input));
-    conn.upstream_recv_buf.write(reinterpret_cast<const u8*>("held"), 4);
+    REQUIRE_EQ(conn.upstream_recv_buf.write("held", 4), 4u);
     conn.on_send = +[](void*, Connection&, IoEvent) {};
     REQUIRE(b.begin_upstream_episode(0, conn.upstream_episode));
     REQUIRE(b.add_recv_upstream(pair.fd[0], 0, conn.upstream_episode));

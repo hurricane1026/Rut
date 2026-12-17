@@ -490,8 +490,7 @@ public:
     // until the CQE drains, so this method is kqueue-only (reached via requires-guard).
     void discard_upstream_send(Connection& c) {
         if (c.id < KqueueBackend::kMaxFdMap)
-            backend.upstream_send_state[c.id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+            backend.upstream_send_state[c.id] = {.type = IoEventType::UpstreamSend};
     }
 
     // Remove the upstream read filter after EOF, preserving any pending write.

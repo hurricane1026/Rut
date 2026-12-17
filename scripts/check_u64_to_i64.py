@@ -1049,7 +1049,8 @@ def main():
     gate_inputs = set()
     gate_only = set()
     if args.uaf_coverage:
-        gate_inputs = tracked_gate_inputs() - {ROOT / path for path in KQUEUE_INPUTS}
+        # Only the syscall implementation requires the native macOS SDK.
+        gate_inputs = tracked_gate_inputs() - {ROOT / 'src/runtime/kqueue_backend.cc'}
         # Standalone examples and the optional allocator probe have no
         # compile command in a normal build. Parse them without linking.
         for path in gate_inputs:
@@ -1057,6 +1058,8 @@ def main():
                 continue
             if path.is_relative_to(ROOT / 'examples'):
                 flags = ('-std=c17' if path.suffix == '.c' else '-std=c++23', '-Iinclude')
+            elif path == ROOT / 'tests/test_kqueue.cc':
+                flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-Iinclude', '-Itesting')
             elif path == ROOT / 'tests/simdjson/allocator_probe.cc':
                 flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-DSIMDJSON_EXCEPTIONS=0',
                          '-DSIMDJSON_RUT_ALLOCATOR=1', '-Ithird_party/simdjson/include')

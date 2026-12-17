@@ -86,7 +86,9 @@ and include fragments outside `third_party/` and `scripts/`. Compiler tools,
 intentional diagnostic fixtures and standalone portability experiments in
 `scripts/` have separate build requirements. Linux uses the JIT and GeoIP
 build, SIMD profiles, eBPF planner, standalone headers, benchmark fallbacks,
-examples and the simdjson probe. Each translation unit needs a compile
+examples and the simdjson probe. Linux also syntax-checks the kqueue test
+and both headers. Only `src/runtime/kqueue_backend.cc` needs the native
+macOS SDK. Each translation unit needs a compile
 command. Clang include traces supply header coverage. A new input missing
 from the platform build fails the job.
 
