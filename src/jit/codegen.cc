@@ -939,9 +939,11 @@ struct Ctx {
             regex_globals.reserve_trivial(kNextCapacity)) {
             range_int<0, UINT32_MAX> index;
             if (index.try_set(regex_global_count)) {
-                const auto next_count = (index + range_constant<1>()).to<u32>();
+                const auto next_count =
+                    (index + range_constant<1>()).to<decltype(regex_global_count)>();
                 regex_globals.construct_to(next_count);
-                regex_globals[index.to<u32>()] = {pattern, db_global, capture};
+                regex_globals[index.to<decltype(regex_globals.size())>()] = {
+                    pattern, db_global, capture};
                 regex_global_count = next_count;
             }
         }

@@ -53,7 +53,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> regex_count_checked;
     if (!regex_count_checked.try_set(p.engine.regex_slot_count())) return false;
-    const u32 regex_count = regex_count_checked.to<u32>();
+    const auto regex_count = regex_count_checked.to<decltype(native::Header::regex_count)>();
     MappedArray<SerializedRegex> databases;
     if (regex_count && !databases.init(regex_count)) return false;
     u64 regex_bytes = 0;
@@ -211,7 +211,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         regex.database_offset = pos;
         range_int<0, __int128_t{UINT32_MAX} + 1> database_size;
         if (!database_size.try_set(databases[i].size())) return false;
-        regex.database_size = database_size.to<u32>();
+        regex.database_size = database_size.to<decltype(regex.database_size)>();
         memcpy(bytes + pos, databases[i].data(), databases[i].size());
         pos += databases[i].size();
         auto db = LLVMGetNamedGlobal(p.native_module, regex.symbol);

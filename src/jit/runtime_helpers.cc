@@ -3321,9 +3321,10 @@ static bool register_regex_handle(RegexHandle* handle) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return false;
     }
-    const auto next_count = (index + range_constant<1>()).to<u32>();
+    const auto next_count = (index + range_constant<1>()).to<decltype(g_regex_live_count)>();
     g_regex_live_handles.construct_to(next_count);
-    g_regex_live_handles[index.to<u32>()] = {handle, handle->generation};
+    g_regex_live_handles[index.to<decltype(g_regex_live_handles.size())>()] = {handle,
+                                                                               handle->generation};
     g_regex_live_count = next_count;
     pthread_mutex_unlock(&g_regex_registry_mutex);
     return true;

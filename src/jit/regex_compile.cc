@@ -31,7 +31,7 @@ static void set_regex_compile_error(const char* msg) {
     char* nul_pattern = local;
     MappedArray<char> large;
     if (kSize > sizeof(local)) {
-        if (!large.init(kSize.to<u32>())) {
+        if (!large.init(kSize.to<decltype(large.size())>())) {
             set_regex_compile_error("out of memory while preparing regex pattern");
             return nullptr;
         }

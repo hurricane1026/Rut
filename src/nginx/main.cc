@@ -89,7 +89,7 @@ int input_error(const char* filename, const char* detail) {
     }
 
     constexpr auto kCapacity = rut::range_constant<kMaxInputBytes + 1>();
-    if (!input.init(kCapacity.to<rut::u32>())) {
+    if (!input.init(kCapacity.to<decltype(input.size())>())) {
         *error = "input allocation failed";
         close(fd);
         return false;
