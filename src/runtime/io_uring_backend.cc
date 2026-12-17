@@ -1129,8 +1129,9 @@ void IoUringBackend::probe_nop_inject_result() {
         sqe->opcode = vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
         sqe->msg_flags = MSG_NOSIGNAL | extra_flags;
         sqe->fd = fd;
+        const auto origin = bounded_written.min(range_constant<INT32_MAX - 1>());
         sqe->addr = vector ? reinterpret_cast<u64>(&vector->message)
-                           : reinterpret_cast<u64>(buf + range_int{written}.template to<i64>());
+                           : reinterpret_cast<u64>(buf + origin.index());
         sqe->len = vector ? 1u : remaining.to<decltype(sqe->len)>();
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
@@ -2499,11 +2500,10 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->opcode = ss.vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
                         sqe->msg_flags = MSG_NOSIGNAL | ss.msg_flags;
                         sqe->fd = ss.fd;
-                        sqe->addr =
-                            ss.vector
-                                ? reinterpret_cast<u64>(&ss.vector->message)
-                                : reinterpret_cast<u64>(ss.src.data() +
-                                                        range_int{ss.offset}.template to<i64>());
+                        const auto origin =
+                            range_int{ss.offset}.min(range_constant<INT32_MAX - 1>());
+                        sqe->addr = ss.vector ? reinterpret_cast<u64>(&ss.vector->message)
+                                              : reinterpret_cast<u64>(ss.src.data() + origin.index());
                         sqe->len = ss.vector ? 1u : ss.remaining;
                         sqe->user_data =
                             type == IoEventType::UpstreamSend
@@ -2531,7 +2531,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // All bytes sent — emit completion with total
                 event.conn_id = conn_id;
                 event.type = type;
-                event.result = static_cast<i32>(ss.offset);
+                if (!range_int{ss.offset}.to(&event.result)) event.result = -EOVERFLOW;
                 event.buf_id = 0;
                 event.has_buf = 0;
                 event.more = 0;
