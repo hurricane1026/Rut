@@ -20,6 +20,8 @@ class NodePool {
     static_assert(__has_trivial_destructor(T));
 #endif
     static constexpr i64 kChunkSize = ChunkSize;
+    // The logical count is independent of the power-of-two directory capacity.
+    static constexpr i64 kMaxChunks = (range_constant<UINT32_MAX>().value() - 1) / kChunkSize + 1;
     MmapArena arena_{};
     T** chunks_ = nullptr;
     u32* address_order_ = nullptr;
@@ -29,6 +31,8 @@ class NodePool {
 
     using Count = range_int<0, __int128_t{UINT32_MAX} + 1>;
     using Index = range_int<0, UINT32_MAX>;
+    using ChunkCount = range_int<0, kMaxChunks + 1>;
+    using ChunkSlot = range_int<0, kMaxChunks>;
 
 public:
     u32 len = 0;
@@ -89,25 +93,30 @@ public:
         const auto address = reinterpret_cast<uintptr_t>(ptr);
         // Allocation order is unrelated to virtual-address order. Keep a
         // separate sorted index so large IR copies rebase in logarithmic time.
-        Count low;
-        Count high = range_int{chunk_count_};
+        ChunkCount chunks;
+        if (!chunks.try_set(chunk_count_) || chunks == 0 || chunks > directory_capacity_)
+            return UINT32_MAX;
+        const ChunkSlot last = chunks.max(range_constant<1>()) - range_constant<1>();
+        ChunkCount low;
+        auto high = chunks;
         while (low < high.value()) {
-            Index middle;
-            if (!middle.try_set(
-                    (low + (high - low).max(range_constant<0>()).template divided_by<2>()).value()))
+            const ChunkSlot middle =
+                (low + (high - low).max(range_constant<0>()).template divided_by<2>())
+                    .min(range_constant<kMaxChunks - 1>());
+            ChunkSlot ordered;
+            if (!ordered.try_set_at_most(range_int{address_order_[middle.index()]}, last))
                 return UINT32_MAX;
-            Index ordered;
-            if (!ordered.try_set(address_order_[middle.index()])) return UINT32_MAX;
             if (reinterpret_cast<uintptr_t>(chunks_[ordered.index()]) <= address) {
-                if (!low.try_set((middle + range_constant<1>()).value())) return UINT32_MAX;
+                low = middle + range_constant<1>();
             } else {
                 high = middle;
             }
         }
         if (low == 0) return UINT32_MAX;
-        const auto previous = low.max(range_constant<1>()) - range_constant<1>();
-        Index i;
-        if (!i.try_set(address_order_[previous.index()])) return UINT32_MAX;
+        const ChunkSlot previous = low.max(range_constant<1>()) - range_constant<1>();
+        ChunkSlot i;
+        if (!i.try_set_at_most(range_int{address_order_[previous.index()]}, last))
+            return UINT32_MAX;
         const auto begin = reinterpret_cast<uintptr_t>(chunks_[i.index()]);
         decltype(len) chunk_start = 0;
         if (mul_overflow(i.value(), kChunkSize, &chunk_start) || chunk_start > len)
@@ -143,18 +152,15 @@ private:
             failed_ = true;
             return nullptr;
         }
-        const auto chunks = range_int{chunk_count_};
-        const auto requested_chunk = position.template divided_by<kChunkSize>();
-        if (requested_chunk > chunks.value() || chunk_count_ > directory_capacity_) {
+        ChunkCount chunks;
+        const ChunkSlot chunk_index = position.template divided_by<kChunkSize>();
+        if (!chunks.try_set(chunk_count_) || chunk_index > chunks.value() ||
+            chunks > directory_capacity_) {
             failed_ = true;
             return nullptr;
         }
-        if (requested_chunk == chunks.value()) {
-            Index chunk_index;
-            if (!chunk_index.try_set(chunk_count_)) {
-                failed_ = true;
-                return nullptr;
-            }
+        if (chunk_index == chunks.value()) {
+            const ChunkSlot last = chunks.max(range_constant<1>()) - range_constant<1>();
             if (!arena_.current && !arena_.init(4096)) {
                 failed_ = true;
                 return nullptr;
@@ -172,9 +178,8 @@ private:
                     failed_ = true;
                     return nullptr;
                 }
-                const auto last = chunks.max(range_constant<1>()) - range_constant<1>();
-                for (Count i; i < chunks.value();) {
-                    const Index index = i.min(last);
+                for (ChunkCount i; i < chunks.value();) {
+                    const ChunkSlot index = i.min(last);
                     directory[index.index()] = chunks_[index.index()];
                     order[index.index()] = address_order_[index.index()];
                     i = index + range_constant<1>();
@@ -189,40 +194,32 @@ private:
                 return nullptr;
             }
             chunks_[chunk_index.index()] = chunk;
-            Count low;
-            Count high = chunks;
+            ChunkCount low;
+            auto high = chunks;
             const auto address = reinterpret_cast<uintptr_t>(chunk);
             while (low < high.value()) {
-                Index middle;
-                if (!middle.try_set(
-                        (low + (high - low).max(range_constant<0>()).template divided_by<2>())
-                            .value())) {
-                    failed_ = true;
-                    return nullptr;
-                }
-                Index ordered;
-                if (!ordered.try_set(address_order_[middle.index()])) {
+                const ChunkSlot middle =
+                    (low + (high - low).max(range_constant<0>()).template divided_by<2>())
+                        .min(range_constant<kMaxChunks - 1>());
+                ChunkSlot ordered;
+                if (!ordered.try_set_at_most(range_int{address_order_[middle.index()]}, last)) {
                     failed_ = true;
                     return nullptr;
                 }
                 if (reinterpret_cast<uintptr_t>(chunks_[ordered.index()]) < address) {
-                    if (!low.try_set((middle + range_constant<1>()).value())) {
-                        failed_ = true;
-                        return nullptr;
-                    }
+                    low = middle + range_constant<1>();
                 } else {
                     high = middle;
                 }
             }
-            Index insertion;
-            Count remaining;
-            if (!insertion.try_set(low.value()) ||
-                !remaining.try_set((chunks - insertion).value())) {
+            ChunkSlot insertion;
+            if (!insertion.try_set_at_most(low, chunk_index)) {
                 failed_ = true;
                 return nullptr;
             }
+            const ChunkCount remaining = (chunks - insertion).max(range_constant<0>());
             if (remaining != 0) {
-                Index destination;
+                ChunkSlot destination;
                 if (!destination.try_set_at_most(insertion + range_constant<1>(), chunk_index)) {
                     failed_ = true;
                     return nullptr;
@@ -235,7 +232,8 @@ private:
             chunk_count_ =
                 (chunk_index + range_constant<1>()).template to<decltype(chunk_count_)>();
         }
-        T* slot = &(*this)[position.index()];
+        const auto entry = bounded_remainder<kChunkSize>(position.to_u64());
+        T* slot = &chunks_[chunk_index.index()][entry.index()];
         len = (position + range_constant<1>()).template to<decltype(len)>();
         return slot;
     }
