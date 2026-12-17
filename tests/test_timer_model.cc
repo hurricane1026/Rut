@@ -776,7 +776,7 @@ TEST(timer, dynamic_timer_firing_budget_leaves_later_due_entries_queued) {
     REQUIRE(loop.pool.init(8));
     RouteConfig cfg{};
     REQUIRE(cfg.add_timer("callback", 8, 60000, &count_dynamic_timer_callback));
-    const RouteConfig* active = &cfg;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     DynamicTimerHandle handles[9]{};
     for (i32 i = 0; i < 9; ++i) {
