@@ -8765,10 +8765,15 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
          conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0))
         return RequestPolicyBodyState::Invalid;
 
-    const u8* end = data + range_int{parser.header_end}.template to<i64>();
+    Http1BufferExtent parsed_extent;
+    if (!parsed_extent.try_set_at_most(range_int{parser.header_end}, range_int{len}) ||
+        parsed_extent < 2)
+        return RequestPolicyBodyState::Invalid;
+    const u8* end = data + parsed_extent.index();
+    const u8* last = end - 1;
     const u8* line_end = data;
-    while (line_end + 1 < end && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
-    if (line_end + 1 >= end) return RequestPolicyBodyState::Invalid;
+    while (line_end < last && !(line_end[0] == '\r' && line_end[1] == '\n')) line_end++;
+    if (line_end == last) return RequestPolicyBodyState::Invalid;
 
     range_int<0, __int128_t{kMaxHeaders} + 1> cl_count;
     bool has_te = false;
@@ -8803,8 +8808,8 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     const u8* header_end = end - 2;
     while (hs < header_end) {
         const u8* le = hs;
-        while (le + 1 < end && !(le[0] == '\r' && le[1] == '\n')) le++;
-        if (le + 1 >= end || le <= hs) return RequestPolicyBodyState::Invalid;
+        while (le < last && !(le[0] == '\r' && le[1] == '\n')) le++;
+        if (le == last || le == hs) return RequestPolicyBodyState::Invalid;
         const u8* colon = hs;
         while (colon < le && *colon != ':') colon++;
         if (colon == hs || colon == le) return RequestPolicyBodyState::Invalid;
@@ -17790,9 +17795,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     const u32 kHeaderLen = resp_parser.header_end;
     const u32 kTotalLen = conn.upstream_recv_buf.len();
-    const auto kInitialBodyLen = (range_int{kTotalLen} - range_int{kHeaderLen})
-                                     .max(range_constant<0>())
-                                     .template to<decltype(conn.upstream_recv_buf.len())>();
+    constexpr auto one = range_constant<1>();
+    constexpr auto zero = range_constant<0>();
+    const auto initial_body = (range_int{kTotalLen} - range_int{kHeaderLen}).max(zero);
+    const auto kInitialBodyLen = initial_body.template to<decltype(conn.upstream_recv_buf.len())>();
 
     if (conn.resp_header_mutation_count != 0 || force_downstream_close_header) {
         // Keep the body in upstream_recv_buf while rewritten headers drain, but
@@ -17801,21 +17807,21 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         // with the connection-owned parser after the header send completes.
         if (conn.resp_body_mode == BodyMode::Chunked && kInitialBodyLen > 0) {
             ChunkedParser probe = conn.resp_chunk_parser;
-            const u8* body_start =
-                conn.upstream_recv_buf.data() + range_int{kHeaderLen}.template to<i64>();
-            u32 pos = 0;
-            while (pos < kInitialBodyLen) {
+            const auto header_slot = range_int{kHeaderLen}.min(range_constant<UINT32_MAX - 1>());
+            const u8* body_start = conn.upstream_recv_buf.data() + header_slot.index();
+            Http1BufferExtent pos;
+            range_int<0, UINT32_MAX> body_slot;
+            while (body_slot.try_set_at_most(pos, initial_body - one)) {
                 i64 consumed = 0, out_start = 0, out_len = 0;
-                const ChunkStatus kChunkStatus =
-                    probe.feed(body_start + range_int{pos}.template to<i64>(),
-                               wrapping_sub(range_int{kInitialBodyLen}.template to<u32>(),
-                                            range_int{pos}.template to<u32>()),
-                               &consumed,
-                               &out_start,
-                               &out_len);
-                range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
+                const auto remaining = (initial_body - body_slot).max(zero);
+                const ChunkStatus kChunkStatus = probe.feed(body_start + body_slot.index(),
+                                                            remaining.value(),
+                                                            &consumed,
+                                                            &out_start,
+                                                            &out_len);
+                Http1BufferExtent consumed_bytes;
                 if (!consumed_bytes.try_set(consumed) ||
-                    !(range_int{pos} + consumed_bytes).to(&pos)) {
+                    !pos.try_set_at_most(body_slot + consumed_bytes, initial_body)) {
                     loop->close_conn(conn);
                     return;
                 }
@@ -17879,20 +17885,18 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     bool chunked_done = false;
     u32 chunked_consumed = kInitialBodyLen;
     if (conn.resp_body_mode == BodyMode::Chunked && kInitialBodyLen > 0) {
-        const u8* body_start =
-            conn.upstream_recv_buf.data() + range_int{kHeaderLen}.template to<i64>();
-        u32 pos = 0;
-        while (pos < kInitialBodyLen) {
+        const auto header_slot = range_int{kHeaderLen}.min(range_constant<UINT32_MAX - 1>());
+        const u8* body_start = conn.upstream_recv_buf.data() + header_slot.index();
+        Http1BufferExtent pos;
+        range_int<0, UINT32_MAX> body_slot;
+        while (body_slot.try_set_at_most(pos, initial_body - one)) {
             i64 consumed = 0, out_start = 0, out_len = 0;
+            const auto remaining = (initial_body - body_slot).max(zero);
             const ChunkStatus kChunkStatus = conn.resp_chunk_parser.feed(
-                body_start + range_int{pos}.template to<i64>(),
-                wrapping_sub(range_int{kInitialBodyLen}.template to<u32>(),
-                             range_int{pos}.template to<u32>()),
-                &consumed,
-                &out_start,
-                &out_len);
-            range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
-            if (!consumed_bytes.try_set(consumed) || !(range_int{pos} + consumed_bytes).to(&pos)) {
+                body_start + body_slot.index(), remaining.value(), &consumed, &out_start, &out_len);
+            Http1BufferExtent consumed_bytes;
+            if (!consumed_bytes.try_set(consumed) ||
+                !pos.try_set_at_most(body_slot + consumed_bytes, initial_body)) {
                 loop->close_conn(conn);
                 return;
             }
@@ -17920,7 +17924,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             }
             if (kChunkStatus == ChunkStatus::NeedMore) break;
         }
-        chunked_consumed = pos;
+        chunked_consumed = pos.to<decltype(chunked_consumed)>();
     }
 
     // Refuse reuse if the upstream sent bytes beyond its self-framed body in this
