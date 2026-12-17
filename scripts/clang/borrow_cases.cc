@@ -1,3 +1,4 @@
+#include "rut/common/types.h"
 #include "rut/common/unique_ptr.h"
 
 namespace rut::borrow_tests {
@@ -93,6 +94,102 @@ const Entry& bad_return(const Entry& value RUT_NOESCAPE) {
 void bad_pointer(const Entry* value RUT_NOESCAPE, const Entry*& output) {
     // escape-error@+1 {{rut::Borrow view escapes}}
     output = &value[0];
+}
+
+struct Table {
+    const Entry& at(i64) const;
+    const Entry* data() const;
+};
+
+i64 read_elements(const Entry* entries RUT_NOESCAPE, const Table& table RUT_NOESCAPE) {
+    const auto& item = entries[0];
+    const auto& alias = item;
+    inspect(alias);
+    const auto& other = table.at(1);
+    auto read = [&] { return other.value; };
+    return alias.value + read();
+}
+
+void save_element(const Entry* entries RUT_NOESCAPE, const i64*& output) {
+    const auto& item = entries[0];
+    const auto& alias = item;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = &alias.value;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference(entries[1]);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    static const auto& saved = entries[2];
+}
+
+auto capture_element(const Table& table RUT_NOESCAPE) {
+    const auto& item = table.at(0);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return [&item] { return item.value; };
+}
+
+const i64& return_element(const Table& table RUT_NOESCAPE) {
+    const auto& item = table.data()[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return item.value;
+}
+
+void forward_element(const Table& table RUT_NOESCAPE) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference(table.at(0));
+}
+
+using Entries = FixedVec<Entry, 2>;
+
+struct EntryRef {
+    const Entry& item;
+};
+
+EntryRef wrap_index(const Entries& entries RUT_NOESCAPE) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return {entries[0]};
+}
+
+void save_index_member(const Entries& entries RUT_NOESCAPE) {
+    struct Slot {
+        const Entry* selected;
+    };
+    static Slot saved{};
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    saved.selected = &entries[0];
+    struct Copy {
+        i64 value;
+    };
+    const Copy copy{entries[0].value};
+    (void)copy;
+}
+
+const Entry* return_index(const Entries& entries RUT_NOESCAPE) {
+    const Entry* selected = nullptr;
+    selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return selected;
+}
+
+void store_index(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    const auto& item = entries[0];
+    inspect(item);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = &item;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference(entries[1]);
+}
+
+auto capture_index(const Entries& entries RUT_NOESCAPE) {
+    const auto& item = entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return [&] { return item.value; };
+}
+
+void guard_element(BorrowablePtr<Entries>& owner) {
+    const auto view = owner.borrow();
+    inspect((*view)[0]);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference((*view)[0]);
 }
 
 auto bad_capture(const Entry& value RUT_NOESCAPE) {
