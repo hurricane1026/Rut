@@ -6,13 +6,13 @@
 #include "rut/common/range_int.h"
 #include "rut/jit/codegen.h"
 #include "rut/jit/runtime_helpers.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/serve_loader.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <llvm-c/Core.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -126,32 +126,16 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!regex || !regex->database()) return false;
     }
 
-    struct Database {
-        char* data;
-        u64 size;
-        bool mapped;
-    };
-    auto* databases = arena.alloc_array<Database>(regex_slots.size());
-    if (regex_count && !databases) return false;
-    struct DatabaseCleanup {
-        Database* databases;
-        decltype(regex_slots) slots;
-        ~DatabaseCleanup() {
-            // A failed serializer can still leave bytes in its slot.
-            for (const auto slot : slots) {
-                const auto& database = databases[slot.index()];
-                rut_helper_regex_serialized_free(database.data, database.size, database.mapped);
-            }
-        }
-    } database_cleanup{databases, regex_slots};
+    MappedArray<SerializedRegex> databases;
+    if (regex_count && !databases.init(regex_count)) return false;
     ArtifactBytes regex_bytes;
     for (const auto slot : regex_slots) {
         auto& database = databases[slot.index()];
         auto* handle = p.engine.regex_slot(slot.index())->database();
-        if (!rut_helper_regex_serialize(handle, &database.data, &database.size, &database.mapped))
+        if (!database.encode(handle))
             return false;
         ArtifactBytes size;
-        if (!size.try_set(database.size) ||
+        if (!size.try_set(database.size()) ||
             !regex_bytes.try_set_at_most(regex_bytes + size, regex_budget))
             return false;
     }
@@ -353,7 +337,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     for (const auto slot : regex_slots) {
         const auto& database = databases[slot.index()];
         ArtifactBytes database_size;
-        if (!database_size.try_set(database.size)) return false;
+        if (!database_size.try_set(database.size())) return false;
         const auto start = regex_pos;
         if (!reserve(regex_pos, regex_end, database_size)) return false;
         auto& regex = regexes[slot.index()];
@@ -364,7 +348,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (database_size != 0) {
             ArtifactSlot destination;
             if (!destination.try_set(start.value())) return false;
-            memcpy(bytes + destination.index(), database.data, database_size.to_u64());
+            memcpy(bytes + destination.index(), database.data(), database_size.to_u64());
         }
         auto db = LLVMGetNamedGlobal(p.native_module, regex.symbol);
         if (!db) return false;

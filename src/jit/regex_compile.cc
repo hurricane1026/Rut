@@ -1,9 +1,9 @@
 #include "rut/common/range_int.h"
 #include "rut/jit/runtime_helpers.h"
+#include "rut/runtime/mapped_array.h"
 
 #include <hs.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 using namespace rut;
@@ -23,13 +23,19 @@ static void set_regex_compile_error(const char* msg) {
         set_regex_compile_error("missing regex pattern");
         return nullptr;
     }
-    constexpr auto kPrefix = range_constant<4>();
-    const auto suffix = checked_length + kPrefix;
-    const auto size = suffix + range_constant<3>();
-    char* nul_pattern = reinterpret_cast<char*>(malloc(size.to_u64()));
-    if (!nul_pattern) {
-        set_regex_compile_error("out of memory while preparing regex pattern");
-        return nullptr;
+    // `checked_length` proves this conversion and the seven-byte wrapper
+    // addition remain within the fixed external regex input bound.
+    const size_t pattern_size = checked_length.to_u64();
+    const auto kSize = checked_length + range_constant<7>();
+    char local[1031];
+    char* nul_pattern = local;
+    MappedArray<char> large;
+    if (kSize > sizeof(local)) {
+        if (!large.init(kSize.to<u32>())) {
+            set_regex_compile_error("out of memory while preparing regex pattern");
+            return nullptr;
+        }
+        nul_pattern = large.data();
     }
     nul_pattern[0] = '^';
     nul_pattern[1] = '(';
@@ -44,7 +50,6 @@ static void set_regex_compile_error(const char* msg) {
     hs_compile_error_t* compile_error = nullptr;
     hs_error_t rc =
         hs_compile(nul_pattern, HS_FLAG_SINGLEMATCH, HS_MODE_BLOCK, nullptr, &db, &compile_error);
-    free(nul_pattern);
     if (rc != 0 || !db) {
         set_regex_compile_error(compile_error ? compile_error->message : nullptr);
         if (compile_error) hs_free_compile_error(compile_error);

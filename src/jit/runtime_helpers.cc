@@ -3276,9 +3276,8 @@ using LiveRegexCount = range_int<0, __int128_t{UINT32_MAX} + 1>;
 thread_local RegexScratchCache* t_regex_scratch_cache = nullptr;
 u64 g_regex_generation = 1;
 
-LiveRegexHandle* g_regex_live_handles = nullptr;
+MappedArray<LiveRegexHandle> g_regex_live_handles;
 u32 g_regex_live_count = 0;
-u32 g_regex_live_cap = 0;
 pthread_mutex_t g_regex_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 RegexScratchCache* g_regex_caches = nullptr;
@@ -3412,30 +3411,25 @@ static bool register_regex_handle(RegexHandle* handle) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return false;
     }
-    const auto count = range_int{g_regex_live_count};
-    if (count == g_regex_live_cap) {
-        range_int<1, __int128_t{UINT32_MAX} + 1> next_cap;
-        const auto doubled = range_int{g_regex_live_cap}.scaled_by<2>();
-        void* p = nullptr;
-        if (next_cap.try_set(g_regex_live_cap == 0 ? 32 : doubled.value())) {
-            const auto bytes = next_cap.scaled_by<sizeof(LiveRegexHandle)>().to_u64();
-            if (bytes <= SIZE_MAX) p = realloc(g_regex_live_handles, bytes);
-        }
-        if (p) {
-            g_regex_live_handles = static_cast<LiveRegexHandle*>(p);
-            g_regex_live_cap = next_cap.to<decltype(g_regex_live_cap)>();
-        }
-    }
-    range_int<1, __int128_t{UINT32_MAX} + 1> appended;
-    if (appended.try_set_at_most(count + range_constant<1>(), range_int{g_regex_live_cap})) {
-        const auto slot = appended - range_constant<1>();
-        g_regex_live_handles[slot.index()] = {handle, handle->generation};
-        g_regex_live_count = appended.to<decltype(g_regex_live_count)>();
+    const auto kCapacity = range_int{g_regex_live_handles.size()};
+    const i64 kNextCapacity = kCapacity.value() ? kCapacity.scaled_by<2>().value() : 32;
+    if (range_int{g_regex_live_count}.value() == kCapacity.value() &&
+        !g_regex_live_handles.reserve_trivial(kNextCapacity)) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
-        return true;
+        return false;
     }
+
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(g_regex_live_count)) {
+        pthread_mutex_unlock(&g_regex_registry_mutex);
+        return false;
+    }
+    const auto next_count = (index + range_constant<1>()).to<u32>();
+    g_regex_live_handles.construct_to(next_count);
+    g_regex_live_handles[index.to<u32>()] = {handle, handle->generation};
+    g_regex_live_count = next_count;
     pthread_mutex_unlock(&g_regex_registry_mutex);
-    return false;
+    return true;
 }
 
 static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
@@ -3646,32 +3640,38 @@ void* rut_helper_regex_adopt(void* database) {
     return state;
 }
 
-void rut_helper_regex_serialized_free(char* bytes, u64 length, bool mapped) {
-    if (!bytes) return;
-    if (mapped)
-        munmap(bytes, length);
-    else
-        free(bytes);
+SerializedRegex::~SerializedRegex() {
+    reset();
 }
 
-[[nodiscard]] bool rut_helper_regex_serialize(void* db, char** bytes, u64* length, bool* mapped) {
-    if (!bytes || !length || !mapped) return false;
-    *bytes = nullptr;
-    *length = 0;
-    *mapped = false;
-    if (!db) return false;
-    RegexScanPin scan(*reinterpret_cast<RegexHandle*>(db));
+void SerializedRegex::reset() noexcept {
+    if (bytes_) {
+        if (mapped_)
+            munmap(bytes_, length_);
+        else
+            // Vectorscan uses its default miscellaneous heap allocator.
+            free(bytes_);
+    }
+    bytes_ = nullptr;
+    length_ = 0;
+    mapped_ = false;
+}
+
+[[nodiscard]] bool SerializedRegex::encode(void* database) {
+    reset();
+    if (!database) return false;
+    RegexScanPin scan(*reinterpret_cast<RegexHandle*>(database));
     if (!scan) return false;
     if (scan.has_capture()) {
-        if (!capture_regex_serialize(scan.program(), bytes, length)) return false;
-        *mapped = true;
+        if (!capture_regex_serialize(scan.program(), &bytes_, &length_)) return false;
+        mapped_ = true;
         return true;
     }
     size_t n = 0;
     char* encoded = nullptr;
     if (hs_serialize_database(scan.database(), &encoded, &n) != HS_SUCCESS) return false;
-    *bytes = encoded;
-    *length = n;
+    bytes_ = encoded;
+    length_ = n;
     return true;
 }
 

@@ -216,14 +216,10 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
 TEST(routing_properties, regex_capture_serialization_roundtrip_and_compile_bounds) {
     void* program = rut_helper_regex_capture_compile("([a-z]+)-([0-9]+)", 17);
     REQUIRE(program != nullptr);
-    char* bytes = nullptr;
-    u64 size = 0;
-    bool mapped = false;
-    REQUIRE(rut_helper_regex_serialize(program, &bytes, &size, &mapped));
-    CHECK(mapped);
+    SerializedRegex bytes;
+    REQUIRE(bytes.encode(program));
     rut_helper_regex_free(program);
-    void* restored = rut_helper_regex_deserialize(bytes, size);
-    rut_helper_regex_serialized_free(bytes, size, mapped);
+    void* restored = rut_helper_regex_deserialize(bytes.data(), bytes.size());
     REQUIRE(restored != nullptr);
     SlicePool pool;
     REQUIRE(pool.init(32));
@@ -311,19 +307,30 @@ TEST(routing_properties, string_transform_rejects_invalid_raw_views) {
     CHECK_EQ(length, 0);
 }
 
+TEST(routing_properties, vectorscan_compiles_long_pattern) {
+    char pattern[1200];
+    for (char& byte : pattern) byte = 'a';
+    void* database = rut_helper_regex_compile(pattern, sizeof(pattern));
+    REQUIRE(database != nullptr);
+    CHECK_EQ(rut_helper_str_regex_match(pattern, sizeof(pattern), database), 1);
+    CHECK_EQ(rut_helper_str_regex_match(pattern, sizeof(pattern) - 1, database), 0);
+    rut_helper_regex_free(database);
+}
+
 TEST(routing_properties, vectorscan_serialized_bytes_outlive_handle) {
     void* original = rut_helper_regex_compile("ab", 2);
     REQUIRE(original != nullptr);
-    char* bytes = nullptr;
-    u64 size = 0;
-    bool mapped = true;
-    REQUIRE(rut_helper_regex_serialize(original, &bytes, &size, &mapped));
-    CHECK(!mapped);
+    SerializedRegex bytes;
+    REQUIRE(bytes.encode(original));
     rut_helper_regex_free(original);
 
-    void* restored = rut_helper_regex_deserialize(bytes, size);
-    rut_helper_regex_serialized_free(bytes, size, mapped);
+    void* restored = rut_helper_regex_deserialize(bytes.data(), bytes.size());
     REQUIRE(restored != nullptr);
     CHECK_EQ(rut_helper_str_regex_match("ab", 2, restored), 1);
+    // Re-encoding releases the first allocation and replaces it.
+    REQUIRE(bytes.encode(restored));
     rut_helper_regex_free(restored);
+    CHECK(!bytes.encode(nullptr));
+    CHECK(bytes.data() == nullptr);
+    CHECK_EQ(bytes.size(), 0u);
 }
