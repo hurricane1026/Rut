@@ -417,12 +417,13 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
     // (a) Finish a parked plaintext remainder (the buffer filled mid-chunk)
     // before any completion, so the chunk's tail is never lost.
     if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
+        const auto start = range_int{c.tls_send_off}.min(range_constant<UINT32_MAX - 1>());
         i64 consumed = 0;
         const TlsFill kSt = tls_fill_output<Self>(
             loop,
             c,
-            c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
-            (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
+            c.tls_send_src.data() + start.index(),
+            (range_int{c.tls_send_len} - start).max(range_constant<0>()).value(),
             &consumed);
         if (!tls_publish_consumed(c, consumed)) {
             loop->close_conn(c);
@@ -743,14 +744,13 @@ void tls_process(Self* loop, Connection& c) {
             }
             c.tls_pending_on_recv = nullptr;
             if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
+                const auto start = range_int{c.tls_send_off}.min(range_constant<UINT32_MAX - 1>());
                 i64 consumed = 0;
                 const TlsFill kFs = tls_fill_output<Self>(
                     loop,
                     c,
-                    c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
-                    (range_int{c.tls_send_len} - range_int{c.tls_send_off})
-                        .max(range_int<0, 1>{})
-                        .value(),
+                    c.tls_send_src.data() + start.index(),
+                    (range_int{c.tls_send_len} - start).max(range_constant<0>()).value(),
                     &consumed);
                 if (!tls_publish_consumed(c, consumed)) {
                     loop->close_conn(c);
@@ -1070,11 +1070,12 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
     i64 consumed = 0;
     TlsFill kSt = TlsFill::Done;
     if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
+        const auto start = range_int{c.tls_send_off}.min(range_constant<UINT32_MAX - 1>());
         kSt = tls_fill_output<Self>(
             loop,
             c,
-            c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
-            (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
+            c.tls_send_src.data() + start.index(),
+            (range_int{c.tls_send_len} - start).max(range_constant<0>()).value(),
             &consumed);
         if (!tls_publish_consumed(c, consumed)) {
             loop->close_conn(c);
