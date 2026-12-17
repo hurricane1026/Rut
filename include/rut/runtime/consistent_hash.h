@@ -66,7 +66,7 @@ inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)
 
 using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967'296LL>().value()>;
 
-inline ConsistentHashCost consistent_hash_cost(u64 hash) {
+[[nodiscard]] inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     if (hash == 0) hash = 1;
     constexpr int kFractionBits = 32;
     using LeadingZeros = range_int<0, 65>;
@@ -91,9 +91,9 @@ inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     return cost;
 }
 
-inline bool consistent_hash_score(const u8 (&digest)[32],
-                                  const sockaddr_in& address,
-                                  ConsistentHashCost& cost) {
+[[nodiscard]] inline bool consistent_hash_score(const u8 (&digest)[32],
+                                                const sockaddr_in& address,
+                                                ConsistentHashCost& cost) {
     u8 endpoint[7] = {4};
     __builtin_memcpy(endpoint + 1, &address.sin_addr.s_addr, 4);
     __builtin_memcpy(endpoint + 5, &address.sin_port, 2);

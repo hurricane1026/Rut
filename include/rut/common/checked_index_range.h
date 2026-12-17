@@ -29,9 +29,9 @@ public:
     public:
         constexpr iterator() = default;
 
-        constexpr body_type operator*() const { return index_; }
+        [[nodiscard]] constexpr body_type operator*() const { return index_; }
 
-        constexpr iterator& operator++() {
+        [[nodiscard]] constexpr iterator& operator++() {
             if (done_) return *this;
             const auto next = index_ + range_constant<1>();
             if (next.value() == end_.value()) {
@@ -43,10 +43,10 @@ public:
             return *this;
         }
 
-        friend constexpr bool operator==(const iterator& iterator, sentinel) {
+        [[nodiscard]] friend constexpr bool operator==(const iterator& iterator, sentinel) {
             return iterator.done_;
         }
-        friend constexpr bool operator==(sentinel end, const iterator& iterator) {
+        [[nodiscard]] friend constexpr bool operator==(sentinel end, const iterator& iterator) {
             return iterator == end;
         }
     };
@@ -68,10 +68,10 @@ public:
         return true;
     }
 
-    constexpr count_type size() const { return count_; }
+    [[nodiscard]] constexpr count_type size() const { return count_; }
 
-    constexpr iterator begin() const { return iterator(count_); }
-    constexpr sentinel end() const { return {}; }
+    [[nodiscard]] constexpr iterator begin() const { return iterator(count_); }
+    [[nodiscard]] constexpr sentinel end() const { return {}; }
 };
 
 }  // namespace rut

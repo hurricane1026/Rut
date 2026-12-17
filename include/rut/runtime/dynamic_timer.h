@@ -82,7 +82,7 @@ public:
         return {};
     }
 
-    bool sequence_exhausted() const { return last_sequence_ >= kSequenceLimit; }
+    [[nodiscard]] bool sequence_exhausted() const { return last_sequence_ >= kSequenceLimit; }
 
     DynamicTimerHandle from_token(i64 token, u32 shard) const {
         if (shard >= 64) return {};

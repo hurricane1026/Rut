@@ -243,7 +243,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_wait_sum_ns[3]{};
     u64 study_wait_max_ns[3]{};
     u64 study_syscall_hist[2][32]{};
-    static constexpr range_int<0, 32> study_histogram_bin(u64 value) {
+    [[nodiscard]] static constexpr range_int<0, 32> study_histogram_bin(u64 value) {
         const auto zeros = range_int<0, 65>::count_leading_zeros(value);
         const auto bin =
             (range_constant<63>() - zeros).max(range_constant<0>()).min(range_constant<31>());
