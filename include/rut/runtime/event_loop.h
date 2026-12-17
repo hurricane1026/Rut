@@ -917,7 +917,7 @@ public:
                     record_background_timer(BackgroundTimerEvent::Started);
                     if (now > due.deadline_ns)
                         record_background_timer(BackgroundTimerEvent::LateStart);
-                    (void)cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
+                    cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
                     scratch.destroy();
                 }
             }

@@ -24,10 +24,8 @@ bool generate_uuid(char (&out)[kUuidTextLength], ReadEntropy read_entropy) {
     using HexIndex = range_int<0, 16>;
     EntropyIndex input_index;
     OutputIndex output_index;
-    const auto write_hex = [&](u8 nibble, bool last) {
-        HexIndex hex_index;
-        if (!hex_index.try_set(nibble)) return false;
-        out[output_index.index()] = kHex[hex_index.index()];
+    const auto write_hex = [&](HexIndex nibble, bool last) {
+        out[output_index.index()] = nibble.at(kHex);
         if (last) return true;
         const auto next_output = output_index + range_constant<1>();
         return output_index.try_set(next_output.value());
@@ -38,8 +36,8 @@ bool generate_uuid(char (&out)[kUuidTextLength], ReadEntropy read_entropy) {
             if (!output_index.try_set((output_index + range_constant<1>()).value())) return false;
         }
         const u8 byte = bytes[input_index.index()];
-        if (!write_hex(static_cast<u8>(byte >> 4), false)) return false;
-        if (!write_hex(static_cast<u8>(byte & 0x0f), input_index == 15)) return false;
+        if (!write_hex(range_int{byte}.divided_by<16>(), false)) return false;
+        if (!write_hex(bounded_remainder<16>(byte), input_index == 15)) return false;
         const auto next_input = input_index + range_constant<1>();
         if (next_input.value() == kEntropyBytes) break;
         if (!input_index.try_set(next_input.value())) return false;

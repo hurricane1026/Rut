@@ -2135,7 +2135,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             event.buf_id = 0;
             event.has_buf = 0;
             event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
-            event.aux = static_cast<u8>(aux);  // 0 for recv data
+            event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();  // 0 for recv data
             event.upstream_episode = upstream_episode;
             ++head;
             count = next_count;
@@ -2235,7 +2235,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             event.buf_id = 0;
             event.has_buf = 0;
             event.more = 0;
-            event.aux = static_cast<u8>(aux);
+            event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
             event.upstream_episode = upstream_episode;
             ++head;
             count = next_count;
@@ -2358,7 +2358,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             event.buf_id = 0;
             event.has_buf = 0;
             event.more = 0;  // direct recv is always one-shot
-            event.aux = static_cast<u8>(aux);
+            event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
             event.upstream_episode = upstream_episode;
             ++head;
             count = next_count;
@@ -2419,7 +2419,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     event.buf_id = 0;
                     event.has_buf = 0;
                     event.more = 0;
-                    event.aux = static_cast<u8>(aux);
+                    event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
                     event.upstream_episode = upstream_episode;
                     event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
@@ -2517,7 +2517,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     event.buf_id = 0;
                     event.has_buf = 0;
                     event.more = 0;
-                    event.aux = static_cast<u8>(aux);
+                    event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
                     event.upstream_episode = upstream_episode;
                     event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
@@ -2600,7 +2600,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         // completion (UpstreamRecv + kPauseCancelAux); 0 for every normal op.
         event.aux = (type == IoEventType::Send || type == IoEventType::ResponseReadTimer)
                         ? 0
-                        : static_cast<u8>(aux);
+                        : bounded_remainder<256>(aux).to<decltype(event.aux)>();
         event.upstream_episode = upstream_episode;
         event.non_upstream_generation =
             (type == IoEventType::Send || type == IoEventType::ResponseReadTimer) ? aux : 0;
