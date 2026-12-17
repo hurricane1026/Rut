@@ -26,8 +26,9 @@ char g_max_key_id[128];
 char g_max_secret[4096];
 char g_max_auth[512];
 
-bool append(char* output, u32 capacity, u32& length, Str value) {
-    if (!value.ptr || value.len.value() > capacity - length) return false;
+bool append(char* output, i64 capacity, i64& length, Str value) {
+    if (!value.ptr || length < 0 || length > capacity || value.len.value() > capacity - length)
+        return false;
     __builtin_memcpy(output + length, value.ptr, value.len.value());
     length += value.len.value();
     return true;
@@ -62,7 +63,7 @@ bool get_valid(Str method = lit_str("GET"),
 
 bool get_date_vector(Str date, Str signature, i64 now) {
     char auth[512];
-    u32 auth_length = 0;
+    i64 auth_length = 0;
     if (!append(
             auth,
             sizeof(auth),
@@ -85,7 +86,7 @@ bool get_date_vector(Str date, Str signature, i64 now) {
 
 bool get_shape_vector(Str target, Str kid, Str signature) {
     char auth[512];
-    u32 auth_length = 0;
+    i64 auth_length = 0;
     if (!append(auth, sizeof(auth), auth_length, lit_str("Signature keyId=\"")) ||
         !append(auth, sizeof(auth), auth_length, kid) ||
         !append(auth,
@@ -106,16 +107,16 @@ bool get_shape_vector(Str target, Str kid, Str signature) {
                      lit_str("fixed-secret-0123456789"));
 }
 
-u32 make_ows_auth(char* output, u32 capacity, u32 desired_length) {
-    const u32 base_length = kGetAuth.len.value();
+i64 make_ows_auth(char* output, i64 capacity, i64 desired_length) {
+    const i64 base_length = kGetAuth.len.value();
     if (!output || desired_length < base_length || desired_length > capacity) return 0;
-    const u32 extra = desired_length - base_length;
-    u32 length = 0;
+    const i64 extra = desired_length - base_length;
+    i64 length = 0;
     bool inserted = false;
-    for (u32 i = 0; i < base_length; ++i) {
+    for (i64 i = 0; i < base_length; ++i) {
         output[length++] = kGetAuth.ptr[i];
         if (!inserted && kGetAuth.ptr[i] == ',') {
-            for (u32 j = 0; j < extra; ++j) output[length++] = ' ';
+            for (i64 j = 0; j < extra; ++j) output[length++] = ' ';
             inserted = true;
         }
     }
@@ -290,8 +291,8 @@ TEST(signed_request, independently_verified_key_and_target_boundaries) {
 TEST(signed_request, authorization_ows_accepts_4096_but_rejects_4097) {
     static char auth4096[4096];
     static char auth4097[4097];
-    const u32 base_length = kGetAuth.len.value();
-    REQUIRE(base_length < sizeof(auth4096));
+    const i64 base_length = kGetAuth.len.value();
+    REQUIRE(base_length < range_constant<sizeof(auth4096)>().value());
     REQUIRE(make_ows_auth(auth4096, sizeof(auth4096), sizeof(auth4096)) == sizeof(auth4096));
     REQUIRE(make_ows_auth(auth4097, sizeof(auth4097), sizeof(auth4097)) == sizeof(auth4097));
     CHECK(get_valid(lit_str("GET"), lit_str("/v1/items?x=a%2Fb"), {auth4096, sizeof(auth4096)}));
@@ -390,7 +391,7 @@ TEST(signed_request, accepts_combined_inclusive_size_limits) {
     g_max_target[0] = '/';
     __builtin_memset(g_oversized_input, 'x', 1024 * 1024);
 
-    u32 auth_len = 0;
+    i64 auth_len = 0;
     REQUIRE(append(g_max_auth, sizeof(g_max_auth), auth_len, lit_str("Signature keyId=\"")));
     REQUIRE(append(g_max_auth, sizeof(g_max_auth), auth_len, {g_max_key_id, sizeof(g_max_key_id)}));
     REQUIRE(append(

@@ -1738,12 +1738,12 @@ TEST(simulate_engine, build_module_names_all_maximum_routes) {
     checked_index_range<Manifest::kMaxRoutes> routes;
     REQUIRE(checked_index_range<Manifest::kMaxRoutes>::try_make(Manifest::kMaxRoutes, &routes));
     for (const auto route_index : routes) {
-        const u32 i = route_index.index();
+        const auto i = route_index.index();
         manifest.routes[i].method = kRouteMethodAny;
         REQUIRE(std::snprintf(manifest.routes[i].pattern,
                               sizeof(manifest.routes[i].pattern),
-                              "/route-%u",
-                              i) > 0);
+                              "/route-%d",
+                              route_index.to<int>()) > 0);
         manifest.routes[i].action = ManifestAction::ReturnStatus;
         manifest.routes[i].status_code = 200;
     }
@@ -2351,13 +2351,13 @@ TEST(simulate_engine, format_summary_supports_u64_counters) {
         u8 after;
     } holder{'L', {}, 'R'};
     memset(holder.bytes, 0x5a, sizeof(holder.bytes));
-    const u32 small_capacity = static_cast<u32>(sizeof(prefix) - 1 + 6);
-    const u32 small_len = format_summary(summary, holder.bytes, small_capacity);
-    CHECK_EQ(small_len, small_capacity - 1);
+    constexpr auto small_capacity = range_constant<sizeof(prefix) - 1 + 6>();
+    const auto small_len = format_summary(summary, holder.bytes, small_capacity.value());
+    CHECK_EQ(small_len, (small_capacity - range_constant<1>()).value());
     CHECK_EQ(memcmp(holder.bytes, prefix, sizeof(prefix) - 1), 0);
     CHECK_EQ(memcmp(holder.bytes + sizeof(prefix) - 1, "18446", 5), 0);
-    CHECK_EQ(holder.bytes[small_capacity - 1], '\0');
-    CHECK_EQ(holder.bytes[small_capacity], static_cast<char>(0x5a));
+    CHECK_EQ((small_capacity - range_constant<1>()).at(holder.bytes), '\0');
+    CHECK_EQ(byte_value(small_capacity.at(holder.bytes)), 0x5au);
     CHECK_EQ(holder.before, static_cast<u8>('L'));
     CHECK_EQ(holder.after, static_cast<u8>('R'));
 }

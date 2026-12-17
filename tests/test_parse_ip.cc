@@ -109,7 +109,7 @@ TEST(parse_ip, cidr_prefix_boundaries_keep_existing_output_order) {
         CHECK_EQ(ip, expected);
         CHECK_EQ(prefix, 99u);
     }
-    u32 duplicate_ip = 0x12345678;
+    auto duplicate_ip = 0x12345678u;
     u8 duplicate_prefix = 77;
     CHECK_FALSE(parse_ipv4_cidr(lit_str("1.2.3.4/2/4"), duplicate_ip, duplicate_prefix));
     CHECK_EQ(duplicate_ip, 0x12345678u);

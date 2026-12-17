@@ -42,8 +42,8 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
     const Str all_space = trim_ascii_string({data, page});
     CHECK(all_space.ptr == data + page);
     CHECK_EQ(all_space.len.value(), 0u);
-    const u32 boundary_bytes[] = {0u, page - 1};
-    for (const u32 index : boundary_bytes) {
+    const i64 boundary_bytes[] = {0, range_int{page}.value() - 1};
+    for (const auto index : boundary_bytes) {
         data[index] = '\0';
         const Str one_byte = trim_ascii_string({data, page});
         CHECK(one_byte.ptr == data + index);

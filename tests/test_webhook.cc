@@ -170,7 +170,7 @@ TEST(webhook, bounded_scatter_hash_and_request_allocations) {
     }
     char scatter_input[16];
     Str scatter_parts[16];
-    for (u32 i = 0; i < 16; ++i) {
+    for (i64 i = 0; i < 16; ++i) {
         scatter_input[i] = static_cast<char>('A' + i);
         scatter_parts[i] = {scatter_input + i, 1};
     }
@@ -198,7 +198,7 @@ TEST(webhook, bounded_scatter_hash_and_request_allocations) {
 
             const Str empty_part[] = {{}};
             u8 empty_null[64], empty_one[64];
-            u32 empty_null_len = 0, empty_one_len = 0;
+            decltype(left) empty_null_len = 0, empty_one_len = 0;
             REQUIRE(hash_digest_parts(
                 algorithm, nullptr, 0, kKey, keyed, empty_null, 64, empty_null_len));
             REQUIRE(hash_digest_parts(

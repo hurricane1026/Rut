@@ -1462,7 +1462,7 @@ TEST(http2_websocket, http1_response_header_slots_and_name_scratch) {
     kConnectionSlot.at(headers) = {lit_str("sentinel"), {}};
     CHECK_FALSE(h2ws_h1_response_headers(
         c, x, response, headers, &count, names, (kScratchSize - range_constant<1>()).value()));
-    CHECK_EQ(count, kConnectionSlot.to<u32>());
+    CHECK_EQ(count, kConnectionSlot.value());
     CHECK(kConnectionSlot.at(headers).name.eq(lit_str("sentinel")));
     CHECK_EQ(kTailOffset.at(names), '#');
 
@@ -2452,8 +2452,8 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
 TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
     GrpcDriveFixture loop;
     REQUIRE(loop.pool_ready);
-    constexpr u32 kTail = 3;
-    constexpr u32 kPayload = kDefaultMaxFrameSize + kTail;
+    constexpr i64 kTail = 3;
+    constexpr i64 kPayload = kDefaultMaxFrameSize + kTail;
     auto check_direction = [&](bool from_client) {
         Connection connection;
         connection.reset();
@@ -2479,7 +2479,7 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
         memcpy(payload + kDefaultMaxFrameSize, "end", kTail);
 
         u8 frame[kFrameHeaderSize + kPayload]{};
-        auto pump = [&](u32 capacity) -> i64 {
+        auto pump = [&](i64 capacity) -> i64 {
             if (!from_client) return grpc_pump_downstream(&loop, connection, frame, capacity);
             connection.send_buf.bind(frame, capacity);
             grpc_drive_upstream(&loop, connection);
@@ -2488,7 +2488,7 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
             connection.send_buf.reset();
             return written;
         };
-        auto check_frame = [&](u32 length) {
+        auto check_frame = [&](i64 length) {
             Http2FrameHeader header{};
             REQUIRE(parse_frame_header(frame, sizeof(frame), &header) == ParseStatus::Complete);
             CHECK_EQ(header.type, static_cast<u8>(Http2FrameType::Data));

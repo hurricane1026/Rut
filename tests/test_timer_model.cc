@@ -1,3 +1,4 @@
+#include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/cross_shard.h"
@@ -325,7 +326,7 @@ TEST(cross_shard, cache_notify_retry_keeps_head_and_fifo) {
 }
 
 TEST(cross_shard, cache_notify_max_shards_bounded_flatten_and_budget) {
-    static i32 received;
+    static i64 received;
     received = 0;
     CacheNotifyDispatch dispatch;
     REQUIRE(dispatch.init(64, [](const CacheNotifyMessage&) {
@@ -337,11 +338,15 @@ TEST(cross_shard, cache_notify_max_shards_bounded_flatten_and_budget) {
         65, [](const CacheNotifyMessage&) { return CacheNotifyApplyResult::Applied; }));
 
     ShardWakeChannel channels[64];
-    for (u32 shard = 0; shard < 64; ++shard) dispatch.attach(shard, channels[shard]);
+    for (i64 shard = 0; shard < 64; ++shard) dispatch.attach(shard, channels[shard]);
     dispatch.drain(64);
     CHECK_FALSE(dispatch.has_incoming(64));
-    for (u32 source = 0; source < 63; ++source)
-        REQUIRE(dispatch.send(source, 63, {5, static_cast<i64>(source), 2, source}));
+    checked_index_range<64> sources;
+    REQUIRE(decltype(sources)::try_make(63, &sources));
+    for (const auto source : sources) {
+        const auto key = source.to<decltype(CacheNotifyMessage::key)>();
+        REQUIRE(dispatch.send(key, 63, {5, source.value(), 2, key}));
+    }
     CHECK(dispatch.has_incoming(63));
     dispatch.drain(63);
     CHECK_EQ(received, 16);
@@ -418,7 +423,7 @@ TEST(cross_shard, wake_only_once_per_idle_arm) {
 
 namespace {
 i32 cross_shard_execution_order = 0;
-i32 dynamic_timer_callback_count = 0;
+i64 dynamic_timer_callback_count = 0;
 
 template <i32 Id>
 u64 record_timer_order(void*, jit::HandlerCtx*, const u8*, u32, void*) {
@@ -426,7 +431,7 @@ u64 record_timer_order(void*, jit::HandlerCtx*, const u8*, u32, void*) {
     return 0;
 }
 
-u64 count_dynamic_timer_callback(void*, jit::HandlerCtx*, const u8*, u32, void*) {
+u64 count_dynamic_timer_callback(void*, jit::HandlerCtx*, const u8*, JitRequestLength, void*) {
     ++dynamic_timer_callback_count;
     return 0;
 }
@@ -589,9 +594,13 @@ TEST(timer, dynamic_timer_bounds_keep_last_slot_and_token_failures_safe) {
     CHECK_FALSE(timers.cancel({INT64_MAX, 0, 63}, 63));
 
     DynamicTimerHandle handles[DynamicTimers::kCapacity]{};
-    for (i32 i = 0; i < DynamicTimers::kCapacity; ++i)
-        REQUIRE((handles[i] = timers.schedule(63, static_cast<u32>(i), 7, 1)).sequence != 0);
-    for (i32 i = 0; i < DynamicTimers::kCapacity - 1; ++i) CHECK(timers.cancel(handles[i], 63));
+    checked_index_range<DynamicTimers::kCapacity> slots;
+    REQUIRE(decltype(slots)::try_make(DynamicTimers::kCapacity, &slots));
+    for (const auto slot : slots)
+        REQUIRE((slot.at(handles) =
+                     timers.schedule(63, slot.to<decltype(DynamicTimers::Due::timer)>(), 7, 1))
+                    .sequence != 0);
+    for (i64 i = 0; i < DynamicTimers::kCapacity - 1; ++i) CHECK(timers.cancel(handles[i], 63));
 
     DynamicTimers::Due due{};
     REQUIRE(timers.pop_due(63, 1, due));
@@ -779,7 +788,7 @@ TEST(timer, dynamic_timer_firing_budget_leaves_later_due_entries_queued) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     DynamicTimerHandle handles[9]{};
-    for (i32 i = 0; i < 9; ++i) {
+    for (i64 i = 0; i < 9; ++i) {
         handles[i] = loop.schedule_dynamic_timer(0, 1000);
         REQUIRE(handles[i].sequence != 0);
         REQUIRE(loop.dynamic_timers.reschedule(handles[i], 0, 1));

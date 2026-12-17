@@ -611,9 +611,9 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
     static constexpr char kUpgrade[] = "Upgrade: websocket\r\n\r\n";
     char response[sizeof(kResponseStart) + (kMaxHeaders - 3) * (sizeof(kFiller) - 1) +
                   sizeof(kUpgrade) - 1];
-    u32 response_len = sizeof(kResponseStart) - 1;
+    i64 response_len = sizeof(kResponseStart) - 1;
     memcpy(response, kResponseStart, response_len);
-    for (u32 i = 3; i < kMaxHeaders; ++i) {
+    for (i64 i = 3; i < kMaxHeaders; ++i) {
         memcpy(response + response_len, kFiller, sizeof(kFiller) - 1);
         response_len += sizeof(kFiller) - 1;
     }

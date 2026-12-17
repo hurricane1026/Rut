@@ -1958,8 +1958,8 @@ TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
     block[kFirstLength.index()] = 'z';
     block[kCapacity.index()] = 'b';
 
-    constexpr u32 kFinalLengths[] = {1, 2};
-    for (const u32 final_length : kFinalLengths) {
+    constexpr Http2WireFrameLength kFinalLengths[] = {1, 2};
+    for (const auto final_length : kFinalLengths) {
         Http2Conn c;
         Capture cap;
         setup(c, cap);
@@ -1974,7 +1974,7 @@ TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
                                     http2_flag::kEndStream,
                                     1,
                                     block,
-                                    kFirstLength.to<u32>());
+                                    kFirstLength.to<Http2WireFrameLength>());
         REQUIRE_EQ(first, i64{sizeof(frame)});
         const auto pending = c.process(frame, first, out, sizeof(out), &written);
         REQUIRE_FALSE(pending.close);
@@ -2970,7 +2970,7 @@ TEST(http2_conn, header_writers_keep_zero_and_last_admitted_headers_bounded) {
     char names[64][4];
     hpack::Header headers[64];
     static constexpr char value[] = "v";
-    for (u32 i = 0; i < 64; ++i) {
+    for (i64 i = 0; i < 64; ++i) {
         names[i][0] = (i == 0 || i == 63) ? 'X' : 'x';
         names[i][1] = '-';
         names[i][2] = static_cast<char>('a' + (i % 26));

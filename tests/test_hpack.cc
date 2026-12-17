@@ -12,8 +12,8 @@
 using namespace rut;
 
 namespace {
-bool bytes_eq(const u8* a, const u8* b, u32 n) {
-    for (u32 i = 0; i < n; i++)
+bool bytes_eq(const u8* a, const u8* b, i64 n) {
+    for (i64 i = 0; i < n; i++)
         if (a[i] != b[i]) return false;
     return true;
 }
@@ -278,14 +278,14 @@ TEST(hpack_huffman, decode_guarded_input_with_exact_and_short_output) {
     __builtin_memset(output, kCanary, sizeof(output));
     auto* decoded = &output[1];
     CHECK_EQ(hpack::huffman_decode(decoded, kShort.value(), input, sizeof(kEncoded)), -1);
-    CHECK(bytes_eq(decoded, kPlain, kShort.to<u32>()));
+    CHECK(bytes_eq(decoded, kPlain, kShort.value()));
     CHECK_EQ(output[0], kCanary);
     CHECK_EQ(decoded[kShort.index()], kCanary);
     CHECK_EQ(decoded[kExact.index()], kCanary);
 
     CHECK_EQ(hpack::huffman_decode(decoded, kExact.value(), input, sizeof(kEncoded)),
              kExact.value());
-    CHECK(bytes_eq(decoded, kPlain, kExact.to<u32>()));
+    CHECK(bytes_eq(decoded, kPlain, kExact.value()));
     CHECK_EQ(output[0], kCanary);
     CHECK_EQ(decoded[kExact.index()], kCanary);
     CHECK_EQ(hpack::huffman_decode(nullptr, 0, mapping + page.index(), 0), 0);
@@ -345,9 +345,9 @@ TEST(hpack_string, length_prefix_sentinel_and_continuation_boundaries) {
 
     constexpr u8 kCanary = 0x5a;
     const struct {
-        u32 length;
-        u32 encoded_length;
-        u32 prefix_length;
+        i64 length;
+        i64 encoded_length;
+        i64 prefix_length;
         u8 prefix[2];
     } cases[] = {
         {126, 127, 1, {0x7e, 0}},
@@ -360,9 +360,9 @@ TEST(hpack_string, length_prefix_sentinel_and_continuation_boundaries) {
         auto* encoded = buffer + range_constant<1>().index();
         REQUIRE_EQ(hpack::encode_string(encoded, input, tc.length), tc.encoded_length);
         CHECK(bytes_eq(encoded, tc.prefix, tc.prefix_length));
-        CHECK(bytes_eq(encoded + range_int{tc.prefix_length}.index(), input, tc.length));
+        CHECK(bytes_eq(encoded + tc.prefix_length, input, tc.length));
         CHECK_EQ(buffer[0], kCanary);
-        CHECK_EQ(encoded[range_int{tc.encoded_length}.index()], kCanary);
+        CHECK_EQ(encoded[tc.encoded_length], kCanary);
     }
 
     u8 empty[] = {kCanary, kCanary, kCanary};

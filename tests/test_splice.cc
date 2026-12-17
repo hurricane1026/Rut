@@ -383,7 +383,7 @@ TEST(iouring_splice, wide_logical_counters_survive_one_segment) {
     c->resp_body_sent = kSeed;
     upstream[0] = downstream[0] = -1;
     REQUIRE(loop.test_start_response_splice(*c));
-    for (u32 i = 0; i < 8 && c->resp_body_sent == kSeed; ++i) {
+    for (i64 i = 0; i < 8 && c->resp_body_sent == kSeed; ++i) {
         pump_once(loop);
     }
     u8 received[kSegment];
@@ -402,8 +402,8 @@ TEST(iouring_splice, invalid_sent_total_does_not_publish_write_accounting) {
         ScopedIoUringLoop guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto& loop = *guard.loop;
-        i32 upstream[2] = {-1, -1};
-        i32 downstream[2] = {-1, -1};
+        int upstream[2] = {-1, -1};
+        int downstream[2] = {-1, -1};
         REQUIRE_EQ(test::stream_socketpair(upstream), 0);
         REQUIRE_EQ(test::stream_socketpair(downstream), 0);
         const u8 payload = 0x42;
@@ -767,10 +767,10 @@ TEST(iouring_splice, close_drains_real_read_poll_before_reclaim) {
 
 TEST(iouring_splice, sq_full_close_retries_or_drains_real_relay_polls) {
     struct SocketPair {
-        i32 fds[2] = {-1, -1};
+        int fds[2] = {-1, -1};
 
         ~SocketPair() {
-            for (i32 fd : fds) {
+            for (int fd : fds) {
                 if (fd >= 0) close(fd);
             }
         }
@@ -781,7 +781,7 @@ TEST(iouring_splice, sq_full_close_retries_or_drains_real_relay_polls) {
             ScopedIoUringLoop guard;
             if (!guard.init()) SKIP("io_uring unavailable");
             auto& loop = *guard.loop;
-            const u32 free_before = loop.free_top;
+            const auto free_before = loop.free_top;
             SocketPair upstream;
             SocketPair downstream;
             REQUIRE_EQ(test::stream_socketpair(upstream.fds), 0);
@@ -819,7 +819,7 @@ TEST(iouring_splice, sq_full_close_retries_or_drains_real_relay_polls) {
                 }
             }
 
-            const u32 sq_entries = loop.backend.sq_ring_entries;
+            const auto sq_entries = loop.backend.sq_ring_entries;
             const bool flush_disabled = loop.backend.disable_full_sq_flush;
             loop.backend.sq_ring_entries = 0;
             loop.backend.disable_full_sq_flush = true;

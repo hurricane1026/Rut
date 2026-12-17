@@ -232,8 +232,8 @@ TEST(remote_jwks_metadata, issuer_cursor_boundaries_and_failure_reset) {
                      "\"maxAgeSeconds\":3,\"timeoutSeconds\":1,\"discoveryPath\":\"/metadata\","
                      "\"discoveryIssuer\":\"%s\"}",
                      value);
-        return length > 0 && static_cast<u32>(length) < sizeof(bytes) &&
-               document.parse({bytes, static_cast<u32>(length)}) && configuration.load(document, 0);
+        return length > 0 && length < range_constant<sizeof(bytes)>().value() &&
+               document.parse({bytes, length}) && configuration.load(document, 0);
     };
 
     CHECK_FALSE(load("https://"));
@@ -529,7 +529,7 @@ TEST(remote_jwks_metadata, dns_allowlist_terminal_slot_and_count_boundaries) {
     CHECK_EQ(addresses.count, 1u);
     CHECK_EQ(strcmp(addresses.values[0], "192.0.2.8"), 0);
 
-    configuration.allowed_count = kLastSlot.to<u32>();
+    configuration.allowed_count = kLastSlot.to<decltype(configuration.allowed_count)>();
     rejected(_tc, packet, configuration);
     configuration.allowed_count = RemoteJwks::kMaxDnsAddresses + 1;
     addresses = {{"unchanged"}, 1, 60};
