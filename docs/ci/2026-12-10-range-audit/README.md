@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## nginx source positions and spans
+
+The [position report](nginx-positions.md) records all 19 remaining parser.cc
+candidate removals. The project inventory retains 801 entries; API, CLI and
+parser sanitizer/leak checks pass.
+
 ## nginx bounded path and body scans
 
 The [scan report](nginx-scan.md) records 18 removals through bounded path and

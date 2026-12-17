@@ -409,6 +409,15 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+The nginx lexer retains source positions in `[0,UINT32_MAX)`; public parse
+entry points reject source lengths at or above UINT32_MAX, so the range also
+contains the final cursor. Each byte advance checks its successor. Canonical
+IPv4 parsing carries the 16-byte address-and-colon prefix limit through cursor
+and digit-distance arithmetic, admits each base-256 address accumulation into
+the unsigned 32-bit domain, and preserves canonical octet rejection. Location
+counts retain the existing two-location ceiling. Quoted token interiors and
+redirect subspans convert range arithmetic only at the compact Span boundary;
+HTTP envelope offsets use the same checked publication rule.
 The nginx parser carries bounded proxy, exact-response and access-log path
 indices through `checked_index_range`. Segment starts and lengths retain
 `range_int` bounds through dot-segment checks and successor indexing. Access-log

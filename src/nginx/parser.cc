@@ -18,6 +18,16 @@ template <i64 Begin, __int128_t End>
            value.try_set((value.template scaled_by<10>() + admitted_digit).value());
 }
 
+[[nodiscard]] bool unquoted_span(Span quoted, Span* output) {
+    Span inner{0, 0, quoted.line, 0};
+    if (!(range_int{quoted.start} + kOne).to(&inner.start) ||
+        !(range_int{quoted.end} - kOne).to(&inner.end) ||
+        !(range_int{quoted.col} + kOne).to(&inner.col))
+        return false;
+    *output = inner;
+    return true;
+}
+
 auto oversized_source() {
     return frontend_error(
         FrontendError::TooManyItems, {}, lit_str("source position exceeds 32 bits"));
@@ -32,6 +42,9 @@ struct Token {
 };
 
 class Lexer {
+    using SourcePosition = range_int<0, UINT32_MAX>;
+    using SpanCoordinate = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
 public:
     explicit Lexer(Str source) : source_(source) {}
 
@@ -46,14 +59,15 @@ public:
     // decoding or normalizing it.
     Token next_local_return_body() {
         skip_space_and_comments();
-        if (pos_ >= source_.len.value() || source_.ptr[pos_] != '"') return next_unskipped();
+        if (pos_ >= source_.len.value() || source_.ptr[pos_.index()] != '"')
+            return next_unskipped();
 
-        const i64 start = pos_;
-        const u32 line = line_;
-        const u32 col = col_;
+        const auto start = pos_;
+        const auto line = range_int{line_};
+        const auto col = range_int{col_};
         advance();
         while (pos_ < source_.len.value()) {
-            const char ch = source_.ptr[pos_];
+            const char ch = source_.ptr[pos_.index()];
             if (ch == '\\') {
                 advance();
                 if (pos_ < source_.len.value()) advance();
@@ -66,22 +80,25 @@ public:
     }
 
 private:
-    [[nodiscard]] Token token(TokenKind kind, i64 start, u32 line, u32 col) const {
+    [[nodiscard]] Token token(TokenKind kind,
+                              SourcePosition start,
+                              SpanCoordinate line,
+                              SpanCoordinate col) const {
         u32 first, last;
-        if (!range_int{start}.to(&first) || !range_int{pos_}.to(&last))
-            return {TokenKind::InvalidSpan, {}, {}};
+        if (!start.to(&first) || !pos_.to(&last)) return {TokenKind::InvalidSpan, {}, {}};
         return {kind,
-                kind == TokenKind::End ? Str{} : source_.slice(start, pos_),
-                Span{first, last, line, col}};
+                kind == TokenKind::End ? Str{} : source_.slice(start.value(), pos_.value()),
+                Span{first, last, line.to<decltype(Span::line)>(), col.to<decltype(Span::col)>()}};
     }
 
     Token next_unskipped() {
-        if (pos_ >= source_.len.value()) return token(TokenKind::End, pos_, line_, col_);
+        if (pos_ >= source_.len.value())
+            return token(TokenKind::End, pos_, range_int{line_}, range_int{col_});
 
-        const i64 start = pos_;
-        const u32 line = line_;
-        const u32 col = col_;
-        const char c = source_.ptr[pos_];
+        const auto start = pos_;
+        const auto line = range_int{line_};
+        const auto col = range_int{col_};
+        const char c = source_.ptr[pos_.index()];
         if (c == '{' || c == '}' || c == ';') {
             advance();
             const TokenKind kind = c == '{'   ? TokenKind::LBrace
@@ -91,7 +108,7 @@ private:
         }
 
         while (pos_ < source_.len.value()) {
-            const char ch = source_.ptr[pos_];
+            const char ch = source_.ptr[pos_.index()];
             if (ch == '#' || ch == '{' || ch == '}' || ch == ';' || is_space(ch)) break;
             advance();
         }
@@ -104,7 +121,7 @@ private:
     void advance() {
         // Every call consumes an existing byte, and the entry points leave
         // room for one-based line and column positions at end of input.
-        if (source_.ptr[pos_] == '\n') {
+        if (source_.ptr[pos_.index()] == '\n') {
             line_ = (range_int(line_) + kOne)
                         .min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{})
                         .to<u32>();
@@ -114,19 +131,20 @@ private:
                        .min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{})
                        .to<u32>();
         }
-        ++pos_;
+        if (!pos_.try_set((pos_ + kOne).value()))
+            RUT_TRAP("nginx source position exceeds admitted input");
     }
 
     void skip_space_and_comments() {
         for (;;) {
-            while (pos_ < source_.len.value() && is_space(source_.ptr[pos_])) advance();
-            if (pos_ >= source_.len.value() || source_.ptr[pos_] != '#') return;
-            while (pos_ < source_.len.value() && source_.ptr[pos_] != '\n') advance();
+            while (pos_ < source_.len.value() && is_space(source_.ptr[pos_.index()])) advance();
+            if (pos_ >= source_.len.value() || source_.ptr[pos_.index()] != '#') return;
+            while (pos_ < source_.len.value() && source_.ptr[pos_.index()] != '\n') advance();
         }
     }
 
     Str source_{};
-    i64 pos_ = 0;
+    SourcePosition pos_;
     u32 line_ = 1;
     u32 col_ = 1;
 };
@@ -148,26 +166,29 @@ constexpr bool contains(Str a, char needle) {
 
 bool parse_canonical_ipv4_endpoint(Str endpoint, u32* ipv4_host, Str* port) {
     if (endpoint.ptr == nullptr || ipv4_host == nullptr || port == nullptr) return false;
-    i64 pos = 0;
-    u32 address = 0u;
-    for (u32 octet = 0u; octet < 4u; octet++) {
-        const i64 start = pos;
+    range_int<0, 17> pos;
+    range_int<0, __int128_t{UINT32_MAX} + 1> address;
+    checked_index_range<4> octets;
+    if (!decltype(octets)::try_make(4, &octets)) return false;
+    for (const auto octet : octets) {
+        const auto start = pos;
         range_int<0, 256> value;
-        while (pos < endpoint.len.value() && endpoint.ptr[pos] >= '0' && endpoint.ptr[pos] <= '9') {
-            if (pos - start == 3) return false;
-            if (!append_decimal_digit(value, endpoint.ptr[pos])) return false;
-            pos++;
+        while (pos < endpoint.len.value() && endpoint.ptr[pos.index()] >= '0' &&
+               endpoint.ptr[pos.index()] <= '9') {
+            if ((pos - start) == 3) return false;
+            if (!append_decimal_digit(value, endpoint.ptr[pos.index()])) return false;
+            if (!pos.try_set((pos + kOne).value())) return false;
         }
-        const i64 kDigits = pos - start;
-        if (kDigits == 0 || (kDigits > 1 && endpoint.ptr[start] == '0')) return false;
+        const auto digits = pos - start;
+        if (digits == 0 || (digits > 1 && endpoint.ptr[start.index()] == '0')) return false;
         const char delimiter = octet == 3u ? ':' : '.';
-        if (pos >= endpoint.len.value() || endpoint.ptr[pos] != delimiter) return false;
-        address = (address << 8u) | value.to<u32>();
-        pos++;
+        if (pos >= endpoint.len.value() || endpoint.ptr[pos.index()] != delimiter) return false;
+        if (!address.try_set((address.scaled_by<256>() + value).value())) return false;
+        if (!pos.try_set((pos + kOne).value())) return false;
     }
     if (pos == endpoint.len.value()) return false;
-    *ipv4_host = address;
-    *port = endpoint.slice(pos, endpoint.len.value());
+    *ipv4_host = address.to<decltype(Listen::ipv4_host)>();
+    *port = endpoint.slice(pos.value(), endpoint.len.value());
     return true;
 }
 
@@ -480,11 +501,12 @@ public:
         }
 
         const HttpProfile http = parsed.value();
+        decltype(http_origin.start) http_end = 0;
         if (range_int{http.span.start}.to<i64>() > http_source.len.value() ||
             range_int{http.span.end}.to<i64>() > http_source.len.value() ||
-            http.span.start > http.span.end || http_origin.start > (~u32{0}) - http.span.end)
+            http.span.start > http.span.end ||
+            !(range_int{http_origin.start} + range_int{http.span.end}).to(&http_end))
             return invalid(http_origin, lit_str("http span is out of bounds"));
-        const u32 http_end = http_origin.start + http.span.end;
         NginxHttpConfig result{};
         result.source = source_;
         result.span = Span{events_start.start, http_end, events_start.line, events_start.col};
@@ -507,7 +529,7 @@ private:
         bool have_listen = false;
         bool have_proxy_location = false;
         bool have_exact_location = false;
-        u32 location_count = 0;
+        range_int<0, 3> location_count;
         while (cur_.kind != TokenKind::RBrace && cur_.kind != TokenKind::End) {
             if (cur_.kind != TokenKind::Word) {
                 return invalid(cur_.span, lit_str("expected server directive"));
@@ -540,7 +562,8 @@ private:
                     result.location = parsed.value().proxy;
                     have_proxy_location = true;
                 }
-                location_count++;
+                if (!location_count.try_set((location_count + kOne).value()))
+                    RUT_TRAP("nginx location count exceeds admitted profile");
             } else if (eq(cur_.text, "proxy_read_timeout", 18)) {
                 return unsupported(cur_.span,
                                    lit_str("proxy_read_timeout is unsupported at server level"));
@@ -623,14 +646,16 @@ private:
         }
         const Span end = cur_.span;
         advance();
-        return LogFormat{
-            LogFormatProfile::RequestLengthOnly,
-            name.text,
-            name.span,
-            value.text.slice(1u, value.text.len.value() - 1u),
-            Span{value.span.start + 1u, value.span.end - 1u, value.span.line, value.span.col + 1u},
-            value.span,
-            Span{start.start, end.end, start.line, start.col}};
+        Span inner_span;
+        if (!unquoted_span(value.span, &inner_span))
+            return invalid(value.span, lit_str("log_format span overflow"));
+        return LogFormat{LogFormatProfile::RequestLengthOnly,
+                         name.text,
+                         name.span,
+                         value.text.slice(1, (value.text.len - kOne).value()),
+                         inner_span,
+                         value.span,
+                         Span{start.start, end.end, start.line, start.col}};
     }
 
     FrontendResult<AccessLog> parse_access_log() {
@@ -984,6 +1009,19 @@ private:
         }
         const Span end = cur_.span;
         advance();
+        Span authority_span{0, 0, target.span.line, 0};
+        Span path_span{0, target.span.end, target.span.line, 0};
+        const auto authority_offset = range_constant<kAuthorityOffset>();
+        const auto authority_end = authority_offset + range_constant<kAuthorityLen>();
+        const auto path_offset = range_constant<kPathOffset>();
+        const auto source_start = range_int{target.span.start};
+        const auto source_col = range_int{target.span.col};
+        if (!(source_start + authority_offset).to(&authority_span.start) ||
+            !(source_start + authority_end).to(&authority_span.end) ||
+            !(source_col + authority_offset).to(&authority_span.col) ||
+            !(source_start + path_offset).to(&path_span.start) ||
+            !(source_col + path_offset).to(&path_span.col))
+            return invalid(target.span, lit_str("redirect span overflow"));
         return AbsoluteRedirect{
             static_cast<u16>(is_301 ? 301 : 302),
             status.text,
@@ -991,15 +1029,9 @@ private:
             target.text,
             target.span,
             target.text.slice(kAuthorityOffset, kAuthorityOffset + kAuthorityLen),
-            Span{target.span.start + kAuthorityOffset,
-                 target.span.start + kAuthorityOffset + kAuthorityLen,
-                 target.span.line,
-                 target.span.col + kAuthorityOffset},
+            authority_span,
             target.text.slice(kPathOffset, target.text.len.value()),
-            Span{target.span.start + kPathOffset,
-                 target.span.end,
-                 target.span.line,
-                 target.span.col + kPathOffset},
+            path_span,
             Span{start.start, end.end, start.line, start.col}};
     }
 
@@ -1065,11 +1097,13 @@ private:
         const Span end = cur_.span;
         advance();
         ParsedLocalReturn result{};
-        result.local = LocalReturn{
-            200,
-            body.text.slice(1, body.text.len.value() - 1),
-            Span{body.span.start + 1, body.span.end - 1, body.span.line, body.span.col + 1},
-            Span{start.start, end.end, start.line, start.col}};
+        Span inner_span;
+        if (!unquoted_span(body.span, &inner_span))
+            return invalid(body.span, lit_str("return body span overflow"));
+        result.local = LocalReturn{200,
+                                   body.text.slice(1, (body.text.len - kOne).value()),
+                                   inner_span,
+                                   Span{start.start, end.end, start.line, start.col}};
         return result;
     }
 
