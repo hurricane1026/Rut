@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## nginx source cursor publication
+
+The [cursor audit](converter-cursors.md) checks successors before compact
+position updates and retains bounds through IPv4 and timeout parsing.
+[Operator coordinates](converter-cursor-sites.json)
+
 ## nginx source spans
 
 The [converter span audit](converter-spans.md) widens offset predicates and
