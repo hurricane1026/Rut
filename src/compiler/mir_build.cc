@@ -3507,22 +3507,24 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 Span span;
             };
             FixedVec<RouteStep, HirRoute::kMaxGuards + HirRoute::kMaxWaits> steps{};
-            for (range_int<0, HirRoute::kMaxGuards> gi; gi.value() < source_route.guards.len;) {
+            const auto guard_count = range_int{source_route.guards.len}.value();
+            const auto wait_count = range_int{fn.waits.len}.value();
+            for (range_int<0, HirRoute::kMaxGuards> gi; gi.value() < guard_count;) {
                 const auto index = gi.to<decltype(RouteStep::index)>();
                 if (!steps.push(
                         {RouteStep::Kind::Guard, index, source_route.guards[gi.index()].span}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
                 const auto next = gi + range_constant<1>();
-                if (next.value() == source_route.guards.len) break;
+                if (next.value() == guard_count) break;
                 if (!gi.try_set(next.value()))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
-            for (range_int<0, HirRoute::kMaxWaits> wi; wi.value() < fn.waits.len;) {
+            for (range_int<0, HirRoute::kMaxWaits> wi; wi.value() < wait_count;) {
                 const auto index = wi.to<decltype(RouteStep::index)>();
                 if (!steps.push({RouteStep::Kind::Wait, index, fn.waits[wi.index()].span}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
                 const auto next = wi + range_constant<1>();
-                if (next.value() == fn.waits.len) break;
+                if (next.value() == wait_count) break;
                 if (!wi.try_set(next.value()))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
@@ -3531,6 +3533,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
             const auto step_count = steps.len;
+            const auto step_limit = range_int{step_count}.value();
             const auto terminal_index = step_count;
             BlockPlan plan;
             plan.advance(terminal_index, fn.span);
@@ -3545,13 +3548,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             if (source_route.control.kind == HirControlKind::Match) {
                 match_arm_count = source_route.control.match_arms.len;
                 match_test_count = source_route.control.match_arms.last_index();
+                const auto arm_limit = range_int{match_arm_count}.value();
                 plan_match(plan, true);
-                for (range_int<0, HirControl::kMaxMatchArms> ai; ai.value() < match_arm_count;) {
+                for (range_int<0, HirControl::kMaxMatchArms> ai; ai.value() < arm_limit;) {
                     has_terminal_decision_root |=
                         source_route.control.match_arms[ai.index()].body_kind ==
                         HirMatchArm::BodyKind::Decision;
                     const auto next = ai + range_constant<1>();
-                    if (next.value() == match_arm_count) break;
+                    if (next.value() == arm_limit) break;
                     if (!ai.try_set(next.value()))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
@@ -4014,7 +4018,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
                     }
                     auto count_extra = [&](i64 index, auto&& self) -> bool {
-                        if (index < 0 || index >= source_route.terminal_decisions.len) return false;
+                        if (index < 0 ||
+                            index >= range_int{source_route.terminal_decisions.len}.value())
+                            return false;
                         const auto& node = source_route.terminal_decisions[index];
                         checked_index_range<HirTerminalDecision::kMaxArms> arm_slots;
                         if (!checked_index_range<HirTerminalDecision::kMaxArms>::try_make(
@@ -4071,7 +4077,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             }
             u32 guard_fail_index[HirRoute::kMaxGuards]{};
             using StepIndex = range_int<0, HirRoute::kMaxGuards + HirRoute::kMaxWaits>;
-            for (StepIndex si; si.value() < step_count;) {
+            for (StepIndex si; si.value() < step_limit;) {
                 const auto step_index = si.index();
                 if (steps[step_index].kind == RouteStep::Kind::Guard) {
                     const auto gi = steps[step_index].index;
@@ -4079,7 +4085,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         guard_fail_block_count(source_route.guards[gi]), steps[step_index].span);
                 }
                 const auto next = si + range_constant<1>();
-                if (next.value() == step_count) break;
+                if (next.value() == step_limit) break;
                 if (!si.try_set(next.value()))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
@@ -4088,7 +4094,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             fn.has_explicit_resume_blocks = true;
             fn.state_zero_enters_entry = true;
             fn.resume_blocks[0] = 0;
-            for (StepIndex si; si.value() < step_count;) {
+            for (StepIndex si; si.value() < step_limit;) {
                 MirBlock step_block{};
                 const auto step_index = si.index();
                 step_block.label = step_index == 0 ? entry_label() : cont_label();
@@ -4188,11 +4194,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }
                 if (!fn.blocks.push(step_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
-                if (next.value() == step_count) break;
+                if (next.value() == step_limit) break;
                 if (!si.try_set(next.value()))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
-            if (wait_ordinal != fn.waits.len)
+            if (wait_ordinal != wait_count)
                 return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
 
             MirBlock terminal_block{};
@@ -4592,14 +4598,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 }
             }
 
-            for (StepIndex si; si.value() < step_count;) {
+            for (StepIndex si; si.value() < step_limit;) {
                 const auto step_index = si.index();
                 if (steps[step_index].kind == RouteStep::Kind::Guard) {
                     auto emitted = emit_guard_fail(source_route.guards[steps[step_index].index]);
                     if (!emitted) return core::make_unexpected(emitted.error());
                 }
                 const auto next = si + range_constant<1>();
-                if (next.value() == step_count) break;
+                if (next.value() == step_limit) break;
                 if (!si.try_set(next.value()))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
