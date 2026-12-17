@@ -185,7 +185,8 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     memcpy(routes, c.routes, route_extent.to_u64());
     auto* metadata = take_section(aligned_metadata_extent);
     if (!metadata) return false;
-    const auto metadata_origin = range_int{native::metadata_offset(c)};
+    range_int<0, sizeof(c)> metadata_origin;
+    if (!metadata_origin.try_set(native::metadata_offset(c))) return false;
     memcpy(metadata, reinterpret_cast<u8*>(&c) + metadata_origin.index(), h->metadata_size);
     auto* relocs = reinterpret_cast<native::Relocation*>(take_section(reloc_extent));
     if (!relocs) return false;
