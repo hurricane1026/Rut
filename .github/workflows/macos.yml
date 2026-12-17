@@ -56,10 +56,15 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-cfg-gate -Xclang -verify \
             scripts/clang/uaf_cfg_gate_cases.cc
-      - name: Build and test native developer environment
-        env:
-          CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
-        run: ./dev.sh test
+      - name: Configure native audit and prepare pinned OpenSSL
+        run: |
+          llvm_prefix="$(brew --prefix llvm@20)"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          cmake -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
+            -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm"
+          cmake --build build --target rut_openssl
       - name: Audit native kqueue parameter, field, and pointer types
         env:
           EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -106,6 +111,10 @@ jobs:
             kqueue-uaf-cfg.jsonl
             kqueue-uaf-coverage.json
           if-no-files-found: ignore
+      - name: Build and test native developer environment
+        env:
+          CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
+        run: ./dev.sh test
       - name: Build and test without JIT
         run: |
           cmake -B build-nojit -G Ninja \
