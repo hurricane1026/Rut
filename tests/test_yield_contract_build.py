@@ -91,11 +91,12 @@ def main():
             probe.unlink()
         for before, after in [
             ("completed > received ||", ""),
-            ("buffered > INT64_MAX - completed ||", "buffered >= INT64_MAX - completed ||"),
-            ("header > INT64_MAX - received ||", "header >= INT64_MAX - received ||"),
-            ("header + received > INT64_MAX - newly_copied", "header + received >= INT64_MAX - newly_copied"),
-            ("buffered + completed == header + received + newly_copied",
-             "buffered + completed != header + received + newly_copied"),
+            ("buffered > (range_constant<INT64_MAX>() - prior).value()",
+             "buffered >= (range_constant<INT64_MAX>() - prior).value()"),
+            ("buffered < header", "buffered <= header"),
+            ("range_int{received}.max(zero) - prior", "range_int{received}.max(zero) - zero"),
+            ("(present - retained).value() == newly_copied",
+             "(present - retained).value() != newly_copied"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Buffered response violates retained byte accounting", source=source)
@@ -158,8 +159,8 @@ def main():
             ("if (!bounded_received.try_set(received)) return 0;",
              "if (bounded_received.try_set(received)) return 0;"),
             ("remaining + range_constant<1>()", "remaining + range_constant<2>()"),
-            ("return (remaining + range_constant<1>()).template to<u32>();",
-             "return remaining.template to<u32>();"),
+            ("return (remaining + range_constant<1>()).template to<decltype(Node::len)>();",
+             "return remaining.template to<decltype(Node::len)>();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive reservation violates body limit", source=source)
@@ -225,8 +226,8 @@ def main():
         source = "src/runtime/buffered_send_vector.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
-            ("next.iov_base = const_cast<u8*>(position == 0 ? source : source + position.index());",
-             "next.iov_base = const_cast<u8*>(position == 0 ? source : source + kStep.index());"),
+            ("next.iov_base = const_cast<u8*>(part_pointer(source, position));",
+             "next.iov_base = const_cast<u8*>(part_pointer(source, kStep));"),
             ("if (after == 0) next_index = cursor + range_constant<1>();",
              "/* leave the previous span selected */"),
             ("unsent = (unsent - kStep).max(range_constant<0>());",
