@@ -1,6 +1,5 @@
 #include "rut/jit/jit_engine.h"
 
-#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/jit/native_helper_symbols.h"
 #include "rut/jit/runtime_helpers.h"
@@ -19,7 +18,6 @@
 #include <llvm-c/Transforms/PassBuilder.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 namespace rut::jit {
@@ -55,13 +53,11 @@ static const HelperEntry kHelpers[] = {
 // ── JitEngine ──────────────────────────────────────────────────────
 
 bool JitEngine::init() {
+    if (lljit) return false;
     // Initialize native target (required before creating LLJIT).
     if (LLVMInitializeNativeTarget()) return false;
     LLVMInitializeNativeAsmPrinter();
     ctx_count = 0;
-    regex_slot_count = 0;
-    regex_slot_cap = 0;
-    regex_slots = nullptr;
 
     // Create LLJIT with default settings (auto-detects host target).
     LLVMErrorRef err = LLVMOrcCreateLLJIT(&lljit, nullptr);
@@ -123,55 +119,54 @@ static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32
     return true;
 }
 
-[[nodiscard]] JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
-    if (regex_slot_count > regex_slot_cap) return nullptr;
-    range_int<0, UINT32_MAX> count;
-    if (!count.try_set(regex_slot_count)) return nullptr;
-    const bool kGrow = regex_slot_count == regex_slot_cap;
-    decltype(regex_slot_cap) next_cap = regex_slot_cap;
-    size_t bytes = 0;
-    if (kGrow) {
-        if (regex_slot_cap) {
-            if (!range_int{regex_slot_cap}.scaled_by<2>().to(&next_cap)) return nullptr;
-        } else {
-            next_cap = 16;
-        }
-        if (mul_overflow(next_cap, sizeof(RegexSlot*), &bytes)) return nullptr;
-    }
-
-    auto* slot = reinterpret_cast<RegexSlot*>(calloc(1, sizeof(RegexSlot)));
-    if (!slot) return nullptr;
-    if (kGrow) {
-        auto** next =
-            static_cast<RegexSlot**>(realloc(reinterpret_cast<void*>(regex_slots), bytes));
-        if (!next) {
-            free(slot);
-            return nullptr;
-        }
-        auto** cursor = next + range_int{regex_slot_cap}.index();
-        RegexSlot* const* const kEnd = next + range_int{next_cap}.index();
-        while (cursor < kEnd) {
-            *cursor = nullptr;
-            cursor += range_constant<1>().index();
-        }
-        regex_slots = next;
-        regex_slot_cap = next_cap;
-    }
-    regex_slots[count.index()] = slot;
-    regex_slot_count = (count + range_constant<1>()).to<decltype(regex_slot_count)>();
-    return slot;
+void JitEngine::RegexSlot::dispose(RegexHandle* handle) noexcept {
+    rut_helper_regex_free(handle);
 }
 
-void JitEngine::rollback_regex_symbols(u32 start_count) {
-    while (regex_slot_count > start_count) {
-        RegexSlot* slot = regex_slots[regex_slot_count - 1];
-        if (slot) {
-            rut_helper_regex_free(slot->db);
-            slot->db = nullptr;
-            free(slot);
-        }
-        regex_slots[regex_slot_count - 1] = nullptr;
-        regex_slot_count--;
+JitEngine::~JitEngine() {
+    shutdown();
+}
+
+JitEngine::RegexSlotLocation JitEngine::locate_regex_slot(i64 index) noexcept {
+    range_int<0, kMaxRegexSlots> offset;
+    if (!offset.try_set(index)) RUT_TRAP("Regex slot index out of range");
+    range_int<kInitialRegexSlots, kMaxRegexSlots> size = range_constant<kInitialRegexSlots>();
+    range_int<0, kRegexChunks> chunk;
+    while (offset.value() >= size.value()) {
+        if (!offset.try_set((offset - size).value())) RUT_TRAP("Invalid regex slot offset");
+        if (chunk > 0 && !size.try_set(size.scaled_by<2>().value()))
+            RUT_TRAP("Invalid regex chunk size");
+        if (!chunk.try_set((chunk + range_constant<1>()).value()))
+            RUT_TRAP("Regex chunk index out of range");
+    }
+    return {chunk, offset, size};
+}
+
+const JitEngine::RegexSlot* JitEngine::regex_slot(i64 index) const& noexcept {
+    if (index < 0 || index >= regex_slot_count_) return nullptr;
+    const auto location = locate_regex_slot(index);
+    return &regex_chunks_[location.chunk.index()][location.offset.to<u32>()];
+}
+
+JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
+    if (regex_slot_count_ >= kMaxRegexSlots) return nullptr;
+
+    const auto location = locate_regex_slot(regex_slot_count_);
+    auto& chunk = regex_chunks_[location.chunk.index()];
+    if (!chunk.initialized() && !chunk.init_lazy(location.chunk_size.to<u32>())) return nullptr;
+    chunk.construct_to((location.offset + range_constant<1>()).to<u32>());
+    ++regex_slot_count_;
+    return &chunk[location.offset.to<u32>()];
+}
+
+void JitEngine::rollback_regex_symbols(i64 start_count) {
+    if (start_count < 0 || start_count > regex_slot_count_) return;
+    while (regex_slot_count_ > start_count) {
+        --regex_slot_count_;
+        const auto location = locate_regex_slot(regex_slot_count_);
+        auto& slot = regex_chunks_[location.chunk.index()][location.offset.to<u32>()];
+        slot.db_.reset();
+        slot.symbol[0] = '\0';
     }
 }
 
@@ -181,10 +176,10 @@ struct CompileLockGuard {
     ~CompileLockGuard() { pthread_mutex_unlock(mutex); }
 };
 
-bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
+[[nodiscard]] bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, i64* out_start_count) {
     static constexpr const char* kNormalPatternPrefix = "__rut_regex_pattern_";
     static constexpr const char* kNormalDbPrefix = "__rut_regex_db_";
-    *out_start_count = regex_slot_count;
+    *out_start_count = regex_slot_count_;
 
     for (LLVMValueRef global = LLVMGetFirstGlobal(mod); global;
          global = LLVMGetNextGlobal(global)) {
@@ -225,9 +220,9 @@ bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
             return false;
         }
 
-        slot->db = capture ? rut_helper_regex_capture_compile(pattern, pattern_len)
-                           : rut_helper_regex_compile(pattern, pattern_len);
-        if (!slot->db) {
+        void* database = capture ? rut_helper_regex_capture_compile(pattern, pattern_len)
+                                 : rut_helper_regex_compile(pattern, pattern_len);
+        if (!database) {
             const char* regex_error = rut_helper_regex_last_compile_error();
             char msg[384];
             snprintf(msg,
@@ -241,13 +236,12 @@ bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
             return false;
         }
 
+        slot->db_ = decltype(slot->db_)::adopt(reinterpret_cast<RegexHandle*>(database));
         LLVMContextRef llvm_ctx = LLVMGetModuleContext(mod);
         LLVMTypeRef i64_ty = LLVMInt64TypeInContext(llvm_ctx);
         LLVMTypeRef ptr_ty = LLVMPointerTypeInContext(llvm_ctx, 0);
         LLVMValueRef db_addr = LLVMConstIntToPtr(
-            LLVMConstInt(
-                i64_ty, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(slot->db)), 0),
-            ptr_ty);
+            LLVMConstInt(i64_ty, reinterpret_cast<uintptr_t>(slot->database()), 0), ptr_ty);
         LLVMSetInitializer(db_global, db_addr);
         LLVMSetGlobalConstant(db_global, 1);
         LLVMSetLinkage(db_global, LLVMPrivateLinkage);
@@ -417,7 +411,7 @@ bool JitEngine::compile(LLVMModuleRef mod, LLVMContextRef ctx) {
         return false;
     }
 
-    u32 regex_start_count = 0;
+    i64 regex_start_count = 0;
     if (!prepare_regex_symbols(mod, &regex_start_count)) {
         rollback_regex_symbols(regex_start_count);
         LLVMDisposeModule(mod);
@@ -501,18 +495,8 @@ void JitEngine::shutdown() {
     }
     ctx_count = 0;
 
-    for (u32 i = 0; i < regex_slot_count; i++) {
-        RegexSlot* slot = regex_slots[i];
-        if (!slot) continue;
-        rut_helper_regex_free(slot->db);
-        slot->db = nullptr;
-        slot->symbol[0] = '\0';
-        free(slot);
-    }
-    regex_slot_count = 0;
-    regex_slot_cap = 0;
-    free(reinterpret_cast<void*>(regex_slots));
-    regex_slots = nullptr;
+    for (auto& chunk : regex_chunks_) chunk.destroy();
+    regex_slot_count_ = 0;
 }
 
 }  // namespace rut::jit
