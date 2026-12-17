@@ -5275,10 +5275,32 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return expr;
     }
 
-    // Summarize only direct forwarding bodies. A sole call executes on every
-    // normal return, so its parameter effects can be applied at the caller.
-    // Store positions, not ParmVarDecl identities: the caller may see a prototype.
-    using ForwardedEffects = llvm::SmallVector<unsigned, 2>;
+    // Parameter positions survive redeclarations. A null flag denotes an
+    // unconditional effect (true) or a statically unreachable arm (false).
+    struct ForwardGuard {
+        const ParmVarDecl* flag = nullptr;
+        bool value = true;
+        bool possible() const { return flag || value; }
+    };
+    struct ForwardedEffect {
+        unsigned index;
+        // Each effect describes one path. All of its guards must hold.
+        llvm::SmallVector<std::pair<unsigned, bool>, 2> guards;
+
+        bool require(ForwardGuard guard) {
+            if (!guard.flag) return guard.value;
+            const unsigned position = guard.flag->getFunctionScopeIndex();
+            for (auto [i, value] : guards)
+                if (i == position) return value == guard.value;
+            guards.emplace_back(position, guard.value);
+            return true;
+        }
+
+        bool operator==(const ForwardedEffect& other) const {
+            return index == other.index && guards == other.guards;
+        }
+    };
+    using ForwardedEffects = llvm::SmallVector<ForwardedEffect, 2>;
     llvm::DenseMap<const FunctionDecl*, ForwardedEffects> forwarded_effects;
 
     static unsigned call_arg_offset(const CallExpr* call, const FunctionDecl* callee) {
@@ -5288,33 +5310,105 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                    : 0;
     }
 
+    // Preserve a bool parameter through reordered calls and negation. An
+    // unknown condition keeps both arms possible, as at a CFG join.
+    ForwardGuard forward_guard(const Expr* expr, bool value, const FunctionDecl* definition) {
+        expr = strip_wrappers(expr);
+        if (const auto* def = dyn_cast_or_null<CXXDefaultArgExpr>(expr))
+            expr = strip_wrappers(def->getExpr());
+        while (const auto* op = dyn_cast_or_null<UnaryOperator>(expr)) {
+            if (op->getOpcode() != UO_LNot) break;
+            expr = strip_wrappers(op->getSubExpr());
+            value = !value;
+        }
+        if (!expr || expr->isValueDependent() || expr->isTypeDependent()) return {};
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* param = dyn_cast<ParmVarDecl>(ref->getDecl());
+            if (param && param->getDeclContext() == definition && param->getType()->isBooleanType())
+                return {param, value};
+        }
+        bool known = false;
+        if (expr->EvaluateAsBooleanCondition(known, context)) return {nullptr, known == value};
+        return {};
+    }
+
+    bool map_guards(const ForwardedEffect& effect,
+                    llvm::ArrayRef<const Expr*> args,
+                    unsigned offset,
+                    const FunctionDecl* definition,
+                    ForwardedEffect& mapped) {
+        for (auto [i, value] : effect.guards) {
+            if (i + offset >= args.size()) continue;
+            if (!mapped.require(forward_guard(args[i + offset], value, definition))) return false;
+        }
+        return true;
+    }
+
+    static const Stmt* single_forward_stmt(const Stmt* stmt) {
+        if (const auto* block = dyn_cast_or_null<CompoundStmt>(stmt)) {
+            if (block->size() != 1) return nullptr;
+            return block->body_front();
+        }
+        return stmt;
+    }
+
     ForwardedEffects forwarding_effects(const FunctionDecl* fn) {
         const auto* key = fn->getCanonicalDecl();
         if (auto it = forwarded_effects.find(key); it != forwarded_effects.end()) return it->second;
-        // A recursive cycle of pure forwarders has no terminal operation.
+        // Break recursive forwarding cycles before following the next call.
         forwarded_effects.try_emplace(key);
         const auto* method = dyn_cast<CXXMethodDecl>(fn);
         if (method && method->isVirtual()) return {};
         const FunctionDecl* definition = nullptr;
         const auto* body = dyn_cast_or_null<CompoundStmt>(fn->getBody(definition));
-        if (!body || body->size() != 1) return {};
-        const Stmt* stmt = body->body_front();
+        if (!body || body->body_empty() || body->size() > 2) return {};
+        ForwardedEffects effects;
+        const auto* branch = dyn_cast<IfStmt>(body->body_front());
+        if (!branch) {
+            if (body->size() == 1)
+                collect_forwarded_call(definition, body->body_front(), {}, effects);
+        } else if (!branch->getInit() && !branch->getConditionVariable() &&
+                   !branch->isConsteval()) {
+            const auto* yes = single_forward_stmt(branch->getThen());
+            const auto* no = single_forward_stmt(branch->getElse());
+            // A trailing call belongs to the false arm only after an early return.
+            if (body->size() == 2) {
+                if (branch->getElse() || !isa_and_nonnull<ReturnStmt>(yes)) return {};
+                no = body->body_back();
+            }
+            collect_forwarded_call(
+                definition, yes, forward_guard(branch->getCond(), true, definition), effects);
+            collect_forwarded_call(
+                definition, no, forward_guard(branch->getCond(), false, definition), effects);
+        }
+        forwarded_effects[key] = effects;
+        return effects;
+    }
+
+    void collect_forwarded_call(const FunctionDecl* definition,
+                                const Stmt* stmt,
+                                ForwardGuard guard,
+                                ForwardedEffects& effects) {
+        if (!stmt || !guard.possible()) return;
         const auto* ret = dyn_cast<ReturnStmt>(stmt);
         const auto* expr = ret ? ret->getRetValue() : dyn_cast<Expr>(stmt);
         const auto* call = dyn_cast_or_null<CallExpr>(strip_wrappers(expr));
-        if (!call) return {};
+        if (!call) return;
         const auto* target = call->getDirectCallee();
-        if (!target) return {};
+        if (!target) return;
 
-        ForwardedEffects effects;
-        auto record = [&](const Expr* arg) {
+        const unsigned offset = call_arg_offset(call, target);
+        const llvm::ArrayRef<const Expr*> args(call->getArgs(), call->getNumArgs());
+        auto record = [&](const Expr* arg, const ForwardedEffect* inner = nullptr) {
             const auto* param = dyn_cast_or_null<ParmVarDecl>(extract_direct_var(arg));
             if (!param || param->getDeclContext() != definition) return;
             QualType type = param->getType();
             if (!type->isReferenceType() && !type->isPointerType()) return;
             if (!is_tracked_owner_type(type) && !is_tracked_conn_type(type)) return;
-            unsigned index = param->getFunctionScopeIndex();
-            if (!llvm::is_contained(effects, index)) effects.push_back(index);
+            ForwardedEffect effect{param->getFunctionScopeIndex(), {}};
+            if (!effect.require(guard)) return;
+            if (inner && !map_guards(*inner, args, offset, definition, effect)) return;
+            if (!llvm::is_contained(effects, effect)) effects.push_back(std::move(effect));
         };
         auto record_receiver = [&](const Expr* expr) {
             const auto* member = dyn_cast_or_null<CXXMemberCallExpr>(strip_wrappers(expr));
@@ -5323,7 +5417,6 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (obj && is_tracked_owner_type(obj->getType())) record(obj);
         };
         record_receiver(call);
-        const unsigned offset = call_arg_offset(call, target);
         const bool closes = target->getIdentifier() && is_conn_destroy_method(target->getName());
         bool forwarded = false;
         for (unsigned i = 0; i < target->getNumParams() && i + offset < call->getNumArgs(); ++i) {
@@ -5340,11 +5433,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 forwarded = true;
         }
         if (!closes && forwarded) {
-            for (unsigned i : forwarding_effects(target))
-                if (i + offset < call->getNumArgs()) record(call->getArg(i + offset));
+            for (const auto& effect : forwarding_effects(target))
+                if (effect.index + offset < args.size())
+                    record(args[effect.index + offset], &effect);
         }
-        forwarded_effects[key] = effects;
-        return effects;
     }
 
     void invalidate_consumed_args(const FunctionDecl* callee,
@@ -5353,9 +5445,12 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                                   CfgState& state,
                                   const Stmt* origin) {
         if (!callee) return;
-        for (unsigned i : forwarding_effects(callee)) {
-            if (i + arg_offset >= args.size()) continue;
-            const auto* arg = args[i + arg_offset];
+        for (const auto& effect : forwarding_effects(callee)) {
+            ForwardedEffect mapped{};
+            if (effect.index + arg_offset >= args.size() ||
+                !map_guards(effect, args, arg_offset, nullptr, mapped))
+                continue;
+            const auto* arg = args[effect.index + arg_offset];
             if (is_tracked_conn_type(arg->getType()))
                 invalidate_conns_from_expr(arg, state);
             else if (is_tracked_owner_type(arg->getType()))
