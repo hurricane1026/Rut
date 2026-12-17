@@ -6994,9 +6994,12 @@ template <typename Loop>
 void resume_connect_retries(Loop* loop, u32 slots) {
     if (!loop->connect_retry_scan_pending) return;
     loop->connect_retry_scan_pending = false;
-    const auto limit = range_int{slots};
-    for (Http1BufferExtent id; id < slots; id = (id + range_constant<1>()).min(limit)) {
-        Connection& c = loop->conns[id.to<decltype(slots)>()];
+    ConnectionSlotCount limit;
+    if (!limit.try_set(slots)) RUT_TRAP("connect retry scan exceeds connection capacity");
+    constexpr auto last_slot = range_constant<kMaxConnectionCapacity>() - range_constant<1>();
+    for (ConnectionSlotCount id; id < limit.value(); id = (id + range_constant<1>()).min(limit)) {
+        const ConnectionSlotIndex slot = id.min(last_slot);
+        Connection& c = loop->conns.data()[slot.index()];
         if (!c.connect_retry_pending) continue;
         if (!connect_retry_identity_valid(loop, c) ||
             monotonic_us() >= c.connect_retry_deadline_us) {
