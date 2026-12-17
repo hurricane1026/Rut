@@ -1003,7 +1003,8 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
             return queue_pending_completion(
                 pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
         errno = 0;
-        const auto nw = tls_hooks->ssl_write(ssl, buf + sent.index(), ssl_write_length);
+        const auto start = sent.min(range_constant<INT32_MAX - 1>());
+        const auto nw = tls_hooks->ssl_write(ssl, buf + start.index(), ssl_write_length);
         if (nw > 0) {
             range_int<1, __int128_t{INT32_MAX} + 1> completed;
             if (nw > remaining || !completed.try_set(nw) ||
@@ -1710,16 +1711,16 @@ void EpollBackend::cancel_accept() {
                     } else
                         while (ss.remaining > 0) {
                             i32 write_len = 0;
-                            if (!range_int{ss.remaining}.to(&write_len)) {
+                            range_int<0, INT32_MAX> start;
+                            if (!start.try_set(ss.offset) ||
+                                !range_int{ss.remaining}.to(&write_len)) {
                                 result = -EOVERFLOW;
                                 ss.remaining = 0;
                                 break;
                             }
                             errno = 0;
-                            const i32 kWritten = get_tls_hooks()->ssl_write(
-                                ssl,
-                                ss.src.data() + range_int{ss.offset}.template to<i64>(),
-                                write_len);
+                            const auto kWritten =
+                                get_tls_hooks()->ssl_write(ssl, ss.src.data() + start.index(), write_len);
                             if (kWritten > 0) {
                                 range_int<1, __int128_t{UINT32_MAX} + 1> completed;
                                 if (!completed.try_set(kWritten) ||
@@ -1750,14 +1751,21 @@ void EpollBackend::cancel_accept() {
                             ss.remaining = 0;
                             break;
                         }
-                    if (!pending_retry && result == 0) result = static_cast<i32>(ss.offset);
+                    if (!pending_retry && result == 0 && !range_int{ss.offset}.to(&result))
+                        result = -EOVERFLOW;
                 }
             } else {
                 while (ss.remaining > 0) {
+                    range_int<0, INT32_MAX> start;
+                    if (!start.try_set(ss.offset)) {
+                        result = -EOVERFLOW;
+                        ss.remaining = 0;
+                        break;
+                    }
                     ssize_t nw;
                     do {
                         nw = send(ss.fd,
-                                  ss.src.data() + range_int{ss.offset}.template to<i64>(),
+                                  ss.src.data() + start.index(),
                                   ss.remaining,
                                   MSG_NOSIGNAL | ss.msg_flags);
                     } while (nw < 0 && errno == EINTR);
@@ -1790,7 +1798,8 @@ void EpollBackend::cancel_accept() {
                         break;
                     }
                 }
-                if (!pending_retry && result == 0) result = static_cast<i32>(ss.offset);
+                if (!pending_retry && result == 0 && !range_int{ss.offset}.to(&result))
+                    result = -EOVERFLOW;
             }
 
             if (emit_send_progress && made_progress && pending_retry &&
