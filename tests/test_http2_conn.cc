@@ -883,14 +883,15 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     setup(c, cap);
     u8 in[256], out[256];
     i64 written = 0;
-    const auto preface = c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &written);
+    const auto preface =
+        c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &written, &cap);
     REQUIRE_FALSE(preface.close);
     REQUIRE_EQ(preface.consumed, kClientPrefaceLen);
 
     Http2Settings settings;
     settings.set_defaults();
     const auto initial = write_settings_frame(in, settings);
-    const auto initial_result = c.process(in, initial.value(), out, sizeof(out), &written);
+    const auto initial_result = c.process(in, initial.value(), out, sizeof(out), &written, &cap);
     REQUIRE_FALSE(initial_result.close);
     REQUIRE_EQ(initial_result.consumed, initial.value());
 
@@ -901,7 +902,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
         const auto id = (slot.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
         const i64 length = http2_write_headers(in, sizeof(in), id, headers, 2, true);
         REQUIRE_GT(length, 0);
-        const auto opened = c.process(in, length, out, sizeof(out), &written);
+        const auto opened = c.process(in, length, out, sizeof(out), &written, &cap);
         REQUIRE_FALSE(opened.close);
         REQUIRE_EQ(opened.consumed, length);
     }
@@ -919,7 +920,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     settings.initial_window_size = kDefaultInitialWindowSize + 1;
     settings.header_table_size = 128;
     const auto length = write_settings_frame(in, settings);
-    const auto deferred = c.process(in, length.value(), out, kFrameHeaderSize - 1, &written);
+    const auto deferred = c.process(in, length.value(), out, kFrameHeaderSize - 1, &written, &cap);
     CHECK_FALSE(deferred.close);
     CHECK_EQ(deferred.consumed, 0);
     CHECK_EQ(written, 0);
@@ -929,7 +930,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     CHECK_EQ(first.send_window, 200);
     CHECK_EQ(last.send_window, 400);
 
-    const auto applied = c.process(in, length.value(), out, sizeof(out), &written);
+    const auto applied = c.process(in, length.value(), out, sizeof(out), &written, &cap);
     CHECK_FALSE(applied.close);
     CHECK_EQ(applied.consumed, length.value());
     CHECK_EQ(written, kFrameHeaderSize);
@@ -951,7 +952,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     remote_closed.recv_credit = 1;
     c.conn_recv_credit = 7;
     constexpr i64 kWindowUpdateSize = kFrameHeaderSize + 4;
-    REQUIRE_FALSE(c.process(nullptr, 0, out, kWindowUpdateSize, &written).close);
+    REQUIRE_FALSE(c.process(nullptr, 0, out, kWindowUpdateSize, &written, &cap).close);
     REQUIRE_EQ(written, kWindowUpdateSize);
     Http2FrameHeader update;
     REQUIRE(parse_frame_header(out, written, &update) == ParseStatus::Complete);
@@ -964,7 +965,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     CHECK_EQ(closed.recv_credit, 1u);
     CHECK_EQ(remote_closed.recv_credit, 1u);
 
-    REQUIRE_FALSE(c.process(nullptr, 0, out, sizeof(out), &written).close);
+    REQUIRE_FALSE(c.process(nullptr, 0, out, sizeof(out), &written, &cap).close);
     REQUIRE_EQ(written, 2 * kWindowUpdateSize);
     REQUIRE(parse_frame_header(out, kWindowUpdateSize, &update) == ParseStatus::Complete);
     CHECK(Http2FrameType{update.type} == Http2FrameType::WindowUpdate);
@@ -987,7 +988,7 @@ TEST(http2_conn, full_stream_prefix_preserves_settings_and_credit_order) {
     settings.initial_window_size = kDefaultInitialWindowSize + 2;
     settings.header_table_size = 64;
     const auto bad_length = write_settings_frame(in, settings);
-    const auto overflow = c.process(in, bad_length.value(), out, sizeof(out), &written);
+    const auto overflow = c.process(in, bad_length.value(), out, sizeof(out), &written, &cap);
     CHECK(overflow.close);
     CHECK_EQ(overflow.consumed, bad_length.value());
     u8 expected[kFrameHeaderSize + 8];
@@ -1966,7 +1967,7 @@ TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
         u8 out[256];
         i64 written = 0;
         REQUIRE_FALSE(
-            c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &written).close);
+            c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &written, &cap).close);
 
         u8 frame[(range_constant<kFrameHeaderSize>() + kFirstLength).value()];
         const i64 first = put_frame(frame,
@@ -1976,7 +1977,7 @@ TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
                                     block,
                                     kFirstLength.to<Http2WireFrameLength>());
         REQUIRE_EQ(first, range_constant<sizeof(frame)>().value());
-        const auto pending = c.process(frame, first, out, sizeof(out), &written);
+        const auto pending = c.process(frame, first, out, sizeof(out), &written, &cap);
         REQUIRE_FALSE(pending.close);
         CHECK_EQ(pending.consumed, first);
         CHECK_EQ(c.hdr_block_len, kFirstLength.value());
@@ -1990,7 +1991,7 @@ TEST(http2_conn, continued_header_block_at_capacity_and_one_over) {
                                    1,
                                    block + kFirstLength.index(),
                                    final_length);
-        const auto complete = c.process(frame, last, out, sizeof(out), &written);
+        const auto complete = c.process(frame, last, out, sizeof(out), &written, &cap);
         CHECK_EQ(complete.consumed, last);
         if (final_length == 1) {
             CHECK_FALSE(complete.close);
@@ -4627,18 +4628,18 @@ TEST(http2_client, decoded_header_capacity_for_response_and_trailers) {
             Http2Settings settings;
             settings.set_defaults();
             const auto initial = write_settings_frame(in, settings);
-            REQUIRE_FALSE(c.process(in, initial.value(), out, sizeof(out), &written).close);
+            REQUIRE_FALSE(c.process(in, initial.value(), out, sizeof(out), &written, &cap).close);
             if (trailers) {
                 const i64 opening = http2_write_headers(in, sizeof(in), 1, &status, 1, false);
                 REQUIRE_GT(opening, 0);
-                REQUIRE_FALSE(c.process(in, opening, out, sizeof(out), &written).close);
+                REQUIRE_FALSE(c.process(in, opening, out, sizeof(out), &written, &cap).close);
                 REQUIRE_EQ(cap.headers_calls, 1u);
                 cap.clear();
             }
 
             const i64 length = http2_write_headers(in, sizeof(in), 1, fields, count, true);
             REQUIRE_GT(length, 0);
-            const auto result = c.process(in, length, out, sizeof(out), &written);
+            const auto result = c.process(in, length, out, sizeof(out), &written, &cap);
             CHECK_EQ(result.consumed, length);
             if (count == kLimit) {
                 CHECK_FALSE(result.close);
@@ -4727,16 +4728,16 @@ TEST(http2_client, full_stream_prefix_reuses_slot_after_closed_data_is_consumed)
     u8 in[256], out[256];
     i64 written = 0;
     const auto settings_length = write_settings_frame(in, settings);
-    REQUIRE(!c.process(in, settings_length.value(), out, sizeof(out), &written).close);
+    REQUIRE(!c.process(in, settings_length.value(), out, sizeof(out), &written, &cap).close);
     const hpack::Header headers[] = {{{":status", 7}, {"200", 3}}};
     const i64 header_length = http2_write_headers(in, sizeof(in), kLastId, headers, 1, false);
     REQUIRE_GT(header_length, 0);
-    REQUIRE(!c.process(in, header_length, out, sizeof(out), &written).close);
+    REQUIRE(!c.process(in, header_length, out, sizeof(out), &written, &cap).close);
     const u8 payload[] = {'x'};
     const i64 data_length =
         http2_write_data(in, sizeof(in), kLastId, payload, sizeof(payload), true);
     REQUIRE_GT(data_length, 0);
-    REQUIRE(!c.process(in, data_length, out, sizeof(out), &written).close);
+    REQUIRE(!c.process(in, data_length, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.data_len, 1u);
     CHECK_EQ(slot.state, Http2StreamState::Closed);
     CHECK_EQ(slot.recv_unconsumed, 1u);
