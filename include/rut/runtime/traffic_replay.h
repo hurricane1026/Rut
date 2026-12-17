@@ -183,16 +183,17 @@ ReplayResult replay_one(Loop& loop, const CaptureEntry& entry, i32 fake_fd) {
     result.backend_completions = accepted.template to<decltype(result.backend_completions)>();
 
     Connection* conn = nullptr;
-    const auto capacity = range_int{connection_capacity_of(loop)};
-    range_int<0, __int128_t{UINT32_MAX} + 1> position;
+    ConnectionSlotCount capacity;
+    if (!capacity.try_set(connection_capacity_of(loop))) return result;
+    ConnectionSlotCount position;
     while (position < capacity.value()) {
-        range_int<0, UINT32_MAX> slot;
-        if (!slot.try_set(position.value())) break;
+        const ConnectionSlotIndex slot =
+            checked_connection_slot(position.value(), capacity.value());
         if (loop.conns[slot.index()].fd == fake_fd) {
             conn = &loop.conns[slot.index()];
             break;
         }
-        if (!position.try_set((position + range_constant<1>()).value())) break;
+        position = advance_connection_count(position, capacity);
     }
     if (!conn) return result;
 
