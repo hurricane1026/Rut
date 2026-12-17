@@ -10,8 +10,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_re2
-    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/3ad20222355339424128395d1f6f997b4a7d7988
-    URL_HASH SHA256=7349631eb22d90b4ebe72d02020e426a35c3bb3227c8ff57bfc6c30247465293)
+    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/8564f878c882b4b3782890cafdb291ae5f4a9b6e
+    URL_HASH SHA256=17a1e638a6e78d0e4a976d78fb4c5e6e92ca4f6530d63e332b34bdbd84c516cd)
 FetchContent_GetProperties(rut_re2)
 if(NOT rut_re2_POPULATED)
     FetchContent_Populate(rut_re2)
