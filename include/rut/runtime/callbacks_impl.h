@@ -12252,36 +12252,19 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
     }
 
     if (conn.pipeline_stash_len > 0 && conn.recv_buf.len() > 0) {
-        const u16 kStashLen = conn.pipeline_stash_len;
-        const u32 kLateLen = conn.recv_buf.len();
-        const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
-        if (kStatus != PipelineTransitionResult::Advanced) {
+        if (pipeline_transition_status(conn) != PipelineTransitionResult::Advanced) {
             loop->close_conn(conn);
             return;
         }
-        if (range_int{kStashLen}.template to<i64>() + range_int{kLateLen}.template to<i64>() >
-            static_cast<i64>(conn.recv_buf.capacity())) {
+        // Shift the late bytes in their own buffer. Its capacity can exceed the
+        // upstream receive slice once the downstream buffer has grown.
+        if (pipeline_recover(conn) != PipelineTransitionResult::Advanced) {
             conn.pipeline_stash_len = 0;
             conn.send_buf.reset();
             loop->close_conn(conn);
             return;
         }
-        const PipelineTransitionResult kTransition = pipeline_advance(conn);
-        if (kTransition == PipelineTransitionResult::LimitExceeded) {
-            loop->close_conn(conn);
-            return;
-        }
-        conn.pipeline_stash_len = 0;
         conn.upstream_recv_buf.reset();
-        conn.upstream_recv_buf.append_up_to_capacity(conn.recv_buf.data(), kLateLen);
-        conn.reset_request_receive_buffer();
-        conn.recv_buf.append_up_to_capacity(
-            conn.send_buf.data() + range_int{conn.retry_req_send_len}.template to<i64>(),
-            kStashLen);
-        conn.retry_req_send_len = 0;
-        conn.recv_buf.append_up_to_capacity(conn.upstream_recv_buf.data(), kLateLen);
-        conn.upstream_recv_buf.reset();
-        conn.send_buf.reset();
         pipeline_dispatch<Loop>(loop, conn);
         return;
     }
@@ -18042,36 +18025,19 @@ void on_prebuilt_http1_header_sent(void* lp, Connection& conn, IoEvent ev) {
 template <typename Loop>
 void continue_http1_request_boundary(Loop* loop, Connection& conn) {
     if (conn.pipeline_stash_len > 0 && conn.recv_buf.len() > 0) {
-        const u16 kStashLen = conn.pipeline_stash_len;
-        const u32 kLateLen = conn.recv_buf.len();
-        const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
-        if (kStatus != PipelineTransitionResult::Advanced) {
+        if (pipeline_transition_status(conn) != PipelineTransitionResult::Advanced) {
             loop->close_conn(conn);
             return;
         }
-        if (range_int{kStashLen}.template to<i64>() + range_int{kLateLen}.template to<i64>() >
-            static_cast<i64>(conn.recv_buf.capacity())) {
+        // Shift the late bytes in their own buffer. Its capacity can exceed the
+        // upstream receive slice once the downstream buffer has grown.
+        if (pipeline_recover(conn) != PipelineTransitionResult::Advanced) {
             conn.pipeline_stash_len = 0;
             conn.send_buf.reset();
             loop->close_conn(conn);
             return;
         }
-        const PipelineTransitionResult kTransition = pipeline_advance(conn);
-        if (kTransition == PipelineTransitionResult::LimitExceeded) {
-            loop->close_conn(conn);
-            return;
-        }
-        conn.pipeline_stash_len = 0;
         conn.upstream_recv_buf.reset();
-        conn.upstream_recv_buf.append_up_to_capacity(conn.recv_buf.data(), kLateLen);
-        conn.reset_request_receive_buffer();
-        conn.recv_buf.append_up_to_capacity(
-            conn.send_buf.data() + range_int{conn.retry_req_send_len}.template to<i64>(),
-            kStashLen);
-        conn.retry_req_send_len = 0;
-        conn.recv_buf.append_up_to_capacity(conn.upstream_recv_buf.data(), kLateLen);
-        conn.upstream_recv_buf.reset();
-        conn.send_buf.reset();
         pipeline_dispatch<Loop>(loop, conn);
         return;
     }
