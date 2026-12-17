@@ -245,9 +245,7 @@ bool compiler_path(char* path, u32 cap) {
 
 void NativeProgram::destroy() {
     cache_registry_unpublish_if_owner(this);
-    for (u32 i = 0; i < regex_count; i++) rut_helper_regex_free(regex_handles[i]);
-    regex_count = 0;
-    regex_handles = nullptr;
+    regex_handles.destroy();
     close_response_body_files(config);
     if (library) dlclose(library);
     library = nullptr;
@@ -255,7 +253,6 @@ void NativeProgram::destroy() {
     artifact_fd = -1;
     rs256.destroy();
     es256.destroy();
-    arena.destroy();
     config.~RouteConfig();
     ::new (&config) RouteConfig();
     has_listener = false;
@@ -280,7 +277,7 @@ bool load_native_program(const char* source,
         out.destroy();
         return false;
     };
-    if (out.library || out.config.route_count || out.arena.current) {
+    if (out.library || out.config.route_count || out.regex_handles.initialized()) {
         snprintf(error, error_size, "native program destination is already populated");
         return false;
     }
@@ -780,9 +777,8 @@ bool load_native_program(const char* source,
             (route.action == RouteAction::JitHandler && route.fn == nullptr))
             return fail("invalid native WebSocket route");
     }
-    if (!out.arena.init(4096)) return fail("cannot allocate native program arena");
-    out.regex_handles = out.arena.alloc_array<void*>(h.regex_count);
-    if (h.regex_count && !out.regex_handles) return fail("cannot allocate regex handles");
+    if (h.regex_count && !out.regex_handles.init(h.regex_count))
+        return fail("cannot allocate regex handles");
     const auto* regexes = reinterpret_cast<const native::Regex*>(regex_data);
     for (u32 i = 0; i < h.regex_count; i++) {
         const auto& r = regexes[i];
@@ -793,15 +789,12 @@ bool load_native_program(const char* source,
             return fail("invalid native regex record");
         auto** slot = static_cast<void**>(dlsym(out.library, r.symbol));
         if (!slot) return fail("missing native regex slot");
-        range_int<0, UINT32_MAX> handle_index;
-        if (!handle_index.try_set(out.regex_count))
-            return fail("invalid native regex handle count");
         void* handle = rut_helper_regex_deserialize(
             reinterpret_cast<const char*>(bytes + r.database_offset), r.database_size);
         if (!handle) return fail("cannot initialize native regex");
-        out.regex_handles[handle_index.index()] = handle;
-        out.regex_count = (handle_index + range_constant<1>()).to<decltype(out.regex_count)>();
-        *slot = handle;
+        out.regex_handles[i] = RegexOwner::adopt(reinterpret_cast<RegexHandle*>(handle));
+        // The native module borrows the handle until every shard has joined.
+        *slot = out.regex_handles[i].get();
     }
     if (h.dispatch == RouteConfig::DispatchKind::SegmentTrie) c.use_segment_trie();
     range_int<0, RouteConfig::kMaxRoutes + 1> cache_routes;

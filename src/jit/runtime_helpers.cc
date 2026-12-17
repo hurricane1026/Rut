@@ -16,6 +16,7 @@
 #include "rut/common/uri_normalize.h"
 #include "rut/common/ws_message.h"
 #include "rut/jit/handler_abi.h"
+#include "rut/jit/regex_owner.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/auth.h"
@@ -3687,6 +3688,10 @@ void* rut_helper_regex_deserialize(const char* bytes, u64 length) {
     hs_database_t* db = nullptr;
     if (hs_deserialize_database(bytes, length, &db) != HS_SUCCESS) return nullptr;
     return rut_helper_regex_adopt(db);
+}
+
+void rut::detail::dispose_regex_handle(RegexHandle* handle) noexcept {
+    rut_helper_regex_free(handle);
 }
 
 void rut_helper_regex_free(void* db) {

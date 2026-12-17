@@ -828,12 +828,13 @@ TEST(native_program, regex_and_independent_program_lifetimes) {
     REQUIRE(first.p && second.p);
     REQUIRE(load(source, *first.p, 0));
     REQUIRE(load(source, *second.p, 3));
-    CHECK_EQ(first.p->regex_count, 1u);
+    CHECK_EQ(first.p->regex_handles.size(), 1u);
     const auto* route = first.p->config.match_canonical(lit_str("regex"), kRouteMethodGet);
     REQUIRE(route);
     CHECK_EQ(invoke(*route, "GET /regex HTTP/1.1\r\n\r\n").status_code, 201u);
     CHECK_EQ(invoke(*route, "GET /other HTTP/1.1\r\n\r\n").status_code, 403u);
     first.p->destroy();
+    CHECK(!first.p->regex_handles.initialized());
     route = second.p->config.match_canonical(lit_str("regex"), kRouteMethodGet);
     REQUIRE(route);
     CHECK_EQ(invoke(*route, "GET /regex HTTP/1.1\r\n\r\n").status_code, 201u);
