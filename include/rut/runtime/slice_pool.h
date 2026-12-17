@@ -567,18 +567,25 @@ private:
         if (bulk_max_count == 0) return nullptr;
         if (bulk_base == nullptr && !map_bulk()) return nullptr;
         if (bulk_free_top == 0) return nullptr;
-        const auto remaining = decrement_count(range_int{bulk_free_top});
+        using BulkSlot = range_int<0, kMaxBulkSlices>;
+        using BulkCount = range_int<1, __int128_t{kMaxBulkSlices} + 1>;
+        const auto capacity = range_int{bulk_max_count};
+        BulkCount free;
+        if (!free.try_set(bulk_free_top) || free > capacity.value())
+            RUT_TRAP("SlicePool bulk free count exceeds capacity");
+        const auto remaining = free - range_constant<1>();
         bulk_free_top = remaining.to<decltype(bulk_free_top)>();
         const auto entry = bulk_free[remaining.index()];
-        const auto idx = range_int{entry & ~kDeferredBodyClear};
+        BulkSlot idx;
+        if (!idx.try_set(entry & ~kDeferredBodyClear) || idx >= capacity.value())
+            RUT_TRAP("SlicePool free bulk slot exceeds capacity");
         if (bulk_cached_count != 0)
             bulk_cached_count =
                 decrement_count(range_int{bulk_cached_count}).to<decltype(bulk_cached_count)>();
         bulk_in_use[idx.divided_by<64>().index()] |= u64{1}
                                                      << bounded_remainder<64>(idx.to_u64()).value();
-        study_bulk_borrowed =
-            increment_count(range_int{study_bulk_borrowed}, range_int{bulk_max_count})
-                .to<decltype(study_bulk_borrowed)>();
+        study_bulk_borrowed = increment_count(range_int{study_bulk_borrowed}, capacity)
+                                  .to<decltype(study_bulk_borrowed)>();
         if (study_bulk_borrowed > study_bulk_peak_borrowed)
             study_bulk_peak_borrowed = study_bulk_borrowed;
         if (study_adaptive_cache && study_bulk_borrowed >= 128) study_bulk_burst = true;
