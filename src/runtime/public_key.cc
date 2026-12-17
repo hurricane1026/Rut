@@ -11,7 +11,7 @@ namespace rut {
 namespace {
 using KeySlots = checked_index_range<Rs256KeySet::kMaxKeys>;
 using KeyIdBytes = checked_index_range<Rs256KeySet::kMaxKidBytes>;
-using KeyIdLength = range_int<1, Rs256KeySet::kMaxKidBytes + 1>;
+using KeyIdLength = range_int<1, __int128_t{Rs256KeySet::kMaxKidBytes} + 1>;
 
 constexpr auto kAllKeySlots = [] {
     KeySlots slots;

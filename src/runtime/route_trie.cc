@@ -115,13 +115,13 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
 
     auto rollback = [&]() {
         constexpr auto one = range_constant<1>();
-        range_int<0, kMaxPathSegments + 1> remaining;
+        range_int<0, __int128_t{kMaxPathSegments} + 1> remaining;
         if (!remaining.try_set(pushed_parents.len)) RUT_TRAP("Invalid route rollback parent count");
         while (remaining != 0) {
             const auto slot = remaining.max(one) - one;
             remaining = slot;
             auto& children = nodes[pushed_parents[slot.index()]].children;
-            range_int<1, TrieNode::kMaxChildren + 1> count;
+            range_int<1, __int128_t{TrieNode::kMaxChildren} + 1> count;
             if (!count.try_set(children.len)) RUT_TRAP("Invalid route rollback child count");
             children.len = (count - one).to<decltype(children.len)>();
         }

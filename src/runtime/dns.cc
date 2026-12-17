@@ -304,7 +304,7 @@ void DnsResolver::init() {
             if (e.epoch != epoch || e.server != server || e.port != port || e.expires <= now ||
                 strcmp(e.name, host) != 0)
                 continue;
-            range_int<1, kAddressSlots + 1> cached_count;
+            range_int<1, __int128_t{kAddressSlots} + 1> cached_count;
             range_int<0, kAddressSlots> selected;
             if (!cached_count.try_set(e.result.count) ||
                 !selected.try_set(e.next % cached_count.to<decltype(e.result.count)>()))

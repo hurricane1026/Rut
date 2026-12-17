@@ -938,7 +938,7 @@ template <typename Loop>
             return false;
         auto& dst = h2.pending_local_mutations[slot.index()];
         h2.pending_local_mutation_count = (slot + range_constant<1>()).to<u8>();
-        constexpr auto last_byte = range_constant<Http2Conn::kBodySynthCap - 1>();
+        constexpr auto last_byte = range_constant<__int128_t{Http2Conn::kBodySynthCap} - 1>();
         dst.name_offset = name_offset;
         dst.name_len = name_len;
         if (nlen != 0) {

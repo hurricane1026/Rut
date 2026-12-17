@@ -1134,7 +1134,8 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
                 HttpHeaderValidation::Ok)
             return 0;
     } while (field.try_set_at_most(field + range_constant<1>(), last));
-    const auto entry_start = first_entry.min(range_constant<kMaxHeaderPoolEntries - 1>());
+    const auto entry_start =
+        first_entry.min(range_constant<__int128_t{kMaxHeaderPoolEntries} - 1>());
     auto* key_entry = header_keys + entry_start.index();
     auto* value_entry = header_values + entry_start.index();
     field = range_constant<0>();

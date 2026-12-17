@@ -52,7 +52,7 @@ Str auth_payload(Str authorization, Str scheme) {
         return false;
     bool padding = false;
     range_int<0, __int128_t{kMaxBearerTokenBytes} + 1> data_count;
-    range_int<0, kMaxBearerTokenBytes + 1> cursor;
+    range_int<0, __int128_t{kMaxBearerTokenBytes} + 1> cursor;
     while (cursor.value() < length.value()) {
         range_int<0, kMaxBearerTokenBytes> body;
         if (!body.try_set(cursor.value())) return false;
@@ -99,7 +99,7 @@ bool basic_credentials_valid(Str credentials) {
     range_int<1, __int128_t{kMaxBasicCredentialBytes} + 1> length;
     if (credentials.ptr == nullptr || !length.try_set(credentials.len.value())) return false;
     range_int<0, __int128_t{kMaxBasicCredentialBytes} + 1> separator = length;
-    range_int<0, kMaxBasicCredentialBytes + 1> cursor;
+    range_int<0, __int128_t{kMaxBasicCredentialBytes} + 1> cursor;
     while (cursor.value() < length.value()) {
         range_int<0, kMaxBasicCredentialBytes> body;
         if (!body.try_set(cursor.value())) return false;

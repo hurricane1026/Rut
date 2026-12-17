@@ -115,7 +115,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
         !appended.try_set(bytes.len.value()) || !end.try_set((cursor + appended).value()))
         return result_ = Result::Error;
     if (bytes.len.value()) {
-        const auto start = cursor.min(range_constant<kMaxWire - 1>());
+        const auto start = cursor.min(range_constant<__int128_t{kMaxWire} - 1>());
         __builtin_memcpy(wire_ + start.index(), bytes.ptr, appended.to_u64());
     }
     wire_len_ = end.to<u32>();
@@ -225,8 +225,9 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                 (length && (source_start + copied).value() > consumed))
                 return Result::Error;
             if (length) {
-                const auto destination = body_cursor.min(range_constant<kMaxBody - 1>());
-                const auto source = source_start.min(range_constant<kMaxWire - 1>());
+                const auto destination =
+                    body_cursor.min(range_constant<__int128_t{kMaxBody} - 1>());
+                const auto source = source_start.min(range_constant<__int128_t{kMaxWire} - 1>());
                 __builtin_memcpy(
                     body_ + destination.index(), input + source.index(), copied.to_u64());
             }
@@ -249,8 +250,8 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     if (next_body_value < 0 || next_body_value > limit || !next_body.try_set(next_body_value))
         return Result::Error;
     if (available.value() > 0) {
-        const auto destination = body_cursor.min(range_constant<kMaxBody - 1>());
-        const auto source = input_cursor.min(range_constant<kMaxWire - 1>());
+        const auto destination = body_cursor.min(range_constant<__int128_t{kMaxBody} - 1>());
+        const auto source = input_cursor.min(range_constant<__int128_t{kMaxWire} - 1>());
         __builtin_memcpy(body_ + destination.index(), wire_ + source.index(), available.to_u64());
     }
     body_len_ = next_body.to<u32>();

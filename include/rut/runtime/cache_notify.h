@@ -24,7 +24,7 @@ public:
 private:
     static constexpr i32 kRingCapacity = 32;
     using Ring = ShardSpscRing<CacheNotifyMessage, kRingCapacity>;
-    using ShardCount = range_int<0, kMaxShards + 1>;
+    using ShardCount = range_int<0, __int128_t{kMaxShards} + 1>;
     using ShardSlot = range_int<0, kMaxShards>;
 
     struct Endpoint {

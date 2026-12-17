@@ -42,10 +42,10 @@ bool supported_method(Str method) {
 }
 
 bool valid_target(Str target) {
-    using TargetLength = range_int<1, kMaxTarget + 1>;
+    using TargetLength = range_int<1, __int128_t{kMaxTarget} + 1>;
     TargetLength length;
     if (!target.ptr || !length.try_set(target.len.value()) || target.ptr[0] != '/') return false;
-    range_int<0, kMaxTarget + 1> cursor;
+    range_int<0, __int128_t{kMaxTarget} + 1> cursor;
     while (cursor.value() < length.value()) {
         range_int<0, kMaxTarget> body;
         if (!body.try_set(cursor.value())) return false;
@@ -67,8 +67,8 @@ struct AuthFields {
 };
 
 bool parse_authorization(Str auth, AuthFields& out) {
-    using AuthLength = range_int<1, kMaxAuth + 1>;
-    using Cursor = range_int<0, kMaxAuth + 1>;
+    using AuthLength = range_int<1, __int128_t{kMaxAuth} + 1>;
+    using Cursor = range_int<0, __int128_t{kMaxAuth} + 1>;
     AuthLength length;
     if (!auth.ptr || !length.try_set(auth.len.value()) || length.value() < 10 ||
         !equal({auth.ptr, 10}, "Signature ", 10))

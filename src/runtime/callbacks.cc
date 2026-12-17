@@ -558,8 +558,8 @@ PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
 PipelineTransitionResult pipeline_advance(Connection& conn) {
     const PipelineTransitionResult kTransition = pipeline_transition_status(conn);
     if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
-    const auto depth =
-        range_int{conn.pipeline_depth}.min(range_constant<Connection::kMaxPipelineDepth - 1>());
+    const auto depth = range_int{conn.pipeline_depth}.min(
+        range_constant<__int128_t{Connection::kMaxPipelineDepth} - 1>());
     conn.pipeline_depth = (depth + range_constant<1>()).template to<u16>();
     return PipelineTransitionResult::Advanced;
 }

@@ -509,7 +509,7 @@ struct IoUringBackend {
     // from a ring (see add_recv_upstream_direct), so there is no bulk id space.
     using LargeProvidedBufferId =
         range_int<kLargeProvidedBufIdBase,
-                  __int128_t{kLargeProvidedBufIdBase} + kLargeProvidedBufCount>;
+                  __int128_t{kLargeProvidedBufIdBase} + __int128_t{kLargeProvidedBufCount}>;
     bool provided_buffer_id_valid(u16 buf_id) const {
         if (buf_id < kProvidedBufCount) return true;
         if (large_buf_ring == nullptr) return false;
@@ -522,12 +522,12 @@ struct IoUringBackend {
     const u8* provided_buffer_data(u16 buf_id) const {
         range_int<0, kProvidedBufCount> slot;
         if (slot.try_set(buf_id)) {
-            return buf_base.data() + slot.scaled_by<kProvidedBufSize>().to_u64();
+            return buf_base.data() + slot.scaled_by<kProvidedBufSize>().value();
         }
         LargeProvidedBufferId id;
         if (!id.try_set(buf_id)) RUT_TRAP("large provided buffer id invariant violated");
         const auto large_slot = id - range_constant<kLargeProvidedBufIdBase>();
-        return large_buf_base.data() + large_slot.scaled_by<kLargeProvidedBufSize>().to_u64();
+        return large_buf_base.data() + large_slot.scaled_by<kLargeProvidedBufSize>().value();
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,

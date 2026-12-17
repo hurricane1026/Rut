@@ -305,7 +305,7 @@ namespace detail {
     }
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
-    range_int<0, kStrictLocalResponseMethodSlots + 1> reference_count;
+    range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> reference_count;
     for (i64 slot = 0; slot < method_slot_count; slot++) {
         const u16 id = method_policy_ids[slot];
         if (id == 0) continue;

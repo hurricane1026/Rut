@@ -397,7 +397,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         *out_len = kN;
     } else {
         if (decoded_length > output_capacity.value()) return 0;
-        const auto* end = data + decoded_length.to_u64();
+        const auto* end = data + decoded_length.value();
         auto* destination = out;
         for (auto* source = data; source != end; ++source, ++destination) *destination = *source;
         *out_len = slen;

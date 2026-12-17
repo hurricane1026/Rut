@@ -394,7 +394,7 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         for (u32 i = 0; i < request.header_count; ++i) {
             const auto& h = request.headers[i];
             if (h1ws_h2_hop_header(request, h.name)) continue;
-            range_int<6, Http2Conn::kMaxHeadersPerReq + 1> next;
+            range_int<6, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> next;
             const auto start = used;
             NameBytes name_len;
             if (!next.try_set((n + range_constant<1>()).value()) ||

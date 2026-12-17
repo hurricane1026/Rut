@@ -167,7 +167,7 @@ bool hop_header(Str name) {
         !end.try_set((start + length).value()))
         return false;
     if (size != 0) {
-        const auto origin = start.min(range_constant<HttpCachePolicy::kMaxKey - 1>());
+        const auto origin = start.min(range_constant<__int128_t{HttpCachePolicy::kMaxKey} - 1>());
         __builtin_memcpy(key.bytes + origin.index(), bytes, length.to_u64());
     }
     key.len = end.to<u32>();

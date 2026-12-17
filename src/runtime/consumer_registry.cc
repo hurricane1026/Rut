@@ -14,9 +14,9 @@ namespace {
 thread_local const ConsumerFile* shard_consumers = nullptr;
 constexpr u32 kMaxConsumers = 32;
 constexpr u32 kMaxCredentials = 64;
-using ConsumerCount = range_int<0, kMaxConsumers + 1>;
+using ConsumerCount = range_int<0, __int128_t{kMaxConsumers} + 1>;
 using ConsumerSlot = range_int<0, kMaxConsumers>;
-using CredentialCount = range_int<0, kMaxCredentials + 1>;
+using CredentialCount = range_int<0, __int128_t{kMaxCredentials} + 1>;
 using CredentialSlot = range_int<0, kMaxCredentials>;
 using FullCount = range_int<0, kI64ExclusiveEnd>;
 struct Consumer {

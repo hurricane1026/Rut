@@ -441,7 +441,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     x.response_mutation_count = down.resp_header_mutation_count;
     x.response_mutation_bytes = {};
     constexpr auto kStorageSize = range_constant<GrpcExchange::kHeaders>();
-    constexpr auto kLastByte = range_constant<GrpcExchange::kHeaders - 1>();
+    constexpr auto kLastByte = range_constant<__int128_t{GrpcExchange::kHeaders} - 1>();
     for (i64 i = 0; i < x.response_mutation_count; i++) {
         const auto& source = down.resp_header_mutations[i];
         GrpcExchange::MutationByteCount name_len;
@@ -2144,7 +2144,7 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
     }
     constexpr u64 kMaxDelayUs = 3'600'000'000ull;
     if (delay > kMaxDelayUs) delay = kMaxDelayUs;
-    range_int<1, kMaxDelayUs + 1> bounded_delay;
+    range_int<1, __int128_t{kMaxDelayUs} + 1> bounded_delay;
     if (!bounded_delay.try_set(delay)) {
         g.timer_deadline_us = 0;
         return;

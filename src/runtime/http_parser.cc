@@ -370,7 +370,7 @@ template <bool Response, typename Message, typename End>
         const auto* value_ptr = buf + value_slot.index();
         const auto slot = count;
         if (LIKELY(count.try_set((slot + range_constant<1>()).value()))) {
-            const auto header_slot = slot.min(range_constant<kMaxHeaders - 1>());
+            const auto header_slot = slot.min(range_constant<__int128_t{kMaxHeaders} - 1>());
             const auto raw_slot = raw.min(last_byte);
             msg->headers[header_slot.index()] = {
                 {reinterpret_cast<const char*>(name_ptr), name_len.value()},

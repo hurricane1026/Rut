@@ -594,7 +594,7 @@ bool NetClientWorker::read(Slot& s) {
         s.reply.length = delivered.to<decltype(s.reply.length)>();
         s.buffered = remaining;
         if (remaining.value() != 0) {
-            const auto start = delivered.min(range_constant<kMaxBytes - 1>());
+            const auto start = delivered.min(range_constant<__int128_t{kMaxBytes} - 1>());
             __builtin_memmove(s.buffer, s.buffer + start.index(), remaining.to_u64());
         }
         return success(s, 0);
@@ -602,7 +602,7 @@ bool NetClientWorker::read(Slot& s) {
     if (s.eof || count == kMaxBytes) return failed(s);
     constexpr auto kCapacity = range_int<kMaxBytes, __int128_t{kMaxBytes} + 1>{};
     const auto available = kCapacity - buffered;
-    const auto start = buffered.min(range_constant<kMaxBytes - 1>());
+    const auto start = buffered.min(range_constant<__int128_t{kMaxBytes} - 1>());
     char* const tail = s.buffer + start.index();
     i64 result;
     if (s.ssl) {

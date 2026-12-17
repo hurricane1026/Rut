@@ -52,7 +52,7 @@ template <typename T, i64 Begin, __int128_t End>
 [[nodiscard]] static T* checked_ring_field(u8* base,
                                            IoUringRingWord offset,
                                            range_int<Begin, End> extent) {
-    constexpr auto kFieldWidth = sizeof(T);
+    constexpr auto kFieldWidth = range_constant<sizeof(T)>().value();
     static_assert(End > kFieldWidth);
     using FieldStart = range_int<0, End - kFieldWidth>;
     const auto position = range_int{offset};
@@ -611,7 +611,7 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     for (const auto slot : slots) {
         io_uring_buf* buf = &buf_ring->bufs[slot.index()];
         buf->addr =
-            reinterpret_cast<u64>(buf_base.data() + slot.scaled_by<kProvidedBufSize>().to_u64());
+            reinterpret_cast<u64>(buf_base.data() + slot.scaled_by<kProvidedBufSize>().value());
         buf->len = kProvidedBufSize;
         buf->bid = slot.to<u16>();
     }
@@ -697,7 +697,8 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         const u16 tail = __atomic_load_n(&large_buf_ring->tail, __ATOMIC_RELAXED);
         static_assert(kLargeProvidedBufCount == 1024);
         range_int<0, kLargeProvidedBufCount> slot;
-        if (!slot.try_set(tail & (kLargeProvidedBufCount - 1u)))
+        constexpr auto kSlotMask = range_constant<__int128_t{kLargeProvidedBufCount} - 1>();
+        if (!slot.try_set(tail & kSlotMask.to<decltype(io_uring_buf_ring::tail)>()))
             RUT_TRAP("large provided buffer ring slot invariant violated");
         io_uring_buf* buf = &large_buf_ring->bufs[slot.index()];
         buf->addr = reinterpret_cast<u64>(provided_buffer_data(buf_id));
@@ -2206,7 +2207,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                 event.copy_witness =
                     deadline_copy_eligible ? IoEventCopyWitness::Full : IoEventCopyWitness::Invalid;
                 event.copy_deadline_generation = conn.response_read_deadline_generation;
-                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
                 event.copy_deadline_method = conn.response_read_deadline_method;
                 if (event.copy_witness == IoEventCopyWitness::Full) {
                     event.copy_begin = copy_begin;
@@ -2215,7 +2216,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             } else if (cqe->res > 0 && deadline_active) {
                 event.copy_witness = IoEventCopyWitness::Invalid;
                 event.copy_deadline_generation = conn.response_read_deadline_generation;
-                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
                 event.copy_deadline_method = conn.response_read_deadline_method;
             }
 
@@ -2342,13 +2343,13 @@ u32 IoUringBackend::wait(IoEvent* events,
             } else if (cqe->res > 0 && deadline_active) {
                 event.copy_witness = IoEventCopyWitness::Invalid;
                 event.copy_deadline_generation = conn.response_read_deadline_generation;
-                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
                 event.copy_deadline_method = conn.response_read_deadline_method;
             }
             if (deadline_active && (stale_direct || cqe->res == -ECANCELED || aux != 0)) {
                 event.copy_witness = IoEventCopyWitness::Invalid;
                 event.copy_deadline_generation = conn.response_read_deadline_generation;
-                event.copy_deadline_profile = static_cast<u8>(conn.response_read_deadline_profile);
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
                 event.copy_deadline_method = conn.response_read_deadline_method;
             }
 

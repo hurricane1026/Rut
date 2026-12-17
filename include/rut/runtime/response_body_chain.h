@@ -208,7 +208,7 @@ struct ResponseBodyChain {
             // n fits the reserved part of this node. Publish its packed length.
             write->len = new_len.to<decltype(write->len)>();
             if (write->dirty_end < write->len) write->dirty_end = write->len;
-            src += count.to_u64();
+            src += count.value();
             remaining = (remaining - count).max(range_constant<0>());
             write = write->next;
         }
