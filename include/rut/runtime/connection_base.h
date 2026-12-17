@@ -1762,11 +1762,13 @@ struct ConnectionBase {
             count > capacity || req_header_end > count || req_initial_send_len > count ||
             req_raw_target_offset >= req_header_end)
             return invalid;
-        const i64 target_end = range_int{req_raw_target_offset}.template to<i64>() +
-                               range_int{req_raw_target_length}.template to<i64>();
-        if (target_end >= range_int{req_header_end}.template to<i64>() ||
-            target_end > range_int{count}.template to<i64>() ||
-            target_end > range_int{capacity}.template to<i64>())
+        constexpr auto one = range_constant<1>();
+        const auto header_end = range_int{req_header_end};
+        range_int<1, UINT32_MAX> target_start;
+        range_int<0, UINT32_MAX> target_end;
+        if (!target_start.try_set(req_raw_target_offset) ||
+            !target_end.try_set_at_most(target_start + range_int{req_raw_target_length},
+                                        header_end - one))
             return invalid;
 
         const u8* base = recv_buf.data();
@@ -1818,36 +1820,28 @@ struct ConnectionBase {
             case LogHttpMethod::Other:
                 return invalid;
         }
-        if (method == nullptr ||
-            range_int{req_raw_target_offset}.value() !=
-                (method_length + range_constant<1>()).value() ||
-            method_length.value() >= range_int{req_header_end}.value() ||
-            base[method_length.index()] != ' ')
+        if (method == nullptr || target_start != (method_length + one).value() ||
+            method_length >= header_end.value() || base[method_length.index()] != ' ' ||
+            __builtin_memcmp(base, method, method_length.to_u64()) != 0)
             return invalid;
-        for (i64 i = 0; i < method_length.value(); i++) {
-            if (base[i] != static_cast<u8>(method[i])) return invalid;
-        }
 
         // Bind the offsets to the strictly parsed request line, not merely an
         // arbitrary slash-delimited substring elsewhere in the header block.
         // Bounds above are proven before these bytes are examined.
         const bool h10 = req_http_version == static_cast<u8>(HttpVersion::Http10);
         const bool h11 = req_http_version == static_cast<u8>(HttpVersion::Http11);
-        if ((!h10 && !h11) ||
-            base[range_int{req_raw_target_offset}.template to<i64>() - 1] != ' ' ||
-            base[req_raw_target_offset] != '/' || base[target_end] != ' ' ||
-            target_end + 11 > range_int{req_header_end}.template to<i64>() ||
-            base[target_end + 1] != 'H' || base[target_end + 2] != 'T' ||
-            base[target_end + 3] != 'T' || base[target_end + 4] != 'P' ||
-            base[target_end + 5] != '/' || base[target_end + 6] != '1' ||
-            base[target_end + 7] != '.' ||
-            base[target_end + 8] != static_cast<u8>(h11 ? '1' : '0') ||
-            base[target_end + 9] != '\r' || base[target_end + 10] != '\n')
+        constexpr auto version_bytes = range_constant<10>();
+        range_int<0, UINT32_MAX> version_start;
+        if ((!h10 && !h11) || base[(target_start - one).index()] != ' ' ||
+            base[target_start.index()] != '/' || base[target_end.index()] != ' ' ||
+            !version_start.try_set_at_most(target_end + one, header_end - version_bytes) ||
+            __builtin_memcmp(base + version_start.index(),
+                             h11 ? "HTTP/1.1\r\n" : "HTTP/1.0\r\n",
+                             version_bytes.to_u64()) != 0)
             return invalid;
-        return {RawRequestTargetWitnessState::Valid,
-                {reinterpret_cast<const char*>(base +
-                                               range_int{req_raw_target_offset}.template to<i64>()),
-                 req_raw_target_length}};
+        return {
+            RawRequestTargetWitnessState::Valid,
+            {reinterpret_cast<const char*>(base + target_start.index()), req_raw_target_length}};
     }
 
     // Called exactly once at request start when the owning loop has access
