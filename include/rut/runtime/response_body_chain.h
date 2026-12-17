@@ -64,11 +64,20 @@ struct ResponseBodyChain {
 
     // Payload of a node, which may extend past Node::bytes for a bulk node.
     static u8* payload(Node* node) {
-        return reinterpret_cast<u8*>(node) + range_int{header_size()}.template to<i64>();
+        return reinterpret_cast<u8*>(node) + range_constant<kHeader>().index();
     }
     static const u8* payload(const Node* node) {
-        return reinterpret_cast<const u8*>(node) + range_int{header_size()}.template to<i64>();
+        return reinterpret_cast<const u8*>(node) + range_constant<kHeader>().index();
     }
+
+    // A retained empty node may still name its terminal payload position.
+    template <typename NodeType>
+    [[nodiscard]] static auto payload_at(NodeType* node, detail::PhysicalExtent offset) {
+        constexpr auto max_payload =
+            range_constant<SlicePool::kBulkSliceSize>() - range_constant<kHeader>();
+        return payload(node) + range_int{offset}.min(max_payload).index();
+    }
+
     static u32 payload_capacity(const SlicePool& pool, const Node* node) {
         // capacity_of always returns one of the pool's slice sizes, both at least kHeader.
         const auto capacity = range_int{pool.capacity_of(reinterpret_cast<const u8*>(node))};
@@ -89,9 +98,7 @@ struct ResponseBodyChain {
     // zeroed on release without publishing those bytes to the response.
     u32 tail_dirty_end = 0;
 
-    const u8* data() const {
-        return head ? payload(head) + range_int{head->offset}.template to<i64>() : nullptr;
-    }
+    [[nodiscard]] const u8* data() const { return head ? payload_at(head, head->offset) : nullptr; }
     [[nodiscard]] constexpr i64 front_size() const {
         return head ? (range_int{head->len} - range_int{head->offset}).value() : 0;
     }
@@ -286,7 +293,7 @@ struct ResponseBodyChain {
     // Valid only after a successful reserve_tail() with no intervening
     // append()/reserve_tail() failure or consume() of the tail.
     [[nodiscard]] u8* write_ptr(const SlicePool&) const {
-        return tail ? payload(tail) + range_int{tail->len}.template to<i64>() : nullptr;
+        return tail ? payload_at(tail, tail->len) : nullptr;
     }
     [[nodiscard]] i64 write_avail(const SlicePool& pool) const {
         if (!tail) return 0;

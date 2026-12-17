@@ -2196,7 +2196,7 @@ struct ConnectionBase {
         const auto* next = response_body_tail.head->next;
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
-                   ResponseBodyChain::payload(next) + range_int{next->offset}.template to<i64>() &&
+                   ResponseBodyChain::payload_at(next, next->offset) &&
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
     [[nodiscard]] i64 buffered_response_len() const {
