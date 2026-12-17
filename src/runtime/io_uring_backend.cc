@@ -52,12 +52,13 @@ template <typename T, i64 Begin, __int128_t End>
 [[nodiscard]] static T* checked_ring_field(u8* base,
                                            IoUringRingWord offset,
                                            range_int<Begin, End> extent) {
-    static_assert(End > sizeof(T));
-    using FieldStart = range_int<0, End - sizeof(T)>;
+    constexpr auto kFieldWidth = sizeof(T);
+    static_assert(End > kFieldWidth);
+    using FieldStart = range_int<0, End - kFieldWidth>;
     const auto position = range_int{offset};
     FieldStart start;
     if (bounded_remainder<alignof(T)>(position.to_u64()) != 0 ||
-        !start.try_set_at_most(position, extent - range_constant<sizeof(T)>()))
+        !start.try_set_at_most(position, extent - range_constant<kFieldWidth>()))
         return nullptr;
     return reinterpret_cast<T*>(base + start.index());
 }
