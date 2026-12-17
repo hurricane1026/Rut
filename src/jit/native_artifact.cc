@@ -55,7 +55,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     struct Database {
         char* data;
         u64 size;
-        void* handle;
+        bool mapped;
     };
     auto* databases = arena.alloc_array<Database>(regex_count);
     if (regex_count && !databases) return false;
@@ -65,14 +65,15 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         ~DatabaseCleanup() {
             for (u32 i = 0; i < count; i++)
                 rut_helper_regex_serialized_free(
-                    databases[i].handle, databases[i].data, databases[i].size);
+                    databases[i].data, databases[i].size, databases[i].mapped);
         }
     } database_cleanup{databases, regex_count};
     u64 regex_bytes = 0;
     for (u32 i = 0; i < regex_count; i++) {
-        databases[i].handle = p.engine.regex_slots[i]->db;
-        if (!rut_helper_regex_serialize(
-                p.engine.regex_slots[i]->db, &databases[i].data, &databases[i].size))
+        if (!rut_helper_regex_serialize(p.engine.regex_slots[i]->db,
+                                        &databases[i].data,
+                                        &databases[i].size,
+                                        &databases[i].mapped))
             return false;
         if (databases[i].size > 0xffffffffu) return false;
         regex_bytes += databases[i].size;
