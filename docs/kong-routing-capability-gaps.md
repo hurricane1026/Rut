@@ -51,9 +51,9 @@ The initial ledger preferred one regex engine. Inspection confirmed that
 A separate capture backend is required for greedy, alternative, optional and
 nested captures; repeated Boolean scans cannot preserve those results.
 The current backend is the static runtime-free RE2 fork pinned at
-`88190621fa40e3eeca8c337c4b1222f706440402`; the codeload source archive is
+`f554265dadb635a524515a80e0b59ebbace727b3`; the codeload source archive is
 verified by SHA-256
-`7838f989ed2a3d5f1cd45e14e77dc8091b78b6491d2449d45d88aab79d5d6d8a`.
+`a55b6f67c8fe7074e3036a0b280c50cd44410d525e136d011c9322616e0001ea`.
 Vectorscan Boolean operations are unchanged. Licenses are retained for
 [RE2](third-party/re2-LICENSE), [Containa](third-party/containa-LICENSE),
 [SmallString](third-party/smallstring-LICENSE.txt), and
