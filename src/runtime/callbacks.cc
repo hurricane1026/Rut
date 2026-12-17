@@ -411,32 +411,33 @@ void capture_request_metadata(Connection& conn) {
         } else {
             conn.req_path_canon = {nullptr, 0};
         }
+        const auto length = range_int{kLen};
+        const auto header_end = range_int{parser.header_end};
+        constexpr auto one = range_constant<1>();
+        constexpr auto zero = range_constant<0>();
+        const auto body_in_buffer = (length - header_end).max(zero);
         u32 chunk_consumed = 0;
         if (req.chunked) {
             conn.req_body_mode = BodyMode::Chunked;
             conn.req_body_remaining = 0;
             conn.req_chunk_parser.reset();
-            const u32 kBodyInBuf =
-                kLen > parser.header_end
-                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
-                                   range_int{parser.header_end}.template to<u32>())
-                    : 0;
-            chunk_consumed = kBodyInBuf;
-            if (kBodyInBuf > 0) {
-                const u8* body_start = data + range_int{parser.header_end}.template to<i64>();
-                u32 pos = 0;
-                while (pos < kBodyInBuf) {
+            range_int<0, UINT32_MAX> header_slot;
+            if (header_slot.try_set_at_most(header_end, length - one)) {
+                const u8* body_start = data + header_slot.index();
+                range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+                range_int<0, UINT32_MAX> body_slot;
+                while (body_slot.try_set_at_most(pos, body_in_buffer - one)) {
                     i64 consumed = 0, out_start = 0, out_len = 0;
-                    const ChunkStatus kChunkStatus = conn.req_chunk_parser.feed(
-                        body_start + range_int{pos}.template to<i64>(),
-                        wrapping_sub(range_int{kBodyInBuf}.template to<u32>(),
-                                     range_int{pos}.template to<u32>()),
-                        &consumed,
-                        &out_start,
-                        &out_len);
+                    const auto remaining = (body_in_buffer - body_slot).max(zero);
+                    const ChunkStatus kChunkStatus =
+                        conn.req_chunk_parser.feed(body_start + body_slot.index(),
+                                                   remaining.value(),
+                                                   &consumed,
+                                                   &out_start,
+                                                   &out_len);
                     range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
                     if (!consumed_bytes.try_set(consumed) ||
-                        !(range_int{pos} + consumed_bytes).to(&pos)) {
+                        !pos.try_set_at_most(body_slot + consumed_bytes, body_in_buffer)) {
                         conn.req_malformed = true;
                         break;
                     }
@@ -448,7 +449,7 @@ void capture_request_metadata(Connection& conn) {
                         break;
                     }
                 }
-                chunk_consumed = pos;
+                chunk_consumed = pos.to<decltype(chunk_consumed)>();
             }
             if (conn.req_malformed) {
                 conn.req_initial_send_len = 0;
@@ -459,14 +460,8 @@ void capture_request_metadata(Connection& conn) {
         } else if (req.has_content_length && req.content_length > 0) {
             conn.req_body_mode = BodyMode::ContentLength;
             conn.req_content_length = req.content_length;
-            const u32 kBodyInBuf =
-                kLen > parser.header_end
-                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
-                                   range_int{parser.header_end}.template to<u32>())
-                    : 0;
-            const auto declared = range_int{req.content_length}.max(range_constant<0>());
-            conn.req_body_remaining =
-                (declared - range_int{kBodyInBuf}).max(range_constant<0>()).value();
+            const auto declared = range_int{req.content_length}.max(zero);
+            conn.req_body_remaining = (declared - body_in_buffer).max(zero).value();
         }
         if (conn.req_body_mode == BodyMode::None) {
             conn.req_initial_send_len = parser.header_end;
