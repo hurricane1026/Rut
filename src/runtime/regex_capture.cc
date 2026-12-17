@@ -55,13 +55,14 @@ bool capture_regex_serialize(const CaptureRegexProgram& program, char** bytes, u
     const auto& pattern = program.regex.pattern();
     range_int<1, 1025> pattern_len;
     if (!pattern_len.try_set(pattern.size())) return false;
-    const auto kSize = range_constant<kCaptureRegexMarkerLength>() + pattern_len;
+    constexpr auto kPrefix = range_constant<kCaptureRegexMarkerLength>();
+    const auto kSize = kPrefix + pattern_len;
     void* region =
         mmap(nullptr, kSize.to_u64(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (region == MAP_FAILED) return false;
     auto* data = reinterpret_cast<char*>(region);
     __builtin_memcpy(data, kCaptureRegexMarker, kCaptureRegexMarkerLength);
-    __builtin_memcpy(data + kCaptureRegexMarkerLength, pattern.data(), pattern_len.to_u64());
+    __builtin_memcpy(data + kPrefix.index(), pattern.data(), pattern_len.to_u64());
     *bytes = data;
     *length = kSize.to_u64();
     return true;
