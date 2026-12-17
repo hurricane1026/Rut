@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## nginx full-width source addresses
+
+The [address audit](converter-addresses.md) checks source-base subtraction and
+address addition. The converter's configured native arithmetic inventory is
+empty. [Operator coordinates](converter-address-sites.json)
+
 ## nginx directive and delimiter positions
 
 The [delimiter audit](converter-delimiters.md) checks keyword ends and previous

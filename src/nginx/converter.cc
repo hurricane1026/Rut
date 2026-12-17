@@ -143,21 +143,30 @@ constexpr bool span_position_is_coherent(const Span& outer, const Span& inner) {
     return range_int{outer.col} + offset == inner.col;
 }
 
-bool source_borrow_is_coherent(Str text, const Span& span, uintptr_t source_base) {
+[[nodiscard]] bool source_borrow_is_coherent(Str text, const Span& span, uintptr_t source_base) {
     if (text.ptr == nullptr || !is_valid_span(span) ||
-        (range_int{span.end} - range_int{span.start}) != text.len.value() ||
-        source_base > UINTPTR_MAX - span.start)
+        (range_int{span.end} - range_int{span.start}) != text.len.value())
         return false;
-    return reinterpret_cast<uintptr_t>(text.ptr) == source_base + span.start;
+    uintptr_t expected{};
+    if (add_overflow(source_base, span.start, &expected)) return false;
+    return reinterpret_cast<uintptr_t>(text.ptr) == expected;
 }
 
-// Return a byte from the already-proven borrowed nginx source. Callers must
-// establish common-source provenance, offset/range bounds, and integer-overflow
-// safety before calling this helper. It deliberately performs no validation or
-// read-side checks of its own.
-const char* trusted_source_at(uintptr_t source_base, u32 offset) {
-    return reinterpret_cast<const char*>(  // NOLINT(performance-no-int-to-ptr)
-        source_base + offset);
+[[nodiscard]] bool try_source_address(uintptr_t source_base,
+                                      SourceOffset offset,
+                                      uintptr_t* address) {
+    return !add_overflow(source_base, offset.to_u64(), address);
+}
+
+// Callers establish source provenance and bounds before reading. Address
+// overflow here violates that established invariant.
+[[nodiscard]] const char* trusted_source_at(uintptr_t source_base, i64 offset) {
+    SourceOffset admitted;
+    if (!admitted.try_set(offset)) RUT_TRAP("trusted nginx source offset outside span storage");
+    uintptr_t address{};
+    if (!try_source_address(source_base, admitted, &address))
+        RUT_TRAP("trusted nginx source address overflow");
+    return reinterpret_cast<const char*>(address);  // NOLINT(performance-no-int-to-ptr)
 }
 
 bool source_position_is_coherent(uintptr_t source_base,
@@ -315,7 +324,7 @@ bool proxy_buffering_has_inventory(const ProxyBuffering& buffering) {
            !is_default_span(buffering.value_span) || buffering.value != ProxyBufferingValue::On;
 }
 
-FrontendResult<bool> validate_proxy_buffering(const Server& server) {
+[[nodiscard]] FrontendResult<bool> validate_proxy_buffering(const Server& server) {
     const ProxyBuffering& buffering = server.location.proxy_buffering;
     const bool metadata = proxy_buffering_has_inventory(buffering);
     const Listen& listener = server.listen;
@@ -329,7 +338,10 @@ FrontendResult<bool> validate_proxy_buffering(const Server& server) {
     if (listener.value.ptr == nullptr || listener_address < listener.value_span.start)
         return unsupported(model_span(server),
                            lit_str("invalid proxy_buffering source provenance"));
-    const uintptr_t source_base = listener_address - listener.value_span.start;
+    uintptr_t source_base{};
+    if (sub_overflow(listener_address, listener.value_span.start, &source_base))
+        return unsupported(model_span(server),
+                           lit_str("invalid proxy_buffering source provenance"));
     const Location& location = server.location;
     if (server.span.end < server.span.start || !span_contains(server.span, location.span) ||
         (metadata && (!span_contains(server.span, buffering.span) ||
@@ -479,7 +491,8 @@ FrontendResult<bool> validate_proxy_buffering(const Server& server) {
     return buffering.value == ProxyBufferingValue::On;
 }
 
-FrontendResult<ProxyLocationProfile> validate_prefix_without_uri(const Server& server) {
+[[nodiscard]] FrontendResult<ProxyLocationProfile> validate_prefix_without_uri(
+    const Server& server) {
     const Location& location = server.location;
     const ProxyPass& proxy = location.proxy_pass;
     if (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
@@ -501,7 +514,9 @@ FrontendResult<ProxyLocationProfile> validate_prefix_without_uri(const Server& s
     const uintptr_t path_address = reinterpret_cast<uintptr_t>(location.path.ptr);
     if (location.path.ptr == nullptr || path_address < location.path_span.start)
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
-    const uintptr_t source_base = path_address - location.path_span.start;
+    uintptr_t source_base{};
+    if (sub_overflow(path_address, location.path_span.start, &source_base))
+        return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
     if (source_base > UINTPTR_MAX - server.span.end ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base))
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
@@ -672,9 +687,9 @@ bool exact_api_root_empty_query_source_is_coherent(uintptr_t source_base,
     return true;
 }
 
-FrontendResult<bool> validate_listener(const Server& server,
-                                       ProxyLocationProfile proxy_profile,
-                                       bool has_exact_absolute_redirect) {
+[[nodiscard]] FrontendResult<bool> validate_listener(const Server& server,
+                                                     ProxyLocationProfile proxy_profile,
+                                                     bool has_exact_absolute_redirect) {
     static constexpr char kIpv4WildcardPrefix[] = "0.0.0.0:";
     static constexpr char kAsteriskWildcardPrefix[] = "*:";
     static constexpr char kExactLoopbackPrefix[] = "127.0.0.1:";
@@ -713,7 +728,9 @@ FrontendResult<bool> validate_listener(const Server& server,
         value_address > UINTPTR_MAX - listener.value.len.to_u64())
         return unsupported(listener.value_span, lit_str("invalid listen source provenance"));
 
-    const uintptr_t source_base = value_address - listener.value_span.start;
+    uintptr_t source_base{};
+    if (sub_overflow(value_address, listener.value_span.start, &source_base))
+        return unsupported(listener.value_span, lit_str("invalid listen source provenance"));
     const Location& location = server.location;
     if (source_base > UINTPTR_MAX - server.span.end ||
         !source_borrow_is_coherent(listener.value, listener.value_span, source_base) ||
@@ -807,7 +824,7 @@ bool basic_borrow_address_is_safe(Str text, const Span& span) {
     return address >= span.start && address <= UINTPTR_MAX - text.len.to_u64();
 }
 
-FrontendResult<ProxyLocationProfile> validate_proxy_location(const Server& server) {
+[[nodiscard]] FrontendResult<ProxyLocationProfile> validate_proxy_location(const Server& server) {
     const Location& location = server.location;
     const ProxyPass& proxy = location.proxy_pass;
     if (location.path.len.value() == 0 || location.path.len.value() > kMaxProxyLocationPathLen)
@@ -879,7 +896,9 @@ FrontendResult<ProxyLocationProfile> validate_proxy_location(const Server& serve
     const uintptr_t path_address = reinterpret_cast<uintptr_t>(location.path.ptr);
     if (location.path.ptr == nullptr || path_address < location.path_span.start)
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
-    const uintptr_t source_base = path_address - location.path_span.start;
+    uintptr_t source_base{};
+    if (sub_overflow(path_address, location.path_span.start, &source_base))
+        return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
     if (source_base > UINTPTR_MAX - server.span.end ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base))
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
@@ -905,7 +924,7 @@ FrontendResult<ProxyLocationProfile> validate_proxy_location(const Server& serve
     return ProxyLocationProfile::PrefixWithUri;
 }
 
-FrontendResult<bool> validate_exact_absolute_redirect(const Server& server) {
+[[nodiscard]] FrontendResult<bool> validate_exact_absolute_redirect(const Server& server) {
     constexpr u32 kAuthorityOffset = 7;
     constexpr u32 kAuthorityLen = 16;
     constexpr u32 kPathOffset = kAuthorityOffset + kAuthorityLen;
@@ -977,7 +996,10 @@ FrontendResult<bool> validate_exact_absolute_redirect(const Server& server) {
             fallback.path.len.value())
         return unsupported(is_valid_span(fallback.path_span) ? fallback.path_span : server.span,
                            lit_str("invalid exact absolute redirect fallback provenance"));
-    const uintptr_t source_base = fallback_path_address - fallback.path_span.start;
+    uintptr_t source_base{};
+    if (sub_overflow(fallback_path_address, fallback.path_span.start, &source_base))
+        return unsupported(is_valid_span(fallback.path_span) ? fallback.path_span : server.span,
+                           lit_str("invalid exact absolute redirect fallback provenance"));
 
     if (!source_borrow_is_coherent(location.path, location.path_span, source_base))
         return unsupported(location.path_span,
@@ -1006,14 +1028,24 @@ FrontendResult<bool> validate_exact_absolute_redirect(const Server& server) {
                            lit_str("invalid exact absolute redirect status lexeme"));
     if (!eq(response.target, "http://redirect.example/new", 27))
         return unsupported(response.target_span, lit_str("invalid exact absolute redirect target"));
-    if (reinterpret_cast<uintptr_t>(response.authority.ptr) !=
-            reinterpret_cast<uintptr_t>(response.target.ptr) + kAuthorityOffset ||
+    uintptr_t authority_address{};
+    if (!try_source_address(reinterpret_cast<uintptr_t>(response.target.ptr),
+                            range_constant<kAuthorityOffset>(),
+                            &authority_address))
+        return unsupported(response.authority_span,
+                           lit_str("invalid exact absolute redirect authority"));
+    if (reinterpret_cast<uintptr_t>(response.authority.ptr) != authority_address ||
         response.authority.len.value() != kAuthorityLen ||
         !eq(response.authority, "redirect.example", kAuthorityLen))
         return unsupported(response.authority_span,
                            lit_str("invalid exact absolute redirect authority"));
-    if (reinterpret_cast<uintptr_t>(response.path.ptr) !=
-            reinterpret_cast<uintptr_t>(response.target.ptr) + kPathOffset ||
+    uintptr_t path_address_at_target{};
+    if (!try_source_address(reinterpret_cast<uintptr_t>(response.target.ptr),
+                            range_constant<kPathOffset>(),
+                            &path_address_at_target))
+        return unsupported(response.path_span,
+                           lit_str("invalid exact absolute redirect target path"));
+    if (reinterpret_cast<uintptr_t>(response.path.ptr) != path_address_at_target ||
         response.path.len.value() != 4 || !eq(response.path, "/new", 4))
         return unsupported(response.path_span,
                            lit_str("invalid exact absolute redirect target path"));
@@ -1022,7 +1054,7 @@ FrontendResult<bool> validate_exact_absolute_redirect(const Server& server) {
 
 bool exact_local_return_path_is_clean(Str path);
 
-FrontendResult<bool> validate_exact_no_content_return(const Server& server) {
+[[nodiscard]] FrontendResult<bool> validate_exact_no_content_return(const Server& server) {
     const ExactNoContentReturnLocation& location = server.exact_no_content_return;
     const NoContentReturn& response = location.response;
     if (!location.present) {
@@ -1086,8 +1118,14 @@ FrontendResult<bool> validate_exact_no_content_return(const Server& server) {
     if (location.path.ptr == nullptr || path_address < location.path_span.start)
         return unsupported(location.path_span,
                            lit_str("invalid exact no-content return path provenance"));
-    const uintptr_t fallback_source_base = fallback_path_address - fallback.path_span.start;
-    const uintptr_t path_source_base = path_address - location.path_span.start;
+    uintptr_t fallback_source_base{};
+    if (sub_overflow(fallback_path_address, fallback.path_span.start, &fallback_source_base))
+        return unsupported(location.path_span,
+                           lit_str("invalid exact no-content return path provenance"));
+    uintptr_t path_source_base{};
+    if (sub_overflow(path_address, location.path_span.start, &path_source_base))
+        return unsupported(location.path_span,
+                           lit_str("invalid exact no-content return path provenance"));
     if (fallback_source_base > UINTPTR_MAX - server.span.end)
         return unsupported(fallback.path_span,
                            lit_str("invalid exact no-content return fallback provenance"));
@@ -1285,7 +1323,7 @@ bool exact_local_return_path_is_clean(Str path) {
     return !dot_segment(bytes.size() - start);
 }
 
-FrontendResult<bool> validate_exact_local_return(const Server& server) {
+[[nodiscard]] FrontendResult<bool> validate_exact_local_return(const Server& server) {
     const ExactLocalReturnLocation& location = server.exact_local_return;
     const LocalReturn& response = location.response;
     if (!location.present) {
@@ -1342,9 +1380,18 @@ FrontendResult<bool> validate_exact_local_return(const Server& server) {
         return unsupported(response.body_span,
                            lit_str("invalid exact local return body provenance"));
 
-    const uintptr_t fallback_source_base = fallback_path_address - fallback.path_span.start;
-    const uintptr_t path_source_base = path_address - location.path_span.start;
-    const uintptr_t body_source_base = body_address - response.body_span.start;
+    uintptr_t fallback_source_base{};
+    if (sub_overflow(fallback_path_address, fallback.path_span.start, &fallback_source_base))
+        return unsupported(response.body_span,
+                           lit_str("invalid exact local return body provenance"));
+    uintptr_t path_source_base{};
+    if (sub_overflow(path_address, location.path_span.start, &path_source_base))
+        return unsupported(response.body_span,
+                           lit_str("invalid exact local return body provenance"));
+    uintptr_t body_source_base{};
+    if (sub_overflow(body_address, response.body_span.start, &body_source_base))
+        return unsupported(response.body_span,
+                           lit_str("invalid exact local return body provenance"));
     if (fallback_source_base > UINTPTR_MAX - server.span.end)
         return unsupported(fallback.path_span,
                            lit_str("invalid exact local return fallback provenance"));
@@ -1549,9 +1596,9 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
            timeout.milliseconds == seconds.scaled_by<1000>().value();
 }
 
-FrontendResult<bool> validate_proxy_hide_header(const Server& server,
-                                                bool exact_listener,
-                                                bool* buffering_authenticated) {
+[[nodiscard]] FrontendResult<bool> validate_proxy_hide_header(const Server& server,
+                                                              bool exact_listener,
+                                                              bool* buffering_authenticated) {
     *buffering_authenticated = false;
     const ProxyHideHeader& header = server.location.proxy_hide_header;
     const Span fallback = is_valid_span(header.span)        ? header.span
@@ -1630,7 +1677,9 @@ FrontendResult<bool> validate_proxy_hide_header(const Server& server,
         listener_address < listener.value_span.start ||
         listener_address > UINTPTR_MAX - listener.value.len.to_u64())
         return unsupported(fallback, lit_str("invalid proxy_hide_header source provenance"));
-    const uintptr_t source_base = listener_address - listener.value_span.start;
+    uintptr_t source_base{};
+    if (sub_overflow(listener_address, listener.value_span.start, &source_base))
+        return unsupported(fallback, lit_str("invalid proxy_hide_header source provenance"));
     if (source_base > UINTPTR_MAX - server.span.end ||
         !source_borrow_is_coherent(listener.value, listener.value_span, source_base) ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base) ||

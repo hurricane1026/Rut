@@ -413,7 +413,11 @@ The nginx converter checks keyword-end and delimiter positions in the full
 unsigned 32-bit source-offset range before borrowing bytes. It forms a widened
 candidate, rejects an invalid predecessor or successor through the existing
 syntax-error path, and publishes only admitted compact offsets. Whole machine
-addresses retain their separate provenance and overflow checks.
+addresses retain their separate provenance and overflow checks. Source-base
+subtraction and address addition use checked arithmetic in the full uintptr_t
+domain. Coherence predicates and frontend validators return failure before
+using an overflow result. The trusted read helper checks its admitted source
+offset and address addition as internal invariants before forming a pointer.
 
 NodePool shares one append-preparation path for push and emplace. Native
 compact lengths remain storage boundaries; typed positions, directory-growth
