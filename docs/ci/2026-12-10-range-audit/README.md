@@ -1,5 +1,10 @@
 # CI and integer-range audit evidence
 
+## nginx source spans
+
+The [converter span audit](converter-spans.md) widens offset predicates and
+bounds path indices. [Operator coordinates](converter-span-sites.json)
+
 ## Analyzer counts and offsets
 
 The [analyzer audit](analyzer-counts.md) covers 153 removed positions and
