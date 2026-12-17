@@ -640,15 +640,16 @@ private:
                                count.value() <= capacity.value() &&
                                out_count.value() <= count.value();
             if (valid) {
-                const u32 ring_mask = wrapping_sub(capacity.to<u32>(), u32{1});
+                using WindowIndex = decltype(downstream_recv_terminal_window_start);
+                const auto ring_mask = wrapping_sub(capacity.to<WindowIndex>(), WindowIndex{1});
                 range_int<0, UINT32_MAX> offset;
                 while (offset.value() < count.value()) {
-                    const u32 masked_slot =
-                        wrapping_add(start.to<u32>(), offset.to<u32>()) & ring_mask;
+                    const auto masked_slot =
+                        wrapping_add(start.to<WindowIndex>(), offset.to<WindowIndex>()) & ring_mask;
                     range_int<0, UINT32_MAX> slot;
                     if (!slot.try_set(masked_slot) || slot.value() >= capacity.value()) break;
                     auto& window = downstream_recv_terminal_windows[slot.index()];
-                    const u32 conn_id = terminal_window_conn_id(window.user_data);
+                    const auto conn_id = terminal_window_conn_id(window.user_data);
                     if (downstream_recv_terminal_slots != nullptr &&
                         conn_id < downstream_recv_terminal_slot_capacity)
                         downstream_recv_terminal_slots[conn_id] = {};

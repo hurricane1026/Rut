@@ -1496,7 +1496,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
         record_enter_error(ret.error());
         break;  // other error — event loop will stop instead of retrying forever
     }
-    return submitted.to<u32>();
+    return submitted.to<decltype(pending)>();
 }
 
 // --- Wait (submit + harvest) ---
@@ -1570,8 +1570,10 @@ u32 IoUringBackend::wait(IoEvent* events,
         protocol_failure();
         return 0;
     }
-    const u32 ring_mask =
-        window_capacity.value() == 0 ? 0 : wrapping_sub(window_capacity.to<u32>(), u32{1});
+    using WindowIndex = decltype(downstream_recv_terminal_window_start);
+    const auto ring_mask = window_capacity.value() == 0
+                               ? WindowIndex{0}
+                               : wrapping_sub(window_capacity.to<WindowIndex>(), WindowIndex{1});
     auto terminal_window_lookup = [&](CompletionUserData user_data, u32& window_tail) -> i32 {
         // Steady state: no live window, so never touch the side table.
         if (downstream_recv_terminal_window_count == 0) return -1;
@@ -1603,8 +1605,8 @@ u32 IoUringBackend::wait(IoEvent* events,
         if (out_count.value() == 0) return -1;
         range_int<0, UINT32_MAX> offset;
         while (offset.value() < window_count.value()) {
-            const u32 masked_slot =
-                wrapping_add(window_start.to<u32>(), offset.to<u32>()) & ring_mask;
+            const auto masked_slot =
+                wrapping_add(window_start.to<WindowIndex>(), offset.to<WindowIndex>()) & ring_mask;
             range_int<0, UINT32_MAX> slot;
             if (!slot.try_set(masked_slot) || slot.value() >= window_capacity.value()) return -2;
             const auto& window = downstream_recv_terminal_windows[slot.index()];
@@ -1649,7 +1651,8 @@ u32 IoUringBackend::wait(IoEvent* events,
             }
             next_window_count = live_count - range_constant<1>();
             range_int<0, UINT32_MAX> next_start;
-            const u32 next_start_value = wrapping_add(window_start.to<u32>(), u32{1}) & ring_mask;
+            const auto next_start_value =
+                wrapping_add(window_start.to<WindowIndex>(), WindowIndex{1}) & ring_mask;
             if (!next_start.try_set(next_start_value) ||
                 next_start.value() >= window_capacity.value()) {
                 protocol_failure();
@@ -1707,8 +1710,9 @@ u32 IoUringBackend::wait(IoEvent* events,
             protocol_failure();
             return false;
         }
-        const u32 raw_window_index =
-            wrapping_add(window_start.to<u32>(), current_count.to<u32>()) & ring_mask;
+        const auto raw_window_index =
+            wrapping_add(window_start.to<WindowIndex>(), current_count.to<WindowIndex>()) &
+            ring_mask;
         range_int<0, UINT32_MAX> window_slot;
         if (!window_slot.try_set(raw_window_index) ||
             window_slot.value() >= window_capacity.value()) {
@@ -2628,7 +2632,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         downstream_recv_progress_head = 0;
         downstream_recv_progress_valid = false;
     }
-    return count.to<u32>();
+    return count.to<decltype(max_events)>();
 }
 
 // --- Shutdown ---

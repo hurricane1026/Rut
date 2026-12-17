@@ -106,7 +106,8 @@ inline bool ipv4_in_cidr(u32 ip_net, Str cidr) {
     range_int<1, 33> bounded_prefix;
     if (!bounded_prefix.try_set(prefix)) return false;
     const auto shift = range_constant<32>() - bounded_prefix;
-    const u32 mask = 0xffffffffu << shift.to<u32>();
+    // RUT_INTEGER_RANGE: Shift is in [0, 31] and unsigned truncation forms the mask.
+    const auto mask = 0xffffffffu << shift.value();
     return (ip_host & mask) == (net_host & mask);
 }
 }  // namespace rut

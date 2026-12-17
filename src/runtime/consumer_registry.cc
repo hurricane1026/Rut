@@ -330,7 +330,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
         bool owner_found = false;
         for (ConsumerSlot i; i.value() < result.consumer_count.value();) {
             if (same(doc, kOwner, result.consumers[i.index()].id)) {
-                credential.owner = i.to<u32>();
+                credential.owner = i.to<decltype(credential.owner)>();
                 owner_found = true;
             }
             const auto next = i + range_constant<1>();
@@ -615,7 +615,7 @@ template <size_t Capacity>
     while (input < raw_length.value()) {
         range_int<0, 4096> body;
         if (!body.try_set(input.value())) return false;
-        u32 byte = byte_value(raw.ptr[body.index()]);
+        auto byte = byte_value(raw.ptr[body.index()]);
         bool encoded = false;
         if (byte == '%') {
             encoded = true;
@@ -625,8 +625,8 @@ template <size_t Capacity>
             if (!triplet.try_set(body.value())) return false;
             const auto high_index = triplet + kOne;
             const auto low_index = high_index + kOne;
-            const i32 high = field_hex(raw.ptr[high_index.index()]);
-            const i32 low = field_hex(raw.ptr[low_index.index()]);
+            const auto high = field_hex(raw.ptr[high_index.index()]);
+            const auto low = field_hex(raw.ptr[low_index.index()]);
             range_int<0, 16> high_nibble, low_nibble;
             if (!high_nibble.try_set(high) || !low_nibble.try_set(low)) return false;
             byte = (high_nibble.scaled_by<16>() + low_nibble).to<u8>();

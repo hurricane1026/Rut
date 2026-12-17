@@ -16,7 +16,7 @@ inline void attach_response_body_files([[maybe_unused]] RouteConfig& cfg) {
     for (const auto i : bodies) {
         auto& body = i.at(cfg.response_bodies);
         if (body.file_ref != 0 || body.len < RouteConfig::kFileBodyMinLen) continue;
-        const i32 fd = memfd_create("rut-response-body", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        const auto fd = memfd_create("rut-response-body", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         range_int<0, __int128_t{INT32_MAX} + 1> descriptor;
         if (!descriptor.try_set(fd)) continue;
         using BodyLength = decltype(range_int{body.len});
@@ -39,7 +39,7 @@ inline void attach_response_body_files([[maybe_unused]] RouteConfig& cfg) {
             ::close(fd);
             continue;
         }
-        body.file_ref = (descriptor + range_constant<1>()).to<u32>();
+        body.file_ref = (descriptor + range_constant<1>()).to<decltype(body.file_ref)>();
     }
 #endif
 }
@@ -49,7 +49,7 @@ inline void close_response_body_files(RouteConfig& cfg) {
     if (!decltype(bodies)::try_make(cfg.response_body_count, &bodies)) return;
     for (const auto i : bodies) {
         auto& body = i.at(cfg.response_bodies);
-        const i32 fd = body.file_fd();
+        const auto fd = body.file_fd();
         if (fd >= 0) ::close(fd);
         body.file_ref = 0;
     }

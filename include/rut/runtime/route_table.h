@@ -758,10 +758,10 @@ struct RouteConfig {
         // zeroed configs never name fd 0). Set by the loader for large bodies
         // so plaintext responses can sendfile() them instead of copying.
         u32 file_ref = 0;
-        [[nodiscard]] i32 file_fd() const {
+        [[nodiscard]] int file_fd() const {
             range_int<1, __int128_t{INT32_MAX} + 2> encoded;
             if (!encoded.try_set(file_ref)) return -1;
-            return (encoded - range_constant<1>()).to<i32>();
+            return (encoded - range_constant<1>()).to<int>();
         }
     };
     ResponseBody response_bodies[kMaxResponseBodies];
@@ -1905,7 +1905,7 @@ private:
         if (!prefix.try_set(prefix_len)) return false;
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
         // RUT_INTEGER_RANGE: Shift is in [0, 31] and unsigned truncation forms the mask.
-        *mask = prefix == 0 ? 0u : (0xffffffffu << shift.to<u32>());
+        *mask = prefix == 0 ? 0u : (0xffffffffu << shift.value());
         return true;
     }
 

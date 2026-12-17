@@ -11,16 +11,16 @@ namespace rut {
     return bounded_remainder<10>(value).at(kDigits);
 }
 
-inline constexpr u32 kFormatIntegerBufferSize = [] {
+inline constexpr i64 kFormatIntegerBufferSize = []() -> i64 {
     range_int<1, 21> size;
     auto value = range_int<INT64_MIN, 1>::constant<INT64_MIN>();
     for (; value != 0;) {
         const auto next_size = size + range_constant<1>();
-        if (!size.try_set(next_size.value())) return u32{0};
+        if (!size.try_set(next_size.value())) return 0;
         const auto quotient = value.divided_by<10>();
-        if (!value.try_set(quotient.value())) return u32{0};
+        if (!value.try_set(quotient.value())) return 0;
     }
-    return size.to<u32>();
+    return size.value();
 }();
 
 inline constexpr i64 kWideFormatIntegerBufferSize = 40;

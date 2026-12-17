@@ -458,8 +458,9 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
         const auto index = i.index();
         const auto weight = range_int{target.weights[index]};
         if (!configured.try_set((configured + weight).value())) return false;
-        if (backend_initially_ready(target, uid, i.to<u32>()) &&
-            !backend_ejected(uid, i.to<u32>(), now) && !healthy.try_set((healthy + weight).value()))
+        if (backend_initially_ready(target, uid, i.to<decltype(target.addr_count)>()) &&
+            !backend_ejected(uid, i.to<decltype(target.addr_count)>(), now) &&
+            !healthy.try_set((healthy + weight).value()))
             return false;
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
@@ -479,8 +480,9 @@ inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
     detail::BackendSlot i;
     while (i < target.addr_count) {
         const auto index = i.index();
-        if (target.weights[index] != 0 && backend_initially_ready(target, uid, i.to<u32>()) &&
-            !backend_ejected(uid, i.to<u32>(), now)) {
+        if (target.weights[index] != 0 &&
+            backend_initially_ready(target, uid, i.to<decltype(target.addr_count)>()) &&
+            !backend_ejected(uid, i.to<decltype(target.addr_count)>(), now)) {
             const auto bit = detail::backend_bit(i);
             if (target.failover_mask & bit)
                 backup |= bit;
@@ -5332,8 +5334,7 @@ void handle_jit_outcome(Loop* loop,
                     cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
                                          1];
                 const auto body_length = range_int{body.len};
-                const auto writable =
-                    range_int{direct_file_body ? u32{0} : conn.send_buf.write_avail()};
+                const auto writable = range_int{direct_file_body ? 0 : conn.send_buf.write_avail()};
                 const auto prefix = body_length.min(writable);
                 conn.local_response_size =
                     wrapping_add(range_int{conn.send_buf.len()}.template to<u32>(),
