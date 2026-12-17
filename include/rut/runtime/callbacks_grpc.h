@@ -1180,10 +1180,10 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
     u8* out = conn.send_buf.write_ptr();
     i64 n = 0;
     if (!g.preface_sent) {
-        __builtin_memcpy(out, kClientPreface, kClientPrefaceLen);
-        const auto settings_len = write_settings_frame(
-            out + range_int{kClientPrefaceLen}.template to<i64>(), h.our_settings);
-        n = (range_constant<kClientPrefaceLen>() + settings_len).to<decltype(n)>();
+        constexpr auto preface = range_constant<kClientPrefaceLen>();
+        __builtin_memcpy(out, kClientPreface, preface.to_u64());
+        const auto settings_len = write_settings_frame(out + preface.index(), h.our_settings);
+        n = (preface + settings_len).to<decltype(n)>();
         g.preface_sent = true;
     } else if (g.control_len) {
         n = g.control_len;

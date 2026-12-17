@@ -1664,15 +1664,22 @@ private:
         }
         if (c.http1_prebuilt_response_purpose != Http1PrebuiltResponsePurpose::ResponseReadTimeout)
             return false;
-        const u8* body = c.response_header_buf.data() +
-                         range_int{c.http1_prebuilt_header_end}.template to<i64>();
+        const auto body_length = timeout.body.len;
+        const auto live_length = range_int{c.response_header_buf.len()};
+        const auto header_end = range_int{c.http1_prebuilt_header_end};
+        range_int<0, UINT32_MAX> body_start;
+        range_int<1, kI64ExclusiveEnd> positive_length;
         return parsed.status_code == timeout.status_code &&
                parsed.reason.len.value() == timeout.reason.len.value() &&
                __builtin_memcmp(
                    parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) == 0 &&
-               c.http1_prebuilt_body_len == timeout.body.len.value() &&
-               (timeout.body.len.value() == 0 ||
-                __builtin_memcmp(body, timeout.body.ptr, timeout.body.len.value()) == 0) &&
+               range_int{c.http1_prebuilt_body_len}.value() == body_length.value() &&
+               (body_length == 0 ||
+                (positive_length.try_set(body_length.value()) &&
+                 body_start.try_set_at_most(header_end, live_length - positive_length) &&
+                 __builtin_memcmp(c.response_header_buf.data() + body_start.index(),
+                                  timeout.body.ptr,
+                                  positive_length.to_u64()) == 0)) &&
                exact_header("server", 6, timeout.server) &&
                exact_header("content-type", 12, timeout.content_type) &&
                exact_header("connection", 10, expected_connection);
