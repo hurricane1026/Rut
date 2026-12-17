@@ -1,8 +1,14 @@
 # CI and integer-range audit evidence
 
+## 2026-12-17 scoped checkpoint
+
+The [December 17 checkpoint](checkpoint-2026-12-17.md) records the post-rebase
+inventory scope, hosted results for the audited input, and two checked RIR
+call-liveness cursors.
+
 ## 2026-12-15 scoped checkpoint
 
-The current scoped checkpoint is [23630741 evidence](checkpoint-2026-12-15.md)
+The December 15 checkpoint is [23630741 evidence](checkpoint-2026-12-15.md)
 with machine-readable provenance in [checkpoint-2026-12-15.json](checkpoint-2026-12-15.json).
 It records 35 selected, ancestor-verified batches at checkpoint
 `23630741d96365147e2a4b0d12ea34fd35e84ca0`, against baseline
