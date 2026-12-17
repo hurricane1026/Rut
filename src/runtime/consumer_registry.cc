@@ -50,7 +50,7 @@ struct Registry {
             rut_crypto_clear_v1(credentials[i.index()].verifier_sha256,
                                 sizeof(credentials[i.index()].verifier_sha256));
             const auto next = i + range_constant<1>();
-            if (next.value() == kMaxCredentials) break;
+            if (next.value() == range_constant<kMaxCredentials>().value()) break;
             if (!i.try_set(next.value())) break;
         }
     }
@@ -237,7 +237,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
         const auto current = n.index;
         const i64 n_value = current.value();
         ConsumerSlot consumer_slot;
-        if (result.consumer_count.value() == kMaxConsumers ||
+        if (result.consumer_count.value() == range_constant<kMaxConsumers>().value() ||
             !consumer_slot.try_set(result.consumer_count.value()) || !members(doc, n_value, 3))
             return false;
         auto& consumer = result.consumers[consumer_slot.index()];
@@ -303,7 +303,7 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
         const auto current = credential_node.index;
         const i64 n = current.value();
         CredentialSlot credential_slot;
-        if (result.credential_count.value() == kMaxCredentials ||
+        if (result.credential_count.value() == range_constant<kMaxCredentials>().value() ||
             !credential_slot.try_set(result.credential_count.value()) ||
             !credential_fields_valid(doc, n))
             return false;

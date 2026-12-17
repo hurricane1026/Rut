@@ -127,7 +127,7 @@ struct ResponseBodyChain {
             (incoming.value() != 0 && !src))
             return false;
         const auto total = current + incoming;
-        if (total.value() > kMaxBody) return false;
+        if (total.value() > range_constant<kMaxBody>().value()) return false;
         if (incoming.value() == 0) return true;
         const i64 spare = write_avail(pool);
         if (spare < 0) return false;
