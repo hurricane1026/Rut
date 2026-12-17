@@ -23,16 +23,18 @@ MUTATIONS = {
     "heap_scan_sifts_before_compacting": (
         "rut/runtime/yield_heap.h",
         """    const auto limit = checked_count(*size);
-    Count kept;
-    Count removed;
-    for (Count i; i < limit.value(); i = advance_count(i, limit)) {
-        if (range_int{entries[i.index()].conn_id} != conn_id) {
-            entries[kept.index()] = entries[i.index()];
-            kept = advance_count(kept, limit);
-        } else {
-            removed = advance_count(removed, limit);
-        }
+    if (limit == 0) return 0;
+    const auto* end = entries + limit.index();
+    // The destination advances only when the source keeps an entry, so it
+    // cannot overtake the source or reach end before a write.
+    auto* destination = entries;
+    for (const auto* source = entries; source != end; ++source) {
+        if (range_int{source->conn_id} == conn_id) continue;
+        *destination = *source;
+        ++destination;
     }
+    const auto kept = checked_count(destination - entries);
+    const auto removed = checked_count((limit - kept).value());
     *size = kept.value();
     if (removed > 0) {
         Count remaining = kept.divided_by<2>();
