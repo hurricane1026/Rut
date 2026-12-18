@@ -320,7 +320,29 @@ struct IoUringBackend {
 
     // Pause downstream recv while a send wait is pending.
     // The cancel completion is tagged so ownership is retained until it drains.
-    bool pause_recv(i32 fd, u32 conn_id);
+    class RUT_CONSUMABLE(unknown) RecvPauseSubmission {
+        friend struct IoUringBackend;
+        i64 slot;
+        explicit RecvPauseSubmission(i64 id) : slot(id) {}
+
+    public:
+        RecvPauseSubmission(const RecvPauseSubmission&) = delete;
+        [[nodiscard]] RecvPauseSubmission& operator=(const RecvPauseSubmission&) = delete;
+
+        RUT_CALLABLE_WHEN(consumed)
+        ~RecvPauseSubmission() {
+            if (slot >= 0) RUT_TRAP("unrecorded downstream pause cancellation");
+        }
+
+        RUT_TEST_TYPESTATE(unconsumed)
+        [[nodiscard]] explicit operator bool() const { return slot >= 0; }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void record(Connection& conn);
+    };
+
+    [[nodiscard]] RecvPauseSubmission submit_recv_pause(const Connection& conn);
     // Cancel the multishot upstream recv by user_data (recv-only). The cancel's own
     // completion is tagged kPauseCancelAux so dispatch re-arms only once it drains.
     bool pause_upstream_recv(i32 fd, u32 conn_id, u32 upstream_episode = 1);

@@ -210,6 +210,14 @@ insertion. The loop checks connection identity at close time. Clang checks
 the proof's linear use, while the actual completion counts, cancellation
 state and slot identity remain runtime checks.
 
+On Linux, io_uring downstream receive pauses return a linear
+`RecvPauseSubmission`. Check the result and call `record(conn)` exactly
+once on success. The cancel owns a separate count from the receive target.
+The loop preserves the cancel marker through close and blocks reclamation
+until its terminal completion. A missing marker, nonterminal cancel or
+counter underflow quarantines the slot. The marker cannot distinguish an
+old completion from a later cancellation using the same slot and tag.
+
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.

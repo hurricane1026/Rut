@@ -3262,6 +3262,7 @@ private:
         FlightQuiescenceInput input{};
         input.pending_ops = range_int{c.pending_ops}.value();
         input.batch_reuse_pinned = response_read_batch_reuse_pinned(cid);
+        input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
                                               c.upstream_retirement_cancel_owned != 0 ||
@@ -3471,6 +3472,7 @@ public:
         const i64 tin_capacity = c.tls_in_buf.capacity();
         const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
+        const bool pause_cancel_pending = c.recv_pause_cancel_pending;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
         const bool retirement_active = c.upstream_retirement_active;
@@ -3519,6 +3521,7 @@ public:
         if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
         conns[cid].tls_out_slice = tout;
         conns[cid].pending_ops = ops;
+        conns[cid].recv_pause_cancel_pending = pause_cancel_pending;
         conns[cid].upstream_retiring_episode = retiring_episode;
         conns[cid].upstream_retirement_active = retirement_active;
         conns[cid].upstream_retirement_target_owned = retirement_target_owned;
@@ -7777,12 +7780,10 @@ public:
             return true;
         }
         if (!c.recv_armed) return true;
-        if (!backend.pause_recv(c.fd, c.id)) return false;
-        c.recv_pause_cancel_pending = true;
-        c.recv_pause_target_inflight = true;
-        // Keep the cancel SQE as an independent lifetime owner. Its CQE may
-        // arrive before or after the target recv terminal.
-        c.pending_ops++;
+        auto submission = backend.submit_recv_pause(c);
+        if (!submission) return false;
+        // The cancel and its target can complete in either order.
+        submission.record(c);
         return true;
     }
 
@@ -8835,8 +8836,10 @@ public:
                     if (ev.type == IoEventType::Recv && ev.aux == kPauseCancelAux) {
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
-                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
+                        if (ev.more || !conn.recv_pause_cancel_pending ||
+                            !FlightLedger::consume_owned_op(&conn.pending_ops,
                                                             &conn.flight_accounting_quarantined)) {
+                            conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
                             break;

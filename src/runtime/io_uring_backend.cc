@@ -872,10 +872,24 @@ bool IoUringBackend::add_first_response_recv(
     return true;
 }
 
-bool IoUringBackend::pause_recv(i32 fd, u32 conn_id) {
-    if (fd < 0 || conn_id >= connection_capacity) return false;
-    return cancel_by_user_data(
-        encode_user_data(conn_id, IoEventType::Recv), conn_id, IoEventType::Recv, kPauseCancelAux);
+IoUringBackend::RecvPauseSubmission IoUringBackend::submit_recv_pause(const Connection& conn) {
+    if (conn.fd < 0 || conn.id >= connection_capacity || conn.recv_pause_cancel_pending ||
+        conn.pending_ops == UINT32_MAX ||
+        !cancel_by_user_data(encode_user_data(conn.id, IoEventType::Recv),
+                             conn.id,
+                             IoEventType::Recv,
+                             kPauseCancelAux))
+        return RecvPauseSubmission{-1};
+    return RecvPauseSubmission{range_int{conn.id}.value()};
+}
+
+void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
+    if (slot < 0 || slot != range_int{conn.id}.value() || conn.recv_pause_cancel_pending ||
+        !try_add_to(&conn.pending_ops, 1))
+        RUT_TRAP("invalid downstream pause cancellation accounting");
+    conn.recv_pause_cancel_pending = true;
+    conn.recv_pause_target_inflight = true;
+    slot = -1;
 }
 
 // Pause the multishot upstream recv by cancelling it by user_data (recv-only — it
