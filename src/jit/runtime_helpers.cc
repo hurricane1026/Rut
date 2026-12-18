@@ -88,15 +88,18 @@ extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
         if (mul_overflow(*a, *b, out)) return 0;
         return 1;
     }
-    if (op > 2 || *b == 0) return 0;
-    if (*b == -1) {
+    if (op > 2) return 0;
+    const auto divisor = *b;
+    if (divisor == 0) return 0;
+    if (divisor == -1) {
         if (op == 1) {
             if (sub_overflow(__int128{0}, *a, out)) return 0;
             return 1;
         }
         *out = 0;
     } else {
-        *out = op == 1 ? *a / *b : *a % *b;
+        const auto dividend = *a;
+        *out = op == 1 ? dividend / divisor : dividend % divisor;
     }
     return 1;
 }
@@ -1422,8 +1425,11 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
     auto* c = static_cast<ConnectionBase*>(conn);
     const u8 index = c->req_header_override_count;
     record_req_header(conn, name, nlen, "", 0, false);
-    if (index < ConnectionBase::kMaxReqHeaderOverrides)
-        c->req_header_remove_mask |= static_cast<u16>(1u << index);
+    range_int<0, ConnectionBase::kMaxReqHeaderOverrides> bit;
+    if (bit.try_set(index)) {
+        const auto flag = wrapping_shift_left(u16{1}, bit);
+        c->req_header_remove_mask |= flag;
+    }
 }
 
 [[nodiscard]] static bool ascii_header_name_eq(Str h, const char* name, i64 name_len) {
@@ -3861,7 +3867,7 @@ namespace {
             value = 63;
         else
             return false;
-        acc = (acc << 6) | value;
+        acc = wrapping_shift_left<6>(acc) | value;
         const auto accumulated = bits + range_constant<6>();
         if (accumulated >= 8) {
             bits = accumulated.max(range_constant<8>()) - range_constant<8>();

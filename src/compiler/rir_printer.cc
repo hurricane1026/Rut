@@ -1683,10 +1683,11 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             buf.put_cstr("response_policies: ");
             buf.put_u32(mod.response_policy_count);
             buf.newline();
-            for (u32 i = 0; i < mod.response_policy_count; i++) {
-                const auto& policy = mod.response_policies[i];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < mod.response_policy_count; ++i) {
+                const auto& policy = mod.response_policies[i.index()];
                 buf.put_cstr("  response_policy#");
-                buf.put_u32(i + 1);
+                const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+                buf.put_u32((slot + range_constant<1>()).to<u32>());
                 buf.put_cstr(": head_mode=");
                 buf.put_cstr(response_policy_head_mode_name(policy.head_mode));
                 buf.put_cstr(", header_order=");
@@ -1716,10 +1717,11 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             buf.put_cstr("failure_policies: ");
             buf.put_u32(mod.failure_policy_count);
             buf.newline();
-            for (u32 i = 0; i < mod.failure_policy_count; i++) {
-                const auto& policy = mod.failure_policies[i];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < mod.failure_policy_count; ++i) {
+                const auto& policy = mod.failure_policies[i.index()];
                 buf.put_cstr("  failure_policy#");
-                buf.put_u32(i + 1);
+                const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+                buf.put_u32((slot + range_constant<1>()).to<u32>());
                 buf.put_cstr(": version=");
                 buf.put_cstr(forward_failure_policy_version_name(policy.version));
                 buf.put_cstr(", status=");
@@ -1756,10 +1758,13 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             buf.put_cstr("strict_local_response_policies: ");
             buf.put_u32(mod.strict_local_response_policy_count);
             buf.newline();
-            for (u32 i = 0; i < mod.strict_local_response_policy_count; i++) {
-                const auto& policy = mod.strict_local_response_policies[i];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i;
+                 i < mod.strict_local_response_policy_count;
+                 ++i) {
+                const auto& policy = mod.strict_local_response_policies[i.index()];
                 buf.put_cstr("  local_response#");
-                buf.put_u32(i + 1);
+                const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+                buf.put_u32((slot + range_constant<1>()).to<u32>());
                 buf.put_cstr(": version=");
                 buf.put_cstr(strict_local_response_version_name(policy.version));
                 buf.put_cstr(", status=");
@@ -1832,10 +1837,11 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
         buf.put_cstr("redirect_policies: ");
         buf.put_u32(mod.redirect_policy_count);
         buf.newline();
-        for (u32 i = 0; i < mod.redirect_policy_count; i++) {
-            const auto& policy = mod.redirect_policies[i];
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < mod.redirect_policy_count; ++i) {
+            const auto& policy = mod.redirect_policies[i.index()];
             buf.put_cstr("  redirect_policy#");
-            buf.put_u32(i + 1);
+            const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+            buf.put_u32((slot + range_constant<1>()).to<u32>());
             buf.put_cstr(": scheme=");
             print_redirect_scheme(buf, policy.scheme);
             buf.put_cstr(", authority=");

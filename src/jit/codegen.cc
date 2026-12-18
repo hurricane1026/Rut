@@ -2536,11 +2536,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::SignedRequestValid: {
             LLVMValueRef args[15];
             args[0] = c.get_value(inst.operand(0));
-            for (u32 i = 1; i < 8; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                args[1 + size_t{i - 1} * 2] =
+            for (const auto i : checked_index_range<7>::constant<7>()) {
+                LLVMValueRef value =
+                    c.get_value(inst.operand((i + range_constant<1>()).to<unsigned>()));
+                const auto pair = i.scaled_by<2>();
+                (pair + range_constant<1>()).at(args) =
                     LLVMBuildExtractValue(c.builder, value, 0, "signed_request.ptr");
-                args[2 + size_t{i - 1} * 2] =
+                (pair + range_constant<2>()).at(args) =
                     LLVMBuildExtractValue(c.builder, value, 1, "signed_request.len");
             }
             LLVMValueRef fn = c.get_signed_request_valid();
@@ -2982,11 +2984,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef a = c.get_value(inst.operands[0]);
             LLVMValueRef n = c.get_value(inst.operands[1]);
             LLVMTypeRef w = LLVMTypeOf(a);
-            const auto width = LLVMGetIntTypeWidth(w);
+            range_int<1, 129> width;
+            if (!width.try_set(LLVMGetIntTypeWidth(w))) {
+                c.failed = true;
+                break;
+            }
+            const auto last_bit = width - range_constant<1>();
             LLVMValueRef in_range = LLVMBuildICmp(
-                c.builder, LLVMIntULT, n, LLVMConstInt(w, width, 0), "bit.shift.inrange");
+                c.builder, LLVMIntULT, n, LLVMConstInt(w, width.to_u64(), 0), "bit.shift.inrange");
             LLVMValueRef safe_n = LLVMBuildSelect(
-                c.builder, in_range, n, LLVMConstInt(w, width - 1, 0), "bit.shift.n");
+                c.builder, in_range, n, LLVMConstInt(w, last_bit.to_u64(), 0), "bit.shift.n");
             if (inst.op == rir::Opcode::BitShl) {
                 LLVMValueRef shifted = LLVMBuildShl(c.builder, a, safe_n, "bit.shl.raw");
                 LLVMValueRef r =
@@ -3001,8 +3008,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     break;
                 }
                 LLVMValueRef shifted = LLVMBuildAShr(c.builder, a, safe_n, "bit.shr.raw");
-                LLVMValueRef sign_fill =
-                    LLVMBuildAShr(c.builder, a, LLVMConstInt(w, width - 1, 0), "bit.shr.sign");
+                LLVMValueRef sign_fill = LLVMBuildAShr(
+                    c.builder, a, LLVMConstInt(w, last_bit.to_u64(), 0), "bit.shr.sign");
                 LLVMValueRef r =
                     LLVMBuildSelect(c.builder, in_range, shifted, sign_fill, "bit.shr");
                 c.set_value(inst.result, r);
@@ -3116,8 +3123,14 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto ty = LLVMTypeOf(a);
             auto zero = LLVMConstNull(ty);
             auto one = LLVMConstInt(ty, 1, 0);
+            range_int<1, 129> width;
+            if (!width.try_set(LLVMGetIntTypeWidth(ty))) {
+                c.failed = true;
+                break;
+            }
+            const auto sign_bit = width - range_constant<1>();
             auto min = LLVMBuildShl(
-                c.builder, one, LLVMConstInt(ty, LLVMGetIntTypeWidth(ty) - 1, 0), "arith.minimum");
+                c.builder, one, LLVMConstInt(ty, sign_bit.to_u64(), 0), "arith.minimum");
             auto is_zero = LLVMBuildICmp(c.builder, LLVMIntEQ, b, zero, "arith.zero");
             if (c.is_unsigned_operand(inst.operands[0])) {
                 auto safe_b = LLVMBuildSelect(c.builder, is_zero, one, b, "arith.safe.divisor");
@@ -3675,6 +3688,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 const bool closing = kJsonOp == json::Op::NetClose || releasing;
                 const bool sending = kJsonOp == json::Op::NetSend;
                 const bool scalar_result = opening || sending;
+                constexpr auto first_net_op = range_constant<u8(json::Op::NetTcp)>();
+                range_int<first_net_op.value(), u8(json::Op::NetClose) + 1> net_op;
+                if (!releasing && !net_op.try_set(u8(kJsonOp))) {
+                    c.failed = true;
+                    break;
+                }
                 if (!c.advance_call_state()) break;
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
                 auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.poll");
@@ -3714,8 +3733,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     c.param_conn,
                     LLVMConstInt(
                         c.i32_ty,
-                        releasing ? static_cast<u32>(rut::NetOp::Release)
-                                  : static_cast<u32>(kJsonOp) - static_cast<u32>(json::Op::NetTcp),
+                        releasing ? u8(rut::NetOp::Release) : (net_op - first_net_op).to_u64(),
                         0),
                     handle,
                     opening || sending ? LLVMBuildExtractValue(c.builder, data, 0, "net.data")
@@ -3931,24 +3949,37 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 kJsonOp == json::Op::JwtIssueHs256WithIdAndScope) {
                 const bool kWithId = kJsonOp != json::Op::JwtIssueHs256;
                 const bool kWithScope = kJsonOp == json::Op::JwtIssueHs256WithIdAndScope;
-                const u32 kStringCount = kWithScope ? 6u : (kWithId ? 5u : 4u);
-                const u32 kTtlIndex = 2u + kStringCount * 2u;
-                const u32 kParamCount = kTtlIndex + 4u;
+                range_int<4, 7> string_count;
+                if (kWithScope)
+                    string_count = range_constant<6>();
+                else if (kWithId)
+                    string_count = range_constant<5>();
+                const auto ttl = range_constant<2>() + string_count.scaled_by<2>();
+                const auto has = ttl + range_constant<1>();
+                const auto ptr = ttl + range_constant<2>();
+                const auto len = ttl + range_constant<3>();
+                const auto param_count = (ttl + range_constant<4>()).to<unsigned>();
+                checked_index_range<6> strings;
+                if (!decltype(strings)::try_make(string_count.value(), &strings)) {
+                    c.failed = true;
+                    break;
+                }
                 LLVMValueRef output_has = LLVMBuildAlloca(c.builder, c.i8_ty, "jwt.issue.has");
                 LLVMValueRef output_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "jwt.issue.ptr");
                 LLVMValueRef output_len = LLVMBuildAlloca(c.builder, c.i64_ty, "jwt.issue.len");
                 LLVMTypeRef params[18]{};
                 params[0] = c.ptr_ty;
                 params[1] = c.ptr_ty;
-                for (u32 i = 0; i < kStringCount; ++i) {
-                    params[2 + i * 2] = c.ptr_ty;
-                    params[3 + i * 2] = c.i64_ty;
+                for (const auto i : strings) {
+                    const auto pair = i.scaled_by<2>();
+                    (pair + range_constant<2>()).at(params) = c.ptr_ty;
+                    (pair + range_constant<3>()).at(params) = c.i64_ty;
                 }
-                params[kTtlIndex] = c.i32_ty;
-                params[kTtlIndex + 1] = c.ptr_ty;
-                params[kTtlIndex + 2] = c.ptr_ty;
-                params[kTtlIndex + 3] = c.ptr_ty;
-                LLVMTypeRef type = LLVMFunctionType(c.void_ty, params, kParamCount, 0);
+                ttl.at(params) = c.i32_ty;
+                has.at(params) = c.ptr_ty;
+                ptr.at(params) = c.ptr_ty;
+                len.at(params) = c.ptr_ty;
+                LLVMTypeRef type = LLVMFunctionType(c.void_ty, params, param_count, 0);
                 const char* helper_name = kWithScope
                                               ? "rut_helper_jwt_issue_hs256_with_id_and_scope"
                                               : (kWithId ? "rut_helper_jwt_issue_hs256_with_id"
@@ -3956,19 +3987,19 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMValueRef helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
                 LLVMValueRef args[18] = {c.param_conn, c.param_arena};
-                for (u32 i = 0; i < kStringCount + 1; ++i) {
-                    LLVMValueRef value = c.get_value(inst.operand(i));
-                    if (i < kStringCount) {
-                        args[2 + i * 2] = LLVMBuildExtractValue(c.builder, value, 0, "jwt.arg.ptr");
-                        args[3 + i * 2] = LLVMBuildExtractValue(c.builder, value, 1, "jwt.arg.len");
-                    } else {
-                        args[kTtlIndex] = value;
-                    }
+                for (const auto i : strings) {
+                    const auto pair = i.scaled_by<2>();
+                    LLVMValueRef value = c.get_value(inst.operand(i.to<unsigned>()));
+                    (pair + range_constant<2>()).at(args) =
+                        LLVMBuildExtractValue(c.builder, value, 0, "jwt.arg.ptr");
+                    (pair + range_constant<3>()).at(args) =
+                        LLVMBuildExtractValue(c.builder, value, 1, "jwt.arg.len");
                 }
-                args[kTtlIndex + 1] = output_has;
-                args[kTtlIndex + 2] = output_ptr;
-                args[kTtlIndex + 3] = output_len;
-                LLVMBuildCall2(c.builder, type, helper, args, kParamCount, "");
+                ttl.at(args) = c.get_value(inst.operand(string_count.to<unsigned>()));
+                has.at(args) = output_has;
+                ptr.at(args) = output_ptr;
+                len.at(args) = output_len;
+                LLVMBuildCall2(c.builder, type, helper, args, param_count, "");
                 LLVMValueRef result =
                     LLVMGetUndef(c.map_type(c.cur_fn->values[inst.result.id].type));
                 result =
@@ -4752,8 +4783,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             //   bits [16:32): body_idx
             //   bits [32:48): headers_idx — decode all three here.
             LLVMValueRef status;
-            u32 body_idx_imm = 0;
-            u32 headers_idx_imm = 0;
+            u16 body_idx_imm = 0;
+            u16 headers_idx_imm = 0;
             if (inst.operand_count > 0) {
                 status = c.get_value(inst.operands[0]);
                 if (LLVMTypeOf(status) != c.i32_ty) {
@@ -4768,8 +4799,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             } else {
                 const i64 packed = inst.imm.i64_val;
                 const u32 status_u = static_cast<u32>(packed & 0xffffu);
-                body_idx_imm = static_cast<u32>((packed >> 16) & 0xffffu);
-                headers_idx_imm = static_cast<u32>((packed >> 32) & 0xffffu);
+                body_idx_imm = bounded_remainder<65536>(packed >> 16).to<u16>();
+                headers_idx_imm = bounded_remainder<65536>(packed >> 32).to<u16>();
                 status = LLVMConstInt(c.i32_ty, status_u, 0);
             }
             LLVMValueRef action =
@@ -4795,7 +4826,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // codegen boundary fail-closed too: an unverified zero/negative/
             // wide value produces a Redirect with id 0, which dispatch rejects.
             const i64 raw_id = inst.imm.i32_val;
-            const u64 policy_id = (raw_id > 0 && raw_id <= 0xffff) ? static_cast<u64>(raw_id) : 0;
+            range_int<0, 65536> policy;
+            if (!policy.try_set(raw_id)) policy = range_constant<0>();
+            const auto policy_id = policy.to_u64();
             const u64 packed = static_cast<u64>(HandlerAction::Redirect) | (policy_id << 24);
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, packed, 0));
@@ -5415,12 +5448,12 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
                 ? fn.resume_blocks[0]
                 : (fn.state_zero_enters_entry ? fn.resume_terminal_block : fn.blocks[0].id.id);
         LLVMBasicBlockRef terminal_bb = c.block_map[terminal_block_id];
-        LLVMValueRef sw = LLVMBuildSwitch(
-            c.builder,
-            state,
-            terminal_bb,
-            fn.yield_count +
-                ((fn.state_zero_enters_entry || fn.has_explicit_resume_blocks) ? 1 : 0));
+        range_int<0, rir::Function::kMaxResumeBlocks> planned_yields;
+        if (!planned_yields.try_set(fn.yield_count)) return false;
+        const auto switch_cases = fn.state_zero_enters_entry || fn.has_explicit_resume_blocks
+                                      ? (planned_yields + range_constant<1>()).to<unsigned>()
+                                      : planned_yields.to<unsigned>();
+        LLVMValueRef sw = LLVMBuildSwitch(c.builder, state, terminal_bb, switch_cases);
         if (fn.has_explicit_resume_blocks) {
             for (u32 si = 0; si <= fn.yield_count && si < rir::Function::kMaxResumeBlocks; si++) {
                 LLVMAddCase(sw, LLVMConstInt(c.i16_ty, si, 0), c.block_map[fn.resume_blocks[si]]);
@@ -6136,8 +6169,9 @@ bool emit_ws_handler(LLVMModuleRef mod,
                      const WsLenGuardSpec* guards,
                      u32 guard_count,
                      u32 id) {
-    if (!mod || !ctx || default_verdict > 11 || guard_count > WsLenGuardSpec::kMaxConditions ||
-        (guard_count != 0 && !guards))
+    checked_index_range<WsLenGuardSpec::kMaxConditions> conditions;
+    if (!mod || !ctx || default_verdict > 11 ||
+        !decltype(conditions)::try_make(guard_count, &conditions) || (guard_count != 0 && !guards))
         return false;
     // A bounded forest, in postorder: every operand has exactly one parent. Validate
     // before recursive emission so malformed specs cannot create cycles or code expansion.
@@ -6732,27 +6766,30 @@ bool emit_ws_handler(LLVMModuleRef mod,
             if (blocks[i]) return blocks[i];
         return default_block;
     };
-    const auto kTarget = [&](u32 target, u32 source, bool pass) {
-        if (target == kWsControlNext && pass) return kNext(source + 1);
-        if (target == kWsControlDefault) return default_block;
-        if (ws_control_is_after(target)) return kNext(ws_control_value(target));
-        if (target == kWsControlNext || ws_control_is_return(target)) {
-            LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx, fn, "verdict");
-            LLVMPositionBuilderAtEnd(builder, done);
-            const u32 kAction =
-                target == kWsControlNext ? guards[source].verdict : ws_control_value(target);
-            LLVMBuildRet(builder, LLVMConstInt(i8_ty, kAction, 0));
-            return done;
-        }
-        return blocks[target];
-    };
+    const auto kTarget =
+        [&](auto target, range_int<0, WsLenGuardSpec::kMaxConditions> source, bool pass) {
+            if (target == kWsControlNext && pass)
+                return kNext((source + range_constant<1>()).to<unsigned>());
+            if (target == kWsControlDefault) return default_block;
+            if (ws_control_is_after(target)) return kNext(ws_control_value(target));
+            if (target == kWsControlNext || ws_control_is_return(target)) {
+                LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx, fn, "verdict");
+                LLVMPositionBuilderAtEnd(builder, done);
+                const u32 kAction = target == kWsControlNext ? guards[source.index()].verdict
+                                                             : ws_control_value(target);
+                LLVMBuildRet(builder, LLVMConstInt(i8_ty, kAction, 0));
+                return done;
+            }
+            return blocks[target];
+        };
     LLVMBuildBr(builder, kNext(0));
-    for (u32 i = 0; i < guard_count; ++i) {
-        if (!blocks[i]) continue;
-        const auto kYes = kTarget(guards[i].pass_target, i, true);
-        const auto kNo = kTarget(guards[i].fail_target, i, false);
-        LLVMPositionBuilderAtEnd(builder, blocks[i]);
-        emit_condition(emit_condition, i, kYes, kNo);
+    for (const auto i : conditions) {
+        if (!i.at(blocks)) continue;
+        const auto& guard = guards[i.index()];
+        const auto yes = kTarget(guard.pass_target, i, true);
+        const auto no = kTarget(guard.fail_target, i, false);
+        LLVMPositionBuilderAtEnd(builder, i.at(blocks));
+        emit_condition(emit_condition, i.to<unsigned>(), yes, no);
     }
     LLVMPositionBuilderAtEnd(builder, default_block);
     LLVMBuildRet(builder, LLVMConstInt(i8_ty, default_verdict, 0));
