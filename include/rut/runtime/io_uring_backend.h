@@ -314,10 +314,14 @@ struct IoUringBackend {
         SqeFd fd;
         IoEventType type;
         bool direct;
+        ConnectGeneration connect_generation = 0;
 
         explicit UpstreamSubmission()
             : slot(-1), episode(0), fd(-1), type(IoEventType::Count), direct(false) {}
-        UpstreamSubmission(const Connection& conn, IoEventType operation, bool direct_recv);
+        UpstreamSubmission(const Connection& conn,
+                           IoEventType operation,
+                           bool direct_recv,
+                           ConnectGeneration sequence = 0);
 
     public:
         UpstreamSubmission(const UpstreamSubmission&) = delete;
@@ -479,6 +483,7 @@ struct IoUringBackend {
         bool recv = false;
         IoRecvGeneration recv_generation = 0;
         YieldTimerGeneration timer_cancel = 0;
+        ConnectGeneration connect_generation = 0;
 
         explicit CancelSubmission()
             : slot(-1), episode(0), count(0), kind(Kind::Close), mask(0), send(false) {}
@@ -490,7 +495,8 @@ struct IoUringBackend {
                          bool send_cancel = false,
                          bool recv_cancel = false,
                          IoRecvGeneration target = 0,
-                         YieldTimerGeneration timer = 0)
+                         YieldTimerGeneration timer = 0,
+                         ConnectGeneration sequence_id = 0)
             : slot(id),
               episode(sequence),
               count(queued),
@@ -499,7 +505,8 @@ struct IoUringBackend {
               send(send_cancel),
               recv(recv_cancel),
               recv_generation(target),
-              timer_cancel(timer) {}
+              timer_cancel(timer),
+              connect_generation(sequence_id) {}
 
     public:
         CancelSubmission(const CancelSubmission&) = delete;
@@ -524,7 +531,10 @@ struct IoUringBackend {
     // cancel's own CQE retains the selected operation type and is tagged
     // separately from pause/rearm cancellation. Returns true only after the
     // cancel SQE has actually been queued.
-    bool cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode);
+    [[nodiscard]] bool cancel_retiring_upstream(TokenSlot conn_id,
+                                                IoEventType type,
+                                                IoUpstreamEpisode upstream_episode,
+                                                ConnectGeneration sequence = 0);
     bool cancel_retiring_upstream_recv(u32 conn_id, u32 upstream_episode) {
         return cancel_retiring_upstream(conn_id, IoEventType::UpstreamRecv, upstream_episode);
     }
@@ -671,7 +681,8 @@ struct IoUringBackend {
                                    i64 conn_id,
                                    const void* addr,
                                    i64 addr_len,
-                                   i64 upstream_episode = 1);
+                                   i64 upstream_episode = 1,
+                                   ConnectGeneration sequence = 0);
 
     // Submit IORING_OP_TIMEOUT for a JIT handler yield. ms granularity —
     // the timespec storage lives on the Connection because the kernel
@@ -708,7 +719,8 @@ struct IoUringBackend {
                                      bool* send_cancel_owned = nullptr,
                                      IoRecvGeneration recv_generation = 0,
                                      bool* recv_cancel_owned = nullptr,
-                                     YieldTimerGeneration* timer_cancel = nullptr);
+                                     YieldTimerGeneration* timer_cancel = nullptr,
+                                     ConnectGeneration connect_generation = 0);
 
     bool cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen);
 

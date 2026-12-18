@@ -683,6 +683,9 @@ struct ConnectionBase {
     u64 http_cache_config = 0;
     u64 http_cache_mutation_host = 0;
 
+    // Persistent io_uring fields use alignment gaps in the connection layout.
+    ConnectFlight connect_flight;
+
     // @throttle downstream pacing — per-connection token bucket (virtual-time /
     // GCRA) for sends to the client. Set per request from the matched route. The
     // proxy body pump advances `throttle_tat_ns` by sent_bytes × 1e9 / bps (full
@@ -927,6 +930,7 @@ struct ConnectionBase {
     jit::YieldKind pending_yield_kind;
     jit::YieldKind resume_event_kind;
     i32 resume_event_result;
+    IoUpstreamEpisode connect_flight_episode = 0;
     jit::HandlerCtx* handler_ctx;
     jit::HandlerFn pending_handler_fn;
     // Intrusive shard-ready continuation. The loop unlinks it before close/free.

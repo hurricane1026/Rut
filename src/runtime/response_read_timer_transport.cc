@@ -48,6 +48,7 @@ using ResponseTimerResult = decltype(IoEvent::result);
            deadline_generation,
            profile,
            method,
+           connect_generation,
            begin,
            end,
            ring_empty,
@@ -74,8 +75,9 @@ using ResponseTimerResult = decltype(IoEvent::result);
            rejects_field(witness, IoEventCopyWitness::Full) &&
            rejects_field(witness, IoEventCopyWitness::Invalid) &&
            rejects_field(deadline_generation, 1) && rejects_field(profile, 1) &&
-           rejects_field(method, 0) && rejects_field(begin, 1) && rejects_field(end, 1) &&
-           rejects_field(ring_empty, 1) && rejects_field(pause_generation, 1);
+           rejects_field(method, 0) && rejects_field(connect_generation, 1) &&
+           rejects_field(begin, 1) && rejects_field(end, 1) && rejects_field(ring_empty, 1) &&
+           rejects_field(pause_generation, 1);
 }
 
 static_assert(timer_result_domain_matches(), "Response timer result domain mismatch");
