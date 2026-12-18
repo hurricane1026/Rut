@@ -43594,7 +43594,10 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     REQUIRE_EQ(runner.staged_sqe.fd, shard.loop->conns[runner.conn_id].fd);
     REQUIRE_EQ(runner.staged_send_conn_id, runner.conn_id);
     REQUIRE_EQ(runner.staged_send_type, IoEventType::Send);
-    REQUIRE_EQ(runner.staged_send_generation, 0u);
+    REQUIRE_NE(runner.staged_send_generation, 0u);
+    REQUIRE_EQ(runner.staged_send_generation, backend.send_state[runner.conn_id].generation);
+    REQUIRE_EQ(runner.staged_send_generation,
+               shard.loop->conns[runner.conn_id].response_read_deadline_send_generation);
     REQUIRE_EQ(runner.staged_sqe.addr, reinterpret_cast<u64>(runner.staged_response));
     REQUIRE_EQ(runner.staged_sqe.len, runner.staged_response_len);
     REQUIRE_EQ(runner.staged_response_len,
@@ -44256,7 +44259,10 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     REQUIRE_EQ(runner.staged_sqe.fd, shard.loop->conns[runner.conn_id].fd);
     REQUIRE_EQ(runner.staged_send_conn_id, runner.conn_id);
     REQUIRE_EQ(runner.staged_send_type, IoEventType::Send);
-    REQUIRE_EQ(runner.staged_send_generation, 0u);
+    REQUIRE_NE(runner.staged_send_generation, 0u);
+    REQUIRE_EQ(runner.staged_send_generation, backend.send_state[runner.conn_id].generation);
+    REQUIRE_EQ(runner.staged_send_generation,
+               shard.loop->conns[runner.conn_id].response_read_deadline_send_generation);
     REQUIRE_EQ(runner.staged_sqe.addr, reinterpret_cast<u64>(runner.staged_response));
     REQUIRE_EQ(runner.staged_sqe.len, runner.staged_response_len);
     REQUIRE_EQ(runner.staged_response_len,
@@ -45237,7 +45243,8 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                             send.src.data() == conn.send_buf.data() && send.offset == 0 &&
                             send.remaining == conn.send_buf.len() &&
                             send.type == IoEventType::Send && send.upstream_episode == 0 &&
-                            send.generation == 0;
+                            send.generation != 0 &&
+                            send.generation == conn.response_read_deadline_send_generation;
 
                         const u32 sq_head =
                             __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
@@ -45278,7 +45285,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                     self->exact_sq_identity =
                                         target_identity &&
                                         (kernel_send || direct_write_completion) &&
-                                        static_cast<u32>(user_data >> 32) == 0 &&
+                                        (user_data >> 32) == send.generation &&
                                         sqe.len == send.remaining;
                                 }
                             }

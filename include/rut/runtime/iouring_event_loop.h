@@ -2552,10 +2552,16 @@ public:
     bool consume_response_read_deadline_send_event(Connection& c, const IoEvent& ev) {
         if (ev.type != IoEventType::Send) return false;
         if (!c.response_read_deadline_send_owner_active) {
-            // A nonzero token is owned by this dedicated Send namespace.  Once
-            // tombstoned it remains consumable across retirement/request-2;
-            // generic generation-zero sends are unaffected.
-            return ev.non_upstream_generation != 0;
+            // Ordinary sends share the slot sequence with deadline and TLS
+            // targets. Only the current armed target can enter generic dispatch.
+            const auto generation = backend.send_state[c.id].generation;
+            if (generation == 0)
+                return ev.non_upstream_generation != 0 ||
+                       c.response_read_deadline_send_generation != 0;
+            return !c.send_armed || c.fd < 0 || ev.non_upstream_generation != generation ||
+                   generation != c.response_read_deadline_send_generation ||
+                   ((ev.more || ev.aux != 0) &&
+                    c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None);
         }
         const u32 owner = c.response_read_deadline_send_owner_generation;
         if (owner == 0 || ev.non_upstream_generation != owner) return true;
@@ -3820,16 +3826,15 @@ public:
             return false;
         u32 generation = 0;
         if (!c.next_non_upstream_send_generation(generation)) return false;
-        if (!backend.add_send(
-                c.fd, c.id, src, len, generation, c.tls_ciphertext_send_has_follow_up(len)))
-            return false;
+        auto submission =
+            backend.submit_send(c, src, len, generation, c.tls_ciphertext_send_has_follow_up(len));
+        if (!submission) return false;
+        submission.record(c);
         c.tls_out_inflight = true;
         c.tls_out_inflight_len = len;
         c.tls_out_inflight_generation = generation;
         c.tls_out_inflight_fd = c.fd;
         c.tls_out_inflight_src = View::Borrowed::from(src, len);
-        c.pending_ops++;
-        c.send_armed = true;
         c.on_send = &tls_on_out_drain<Self>;
         return true;
     }
@@ -3840,7 +3845,9 @@ public:
                                        const u8* buf RUT_ASYNC_RETAINED,
                                        IoUringBackend::SqeLength len) {
         // The direct-write paths below can put bytes on the wire before submitting an SQE.
-        if (!send_result_fits(len)) return false;
+        if (!send_result_fits(len) || c.send_armed || c.id >= connection_capacity ||
+            c.pending_ops == UINT32_MAX)
+            return false;
         const auto phase = c.response_read_deadline_post_commit_phase;
         const bool deadline_send = phase == ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                    phase == ResponseReadDeadlinePostCommitPhase::BodySend ||
@@ -3881,7 +3888,8 @@ public:
             c.response_read_deadline_send_fd = c.fd;
             c.response_read_deadline_send_kind = kind;
             c.response_read_deadline_send_owner_active = true;
-        }
+        } else if (!c.next_non_upstream_send_generation(generation))
+            return false;
         // The completion SQE is reserved first: once written, the bytes and
         // FIN cannot be withdrawn, so the send must stay accountable.
         if (!deadline_send && final_local_response_send(c, buf, len) && backend.sq_has_room()) {
@@ -3892,14 +3900,12 @@ public:
             if (n > 0) {
                 const u32 written = static_cast<u32>(n);
                 if (written == len) (void)::shutdown(c.fd, SHUT_WR);
-                if (backend.add_send_after_direct_write(
-                        c.fd, c.id, buf, len, written, generation)) {
-                    c.pending_ops++;
-                    c.send_armed = true;
-                    c.direct_write_completion_pending = true;
-                    return true;
-                }
-                return false;
+                auto submission =
+                    backend.submit_send(c, buf, len, generation, false, nullptr, written);
+                if (!submission) return false;
+                submission.record(c);
+                c.direct_write_completion_pending = true;
+                return true;
             }
         }
         BufferedSendVector* vector = nullptr;
@@ -3939,29 +3945,21 @@ public:
             if (n > 0) {
                 ++study_direct_body_progress;
                 if (static_cast<u32>(n) == len) ++study_direct_body_full;
-                if (backend.add_send_after_direct_write(c.fd,
-                                                        c.id,
-                                                        buf,
-                                                        len,
-                                                        static_cast<u32>(n),
-                                                        generation,
-                                                        vector,
-                                                        extra_flags)) {
-                    c.pending_ops++;
-                    c.send_armed = true;
-                    return true;
-                }
-                return false;
+                auto submission =
+                    backend.submit_send(c, buf, len, generation, extra_flags != 0, vector, n);
+                if (!submission) return false;
+                submission.record(c);
+                return true;
             }
         }
-        if (backend.add_send(
-                c.fd, c.id, buf, len, generation, c.plaintext_send_has_follow_up(len), vector)) {
-            c.pending_ops++;
-            c.send_armed = true;
-            return true;
+        auto submission = backend.submit_send(
+            c, buf, len, generation, c.plaintext_send_has_follow_up(len), vector);
+        if (!submission) {
+            if (deadline_send) c.clear_response_read_deadline_send_owner();
+            return false;
         }
-        if (deadline_send) c.clear_response_read_deadline_send_owner();
-        return false;
+        submission.record(c);
+        return true;
     }
 
     // Plaintext local-body chunk from a sealed memfd (see add_send_file).
@@ -3983,20 +3981,12 @@ public:
         // has to infer it (and can't disagree with this check) from
         // nop_inject_result or anything else.
         const bool kAllowSyncCompletion = !in_sync_send_completion;
-        bool wrote_all = false;
-        if (!backend.add_send_file(
-                c.fd, c.id, file_fd, file_off, len, 0, kFinal, &wrote_all, kAllowSyncCompletion))
-            return SendFileOutcome::Failed;
-        if (!kFinal && wrote_all && kAllowSyncCompletion) {
-            // add_send_file queued no SQE for this: the caller completes it
-            // synchronously (see the comment on SendFileOutcome).
-            return SendFileOutcome::CompletedSync;
-        }
-        c.pending_ops++;
-        c.send_armed = true;
-        // Bytes and FIN are on the wire: a client that read them and reset
-        // must not pre-empt the completion that accounts the request.
-        if (kFinal && wrote_all) c.direct_write_completion_pending = true;
+        bool completed_sync = false;
+        auto submission = backend.submit_file(
+            c, file_fd, file_off, len, kFinal, kAllowSyncCompletion, &completed_sync);
+        if (!submission)
+            return completed_sync ? SendFileOutcome::CompletedSync : SendFileOutcome::Failed;
+        submission.record(c);
         return SendFileOutcome::Armed;
     }
 
@@ -7817,7 +7807,8 @@ public:
             c.local_body_base.valid() && c.local_body_cursor.data() >= c.local_body_base.data() &&
             body_offset.try_set(c.local_body_cursor.data() - c.local_body_base.data()) &&
             range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
-        return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
+        return send.type == IoEventType::Send && send.fd == c.fd &&
+               send.generation == c.response_read_deadline_send_generation &&
                (memory_send || file_send) && send.offset <= remaining &&
                send.remaining == wrapping_sub(range_int{remaining}.template to<u32>(),
                                               range_int{send.offset}.template to<u32>());
@@ -7902,6 +7893,11 @@ public:
             c.response_read_deadline_send_tombstone_generation =
                 c.response_read_deadline_send_owner_generation;
             c.clear_response_read_deadline_send_owner();
+        } else if (c.send_armed && c.id < connection_capacity &&
+                   backend.send_state[c.id].generation != 0) {
+            c.response_read_deadline_send_close_generation = backend.send_state[c.id].generation;
+            c.response_read_deadline_send_close_target_owned = true;
+            c.response_read_deadline_send_close_cancel_owned = false;
         }
         c.tls_pending_on_send = nullptr;
         c.tls_pending_on_recv = nullptr;
@@ -9215,7 +9211,15 @@ public:
                     }
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
+                        if (ev.type == IoEventType::Send && ev.non_upstream_generation != 0) {
+                            if (!FlightLedger::consume_owned_op(
+                                    &conn.pending_ops, &conn.flight_accounting_quarantined)) {
+                                backend.fatal_error.store(EPROTO, std::memory_order_release);
+                                running_.store(false, std::memory_order_release);
+                                break;
+                            }
+                        } else if (!tagged_recv && conn.pending_ops > 0)
+                            conn.pending_ops--;
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight) {

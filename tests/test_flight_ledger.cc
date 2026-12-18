@@ -402,6 +402,89 @@ TEST(flight_ledger, closed_recv_and_pause_drain_once_in_either_order) {
     }
 }
 
+TEST(flight_ledger, ordinary_send_close_and_reuse_reject_stale_completions) {
+    constexpr bool orders[] = {false, true};
+    for (const bool cancel_first : orders) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        auto& backend = loop->backend;
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        const auto id = conn->id;
+        conn->fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        REQUIRE(conn->fd >= 0);
+        const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+        REQUIRE(loop->submit_send_raw(*conn, conn->send_buf.data(), 2));
+        const auto token = backend.sq_entries[first.slot(*backend.sq_ring_mask)].user_data;
+        const auto generation = backend.send_state[id].generation;
+        REQUIRE_NE(generation, 0u);
+        CHECK_FALSE(loop->submit_send_raw(*conn, conn->send_buf.data(), 2));
+        CHECK_EQ(conn->pending_ops, 1u);
+        const IoUringPosition cancel_pos{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+        loop->close_conn(*conn);
+        backend.pending = 0;
+        CHECK_EQ(backend.sq_entries[cancel_pos.slot(*backend.sq_ring_mask)].addr, token);
+        REQUIRE_EQ(conn->pending_ops, 2u);
+        // A partial positive completion after close must not re-submit
+        // the suffix to a descriptor number the kernel can already reuse.
+        const auto sq_tail = __atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE);
+        const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+        auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+        cqe.user_data = token;
+        cqe.res = 1;
+        cqe.flags = 0;
+        __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+        IoEvent target{};
+        REQUIRE_EQ(backend.wait(&target, 1, loop->conns, loop->slots_initialized, false), 1u);
+        CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail);
+        CHECK_EQ(target.non_upstream_generation, generation);
+        IoEvent cancel{id, -ENOENT, 0, 0, IoEventType::Send, 0};
+        cancel.non_upstream_generation = generation | kNonUpstreamSendCancelBit;
+        loop->dispatch(cancel_first ? cancel : target);
+        loop->dispatch(cancel_first ? cancel : target);
+        CHECK_EQ(conn->pending_ops, 1u);
+        CHECK_EQ(loop->pending_free_count, 1u);
+        loop->dispatch(cancel_first ? target : cancel);
+        REQUIRE_EQ(loop->pending_free_count, 0u);
+        auto* reused = loop->alloc_conn();
+        REQUIRE(reused != nullptr);
+        REQUIRE_EQ(reused->id, id);
+        reused->fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        REQUIRE(reused->fd >= 0);
+        REQUIRE(loop->submit_send_raw(*reused, reused->send_buf.data(), 1));
+        REQUIRE_NE(backend.send_state[id].generation, generation);
+        loop->dispatch(target);
+        loop->dispatch(cancel);
+        target.non_upstream_generation = 0;
+        loop->dispatch(target);
+        CHECK(reused->send_armed);
+        CHECK_EQ(reused->pending_ops, 1u);
+        loop->close_conn(*reused);
+        backend.pending = 0;
+        target.non_upstream_generation = backend.send_state[id].generation;
+        cancel.non_upstream_generation = target.non_upstream_generation | kNonUpstreamSendCancelBit;
+        loop->dispatch(target);
+        loop->dispatch(cancel);
+        CHECK_EQ(loop->pending_free_count, 0u);
+    }
+}
+
+TEST(flight_ledger, ordinary_send_exhaustion_does_not_publish_or_arm) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->response_read_deadline_send_generation = kNonUpstreamSendGenerationMask;
+    const auto tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    CHECK_FALSE(loop->submit_send_raw(*conn, conn->send_buf.data(), 1));
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail);
+    CHECK_FALSE(conn->send_armed);
+    CHECK_EQ(conn->pending_ops, 0u);
+    loop->free_conn(*conn);
+}
+
 TEST(flight_ledger, recv_generation_exhaustion_does_not_publish_or_arm) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");

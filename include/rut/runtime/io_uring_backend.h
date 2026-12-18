@@ -392,6 +392,51 @@ struct IoUringBackend {
         return cancel_retiring_upstream(conn_id, IoEventType::UpstreamRecv, upstream_episode);
     }
 
+    using SendGeneration =
+        decltype(SendState::generation);  // RUT_32BIT: PROTOCOL io_uring send target.
+    class RUT_CONSUMABLE(unknown) SendSubmission {
+        friend struct IoUringBackend;
+        i64 slot;
+        SendGeneration generation;
+        explicit SendSubmission(i64 id, SendGeneration sequence = 0)
+            : slot(id), generation(sequence) {}
+
+    public:
+        SendSubmission(const SendSubmission&) = delete;
+        [[nodiscard]] SendSubmission& operator=(const SendSubmission&) = delete;
+
+        RUT_CALLABLE_WHEN(consumed)
+        ~SendSubmission() {
+            if (slot >= 0) RUT_TRAP("unrecorded downstream send");
+        }
+
+        RUT_TEST_TYPESTATE(unconsumed)
+        [[nodiscard]] explicit operator bool() const { return slot >= 0; }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void record(Connection& conn);
+    };
+
+    [[nodiscard]] SendSubmission submit_send(
+        Connection& conn,
+        const u8* buf RUT_ASYNC_RETAINED,
+        SqeLength len,
+        SendGeneration generation,
+        bool more_follows,
+        BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr,
+        i64 written = 0);
+
+    // Only an asynchronous file send produces a receipt. A synchronous
+    // write leaves the SQ untouched and reports completion separately.
+    [[nodiscard]] SendSubmission submit_file(Connection& conn,
+                                             decltype(io_uring_sqe::fd) file_fd,
+                                             i64 file_off,
+                                             i64 len,
+                                             bool final,
+                                             bool allow_sync,
+                                             bool* completed_sync);
+
     // Submit a send (or zero-copy send). more_follows adds MSG_MORE (also on
     // any partial-send resubmission): the caller submits more of the same
     // stream from this send's completion.
