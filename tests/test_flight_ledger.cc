@@ -402,6 +402,101 @@ TEST(flight_ledger, closed_recv_and_pause_drain_once_in_either_order) {
     }
 }
 
+TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = 42;
+    conn->upstream_fd = 43;
+    conn->upstream_episode = 7;
+    const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    const auto pending = backend.pending;
+    const auto id = conn->id;
+    conn->pending_ops = UINT32_MAX;
+    CHECK_FALSE(loop->submit_connect_impl(*conn, conn->send_buf.data(), 16));
+    CHECK_FALSE(conn->upstream_connect_armed);
+    conn->pending_ops = 0;
+    REQUIRE(loop->submit_connect_impl(*conn, conn->send_buf.data(), 16));
+    CHECK_FALSE(loop->submit_connect_impl(*conn, conn->send_buf.data(), 16));
+    CHECK(conn->upstream_connect_armed);
+    CHECK_EQ(conn->pending_ops, 1u);
+    const auto mask = *backend.sq_ring_mask;
+    const auto target = backend.sq_entries[first.slot(mask)].user_data;
+    CHECK_EQ(target, encode_upstream_event_token({id, IoEventType::UpstreamConnect, 7}));
+
+    conn->upstream_connect_armed = false;
+    conn->upstream_retirement_active = true;
+    conn->upstream_retiring_episode = 7;
+    conn->upstream_episode = 8;
+    conn->upstream_retirement_target_owned = kUpstreamOpConnect;
+    conn->upstream_retirement_cancel_retry = kUpstreamOpConnect;
+    loop->upstream_retirement_retry_count = 1;
+    loop->retry_strict_upstream_retirement_cancels();
+    loop->retry_strict_upstream_retirement_cancels();
+    CHECK_EQ(loop->upstream_retirement_retry_count, 0u);
+    CHECK_EQ(conn->upstream_retirement_cancel_owned, kUpstreamOpConnect);
+    CHECK_EQ(conn->pending_ops, 2u);
+    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.advanced_by(2).value);
+    const auto& cancel = backend.sq_entries[first.advanced_by(1).slot(mask)];
+    CHECK_EQ(cancel.addr, target);
+    CHECK_EQ(cancel.user_data,
+             encode_upstream_event_token(
+                 {id, IoEventType::UpstreamConnect, 7, kUpstreamRetirementCancelAux}));
+    __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
+    backend.pending = pending;
+    IoEvent done{
+        id, -ENOENT, 0, 0, IoEventType::UpstreamConnect, 0, kUpstreamRetirementCancelAux, 7};
+    loop->dispatch(done);
+    loop->dispatch(done);
+    CHECK_EQ(conn->pending_ops, 1u);
+    done.aux = 0;
+    done.result = -ECANCELED;
+    loop->dispatch(done);
+    loop->dispatch(done);
+    CHECK_EQ(conn->pending_ops, 0u);
+    CHECK_FALSE(conn->upstream_retirement_active);
+    conn->fd = -1;
+    conn->upstream_fd = -1;
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, close_receipt_counts_only_queued_cancels_when_sq_fills) {
+    // One synthetic slot accepts the recv cancel but not the connect cancel.
+    IoUringBackend backend{};
+    backend.connection_capacity = 1;
+    backend.disable_full_sq_flush = true;
+    backend.sq_ring_entries = 1;
+    IoUringBackend::CancelCount head = 0, tail = 0, mask = 0, index = 0;
+    io_uring_sqe entry{};
+    backend.sq_head = &head;
+    backend.sq_tail = &tail;
+    backend.sq_ring_mask = &mask;
+    backend.sq_array = &index;
+    backend.sq_entries = &entry;
+    Connection conn{};
+    conn.id = 0;
+    conn.upstream_episode = 7;
+    conn.upstream_fd = 43;
+    conn.upstream_connect_armed = true;
+    conn.recv_armed = true;
+    conn.pending_ops = 2;
+    auto submission = backend.submit_close_cancels(conn, false);
+    if (!submission) {
+        FAIL("first close cancel was not queued");
+        return;
+    }
+    submission.record(conn);
+    CHECK_EQ(tail, 1u);
+    CHECK_EQ(entry.opcode, IORING_OP_ASYNC_CANCEL);
+    CHECK_EQ(conn.pending_ops, 3u);
+    CHECK_EQ(conn.upstream_close_cancel_owned, 0u);
+    CHECK_FALSE(conn.response_read_deadline_send_close_cancel_owned);
+    conn.upstream_fd = -1;
+}
+
 TEST(flight_ledger, upstream_receipts_account_each_direction_once) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");

@@ -336,6 +336,9 @@ struct IoUringBackend {
         void record(Connection& conn);
     };
 
+    [[nodiscard]] UpstreamSubmission submit_upstream_connect(Connection& conn,
+                                                             const void* addr RUT_ASYNC_RETAINED,
+                                                             i64 addr_len);
     [[nodiscard]] UpstreamSubmission submit_upstream_recv(Connection& conn,
                                                           UpstreamRecvMode mode,
                                                           SqeLength len = 0,
@@ -429,6 +432,53 @@ struct IoUringBackend {
     // Cancel the multishot upstream recv by user_data (recv-only). The cancel's own
     // completion is tagged kPauseCancelAux so dispatch re-arms only once it drains.
     [[nodiscard]] RecvPauseSubmission submit_upstream_recv_pause(Connection& conn);
+
+    // A close batch may queue only a subset of the requested cancels.
+    // Carry the actual count and owner bits together until they are recorded.
+    class RUT_CONSUMABLE(unknown) CancelSubmission {
+        friend struct IoUringBackend;
+        enum class Kind : u8 { Close, Retirement, RelayRead, RelayWrite };
+        i64 slot;
+        IoUpstreamEpisode episode;
+        CancelCount count;
+        Kind kind;
+        u8 mask;
+        bool send;
+
+        explicit CancelSubmission()
+            : slot(-1), episode(0), count(0), kind(Kind::Close), mask(0), send(false) {}
+        CancelSubmission(i64 id,
+                         IoUpstreamEpisode sequence,
+                         Kind owner,
+                         u8 ops = 0,
+                         CancelCount queued = 1,
+                         bool send_cancel = false)
+            : slot(id),
+              episode(sequence),
+              count(queued),
+              kind(owner),
+              mask(ops),
+              send(send_cancel) {}
+
+    public:
+        CancelSubmission(const CancelSubmission&) = delete;
+        [[nodiscard]] CancelSubmission& operator=(const CancelSubmission&) = delete;
+        RUT_CALLABLE_WHEN(consumed)
+        ~CancelSubmission() {
+            if (slot >= 0) RUT_TRAP("unrecorded cancellation");
+        }
+        RUT_TEST_TYPESTATE(unconsumed)
+        [[nodiscard]] explicit operator bool() const { return slot >= 0; }
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void record(Connection& conn);
+    };
+
+    [[nodiscard]] CancelSubmission submit_retirement_cancel(Connection& conn, u8 op);
+    [[nodiscard]] CancelSubmission submit_relay_cancel(Connection& conn, IoEventType type);
+    [[nodiscard]] CancelSubmission submit_close_cancels(Connection& conn,
+                                                        bool idle_return_recv_draining);
+
     // Exact-token cancel used by bounded upstream-episode retirement. The
     // cancel's own CQE retains the selected operation type and is tagged
     // separately from pause/rearm cancellation. Returns true only after the
