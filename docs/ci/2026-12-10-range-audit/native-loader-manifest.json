@@ -1,0 +1,183 @@
+{
+  "base_commit": "b566e9e3849660a289befbc2fd933a42be835cf0",
+  "archive": {
+    "bytes": 273103,
+    "sha256": "672a931ad3dc64639f5cfa6fa4ace4ccc3a6ec55e1e0722cdb1e792e673884a5"
+  },
+  "files": {
+    "build.py": {
+      "bytes": 2026,
+      "sha256": "4e7d05635e859ca4cf67616fb19416e360d57430aef54f501e8ec6a629b614db"
+    },
+    "build.log": {
+      "bytes": 19939,
+      "sha256": "25ed208ca7f48ff201ca0f3d4f259ba60eb71de8eb61eada9f665ef5202c3ed6"
+    },
+    "san-build.log": {
+      "bytes": 20273,
+      "sha256": "9299c1769baaa7b1f532c6fcb87514722fb50b7b15ed8995183ef0673c6493ca"
+    },
+    "rebuild.log": {
+      "bytes": 4999,
+      "sha256": "122224ee6536cef94b24048988656ed05d5eead7dacaad63a32e863b9d910a2f"
+    },
+    "san-rebuild.log": {
+      "bytes": 5262,
+      "sha256": "adf41f09704e3aa089b549300d0b63b4634e32f33bd115b09d45500e84f4460b"
+    },
+    "check_native.py": {
+      "bytes": 1731,
+      "sha256": "6296b7d70301226879de94e6e66aae0af5d9da387ab57bbf15aec9edf6f597a5"
+    },
+    "cli.log": {
+      "bytes": 8245,
+      "sha256": "148968f15d6bf86d096c548af63caa1eced501329671f0466eb6a27c21a5f989"
+    },
+    "protocol.log": {
+      "bytes": 2341,
+      "sha256": "c26391c1d6d9610b63ae91e914259b8715249ed3392307dd064cc7731c5f425e"
+    },
+    "gate.sh": {
+      "bytes": 10674,
+      "sha256": "ceba716eb72d5516d3619c9ed9d349837dcd393fd4eb803b45c8cf0cbb9560c8"
+    },
+    "policy.log": {
+      "bytes": 4870,
+      "sha256": "3eeac9bb8fc8516a78ef0d7d1b16f7d0583b2c810553188e5df09cede7923e5e"
+    },
+    "focus.py": {
+      "bytes": 1328,
+      "sha256": "abbbaad705df8d473f45d6a8bbb9b1b0a32cabb569acf3b6016b9fadc957999e"
+    },
+    "focus.log": {
+      "bytes": 27,
+      "sha256": "2ee3e4add82011fc04046cfcd32142f9e831296f7844a4af3f46c4a95949d7e2"
+    },
+    "native_program-probe.cc": {
+      "bytes": 58,
+      "sha256": "f94d91554dabede5ecc85bcaa27ad09b543df8badeb13485d77a7b62c89301d5"
+    },
+    "native_program-diagnostics.log": {
+      "bytes": 421269,
+      "sha256": "956f4bf7a50e271d414ae5174adb75360f5f5c5375c5bc5c8e7753d30cfa71c6"
+    },
+    "format.py": {
+      "bytes": 781,
+      "sha256": "4140c7a36c8137435eac253c2c0141903c682bf5847bdbb78e02a581bde154ab"
+    },
+    "format.log": {
+      "bytes": 42,
+      "sha256": "c8a4f287f2c5bd184f20b44570b13cefa8581dae9799b7f56a858693189a28f4"
+    },
+    "width.log": {
+      "bytes": 141,
+      "sha256": "84273b17972bff59412151a9d797e386b5d338f8a660b397060e53ce137aa7fc"
+    },
+    "width.jsonl": {
+      "bytes": 5468212,
+      "sha256": "565ae8bc2973badb9a9df8ac3fc4be91625b9f2e6fb394ae7c9859b4d5dd67ff"
+    },
+    "compare.py": {
+      "bytes": 1201,
+      "sha256": "93fa11d894ade0f0fdecb21df4e9b5f1d3c8f9c2d5b70c40e53686d0301e336d"
+    },
+    "delta.json": {
+      "bytes": 1275,
+      "sha256": "7f6c6536787b711c91766a1061b9f04282e4c7c84bd1b402f7bbe89b741d8408"
+    },
+    "categories.py": {
+      "bytes": 1249,
+      "sha256": "af3a3f10632b9c6f4eb70fb26178d59dbddf0c7bbb1a8a526f6ad29e4909fdfb"
+    },
+    "categories.json": {
+      "bytes": 9814,
+      "sha256": "51d56ef3cda7df18679829a2f1cca5b7e2cef0b23de8fd37710c381ee828ee45"
+    },
+    "before": {
+      "bytes": 23260,
+      "sha256": "3f370c31c95332bbeda3eabb37b238965003bd90494c7c06b6675c36c7d54ae4"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 22225,
+      "sha256": "cfc557451afbac0981751c00c6d219774958a94f00e632b2fe3a8ba591066970"
+    },
+    "compile_commands.json": {
+      "bytes": 556161,
+      "sha256": "19ac057714bbf17a6732ea3e93260ec552fe1d40ae05de97fce8ca27ac1188f6"
+    },
+    "edit.py": {
+      "bytes": 7697,
+      "sha256": "5e596bd26c92cb312e79908bfd24f5693f291ec5a3990f58f3c6abb82a3ee0ee"
+    },
+    "native.log": {
+      "bytes": 16583,
+      "sha256": "6b636b10bdee271314c3e671855e5bb82658a39ff9d687e1c1698547771ab6a2"
+    },
+    "groups.log": {
+      "bytes": 489,
+      "sha256": "bd7434a11a29941457e0eeea63e7b696b273f821752f9350c0da9e22a2af8dba"
+    },
+    "san-native.log": {
+      "bytes": 16583,
+      "sha256": "a2ed282970bc5daba437c19e48ff29a2ef30129bb87ffacc660e4e47e4526983"
+    },
+    "san-groups.log": {
+      "bytes": 489,
+      "sha256": "bd7434a11a29941457e0eeea63e7b696b273f821752f9350c0da9e22a2af8dba"
+    },
+    "publish.py": {
+      "bytes": 2327,
+      "sha256": "0135f5995e30cd3cae68bd50be5d31eaf6d2fc630e1e9a0a8cc04781ffea5d49"
+    },
+    "publish-config.json": {
+      "bytes": 1794,
+      "sha256": "9af1dc7785ee7d2af914bb019cf6fa5b837e405ee512726db3db7996ff557ee0"
+    },
+    "report.md": {
+      "bytes": 2455,
+      "sha256": "cc97a419aa57fcc4a7a5d0e94242e7d5bc307b6dd55f4c95dd97f35c7514dea1"
+    }
+  },
+  "sources": {
+    "src/native_program.cc": {
+      "bytes": 42782,
+      "sha256": "728e32241156eac3a87480e9f82486be6d5df6b7b12531f35240e2e6fd4f1237"
+    },
+    "src/main.cc": {
+      "bytes": 104056,
+      "sha256": "a1efb1784a90910058d5f87cfec45b42ce59d80adc48ed2958dbab2c9f9974ab"
+    },
+    "tests/test_native_program.cc": {
+      "bytes": 206332,
+      "sha256": "a496e56345035f615ebaa6b26efb67a18e73326392abe0de3084ccfb57899500"
+    },
+    "tests/test_jwt_group_policies.cc": {
+      "bytes": 21384,
+      "sha256": "97e435dad08c5f64cc357f8ae7c7585ac202e73f98bd4cc3f8639f0b125ee3e1"
+    },
+    "scripts/test_native_protocol.py": {
+      "bytes": 19698,
+      "sha256": "45e262185f6d59d14ad8447e35717c1387e0f76d19ce7cfe879c692ec37aa9bc"
+    },
+    "tests/test_cli_exclusive_listen.py": {
+      "bytes": 3014,
+      "sha256": "48da2c1b0ac1fcf2c5c537e27bd5310025660b553e868c0edba06c4a8ba704e5"
+    },
+    "tests/check_runtime_cxx_deps.cmake": {
+      "bytes": 1047,
+      "sha256": "29efd86270f12720764b228a40fd95e41def82155ef49be0f417b2efcd53d1cf"
+    },
+    "DESIGN.md": {
+      "bytes": 699179,
+      "sha256": "218f284ebe80d70d507c78b4866a3b0ec3d100e93cc0f6e6d2d5eb23acf3e2d6"
+    },
+    "docs/ci/2026-12-10-range-audit/native-loader-bounds.md": {
+      "bytes": 2455,
+      "sha256": "cc97a419aa57fcc4a7a5d0e94242e7d5bc307b6dd55f4c95dd97f35c7514dea1"
+    },
+    "docs/ci/2026-12-10-range-audit/native-loader-sites.json": {
+      "bytes": 1275,
+      "sha256": "7f6c6536787b711c91766a1061b9f04282e4c7c84bd1b402f7bbe89b741d8408"
+    }
+  }
+}

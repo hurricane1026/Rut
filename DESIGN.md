@@ -987,6 +987,18 @@ byte aliases, preserving all octets on either plain-char ABI. Canonical tail
 checks, partial failure writes, signature verification and publication order are
 unchanged; no cryptographic algorithm or token-size limit changes.
 
+Native loading preserves the one-GiB artifact limit and transfers it in bounded
+64-KiB chunks. Reads/writes admit positive results within the requested room;
+partial-transfer positions and remaining counts retain their ranges. Compiler
+path capacity must be positive before reserving its terminator. Process-group
+cancellation admits a positive PID before computing its negative group ID.
+The fixed configuration prefix has a compile-time budget derived from the header,
+route capacity, full uint32 record counts and record sizes. Only that finite
+cursor narrows; blob sizes and regex offsets retain their full uint64 domain.
+Regex span checks use stable local values so the preceding guard proves unsigned
+subtraction. Regex handle ownership and rebuilt route/cache counts publish in
+the same order as before, preserving cleanup of partially loaded programs.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

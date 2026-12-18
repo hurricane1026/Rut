@@ -215,10 +215,14 @@ int create_artifact_memfd() {
 #endif
 
 bool compiler_path(char* path, u32 cap) {
+    range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
+    if (!capacity.try_set(cap)) return false;
 #ifdef __linux__
-    ssize_t n = readlink("/proc/self/exe", path, cap - 1);
-    if (n <= 0 || static_cast<u32>(n) >= cap - 1) return false;
-    path[n] = '\0';
+    const auto room = capacity - range_constant<1>();
+    const ssize_t n = readlink("/proc/self/exe", path, room.to_u64());
+    range_int<1, __int128_t{UINT32_MAX} + 1> copied;
+    if (!copied.try_set(n) || copied >= room.value()) return false;
+    path[copied.index()] = '\0';
 #elif defined(__APPLE__)
     if (_NSGetExecutablePath(path, &cap) != 0) return false;
 #else
@@ -403,7 +407,10 @@ bool load_native_program(const char* source,
         }
         void cancel() {
             if (!reaped) {
-                if (kill(-pid, SIGKILL) != 0) kill(pid, SIGKILL);
+                range_int<1, INT_MAX + 1LL> process;
+                if (!process.try_set(pid)) RUT_TRAP("compiler child PID is not positive");
+                const auto group = range_constant<0>() - process;
+                if (kill(group.to<pid_t>(), SIGKILL) != 0) kill(pid, SIGKILL);
             }
             while (!reaped) {
                 pid_t result = waitpid(pid, &status, WNOHANG);
@@ -425,28 +432,31 @@ bool load_native_program(const char* source,
             if (!reaped) cancel();
         }
     } producer{child, channel[0]};
-    auto read_all = [&](void* data, u64 size) {
-        auto* ptr = static_cast<u8*>(data);
-        while (size) {
+    using TransferBytes = range_int<0, 65537>;
+    static_assert(sizeof(native::StreamHeader) <= 65536);
+    auto read_all = [&](void* data, TransferBytes size) {
+        auto* ptr = reinterpret_cast<u8*>(data);
+        while (size != 0) {
             if (g_startup_cancelled) return false;
             struct pollfd wait_fd{producer.fd, POLLIN, 0};
             int ready = poll(&wait_fd, 1, 50);
             if (ready < 0 && errno == EINTR) continue;
             if (ready == 0) continue;
             if (ready < 0) return false;
-            ssize_t n = read(producer.fd, ptr, size);
+            const ssize_t n = read(producer.fd, ptr, size.to_u64());
             if (n < 0 && errno == EINTR) {
                 if (g_startup_cancelled) return false;
                 continue;
             }
-            if (n <= 0) return false;
-            ptr += n;
-            size -= static_cast<u64>(n);
+            range_int<1, 65537> received;
+            if (!received.try_set(n) || received > size.value()) return false;
+            ptr += received.index();
+            size = (size - received).max(range_constant<0>());
         }
         return true;
     };
     native::StreamHeader stream{};
-    if (!read_all(&stream, sizeof(stream))) {
+    if (!read_all(&stream, range_constant<sizeof(stream)>())) {
         producer.cancel();
         const bool kCleanupStatusObserved = producer.status_observed;
         const int kCleanupStatus = producer.status;
@@ -472,8 +482,8 @@ bool load_native_program(const char* source,
     if (stream.magic != native::kMagic || stream.version != native::kVersion ||
         memcmp(stream.build_id, native::kBuildId, sizeof(stream.build_id)) != 0)
         return fail("rut and rut-compile build mismatch");
-    if (stream.artifact_size == 0 || stream.artifact_size > (u64{1} << 30))
-        return fail("invalid compiler artifact size");
+    range_int<1, (1LL << 30) + 1> artifact_size;
+    if (!artifact_size.try_set(stream.artifact_size)) return fail("invalid compiler artifact size");
     char artifact[4096];
 #ifdef __linux__
     out.artifact_fd = create_artifact_memfd();
@@ -491,22 +501,24 @@ bool load_native_program(const char* source,
 #endif
     // Drain while the producer runs: waiting first deadlocks once the pipe fills.
     u8 buffer[65536];
-    u64 remaining = stream.artifact_size;
-    while (remaining) {
-        u64 n = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    range_int<0, (1LL << 30) + 1> remaining = artifact_size;
+    while (remaining != 0) {
+        const auto n = remaining.min(range_constant<sizeof(buffer)>());
         if (!read_all(buffer, n))
             return fail(g_startup_cancelled ? "startup cancelled" : "truncated compiler artifact");
-        u64 pos = 0;
-        while (pos < n) {
-            ssize_t written = write(out.artifact_fd, buffer + pos, n - pos);
+        TransferBytes pos;
+        while (pos < n.value()) {
+            const auto room = (n - pos).max(range_constant<0>());
+            const ssize_t written = write(out.artifact_fd, buffer + pos.index(), room.to_u64());
             if (written < 0 && errno == EINTR) {
                 if (g_startup_cancelled) return fail("startup cancelled");
                 continue;
             }
-            if (written <= 0) return fail("cannot receive compiler artifact");
-            pos += static_cast<u64>(written);
+            range_int<1, sizeof(buffer) + 1> sent;
+            if (!sent.try_set(written) || sent > room.value() || !pos.try_set((pos + sent).value()))
+                return fail("cannot receive compiler artifact");
         }
-        remaining -= n;
+        remaining = (remaining - n).max(range_constant<0>());
     }
     u8 extra;
     ssize_t tail = -1;
@@ -564,23 +576,34 @@ bool load_native_program(const char* source,
         return fail("native configuration ABI mismatch");
     if (h.ebpf_plan_size != (request_ebpf_plan ? sizeof(ebpf::Plan) : 0))
         return fail("native eBPF plan framing mismatch");
-    u64 pos = sizeof(h);
-    auto take = [&](u64 n) -> const u8* {
-        if (n > h.size - pos) return nullptr;
-        const u8* result = bytes + pos;
-        pos += n;
+    // Every fixed framing component is bounded by its record count. The blob
+    // size remains full-u64; only this finite fixed-prefix cursor is narrowed.
+    constexpr auto kMaxFraming =
+        range_constant<sizeof(native::Header)>() +
+        range_constant<RouteConfig::kMaxRoutes>().scaled_by<sizeof(RouteEntry)>() +
+        align_up<8>(range_constant<UINT32_MAX>()) +
+        range_constant<UINT32_MAX>()
+            .scaled_by<sizeof(native::Relocation) + sizeof(native::Symbol) +
+                       sizeof(native::Regex)>() +
+        range_constant<UINT32_MAX>();
+    range_int<0, kMaxFraming.value() + 1> pos = range_constant<sizeof(h)>();
+    auto take = [&](auto n) -> const u8* {
+        const auto next = pos + n;
+        if (next.to_u64() > h.size) return nullptr;
+        decltype(pos) admitted;
+        if (!admitted.try_set(next.value())) return nullptr;
+        const u8* result = bytes + pos.index();
+        pos = admitted;
         return result;
     };
-    const u64 routes_size = (range_constant<sizeof(RouteEntry)>() * route_count).to_u64();
+    const auto routes_size = range_constant<sizeof(RouteEntry)>() * route_count;
     const u8* routes = take(routes_size);
-    const u8* metadata = take(align_up<8>(range_int{h.metadata_size}).to_u64());
+    const u8* metadata = take(align_up<8>(range_int{h.metadata_size}));
     const u8* reloc_data =
-        take(range_int{h.relocation_count}.scaled_by<sizeof(native::Relocation)>().to_u64());
-    const u8* symbol_data =
-        take(range_int{h.symbol_count}.scaled_by<sizeof(native::Symbol)>().to_u64());
-    const u8* regex_data =
-        take(range_int{h.regex_count}.scaled_by<sizeof(native::Regex)>().to_u64());
-    const u8* ebpf_data = take(h.ebpf_plan_size);
+        take(range_int{h.relocation_count}.scaled_by<sizeof(native::Relocation)>());
+    const u8* symbol_data = take(range_int{h.symbol_count}.scaled_by<sizeof(native::Symbol)>());
+    const u8* regex_data = take(range_int{h.regex_count}.scaled_by<sizeof(native::Regex)>());
+    const u8* ebpf_data = take(range_int{h.ebpf_plan_size});
     if (!routes || !metadata || !reloc_data || !symbol_data || !regex_data || !ebpf_data)
         return fail("truncated native configuration");
     // Validate raw signed lengths before copying bytes into live Str objects.
@@ -591,7 +614,8 @@ bool load_native_program(const char* source,
             if (!native::visit_all_route_string_slots(c.routes[i], visit)) return false;
         return true;
     };
-    if (!native::validate_raw_string_slots(c.routes, routes_size, routes, visit_route_slots) ||
+    if (!native::validate_raw_string_slots(
+            c.routes, routes_size.to_u64(), routes, visit_route_slots) ||
         !native::validate_raw_string_slots(
             reinterpret_cast<u8*>(&c) + native::metadata_offset(c),
             h.metadata_size,
@@ -599,7 +623,7 @@ bool load_native_program(const char* source,
             [&](auto visit) { return native::visit_all_metadata_string_slots(c, visit); }))
         return fail("invalid native string length");
     void* const route_destination = c.routes;
-    memcpy(route_destination, routes, routes_size);
+    memcpy(route_destination, routes, routes_size.to_u64());
     for (i64 i = 0; i < route_count.value(); i++) {
         const auto& route = c.routes[i];
         if (route.ws_terminate && !ws_valid_message_capacity(route.ws_max_message_size))
@@ -624,10 +648,12 @@ bool load_native_program(const char* source,
     for (u32 i = 0; i < c.upstream_count; ++i) {
         const auto& target = c.upstreams[i];
         const size_t dns_len = strnlen(target.dns_host, sizeof(target.dns_host));
-        if (dns_len == sizeof(target.dns_host)) return fail("invalid native upstream DNS name");
+        range_int<0, sizeof(target.dns_host)> dns_size;
+        if (!dns_size.try_set(dns_len)) return fail("invalid native upstream DNS name");
         if (dns_len != 0) {
             char normalized[254]{};
-            memcpy(normalized, target.dns_host, dns_len + 1);
+            static_assert(sizeof(target.dns_host) <= sizeof(normalized));
+            memcpy(normalized, target.dns_host, (dns_size + range_constant<1>()).to_u64());
             if (!dns_hostname(normalized) || strcmp(normalized, target.dns_host) != 0 ||
                 target.dns_port == 0 || target.addr_count != 0 || target.failover_mask != 0)
                 return fail("invalid native upstream DNS target");
@@ -703,9 +729,11 @@ bool load_native_program(const char* source,
     const auto* symbols = reinterpret_cast<const native::Symbol*>(symbol_data);
     auto field_valid = [&](u32 field) {
         return field <= sizeof(c) - sizeof(void*) &&
-               (field + sizeof(void*) <= routes_size ||
+               (field + sizeof(void*) <= routes_size.to_u64() ||
                 (field >= native::metadata_offset(c) &&
-                 field + sizeof(void*) <= native::metadata_offset(c) + h.metadata_size));
+                 field + sizeof(void*) <=
+                     (range_int{native::metadata_offset(c)} + range_int{h.metadata_size})
+                         .to_u64()));
     };
     for (u32 i = 0; i < h.relocation_count; i++) {
         const auto& r = relocs[i];
@@ -747,28 +775,38 @@ bool load_native_program(const char* source,
     const auto* regexes = reinterpret_cast<const native::Regex*>(regex_data);
     for (u32 i = 0; i < h.regex_count; i++) {
         const auto& r = regexes[i];
-        if (!memchr(r.symbol, '\0', sizeof(r.symbol)) || r.database_offset >= h.size ||
-            r.database_size > h.size - r.database_offset)
+        const auto database_offset = r.database_offset;
+        const auto blob_size = h.size;
+        if (!memchr(r.symbol, '\0', sizeof(r.symbol)) || database_offset >= blob_size ||
+            r.database_size > blob_size - database_offset)
             return fail("invalid native regex record");
         auto** slot = static_cast<void**>(dlsym(out.library, r.symbol));
         if (!slot) return fail("missing native regex slot");
+        range_int<0, UINT32_MAX> handle_index;
+        if (!handle_index.try_set(out.regex_count))
+            return fail("invalid native regex handle count");
         void* handle = rut_helper_regex_deserialize(
             reinterpret_cast<const char*>(bytes + r.database_offset), r.database_size);
         if (!handle) return fail("cannot initialize native regex");
-        out.regex_handles[out.regex_count++] = handle;
+        out.regex_handles[handle_index.index()] = handle;
+        out.regex_count = (handle_index + range_constant<1>()).to<decltype(out.regex_count)>();
         *slot = handle;
     }
     if (h.dispatch == RouteConfig::DispatchKind::SegmentTrie) c.use_segment_trie();
-    for (i64 i = 0; i < route_count.value(); i++) {
-        const auto& r = c.routes[i];
-        if (r.http_cache_ttl) ++c.http_cache_route_count;
+    range_int<0, RouteConfig::kMaxRoutes + 1> cache_routes;
+    for (range_int<0, RouteConfig::kMaxRoutes + 1> i; i < route_count.value(); i++) {
+        const auto& r = c.routes[i.index()];
+        if (r.http_cache_ttl) {
+            ++cache_routes;
+            c.http_cache_route_count = cache_routes.to<decltype(c.http_cache_route_count)>();
+        }
         if (r.http_cache_ttl > HttpCache::kMaxTtl ||
             (r.http_cache_ttl && r.method != kRouteMethodGet))
             return fail("invalid native HTTP cache policy");
         if (r.path_len >= RouteEntry::kMaxPathLen || r.path[r.path_len] != '\0' ||
             !RouteConfig::is_routable_path(r.path) || !c.populate_dispatch_state(r))
             return fail("cannot rebuild native route index");
-        c.route_count++;
+        c.route_count = (i + range_constant<1>()).to<decltype(c.route_count)>();
     }
     if (!c.strict_local_response_table_is_valid()) return fail("invalid native response metadata");
     if (h.ebpf_plan_size) {

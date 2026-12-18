@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## Native loader transfers and fixed framing
+
+The [native-loader report](native-loader-bounds.md) removes all 15 remaining
+loader candidates. Native/group tests pass ordinary and sanitizer/leak runs;
+the native CLI passes ELF/lifecycle and 22 production compiler-pipe scenarios.
+The project retains 295 entries (287 unannotated).
+
 ## JWT token cursor and base64url bounds
 
 The [JWT decoder report](jwt-cursor-bounds.md) removes all 16 remaining ES256/
