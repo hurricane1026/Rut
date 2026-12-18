@@ -210,6 +210,16 @@ insertion. The loop checks connection identity at close time. Clang checks
 the proof's linear use, while the actual completion counts, cancellation
 state and slot identity remain runtime checks.
 
+The io_uring event loop uses a linear `RecvSubmission` for downstream
+multishot and bounded one-shot receives. Check the submission and record
+it once. Each slot keeps a 30-bit receive generation across resets. The
+backend checks it before copying selected bytes and returns stale buffers
+to the ring. Dispatch checks it again before accounting. Only the terminal
+event retires the target, and pause and close cancels target its exact
+token. Generation exhaustion refuses a new receive. The low-level
+`add_recv` and `add_recv_once` interfaces retain generation zero for
+standalone backend use.
+
 On Linux, io_uring downstream and upstream receive pauses return a linear
 `RecvPauseSubmission`. Check the result and call `record(conn)` exactly
 once on success. The cancel owns a separate count from the receive target.

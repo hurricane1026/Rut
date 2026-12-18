@@ -3389,6 +3389,7 @@ private:
         input.pending_ops = range_int{c.pending_ops}.value();
         input.batch_reuse_pinned = response_read_batch_reuse_pinned(cid);
         input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
+        input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
                                               c.upstream_retirement_cancel_owned != 0 ||
@@ -3635,6 +3636,7 @@ public:
         const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
         const bool pause_cancel_pending = c.recv_pause_cancel_pending;
+        const bool recv_owned = c.recv_generation != 0 && c.recv_armed;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
         const bool retirement_active = c.upstream_retirement_active;
@@ -3684,6 +3686,7 @@ public:
         conns[cid].tls_out_slice = tout;
         conns[cid].pending_ops = ops;
         conns[cid].recv_pause_cancel_pending = pause_cancel_pending;
+        conns[cid].recv_armed = recv_owned;
         conns[cid].upstream_retiring_episode = retiring_episode;
         conns[cid].upstream_retirement_active = retirement_active;
         conns[cid].upstream_retirement_target_owned = retirement_target_owned;
@@ -3826,15 +3829,10 @@ public:
                                     c.ws_downstream_codec || c.ws_upstream_codec));
         const u32 kAvailable = c.tls_active ? c.tls_in_buf.write_avail() : c.recv_buf.write_avail();
         if (c.h1_tls_transport && kAvailable == 0) return true;
-        const bool kSubmitted = kBoundedWs ? backend.add_recv_once(c.fd, c.id, kAvailable)
-                                           : backend.add_recv(c.fd, c.id);
-        if (kSubmitted) {
-            record_submitted_op(c);
-            c.recv_armed = true;
-            c.recv_pause_rearm_pending = false;
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_recv(c, kBoundedWs, kAvailable);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
     // A request-boundary continuation may install the next HTTP callback after
@@ -8241,7 +8239,8 @@ public:
                                                  c.yield_timeout_armed,
                                                  c.yield_timer_gen,
                                                  &close_cancel_mask,
-                                                 &close_send_cancel_owned);
+                                                 &close_send_cancel_owned,
+                                                 c.recv_generation);
             c.upstream_close_cancel_owned |= close_cancel_mask;
             c.response_read_deadline_send_close_cancel_owned |= close_send_cancel_owned;
             if (!try_add_to(&c.pending_ops, submitted))
@@ -9075,6 +9074,27 @@ public:
             case IoEventType::UpstreamSend:
                 if (ev.conn_id < slots_initialized) {
                     auto& conn = conns[ev.conn_id];
+                    const bool tagged_recv =
+                        ev.type == IoEventType::Recv && ev.aux == 0 && conn.recv_generation != 0;
+                    if (ev.type == IoEventType::Recv && ev.aux == 0 &&
+                        (ev.non_upstream_generation != conn.recv_generation ||
+                         (tagged_recv && !conn.recv_armed)))
+                        break;
+                    // Retire one target across all terminal paths. A closed
+                    // slot no longer has live pause/rearm callback state.
+                    if (tagged_recv && !ev.more) {
+                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
+                                                            &conn.flight_accounting_quarantined)) {
+                            backend.fatal_error.store(EPROTO, std::memory_order_release);
+                            running_.store(false, std::memory_order_release);
+                            break;
+                        }
+                        conn.recv_armed = false;
+                        if (conn.fd < 0) {
+                            if (conn.pending_ops == 0) reclaim_slot(conn.id);
+                            break;
+                        }
+                    }
                     // A previously harvested event may outlive a re-arm within
                     // this batch. Fence it before close or live accounting.
                     if (ev.aux == kPauseCancelAux &&
@@ -9169,7 +9189,7 @@ public:
                         ev.result == -ENOBUFS) {
                         // F_MORE means the multishot recv is still live.
                         if (ev.more) break;
-                        if (conn.pending_ops > 0) conn.record_completed_op();
+                        if (!tagged_recv && conn.pending_ops > 0) conn.record_completed_op();
                         conn.recv_armed = false;
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
@@ -9195,7 +9215,7 @@ public:
                         (conn.http1_boundary_deferred ||
                          conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None)) {
                         if (!ev.more) {
-                            if (conn.pending_ops > 0) conn.record_completed_op();
+                            if (!tagged_recv && conn.pending_ops > 0) conn.record_completed_op();
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight)
                                 conn.recv_pause_target_inflight = false;
@@ -9246,7 +9266,7 @@ public:
                         // last owner is the only one allowed to re-arm.
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
-                            if (conn.pending_ops > 0) conn.record_completed_op();
+                            if (!tagged_recv && conn.pending_ops > 0) conn.record_completed_op();
                         }
                         conn.recv_pause_rearm_pending = true;
                         conn.recv_armed = false;
@@ -9473,7 +9493,7 @@ public:
                     }
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (conn.pending_ops > 0) conn.record_completed_op();
+                        if (!tagged_recv && conn.pending_ops > 0) conn.record_completed_op();
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight) {

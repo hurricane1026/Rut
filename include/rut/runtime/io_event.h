@@ -104,6 +104,16 @@ using IoPauseGeneration = u32;  // RUT_32BIT: PROTOCOL high word of io_uring use
 inline constexpr IoPauseGeneration kRecvPauseBit = 0x80000000u;
 inline constexpr IoPauseGeneration kRecvPauseMask = 0x7fffffffu;
 
+// The high word of a downstream receive distinguishes a target (01)
+// from a pause cancellation (1x) and legacy/control records (00).
+using IoRecvGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring receive target.
+inline constexpr IoRecvGeneration kRecvTargetBit = 0x40000000u;
+inline constexpr IoRecvGeneration kRecvTargetMask = 0x3fffffffu;
+
+[[nodiscard]] inline constexpr IoRecvGeneration recv_target_tag(IoRecvGeneration generation) {
+    return generation == 0 ? 0 : kRecvTargetBit | generation;
+}
+
 inline constexpr u32 kNonUpstreamSendCancelBit = 0x80000000u;
 inline constexpr u32 kNonUpstreamSendGenerationMask = 0x7FFFFFFFu;
 inline constexpr u32 kResponseReadTimerCancelBit = 0x80000000u;

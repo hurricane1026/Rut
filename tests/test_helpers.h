@@ -508,6 +508,16 @@ inline IoEvent make_ev(u32 conn_id, IoEventType type, i32 result, u16 buf_id = 0
     return {conn_id, result, buf_id, has_buf, type, 0};
 }
 
+inline IoEvent make_recv_target_event(const Connection& conn, i64 result, bool more = false) {
+    IoEvent event{};
+    if (!range_int{result}.to(&event.result)) RUT_TRAP("invalid receive test result");
+    event.conn_id = conn.id;
+    event.type = IoEventType::Recv;
+    event.more = more;
+    event.non_upstream_generation = conn.recv_generation;
+    return event;
+}
+
 inline IoEvent make_pause_event(const Connection& conn,
                                 IoEventType type,
                                 decltype(IoEvent::result) result) {

@@ -104,6 +104,11 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
     }
     {
         FlightQuiescenceInput in = clean;
+        in.recv_target_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
         in.recv_pause_cancel_pending = true;
         expect_blocked(in);
     }
@@ -327,6 +332,131 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
 }
 
 #ifdef __linux__
+TEST(flight_ledger, recv_generation_rejects_stale_bytes_and_terminals_across_reuse) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = 42;
+    const auto id = conn->id;
+    const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    REQUIRE(loop->submit_recv_impl(*conn));
+    REQUIRE(loop->submit_recv_impl(*conn));
+    REQUIRE_EQ(conn->pending_ops, 1u);
+    const auto old_token = backend.sq_entries[first.slot(*backend.sq_ring_mask)].user_data;
+    CHECK_EQ(conn->recv_generation, 1u);
+    const IoUringPosition pause{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    REQUIRE(loop->pause_recv(*conn));
+    CHECK_EQ(backend.sq_entries[pause.slot(*backend.sq_ring_mask)].addr, old_token);
+    IoEvent cancel{id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux};
+    cancel.pause_generation = conn->recv_pause_generation;
+    loop->dispatch(cancel);
+    conn->fd = -1;
+    loop->free_conn(*conn);
+    REQUIRE_EQ(loop->pending_free_count, 1u);
+    IoEvent late{id, -ECANCELED, 0, 0, IoEventType::Recv, 0};
+    late.non_upstream_generation = 1;
+    loop->dispatch(late);
+    REQUIRE_EQ(loop->pending_free_count, 0u);
+
+    auto* reused = loop->alloc_conn();
+    REQUIRE(reused != nullptr);
+    REQUIRE_EQ(reused->id, id);
+    reused->fd = 42;
+    const IoUringPosition second{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    auto submission = backend.submit_recv(*reused, true, 32);
+    if (!submission) {
+        FAIL("bounded receive was not queued");
+        return;
+    }
+    submission.record(*reused);
+    const auto& sqe = backend.sq_entries[second.slot(*backend.sq_ring_mask)];
+    REQUIRE_NE(sqe.user_data, old_token);
+    CHECK_EQ(sqe.len, 32u);
+    CHECK_EQ(sqe.ioprio, 0u);
+    CHECK_EQ(reused->recv_generation, 2u);
+    loop->dispatch(late);
+    CHECK(reused->recv_armed);
+    CHECK_EQ(reused->pending_ops, 1u);
+
+    // Reproduce an old selected buffer followed by a fresh one. Only the
+    // fresh completion is published, but both buffers return to the ring.
+    backend.pending = 0;
+    const auto returned = __atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE);
+    auto inject = [&](decltype(io_uring_cqe::user_data) token, decltype(IoEvent::buf_id) buffer) {
+        const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+        auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+        cqe.user_data = token;
+        cqe.res = 1;
+        cqe.flags = IORING_CQE_F_BUFFER |
+                    (range_int{buffer}.to<decltype(cqe.flags)>() << IORING_CQE_BUFFER_SHIFT);
+        __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+    };
+    backend.buf_base[0] = 'a';
+    backend.buf_base[kProvidedBufSize] = 'b';
+    inject(old_token, 0);
+    inject(sqe.user_data, 1);
+    IoEvent events[2]{};
+    REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+    CHECK_EQ(events[0].non_upstream_generation, 2u);
+    CHECK_EQ(events[0].aux, 0u);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), returned + 2);
+    REQUIRE_EQ(reused->recv_buf.len(), 1);
+    CHECK_EQ(reused->recv_buf.data()[0], 'b');
+    reused->fd = -1;
+    loop->free_conn(*reused);
+    loop->dispatch(events[0]);
+    CHECK_EQ(loop->pending_free_count, 0u);
+}
+
+TEST(flight_ledger, closed_recv_and_pause_drain_once_in_either_order) {
+    constexpr bool orders[] = {false, true};
+    for (const bool cancel_first : orders) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        const auto id = conn->id;
+        conn->fd = 42;
+        REQUIRE(loop->submit_recv_impl(*conn));
+        REQUIRE(loop->pause_recv(*conn));
+        IoEvent target{id, -ECANCELED, 0, 0, IoEventType::Recv, 0};
+        target.non_upstream_generation = conn->recv_generation;
+        IoEvent cancel{id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux};
+        cancel.pause_generation = conn->recv_pause_generation;
+        loop->backend.pending = 0;
+        conn->fd = -1;
+        loop->free_conn(*conn);
+        loop->dispatch(cancel_first ? cancel : target);
+        CHECK_EQ(loop->pending_free_count, 1u);
+        CHECK_EQ(loop->conns[id].pending_ops, 1u);
+        CHECK(loop->conns[id].recv_slice.data() != nullptr);
+        loop->dispatch(cancel_first ? target : cancel);
+        CHECK_EQ(loop->pending_free_count, 0u);
+        CHECK_EQ(loop->conns[id].recv_slice.data(), nullptr);
+        CHECK_FALSE(loop->conns[id].flight_accounting_quarantined);
+    }
+}
+
+TEST(flight_ledger, recv_generation_exhaustion_does_not_publish_or_arm) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->recv_generation = kRecvTargetMask;
+    const auto tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    CHECK_FALSE(loop->submit_recv_impl(*conn));
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail);
+    CHECK_EQ(conn->recv_generation, kRecvTargetMask);
+    CHECK_FALSE(conn->recv_armed);
+    CHECK_EQ(conn->pending_ops, 0u);
+    loop->free_conn(*conn);
+}
+
 TEST(flight_ledger, pause_generation_fences_old_completions_before_and_after_wait) {
     constexpr bool lanes[] = {false, true};
     for (const bool upstream : lanes) {

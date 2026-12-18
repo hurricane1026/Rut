@@ -84,7 +84,10 @@ using Connection = ConnectionBase;  // alias (matches connection.h)
 //
 struct IoUringBackend {
     using CompletionUserData = decltype(io_uring_cqe::user_data);
-    using SqeLength = decltype(io_uring_sqe::len);  // RUT_32BIT: ABI SQE length.
+    using SqeLength = decltype(io_uring_sqe::len);              // RUT_32BIT: ABI SQE length.
+    using CancelCount = decltype(io_uring_params::sq_entries);  // RUT_32BIT: ABI SQ entry count.
+    using YieldTimerGeneration =
+        decltype(IoEvent::non_upstream_generation);  // RUT_32BIT: PROTOCOL timer token.
     using TokenSlot = decltype(IoEvent::conn_id);  // RUT_32BIT: PROTOCOL user_data slot bits 8..31.
 
     IoUringInitFailureDetail last_init_failure_detail = IoUringInitFailureDetail::None;
@@ -200,7 +203,7 @@ struct IoUringBackend {
     } deferred_downstream_recv;
 
     // A terminal CQE may be followed in the already-observed CQ interval by
-    // stale positive selected-buffer records carrying the same generation-less
+    // stale positive selected-buffer records carrying the same
     // downstream recv target token.  Tagged cancel bookkeeping remains visible
     // to the event loop and owns an independent pending-op count.
     // Dispatching the terminal can rearm or reuse the numeric connection slot,
@@ -223,8 +226,8 @@ struct IoUringBackend {
     //    Expiry pops the front while front.tail_exclusive == head; only the
     //    front is distance-checked because head can never pass a later window
     //    without first passing the front.
-    //  - Only an aux-0 downstream Recv CQE can match a window, and its token is
-    //    a pure function of conn_id, so a side table indexed by conn_id
+    //  - Only a downstream target can match a window. A successor cannot
+    //    complete inside a tail frozen before re-arm, so a table indexed by conn_id
     //    (8 bytes per connection slot, mmap'd, demand-paged) records whether
     //    that token has a live window and its frozen tail.  At most one window
     //    is live per token: a duplicate terminal inside [head, frozen tail) is
@@ -264,14 +267,42 @@ struct IoUringBackend {
     // the caller must re-arm.
     bool add_accept();
 
+    class RUT_CONSUMABLE(unknown) RecvSubmission {
+        friend struct IoUringBackend;
+        i64 slot;
+        IoRecvGeneration generation;
+        explicit RecvSubmission(i64 id, IoRecvGeneration sequence = 0)
+            : slot(id), generation(sequence) {}
+
+    public:
+        RecvSubmission(const RecvSubmission&) = delete;
+        [[nodiscard]] RecvSubmission& operator=(const RecvSubmission&) = delete;
+
+        RUT_CALLABLE_WHEN(consumed)
+        ~RecvSubmission() {
+            if (slot >= 0) RUT_TRAP("unrecorded downstream receive");
+        }
+
+        RUT_TEST_TYPESTATE(unconsumed)
+        [[nodiscard]] explicit operator bool() const { return slot >= 0; }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void record(Connection& conn);
+    };
+
+    [[nodiscard]] RecvSubmission submit_recv(Connection& conn, bool bounded, SqeLength available);
+
     // Submit a multishot recv with provided buffer selection.
     // No user buffer needed — kernel picks from provided ring.
     // Returns false if SQ is full (no SQE submitted).
-    bool add_recv(i32 fd, u32 conn_id);
+    [[nodiscard]] bool add_recv(decltype(io_uring_sqe::fd) fd, TokenSlot conn_id);
     // Bounded downstream one-shot receive. A selected buffer is returned before
     // rearming; max_len limits the copy to current plaintext/ciphertext space.
     // Uses the ordinary ring, retaining downstream terminal/cancel validation.
-    bool add_recv_once(i32 fd, u32 conn_id, u32 max_len);
+    [[nodiscard]] bool add_recv_once(decltype(io_uring_sqe::fd) fd,
+                                     TokenSlot conn_id,
+                                     SqeLength max_len);
 
     // Same as add_recv but encodes UpstreamRecv in user_data so dispatch
     // can distinguish upstream vs client recv CQEs.
@@ -493,19 +524,20 @@ struct IoUringBackend {
     // Cancel outstanding operations for a connection (by user_data match).
     // Only submits cancel SQEs for op types actually in flight.
     // Returns the number of cancel SQEs submitted (for pending_ops tracking).
-    u32 cancel(i32 fd,
-               u32 conn_id,
-               bool recv_armed,
-               bool send_armed,
-               bool upstream_connect_armed,
-               bool upstream_recv_armed,
-               bool upstream_send_armed,
-               bool has_upstream,
-               u32 upstream_episode = 1,
-               bool yield_armed = false,
-               u32 yield_timer_gen = 0,
-               u8* upstream_cancel_mask = nullptr,
-               bool* send_cancel_owned = nullptr);
+    [[nodiscard]] CancelCount cancel(decltype(io_uring_sqe::fd) fd,
+                                     TokenSlot conn_id,
+                                     bool recv_armed,
+                                     bool send_armed,
+                                     bool upstream_connect_armed,
+                                     bool upstream_recv_armed,
+                                     bool upstream_send_armed,
+                                     bool has_upstream,
+                                     IoUpstreamEpisode upstream_episode = 1,
+                                     bool yield_armed = false,
+                                     YieldTimerGeneration yield_timer_gen = 0,
+                                     u8* upstream_cancel_mask = nullptr,
+                                     bool* send_cancel_owned = nullptr,
+                                     IoRecvGeneration recv_generation = 0);
 
     bool cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen);
 
@@ -614,6 +646,12 @@ private:
         }
         return true;
     }
+
+    [[nodiscard]] bool queue_recv(decltype(io_uring_sqe::fd) fd,
+                                  TokenSlot conn_id,
+                                  bool bounded,
+                                  SqeLength available,
+                                  IoRecvGeneration generation);
 
     // Submit a cancel SQE matching a specific user_data value.
     // conn_id/type/aux are encoded in the cancel CQE's user_data. Pass the real

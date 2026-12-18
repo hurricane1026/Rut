@@ -55036,12 +55036,8 @@ TEST(iouring_validated_failure_pipeline,
 
         REQUIRE_EQ(conn.recv_buf.write(kRemainder, sizeof(kRemainder) - 1u),
                    sizeof(kRemainder) - 1u);
-        loop->dispatch({id,
-                        static_cast<i32>(sizeof(kRemainder) - 1u),
-                        0,
-                        0,
-                        IoEventType::Recv,
-                        static_cast<u8>(!terminal_late_recv)});
+        loop->dispatch(
+            make_recv_target_event(loop->conns[id], sizeof(kRemainder) - 1u, !terminal_late_recv));
         REQUIRE_GE(conn.fd, 0);
         CHECK_NE(conn.handler_gen, 0u);
         CHECK_EQ(conn.http1_pipeline_request_generation, conn.handler_gen);
@@ -55286,7 +55282,7 @@ TEST(iouring_connect_completion_failure,
         REQUIRE_EQ(conn.recv_buf.write(request2, request2_len), request2_len);
         const u32 request2_sq_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
         const u32 request2_backend_pending = loop->backend.pending;
-        loop->dispatch({id, static_cast<i32>(request2_len), 0, 0, IoEventType::Recv, 1});
+        loop->dispatch(make_recv_target_event(loop->conns[id], request2_len, true));
 
         REQUIRE_GE(conn.fd, 0);
         REQUIRE_GE(conn.upstream_fd, 0);
@@ -55881,8 +55877,7 @@ TEST(iouring_preconnect_failure,
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
-    loop->dispatch(
-        {conn->id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+    loop->dispatch(make_recv_target_event(*conn, sizeof(kSuccessor) - 1u, true));
     CHECK_EQ(conn->resp_status, 204u);
     CHECK(conn->send_armed);
     CHECK(conn->recv_armed);
@@ -56066,9 +56061,9 @@ TEST(iouring_preconnect_failure, complete_buffered_get_socket_create_honors_expl
     CHECK_EQ(conn->fd, -1);
     CHECK_EQ(conn->pending_ops, 2u);
     CHECK_EQ(loop->pending_free_count, 1u);
-    loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_target_event(loop->conns[id], -ECANCELED, false));
     CHECK_EQ(conn->pending_ops, 1u);
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
     close(downstream[1]);
@@ -56229,8 +56224,7 @@ TEST(iouring_preconnect_failure,
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
-    loop->dispatch(
-        {conn->id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+    loop->dispatch(make_recv_target_event(*conn, sizeof(kSuccessor) - 1u, true));
     CHECK_EQ(conn->resp_status, 205u);
     CHECK(conn->send_armed);
     CHECK(conn->recv_armed);
@@ -56353,8 +56347,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(loop->submit_recv(*conn));
     {
         test_fault::ScopedSocketFailure socket_failure;
-        loop->dispatch(
-            {conn->id, static_cast<i32>(sizeof(kRequest) - 1u), 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_target_event(*conn, sizeof(kRequest) - 1u, false));
     }
 
     REQUIRE_GE(conn->fd, 0);
@@ -56378,8 +56371,7 @@ TEST(iouring_preconnect_failure,
     static constexpr u8 kSuccessor[] =
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
-    loop->dispatch(
-        {conn->id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+    loop->dispatch(make_recv_target_event(*conn, sizeof(kSuccessor) - 1u, true));
     CHECK_EQ(conn->resp_status, 204u);
     CHECK(conn->send_armed);
     CHECK(conn->recv_armed);
@@ -56425,7 +56417,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE(loop->submit_recv(*conn));
     {
         test_fault::ScopedIoUringSubmitFailure connect_failure(/*connect_failures=*/1);
-        loop->dispatch({id, static_cast<i32>(sizeof(kRequest) - 1u), 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_target_event(loop->conns[id], sizeof(kRequest) - 1u, false));
     }
 
     REQUIRE_GE(conn->fd, 0);
@@ -56490,7 +56482,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->recv_buf.write(kRemainder, sizeof(kRemainder)), sizeof(kRemainder));
     {
         test_fault::ScopedSocketFailure socket_failure;
-        loop->dispatch({conn->id, 2, 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_target_event(*conn, 2, false));
     }
 
     REQUIRE_GE(conn->fd, 0);
@@ -56545,7 +56537,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->recv_buf.write(kRemainder, sizeof(kRemainder)), sizeof(kRemainder));
     {
         test_fault::ScopedIoUringSubmitFailure connect_failure(/*connect_failures=*/1);
-        loop->dispatch({conn->id, 2, 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_target_event(*conn, 2, false));
     }
 
     REQUIRE_GE(conn->fd, 0);
@@ -56922,8 +56914,8 @@ TEST(iouring_preconnect_failure,
         CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
         u8 byte = 0;
         CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
-        loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_target_event(loop->conns[id], -ECANCELED, false));
+        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
         CHECK_EQ(loop->pending_free_count, 0u);
         CHECK_EQ(loop->free_top, free_before);
         close(fixture.peer_fd);
@@ -56958,8 +56950,8 @@ TEST(iouring_preconnect_failure, staged_submit_false_after_flush_fails_closed_wi
     CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
     u8 byte = 0;
     CHECK_EQ(recv(fixture.peer_fd, &byte, 1, 0), 0);
-    loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_target_event(loop->conns[id], -ECANCELED, false));
+    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
     close(fixture.peer_fd);
@@ -63157,7 +63149,7 @@ TEST(response_read_deadline_fixed_upload_head_activation,
                 // synthetic SQE. dispatch() must retire the receive CQE and invoke the
                 // parked continuation through the production callback slot.
                 restore_ring();
-                loop->dispatch({id, 7, 0, 0, IoEventType::Recv, 0, 0, 0});
+                loop->dispatch(make_recv_target_event(*conn, 7));
             }
 
             REQUIRE_EQ(response_read_deadline_fixed_upload_handler_calls, 1u);
@@ -64060,7 +64052,7 @@ TEST(response_read_deadline_fixed_upload_head_timeout_unreachable,
                 REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u),
                            sizeof(kSuccessor) - 1u);
                 loop->dispatch(
-                    {id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+                    make_recv_target_event(loop->conns[id], sizeof(kSuccessor) - 1u, true));
                 CHECK_EQ(conn.resp_status, 205u);
                 CHECK(conn.send_armed);
                 CHECK_EQ(health->fails, 0u);
@@ -90713,8 +90705,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
             REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
             REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u),
                        sizeof(kSuccessor) - 1u);
-            loop->dispatch(
-                {id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+            loop->dispatch(make_recv_target_event(loop->conns[id], sizeof(kSuccessor) - 1u, true));
             CHECK_EQ(conn.resp_status, 204u);
             CHECK(conn.send_armed);
             cleanup_prebuilt_d2(loop, fixture);
@@ -91172,12 +91163,8 @@ TEST(response_read_deadline_fixed_upload_head_batch,
                             REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
                             REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u),
                                        sizeof(kSuccessor) - 1u);
-                            loop->dispatch({id,
-                                            static_cast<i32>(sizeof(kSuccessor) - 1u),
-                                            0,
-                                            0,
-                                            IoEventType::Recv,
-                                            1});
+                            loop->dispatch(make_recv_target_event(
+                                loop->conns[id], sizeof(kSuccessor) - 1u, true));
                             CHECK_EQ(conn.resp_status, 204u);
                             CHECK(conn.send_armed);
                         }
@@ -91408,8 +91395,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
             REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
             REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u),
                        sizeof(kSuccessor) - 1u);
-            loop->dispatch(
-                {id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+            loop->dispatch(make_recv_target_event(loop->conns[id], sizeof(kSuccessor) - 1u, true));
             CHECK_EQ(conn.resp_status, 204u);
             CHECK(conn.send_armed);
             cleanup_prebuilt_d2(loop, fixture);
@@ -91628,8 +91614,7 @@ TEST(response_read_deadline_fixed_upload_head_terminal_unreachable,
             REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
             REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u),
                        sizeof(kSuccessor) - 1u);
-            loop->dispatch(
-                {id, static_cast<i32>(sizeof(kSuccessor) - 1u), 0, 0, IoEventType::Recv, 1});
+            loop->dispatch(make_recv_target_event(loop->conns[id], sizeof(kSuccessor) - 1u, true));
             CHECK_EQ(conn.resp_status, 204u);
             CHECK(conn.send_armed);
             cleanup_prebuilt_d2(loop, fixture);
