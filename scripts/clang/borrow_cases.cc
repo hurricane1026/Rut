@@ -217,6 +217,105 @@ void use_template(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
     save_pointer(&entries[0], output);
 }
 
+const Entry* read_alias(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{};
+    auto* pointer = &local;
+    auto* alias = pointer;
+    local.selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return alias->selected;
+}
+
+void read_reassigned(const Entries& entries RUT_NOESCAPE, const Entry*& output, bool choose) {
+    Scratch local{}, other{};
+    Scratch* pointer = &other;
+    local.selected = &entries[0];
+    if (choose) pointer = &local;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = (*pointer).selected;
+}
+
+void retain_scratch(const Scratch*);
+
+void forward_record_pointer(const Entries& entries RUT_NOESCAPE, bool choose) {
+    Scratch local{}, other{};
+    auto* pointer = choose ? &local : &other;
+    local.selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_scratch(pointer);
+    const auto& alias = *pointer;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_pointer(alias.selected);
+}
+
+Scratch copy_pointee(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{&entries[0]};
+    const auto* pointer = &local;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return *pointer;
+}
+
+auto capture_pointer(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{};
+    auto* pointer = &local;
+    local.selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return [pointer] { return pointer->selected->value; };
+}
+
+void loop_carry(const Entries& entries RUT_NOESCAPE, const Entry*& output, i64 count) {
+    Scratch local{};
+    auto* pointer = &local;
+    while (count > 0) {
+        // escape-error@+1 {{rut::Borrow view escapes}}
+        output = pointer->selected;
+        local.selected = &entries[0];
+        --count;
+    }
+}
+
+const Entry* loop_chain(const Entries& entries RUT_NOESCAPE, i64 count) {
+    const Entry* first = nullptr;
+    const Entry* second = nullptr;
+    const Entry* third = nullptr;
+    for (i64 i = 0; i < count; ++i) {
+        third = second;
+        second = first;
+        first = &entries[0];
+    }
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return third;
+}
+
+void nested_loop(const Entries& entries RUT_NOESCAPE, const Entry*& output, i64 count) {
+    Scratch first{}, second{};
+    auto* current = &first;
+    do {
+        for (i64 i = 0; i < count; ++i) {
+            // escape-error@+1 {{rut::Borrow view escapes}}
+            output = current->selected;
+        }
+        second.selected = &entries[0];
+        current = &second;
+        --count;
+    } while (count > 0);
+}
+
+i64 local_cycle(const Entries& entries RUT_NOESCAPE, const Entry* other, i64 count) {
+    Scratch local{}, unrelated{other};
+    auto* first = &local;
+    auto* second = first;
+    local.selected = &entries[0];
+    do {
+        first = second;
+        second = first;
+        --count;
+    } while (count > 0);
+    const auto* independent = &unrelated;
+    retain_pointer(independent->selected);
+    return first->selected->value;
+}
+
 struct EntryRef {
     const Entry& item;
 };

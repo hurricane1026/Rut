@@ -7443,6 +7443,73 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return var;
     }
 
+    // Keep possible pointees per local pointer. A pointer may be created
+    // before the object receives a borrowed field, or reassigned in a loop.
+    llvm::DenseMap<const VarDecl*, llvm::SmallPtrSet<const VarDecl*, 2>> record_aliases;
+    size_t field_count = 0;
+    size_t alias_count = 0;
+
+    void remember_field(const VarDecl* var, const FieldDecl* field) {
+        if (borrowed_fields[var->getCanonicalDecl()].insert(field).second) ++field_count;
+    }
+
+    static const VarDecl* record_base(const Expr* expr, unsigned depth = 0) {
+        if (depth >= 32) return nullptr;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* op = dyn_cast<UnaryOperator>(expr);
+            op && (op->getOpcode() == UO_Deref || op->getOpcode() == UO_AddrOf))
+            expr = op->getSubExpr()->IgnoreParenImpCasts();
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (var && var->getType()->isReferenceType() && var->hasInit())
+                return record_base(var->getInit(), depth + 1);
+        }
+        return local_destination(expr);
+    }
+
+    void remember_alias(const VarDecl* pointer, const Expr* rhs) {
+        if (!pointer || !pointer->hasLocalStorage() || !pointer->getType()->isPointerType() ||
+            !pointer->getType()->getPointeeType()->isRecordType())
+            return;
+        rhs = rhs->IgnoreParenImpCasts();
+        if (const auto* choice = dyn_cast<ConditionalOperator>(rhs)) {
+            remember_alias(pointer, choice->getTrueExpr());
+            remember_alias(pointer, choice->getFalseExpr());
+            return;
+        }
+        const auto* base = record_base(rhs);
+        if (!base || base == pointer) return;
+        if (record_aliases[pointer->getCanonicalDecl()].insert(base->getCanonicalDecl()).second)
+            ++alias_count;
+    }
+
+    bool has_borrowed_field(const VarDecl* var, const FieldDecl* field = nullptr) const {
+        if (!var || borrowed_fields.empty()) return false;
+        llvm::SmallVector<const VarDecl*, 4> todo{var->getCanonicalDecl()};
+        llvm::SmallPtrSet<const VarDecl*, 4> seen;
+        while (!todo.empty()) {
+            const auto* current = todo.pop_back_val();
+            if (!seen.insert(current).second) continue;
+            const auto fields = borrowed_fields.find(current);
+            if (fields != borrowed_fields.end() && (!field || fields->second.contains(field)))
+                return true;
+            const auto aliases = record_aliases.find(current);
+            if (aliases != record_aliases.end())
+                todo.append(aliases->second.begin(), aliases->second.end());
+        }
+        return false;
+    }
+
+    // Loop transfers only add facts. Stabilize the outermost loop before
+    // walking its successors, including when a helper body is revisited.
+    Stmt* active_loop = nullptr;
+    size_t loop_start = 0;
+    bool replaying_loop = false;
+
+    size_t fact_count() const {
+        return field_count + alias_count + borrowed_elements.size() + borrowed_closures.size();
+    }
+
     bool checked_borrow(const ValueDecl* decl) const {
         if (const auto* var = dyn_cast<VarDecl>(decl);
             var && borrowed_elements.contains(var->getCanonicalDecl()))
@@ -7501,7 +7568,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 const auto* value = form->getInit(index++);
                 if (field->getType()->isPointerType() && value &&
                     value->IgnoreParenImpCasts() == expr->IgnoreParenImpCasts()) {
-                    borrowed_fields[var->getCanonicalDecl()].insert(field);
+                    remember_field(var, field);
                     return true;
                 }
             }
@@ -7518,6 +7585,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 check_record_use(wrapper);
                 continue;
             }
+            if (const auto* assign = parent.get<BinaryOperator>();
+                assign && assign->isAssignmentOp() && assign->getRHS() == expr &&
+                !local_destination(assign->getLHS()))
+                reject_borrow_escape(expr->getExprLoc());
             if (parent.get<ReturnStmt>() || parent.get<CXXConstructExpr>() ||
                 parent.get<InitListExpr>() || parent.get<CallExpr>())
                 reject_borrow_escape(expr->getExprLoc());
@@ -7587,7 +7658,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                                     dyn_cast<MemberExpr>(op->getLHS()->IgnoreParenImpCasts())) {
                                 if (const auto* field =
                                         dyn_cast<FieldDecl>(member->getMemberDecl()))
-                                    borrowed_fields[local->getCanonicalDecl()].insert(field);
+                                    remember_field(local, field);
                             } else if (local->getType()->isPointerType())
                                 borrowed_elements[local->getCanonicalDecl()] = source;
                             continue;
@@ -7647,15 +7718,53 @@ public:
 
     bool shouldVisitTemplateInstantiations() const { return true; }
 
+    bool dataTraverseStmtPre(Stmt* stmt) {
+        if (!active_loop && isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(stmt)) {
+            active_loop = stmt;
+            loop_start = fact_count();
+        }
+        return true;
+    }
+
+    bool dataTraverseStmtPost(Stmt* stmt) {
+        if (stmt != active_loop || replaying_loop) return true;
+        while (loop_start != fact_count()) {
+            loop_start = fact_count();
+            // The recursive traversal cannot schedule the same loop again.
+            replaying_loop = true;
+            if (!TraverseStmt(stmt)) return false;
+            replaying_loop = false;
+        }
+        active_loop = nullptr;
+        return true;
+    }
+
+    bool VisitVarDecl(const VarDecl* var) {
+        if (var->hasInit()) remember_alias(var, var->getInit());
+        return true;
+    }
+
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->getOpcode() == BO_Assign && op->getLHS()->getType()->isPointerType()) {
+            const auto* lhs = dyn_cast<DeclRefExpr>(op->getLHS()->IgnoreParenImpCasts());
+            if (lhs) remember_alias(dyn_cast<VarDecl>(lhs->getDecl()), op->getRHS());
+        }
+        return true;
+    }
+
     bool VisitMemberExpr(const MemberExpr* member) {
-        if (borrowed_fields.empty() || member->isArrow()) return true;
+        if (borrowed_fields.empty()) return true;
         const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
-        if (!field || !field->getType()->isPointerType()) return true;
-        const auto* local = local_destination(member->getBase());
-        if (!local) return true;
-        const auto fields = borrowed_fields.find(local->getCanonicalDecl());
-        if (fields != borrowed_fields.end() && fields->second.contains(field))
+        if (field && field->getType()->isPointerType() &&
+            has_borrowed_field(record_base(member->getBase()), field))
             check_borrow_use(member, BorrowSource::OverloadedIndex);
+        return true;
+    }
+
+    bool VisitUnaryOperator(const UnaryOperator* op) {
+        if (!borrowed_fields.empty() && op->getOpcode() == UO_Deref &&
+            op->getType()->isRecordType() && has_borrowed_field(record_base(op)))
+            check_record_use(op);
         return true;
     }
 
@@ -7672,15 +7781,13 @@ public:
                              borrowed_elements.contains(var->getCanonicalDecl())
                                  ? borrowed_elements.lookup(var->getCanonicalDecl())
                                  : BorrowSource::Parameter);
+        else if (is_borrow_guard(ref->getType()->getAsCXXRecordDecl()))
+            check_borrow_use(ref);
         else if (var && !borrowed_fields.empty() &&
                  (var->getType()->isRecordType() || var->getType()->isArrayType() ||
-                  var->getType()->isReferenceType())) {
-            if (const auto* local = local_destination(ref);
-                local && borrowed_fields.contains(local->getCanonicalDecl()))
-                check_record_use(ref);
-            if (is_borrow_guard(ref->getType()->getAsCXXRecordDecl())) check_borrow_use(ref);
-        } else if (is_borrow_guard(ref->getType()->getAsCXXRecordDecl()))
-            check_borrow_use(ref);
+                  var->getType()->isReferenceType() || var->getType()->isPointerType()) &&
+                 has_borrowed_field(record_base(ref)))
+            check_record_use(ref);
         return true;
     }
 
@@ -7703,7 +7810,7 @@ public:
         for (const auto& capture : lambda->captures()) {
             if (!capture.capturesVariable()) continue;
             if (const auto* var = dyn_cast<VarDecl>(capture.getCapturedVar());
-                var && borrowed_fields.contains(var->getCanonicalDecl()))
+                var && has_borrowed_field(var))
                 check_closure_use(lambda);
             if (checked_borrow(capture.getCapturedVar()) &&
                 (capture.getCaptureKind() == LCK_ByRef ||
