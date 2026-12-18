@@ -196,7 +196,9 @@ auto capture_scratch(const Entries& entries RUT_NOESCAPE) {
     Scratch local{};
     local.selected = &entries[0];
     // escape-error@+1 {{rut::Borrow view escapes}}
-    return [local] { return local.selected->value; };
+    auto read = [local] { return local.selected->value; };
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return read;
 }
 
 const Entry* return_initialized_field(const Entries& entries RUT_NOESCAPE) {
