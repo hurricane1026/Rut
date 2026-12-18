@@ -732,6 +732,21 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     return narrower;
             }
         } else if (expr->getType()->isIntegerType()) {
+            // A const local owns its captured value. Reference aliases and mutable
+            // snapshots keep their full type range; no control-flow assumption is
+            // needed to retain a nondependent initializer's proven bounds.
+            if (const auto* local = variable(expr);
+                local && !isa<ParmVarDecl>(local) && local->hasLocalStorage() && local->hasInit() &&
+                local->getType()->isIntegerType() && local->getType().isConstQualified() &&
+                !local->getType().isVolatileQualified()) {
+                const auto* initial = local->getInit();
+                if (!initial->isTypeDependent() && !initial->isValueDependent() &&
+                    initial->getType()->isIntegerType()) {
+                    const auto captured = expr_range(initial, initial->getType(), depth + 1);
+                    if (fits(captured, type_range(expr->getType())) && fits(captured, limits))
+                        return captured;
+                }
+            }
             // A range getter retains the interval enforced by its specialization,
             // including when its value is the count or input of a native shift.
             if (const auto* call = dyn_cast<CXXMemberCallExpr>(expr)) {
@@ -745,7 +760,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     return source;
             }
             if (const auto* op = dyn_cast<BinaryOperator>(expr);
-                op && (arithmetic(op->getOpcode()) || op->getOpcode() == BO_And) &&
+                op &&
+                (arithmetic(op->getOpcode()) || op->getOpcode() == BO_And ||
+                 op->getOpcode() == BO_Shl) &&
                 op->getLHS()->getType()->isIntegerType() &&
                 op->getRHS()->getType()->isIntegerType()) {
                 const auto* lhs = op->getLHS();
@@ -755,6 +772,12 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 Range result = type_range(expr->getType());
                 if (arithmetic(op->getOpcode())) {
                     result = calculate(op->getOpcode(), a, b);
+                } else if (op->getOpcode() == BO_Shl) {
+                    const auto bits = context.getIntWidth(expr->getType());
+                    if (!a.min.isNegative() && !b.min.isNegative() && b.max.slt(Int(Width, bits)))
+                        result = product(a,
+                                         {Int::getOneBitSet(Width, b.min.getZExtValue()),
+                                          Int::getOneBitSet(Width, b.max.getZExtValue())});
                 } else {
                     // A nonnegative operand has no sign bit set. The AND can
                     // only clear further bits and cannot grow past that operand.
@@ -1225,9 +1248,10 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 if (block->size() != 1) return false;
                 statement = *block->body_begin();
             }
-            // Return is enough for early function guards; break/continue need
-            // loop-specific control-flow treatment and stay conservative here.
-            return statement && isa<ReturnStmt>(statement);
+            // A direct continue skips later statements in this loop body.
+            // Guards inside nested loops are not predecessors of points outside
+            // those loops. Break stays conservative because of switch targets.
+            return statement && (isa<ReturnStmt>(statement) || isa<ContinueStmt>(statement));
         }
 
         void refine(const Expr* condition,
@@ -1436,6 +1460,110 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                    fits(result, owner.type_range(operation.getType()));
         }
 
+        bool equals_constant(const Expr* expression, Key target, const Int& value, bool equal) {
+            expression = expression->IgnoreParenImpCasts();
+            if (const auto* negation = dyn_cast<UnaryOperator>(expression);
+                negation && negation->getOpcode() == UO_LNot)
+                return equals_constant(negation->getSubExpr(), target, value, !equal);
+            const auto* comparison = dyn_cast<BinaryOperator>(expression);
+            if (!comparison || comparison->getOpcode() != (equal ? BO_EQ : BO_NE)) return false;
+            const Expr* lhs = comparison->getLHS();
+            const Expr* rhs = comparison->getRHS();
+            if (key(lhs) != target) std::swap(lhs, rhs);
+            if (key(lhs) != target || !lhs->getType()->isIntegerType() ||
+                !rhs->getType()->isIntegerType() ||
+                !fits(owner.type_range(target.first->getType()), owner.type_range(lhs->getType())))
+                return false;
+            if (rhs->isValueDependent()) return false;
+            const auto exact = rhs->getIntegerConstantExpr(owner.context);
+            if (!exact) return false;
+            const Int actual = exact->extend(Width);
+            return actual == value;
+        }
+
+        void division_condition(const Expr* condition,
+                                bool taken,
+                                Key numerator,
+                                Key denominator,
+                                const Int& minimum,
+                                bool* nonzero,
+                                bool* no_exception,
+                                unsigned depth = 0) {
+            if (!condition || depth == 32) return;
+            condition = condition->IgnoreParenImpCasts();
+            if (const auto* negation = dyn_cast<UnaryOperator>(condition);
+                negation && negation->getOpcode() == UO_LNot) {
+                division_condition(negation->getSubExpr(),
+                                   !taken,
+                                   numerator,
+                                   denominator,
+                                   minimum,
+                                   nonzero,
+                                   no_exception,
+                                   depth + 1);
+                return;
+            }
+            const Int zero(Width, 0), negative_one(Width, -1, true);
+            if ((taken && key(condition) == denominator && condition->getType()->isIntegerType() &&
+                 fits(owner.type_range(denominator.first->getType()),
+                      owner.type_range(condition->getType()))) ||
+                equals_constant(condition, denominator, zero, !taken))
+                *nonzero = true;
+            const auto* logical = dyn_cast<BinaryOperator>(condition);
+            if (!logical) return;
+            const auto kind = logical->getOpcode();
+            if ((kind == BO_LAnd && taken) || (kind == BO_LOr && !taken)) {
+                division_condition(logical->getLHS(),
+                                   taken,
+                                   numerator,
+                                   denominator,
+                                   minimum,
+                                   nonzero,
+                                   no_exception,
+                                   depth + 1);
+                division_condition(logical->getRHS(),
+                                   taken,
+                                   numerator,
+                                   denominator,
+                                   minimum,
+                                   nonzero,
+                                   no_exception,
+                                   depth + 1);
+            } else if ((kind == BO_LAnd && !taken) || (kind == BO_LOr && taken)) {
+                const bool equal = !taken;
+                const auto pair = [&](const Expr* first, const Expr* second) {
+                    return equals_constant(first, numerator, minimum, equal) &&
+                           equals_constant(second, denominator, negative_one, equal);
+                };
+                if (pair(logical->getLHS(), logical->getRHS()) ||
+                    pair(logical->getRHS(), logical->getLHS()))
+                    *no_exception = true;
+            }
+        }
+
+        bool division_safe(const BinaryOperator& operation) {
+            const auto a = key(operation.getLHS()), b = key(operation.getRHS());
+            // Only captured native values are handled here. Reference aliases,
+            // members, escaped addresses and mutation remain diagnostic.
+            if (!a.first || !b.first || a.second || b.second || !immutable(a) || !immutable(b))
+                return false;
+            const auto limits = owner.type_range(operation.getType());
+            if (!fits(owner.type_range(a.first->getType()), limits) ||
+                !fits(owner.type_range(b.first->getType()), limits))
+                return false;
+            const auto lhs = infer(operation.getLHS(), &operation);
+            const auto rhs = infer(operation.getRHS(), &operation);
+            const Int negative_one(Width, -1, true);
+            bool nonzero = rhs.min.isStrictlyPositive() || rhs.max.isNegative();
+            bool no_exception = !operation.getType()->isSignedIntegerType() ||
+                                lhs.min.sgt(limits.min) || rhs.min.sgt(negative_one) ||
+                                rhs.max.slt(negative_one);
+            context_conditions(&operation, [&](const Expr* condition, bool taken) {
+                division_condition(condition, taken, a, b, limits.min, &nonzero, &no_exception);
+            });
+            return nonzero && no_exception;
+        }
+
         struct Writes : RecursiveASTVisitor<Writes> {
             const VarDecl* variable;
             llvm::SmallVector<const Expr*, 4> values;
@@ -1620,6 +1748,13 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         return ranges.binary_safe(operation);
     }
 
+    bool bounded_division(const BinaryOperator& operation) {
+        const auto* function = enclosing_function(context, operation);
+        if (!guarded_function(function, true)) return false;
+        GuardedRanges ranges{*this, function};
+        return ranges.division_safe(operation);
+    }
+
     bool bounded_compound(const CompoundAssignOperator& update) {
         if (update.getOpcode() != BO_AddAssign && update.getOpcode() != BO_SubAssign) return false;
         const auto* counter = variable(update.getLHS());
@@ -1697,8 +1832,9 @@ public:
             if ((b.min.isNonPositive() && !b.max.isNegative()) ||
                 (arithmetic_type->isSignedIntegerType() && a.min == limits.min &&
                  b.min.sle(negative_one) && b.max.sge(negative_one)) ||
-                (compound && !fits(limits, type_range(op->getType()))))
-                report(op->getOperatorLoc());
+                (compound && !fits(limits, type_range(op->getType())))) {
+                if (compound || !bounded_division(*op)) report(op->getOperatorLoc());
+            }
             return true;
         }
         if (kind == BO_Shl || kind == BO_Shr || kind == BO_ShlAssign || kind == BO_ShrAssign) {

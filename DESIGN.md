@@ -339,6 +339,20 @@ Each intermediate native operation must fit its type before its interval is
 used. Escapes, reference bindings, captures, field mutation, volatile storage,
 unsafe jumps, assembly, and exhausted analysis budgets keep diagnostics.
 This is a conservative source proof, with no function-name exemptions.
+Const native local values retain their nondependent initializer interval only
+when it fits the declared storage and computation types. Parameter default
+arguments, references, volatile storage and mutable snapshots supply no such
+proof. Native left-shift summaries require nonnegative operands, an in-width
+count and a result representable in the actual computation type before reuse.
+Division/remainder can use dominating zero guards and a separate exclusion of
+the exact signed MIN/-1 pair. Both scalar operands must remain unmodified and
+unescaped; direct continue guards apply only to subsequent statements in their
+loop body. A guard in a completed nested loop supplies no outer proof.
+WideIntegerBits reconstructs every 128-bit pattern with a typed 63-bit high
+magnitude, an unsigned low word widened to i128 and an optional MIN128 offset.
+integer_fits admits non-128 widths in [1,65) before shifting; 128-bit input
+retains its full domain. Interval division also excludes MIN128/-1 adjacent
+to each native division, independently of its interval-level early guard.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

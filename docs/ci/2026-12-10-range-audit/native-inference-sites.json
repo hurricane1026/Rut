@@ -1,0 +1,87 @@
+{
+  "base": "36fe864b82a67a578b9b22326ff1cc0124157d24",
+  "sources": [
+    "include/rut/compiler/integer_type.h"
+  ],
+  "prover_sources": [
+    "scripts/clang/check_u64_to_i64.cc",
+    "scripts/clang/integer_arithmetic_cases.cc"
+  ],
+  "removed": [
+    [
+      "include/rut/compiler/integer_type.h",
+      29,
+      25,
+      "<<"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      29,
+      32,
+      "+"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      31,
+      41,
+      "-"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      33,
+      28,
+      "+"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      33,
+      41,
+      "<<"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      33,
+      49,
+      "+"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      105,
+      75,
+      "<<"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      106,
+      36,
+      "<<"
+    ],
+    [
+      "include/rut/compiler/integer_type.h",
+      323,
+      42,
+      "/"
+    ],
+    [
+      "include/rut/runtime/io_uring_memlock.h",
+      110,
+      29,
+      "%"
+    ],
+    [
+      "src/compiler/parser.cc",
+      6433,
+      37,
+      "/"
+    ],
+    [
+      "src/jit/codegen.cc",
+      2565,
+      32,
+      "+"
+    ]
+  ],
+  "remaining": [],
+  "total": 254,
+  "unchanged_source_proofs": 3
+}

@@ -1,5 +1,13 @@
 # CI and integer-range audit evidence
 
+## Native intermediate bounds and guarded division
+
+The [native inference report](native-inference.md) removes 12 candidates with
+const-local range propagation, safe shift summaries and dominating division
+guards. Full-width differential checks and ordinary/sanitized RIR tests pass;
+parameter defaults and unsafe aliases remain diagnostic. 254 entries remain
+(246 unannotated), with zero additions.
+
 ## RIR layouts and yield-heap proof bounds
 
 The [RIR/proof report](rir-layout-yield-proof.md) removes all 16 remaining RIR

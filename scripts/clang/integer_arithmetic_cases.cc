@@ -1256,3 +1256,145 @@ i64 getter_remainder_min_by_negative_one(range_int<INT64_MIN, 0> value, range_in
     // expected-warning@+1 {{integer arithmetic needs a range proof}}
     return value.value() % divisor.value();
 }
+
+// Const captures, wide shifts and dominating division guards.
+using I128 = __int128;
+I128 typed_high_half(range_int<0, kI64ExclusiveEnd> high, u64 low) {
+    const I128 upper = high.value();
+    const I128 lower = low;
+    return (upper << 64) + lower;
+}
+I128 oversized_high_half(range_int<0, kI64ExclusiveEnd> high) {
+    const I128 upper = high.value();
+    return upper << 65;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+I128 safe_negation(range_int<0, 64> shift) {
+    const I128 limit = I128{1} << shift.value();
+    return -limit;
+}
+I128 overflowing_shift(range_int<0, 128> shift) {
+    const I128 limit =
+        I128{1} << shift.value();  // expected-warning {{integer arithmetic needs a range proof}}
+    return -limit;                 // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 const_capture(range_int<0, 256> number) {
+    const i64 first = number.value();
+    const i64 second = first;
+    return second << 8;
+}
+i64 mutable_capture(range_int<0, 256> number) {
+    i64 value = number.value();
+    value = INT64_MAX;
+    return value << 8;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 reference_alias(i64& original) {
+    const i64& alias = original;
+    original = INT64_MAX;
+    return alias << 8;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 narrowing_before_shift(range_int<0, 1024> number) {
+    const signed char small = number.value();
+    return small << 31;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 guarded_division(i64 x, i64 y) {
+    if (y == 0) return 0;
+    if (x == INT64_MIN && y == -1) return 0;
+    return x / y;
+}
+i64 guarded_modulo(i64 x, i64 y) {
+    if (!y) return 0;
+    if (-1 == y && INT64_MIN == x) return 0;
+    return x % y;
+}
+i64 positive_divisor(i64 x, i64 y) {
+    if (y <= 0) return 0;
+    return x / y;
+}
+i64 guard_mutated(i64 x, i64 y) {
+    if (!y) return 0;
+    if (x == INT64_MIN && y == -1) return 0;
+    y = 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 wrong_minimum(i64 x, i64 y) {
+    if (!y) return 0;
+    if (x == INT32_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 partial_zero_guard(i64 x, i64 y) {
+    if (y == 0 && x == 17) return 0;
+    if (x == INT64_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 wrong_pair_operator(i64 x, i64 y) {
+    if (!y) return 0;
+    if (x != INT64_MIN || y != -1) return x / y;  // the exceptional pair is excluded
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+extern void change_value(i64*);
+i64 escaped_divisor(i64 x, i64 y) {
+    if (!y) return 0;
+    if (x == INT64_MIN && y == -1) return 0;
+    change_value(&y);
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 continue_guard(i64 x, i64 y) {
+    for (int i = 0; i < 2; ++i) {
+        if (y == 0) continue;
+        if (x == INT64_MIN && y == -1) return 0;
+        return x / y;
+    }
+    return 0;
+}
+i64 nested_continue_does_not_dominate(i64 x, i64 y) {
+    for (int i = 0; i < 2; ++i) {
+        if (y == 0) continue;
+    }
+    if (x == INT64_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 narrowed_pair_guard(i64 x, i64 y) {
+    if (!y) return 0;
+    if (static_cast<int>(x) == INT_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 wrong_zero_value(i64 x, i64 y) {
+    if (y == 1) return 0;
+    if (x == INT64_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 guarded_only_in_branch(i64 x, i64 y, bool flag) {
+    if (flag) {
+        if (!y) return 0;
+    }
+    if (x == INT64_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 volatile_divisor(i64 x, i64 input) {
+    volatile i64 y = input;
+    if (!y) return 0;
+    if (x == INT64_MIN && y == -1) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 branch_disjunction(i64 x, i64 y) {
+    if (y && (x != INT64_MIN || y != -1)) return x / y;
+    return 0;
+}
+u64 unsigned_division(u64 x, u64 y) {
+    if (!y) return 0;
+    return x / y;
+}
+using FixtureI32 = i32;  // RUT_32BIT: ABI fixture for signed 32-bit native arithmetic
+FixtureI32 signed32_division(FixtureI32 x, FixtureI32 y) {
+    if (!y) return 0;
+    if (x == INT32_MIN && y == -1) return 0;
+    return x / y;
+}
+i64 narrowed_const_negation(range_int<0, kI64ExclusiveEnd> input) {
+    const FixtureI32 value = input.value();
+    return -value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 volatile_capture(range_int<0, 256> input) {
+    const volatile i64 value = input.value();
+    return value << 8;  // expected-warning {{integer arithmetic needs a range proof}}
+}
