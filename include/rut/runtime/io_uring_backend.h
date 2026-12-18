@@ -304,6 +304,52 @@ struct IoUringBackend {
                                      TokenSlot conn_id,
                                      SqeLength max_len);
 
+    enum class UpstreamRecvMode : u8 {
+        Multishot,
+        Bounded,
+        Direct,
+        FirstResponse,
+        BufferedResponse
+    };
+
+    class RUT_CONSUMABLE(unknown) UpstreamSubmission {
+        friend struct IoUringBackend;
+        i64 slot;
+        IoUpstreamEpisode episode;
+        using SqeFd = decltype(io_uring_sqe::fd);  // RUT_32BIT: ABI SQE file descriptor.
+        SqeFd fd;
+        IoEventType type;
+        bool direct;
+
+        explicit UpstreamSubmission()
+            : slot(-1), episode(0), fd(-1), type(IoEventType::Count), direct(false) {}
+        UpstreamSubmission(const Connection& conn, IoEventType operation, bool direct_recv);
+
+    public:
+        UpstreamSubmission(const UpstreamSubmission&) = delete;
+        [[nodiscard]] UpstreamSubmission& operator=(const UpstreamSubmission&) = delete;
+
+        RUT_CALLABLE_WHEN(consumed)
+        ~UpstreamSubmission() {
+            if (slot >= 0) RUT_TRAP("unrecorded upstream operation");
+        }
+
+        RUT_TEST_TYPESTATE(unconsumed)
+        [[nodiscard]] explicit operator bool() const { return slot >= 0; }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void record(Connection& conn);
+    };
+
+    [[nodiscard]] UpstreamSubmission submit_upstream_recv(Connection& conn,
+                                                          UpstreamRecvMode mode,
+                                                          SqeLength len = 0,
+                                                          u8* dst RUT_ASYNC_RETAINED = nullptr);
+    [[nodiscard]] UpstreamSubmission submit_upstream_send(Connection& conn,
+                                                          const u8* buf RUT_ASYNC_RETAINED,
+                                                          i64 len);
+
     // Same as add_recv but encodes UpstreamRecv in user_data so dispatch
     // can distinguish upstream vs client recv CQEs.
     bool add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode = 1);

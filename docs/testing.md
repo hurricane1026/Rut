@@ -228,6 +228,14 @@ backend preserves the token on partial writes. Dispatch checks the armed
 target before accounting, and close tracks the target and its cancellation
 separately. Standalone backend calls can still use generation zero.
 
+The io_uring event loop uses a linear `UpstreamSubmission` for upstream
+sends and receives, including health probes, response deadlines and
+direct body reads. Each successful submission must be checked and recorded
+once. Recording verifies the slot, upstream episode and descriptor, then
+arms the corresponding direction and increments the pending count. A
+deferred receive creates no receipt until a new SQE is queued. The episode
+identifies the upstream connection, not individual operations within it.
+
 On Linux, io_uring downstream and upstream receive pauses return a linear
 `RecvPauseSubmission`. Check the result and call `record(conn)` exactly
 once on success. The cancel owns a separate count from the receive target.

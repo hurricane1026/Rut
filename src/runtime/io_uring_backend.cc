@@ -853,6 +853,70 @@ bool IoUringBackend::queue_recv(decltype(io_uring_sqe::fd) fd,
     return true;
 }
 
+IoUringBackend::UpstreamSubmission::UpstreamSubmission(const Connection& conn,
+                                                       IoEventType operation,
+                                                       bool direct_recv)
+    : slot(range_int{conn.id}.value()),
+      episode(conn.upstream_episode),
+      fd(conn.upstream_fd),
+      type(operation),
+      direct(direct_recv) {}
+
+void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
+    const bool recv = type == IoEventType::UpstreamRecv;
+    bool& armed = recv ? conn.upstream_recv_armed : conn.upstream_send_armed;
+    if (slot < 0 || slot != range_int{conn.id}.value() || episode != conn.upstream_episode ||
+        fd != conn.upstream_fd || armed || !try_add_to(&conn.pending_ops, 1))
+        RUT_TRAP("invalid upstream submission accounting");
+    armed = true;
+    if (recv) {
+        conn.upstream_recv_direct_armed = direct;
+        conn.upstream_recv_pause_rearm_pending = false;
+    }
+    slot = -1;
+}
+
+IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_recv(Connection& conn,
+                                                                        UpstreamRecvMode mode,
+                                                                        SqeLength len,
+                                                                        u8* dst) {
+    if (conn.upstream_recv_armed || conn.upstream_recv_pause_cancel_pending ||
+        conn.upstream_recv_cancel_inflight || conn.pending_ops == UINT32_MAX)
+        return UpstreamSubmission{};
+    const auto fd = conn.upstream_fd;
+    const auto id = conn.id;
+    const auto episode = conn.upstream_episode;
+    bool queued = false;
+    switch (mode) {
+        case UpstreamRecvMode::Multishot:
+            queued = add_recv_upstream(fd, id, episode);
+            break;
+        case UpstreamRecvMode::Bounded:
+            queued = add_recv_upstream_once(fd, id, episode, len);
+            break;
+        case UpstreamRecvMode::Direct:
+            queued = add_recv_upstream_direct(fd, id, episode, dst, len);
+            break;
+        case UpstreamRecvMode::FirstResponse:
+        case UpstreamRecvMode::BufferedResponse: {
+            const bool buffered = mode == UpstreamRecvMode::BufferedResponse;
+            queued = add_first_response_recv(fd, id, episode, buffered, buffered);
+            break;
+        }
+    }
+    if (!queued) return UpstreamSubmission{};
+    return UpstreamSubmission{conn, IoEventType::UpstreamRecv, mode == UpstreamRecvMode::Direct};
+}
+
+IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_send(Connection& conn,
+                                                                        const u8* buf,
+                                                                        i64 len) {
+    if (conn.upstream_send_armed || conn.pending_ops == UINT32_MAX ||
+        !add_send_upstream(conn.upstream_fd, conn.id, buf, len, conn.upstream_episode))
+        return UpstreamSubmission{};
+    return UpstreamSubmission{conn, IoEventType::UpstreamSend, false};
+}
+
 bool IoUringBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) {
     if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode)) return false;
     io_uring_sqe* sqe = get_sqe_flushing();
