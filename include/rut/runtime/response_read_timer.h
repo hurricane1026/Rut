@@ -15,10 +15,8 @@ namespace rut {
                                                              u64 now_ns) {
     u64 deadline = 0;
     // RUT_INTEGER_RANGE: both timestamps can use the full u64 range.
-    if (last_progress_ns == 0 || add_overflow(last_progress_ns, timeout_ns, &deadline) ||
-        now_ns >= deadline)
-        return 0;
-    // The guard establishes now_ns < deadline, so both differences fit u64.
+    if (last_progress_ns == 0 || add_overflow(last_progress_ns, timeout_ns, &deadline)) return 0;
+    // Underflow rejects elapsed or exact deadlines (now_ns >= deadline).
     u64 remaining_ns = 0;
     u64 rounded = 0;
     if (sub_overflow(deadline, now_ns, &remaining_ns) ||

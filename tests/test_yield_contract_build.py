@@ -315,13 +315,14 @@ def main():
         header = "rut/runtime/response_read_timer.h"
         check(compiler, root, overlay, source=runtime)
         for before, after in [
-            ("bounded_quotient<1'000'000>(kRounded) + range_int<1, 2>{}",
-             "bounded_quotient<1'000'000>(kRounded + 1'000'000)"),
-            ("bounded_quotient<1'000'000>(kRounded) + range_int<1, 2>{}",
-             "bounded_quotient<1'000'000>(kRounded + 1)"),
+            ("bounded_quotient<1'000'000>(rounded) + range_int<1, 2>{}",
+             "bounded_quotient<1'000'000>(rounded + 1'000'000)"),
+            ("bounded_quotient<1'000'000>(rounded) + range_int<1, 2>{}",
+             "bounded_quotient<1'000'000>(rounded + 1)"),
             ('kMillis.min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{}).to<u32>()',
              "static_cast<u32>(kMillis.value())"),
-            ("now_ns >= deadline", "now_ns > deadline"),
+            ("sub_overflow(remaining_ns, u64{1}, &rounded)",
+             "remaining_ns != 0 && sub_overflow(remaining_ns, u64{1}, &rounded)"),
             ("last_progress_ns == 0 || ", ""),
         ]:
             probe = mutate(root / "include", overlay, header, before, after)

@@ -63,11 +63,10 @@ public:
         return ModularBits{detail::ModularAccess::template shift_left<Shift>(bits_)};
     }
 
-    template <i64 Begin, __int128_t End>
-        requires(Begin >= 0 && End <= __int128_t{sizeof(T)} * __CHAR_BIT__)
-    [[nodiscard,
-      gnu::always_inline]] constexpr ModularBits shift_left(range_int<Begin, End> distance) const {
-        const T factor = T{1} << distance.value();
+    template <i64 B, __int128_t E>
+        requires(B >= 0 && E <= __int128_t{sizeof(T)} * __CHAR_BIT__)
+    [[nodiscard, gnu::always_inline]] constexpr ModularBits shift_left(range_int<B, E> dist) const {
+        const T factor = T{1} << dist.value();
         return ModularBits{detail::ModularAccess::mul(bits_, factor)};
     }
 
