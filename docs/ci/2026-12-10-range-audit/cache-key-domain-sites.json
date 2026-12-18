@@ -1,0 +1,97 @@
+{
+  "base": "e1372fdb2ef904cec46cc9495cccb05c041d1615",
+  "sources": [
+    "src/runtime/http_cache.cc",
+    "include/rut/runtime/cache_table.h",
+    "src/runtime/ec_public_key.cc"
+  ],
+  "removed": [
+    [
+      "include/rut/runtime/cache_table.h",
+      109,
+      34,
+      "*"
+    ],
+    [
+      "include/rut/runtime/cache_table.h",
+      111,
+      11,
+      "*="
+    ],
+    [
+      "include/rut/runtime/cache_table.h",
+      213,
+      11,
+      "*="
+    ],
+    [
+      "include/rut/runtime/cache_table.h",
+      259,
+      51,
+      "*"
+    ],
+    [
+      "include/rut/runtime/cache_table.h",
+      283,
+      60,
+      "+"
+    ],
+    [
+      "include/rut/runtime/cache_table.h",
+      290,
+      35,
+      "+"
+    ],
+    [
+      "src/runtime/ec_public_key.cc",
+      56,
+      36,
+      "<<"
+    ],
+    [
+      "src/runtime/ec_public_key.cc",
+      171,
+      22,
+      "++"
+    ],
+    [
+      "src/runtime/http_cache.cc",
+      100,
+      21,
+      "++"
+    ],
+    [
+      "src/runtime/http_cache.cc",
+      127,
+      9,
+      "++"
+    ],
+    [
+      "src/runtime/http_cache.cc",
+      154,
+      9,
+      "++"
+    ],
+    [
+      "src/runtime/http_cache.cc",
+      160,
+      60,
+      "*"
+    ],
+    [
+      "src/runtime/http_cache.cc",
+      423,
+      13,
+      "++"
+    ],
+    [
+      "src/runtime/http_cache.cc",
+      513,
+      57,
+      "+"
+    ]
+  ],
+  "remaining": [],
+  "total": 150,
+  "unchanged_source_proofs": 0
+}

@@ -415,6 +415,15 @@ Division/remainder guards can independently exclude either member of the signed
 MIN/-1 exceptional pair, in addition to excluding zero. Facts require stable
 operands and dominating structured control flow: braced switch arms preserve
 local guards; a later case label must not inherit guards it can bypass.
+HTTP-cache control/token cursors retain the full nonnegative i64 string domain,
+including terminal positions. Host counts use the parser's physical header
+limit; buffered response lengths admit both operands before typed addition and
+final total admission. EC JWKS scanning uses a sixteen-entry count and a separate
+[0,16) array slot for compile-time .at() checks. Its base64 accumulator and cache
+hash mixing retain explicit unsigned modulo semantics. Cache registry seqlock
+publication keeps its native u32 wrap, memory orders and odd-before-descriptor /
+even-after-descriptor ordering, including rollover through zero; narrowing or
+saturating generations would change the existing protocol.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

@@ -80,25 +80,26 @@ struct Controls {
     CacheDeltaSeconds min_fresh;
 };
 [[nodiscard]] bool controls(Str text, Controls& out, bool response) {
-    i64 begin = 0;
+    StrLength begin;
     while (begin < text.len.value()) {
-        i64 end = begin;
+        StrLength end = begin;
         bool quoted = false;
         for (; end < text.len.value(); ++end) {
-            if (text.ptr[end] == '"') quoted = !quoted;
-            if (!quoted && text.ptr[end] == ',') break;
-            if (text.ptr[end] == '\\') return false;  // conservative on escaped extension values
+            if (text.ptr[end.index()] == '"') quoted = !quoted;
+            if (!quoted && text.ptr[end.index()] == ',') break;
+            if (text.ptr[end.index()] == '\\')
+                return false;  // conservative on escaped extension values
         }
         if (quoted) return false;
-        const Str item = trim(text.slice(begin, end));
+        const Str item = trim(text.slice(begin.value(), end.value()));
         if (!item.len.value()) return false;
-        i64 separator = 0;
-        while (separator < item.len.value() && item.ptr[separator] != '=') ++separator;
+        StrLength separator;
+        while (separator < item.len.value() && item.ptr[separator.index()] != '=') ++separator;
         const Str name = trim({item.ptr, separator});
         if (!valid_name(name)) return false;
         const bool valued = separator < item.len.value();
         if (valued) ++separator;
-        const Str value = valued ? trim(item.slice(separator, item.len.value())) : Str{};
+        const Str value = valued ? trim(item.slice(separator.value(), item.len.value())) : Str{};
         if (eq(name, "no-store", 8) || eq(name, "no-cache", 8) ||
             (response && eq(name, "private", 7)))
             out.blocked = true;
@@ -139,11 +140,11 @@ bool hop_header(Str name) {
            eq(name, "trailer", 7) || eq(name, "upgrade", 7);
 }
 [[nodiscard]] bool token_list(Str text, bool vary) {
-    i64 begin = 0;
+    StrLength begin;
     while (begin < text.len.value()) {
-        i64 end = begin;
-        while (end < text.len.value() && text.ptr[end] != ',') ++end;
-        const Str name = trim(text.slice(begin, end));
+        StrLength end = begin;
+        while (end < text.len.value() && text.ptr[end.index()] != ',') ++end;
+        const Str name = trim(text.slice(begin.value(), end.value()));
         if (!valid_name(name)) return false;
         if (vary) {
             if (eq(name, "*", 1) || ignored_key_header(name) || hop_header(name)) return false;
@@ -157,7 +158,7 @@ bool hop_header(Str name) {
 }
 [[nodiscard]] u64 hash_bytes(u64 hash, const void* bytes, i64 size) {
     const auto* data = static_cast<const u8*>(bytes);
-    for (i64 i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
+    for (i64 i = 0; i < size; ++i) hash = wrapping_mul(hash ^ data[i], u64{1099511628211ull});
     return hash;
 }
 [[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {
@@ -409,7 +410,7 @@ struct ResponseInfo {
         return false;
     key.http10 = req.version == HttpVersion::Http10;
     Str host{};
-    u32 hosts = 0;
+    range_int<0, __int128_t{kMaxHeaders} + 1> hosts;
     Controls policy;
     bool blocked = req.method != HttpMethod::GET || req.chunked || req.content_length_count > 1 ||
                    (req.has_content_length && req.content_length != 0);
@@ -505,15 +506,12 @@ struct ResponseInfo {
         info.parsed.status_code != 200 || info.parsed.headers_truncated || info.parsed.chunked ||
         !info.parsed.has_content_length || info.parsed.content_length_count != 1)
         return false;
-    if (info.parsed.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
-        info.parsed.content_length >
-            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
-        return false;
-    const i64 response_size =
-        range_int{parser.header_end}.template to<i64>() + info.parsed.content_length;
     using BufferedLength = range_int<0, kMaxBufferedResponse + 1>;
-    BufferedLength checked;
-    if (!checked.try_set(response_size)) return false;
+    BufferedLength header_length, body_length, checked;
+    if (!header_length.try_set(parser.header_end) ||
+        !body_length.try_set(info.parsed.content_length) ||
+        !checked.try_set((header_length + body_length).value()))
+        return false;
     *total = checked.value();
     return true;
 }

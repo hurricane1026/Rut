@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## Cache cursors, finite key sets and modulo publication
+
+The [cache/key report](cache-key-domains.md) removes fourteen candidates with
+typed string/response/count intermediates and explicit unsigned hash/seqlock
+modulo operations. Differential helpers, rollover and real JWKS boundary imports,
+focused suites and full policy gate pass. 150 entries remain (142 unannotated).
+
 ## Analyzer folding widths and stable division exclusions
 
 The [analyzer shift report](analyzer-shifts.md) removes fourteen candidates with

@@ -53,7 +53,7 @@ bool coordinate(Str input, u8 (&output)[32]) {
             value = 63;
         else
             return false;
-        accumulator = (accumulator << 6) | value;
+        accumulator = wrapping_shift_left<6>(accumulator) | value;
         const auto appended = pending + range_constant<6>();
         pending = bounded_remainder<8>(appended.to_u64());
         if (appended >= 8) {
@@ -150,10 +150,12 @@ bool EcP256PublicKey::load_es256_jwks(Str jwks, Str configured_kid) {
     if (keys == json::kNone || document.nodes[keys].kind != json::Kind::Array) return false;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     i64 lengths[Es256KeySet::kMaxKeys];
-    i64 count = 0, selected = json::kNone;
+    range_int<0, Es256KeySet::kMaxKeys + 1> count;
+    i64 selected = json::kNone;
     for (i64 node = document.nodes[keys].child; node != json::kNone;
          node = document.nodes[node].next) {
-        if (count == Es256KeySet::kMaxKeys || document.nodes[node].kind != json::Kind::Object)
+        range_int<0, Es256KeySet::kMaxKeys> slot;
+        if (!slot.try_set(count.value()) || document.nodes[node].kind != json::Kind::Object)
             return false;
         i64 kid = json::kNone;
         for (i64 member = document.nodes[node].child; member != json::kNone;
@@ -163,12 +165,13 @@ bool EcP256PublicKey::load_es256_jwks(Str jwks, Str configured_kid) {
             if (Str{document.scratch, name.len}.eq(lit_str("kid"))) kid = member;
         }
         if (kid == json::kNone) return false;
-        json::Writer id{ids[count], sizeof(ids[count])};
+        json::Writer id{slot.at(ids), sizeof(slot.at(ids))};
         if (!document.string(kid, id) || !id.ok || !id.len) return false;
-        const Str kValue{ids[count], id.len};
+        const Str kValue{slot.at(ids), id.len};
         for (i64 i = 0; i < count; ++i)
             if (kValue.eq({ids[i], lengths[i]})) return false;
-        lengths[count++] = id.len;
+        count = slot + range_constant<1>();
+        slot.at(lengths) = id.len;
         if (kValue.eq(configured_kid)) selected = node;
     }
     if (selected == json::kNone) return false;
