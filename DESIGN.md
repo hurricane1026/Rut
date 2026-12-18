@@ -884,6 +884,15 @@ re-entry checks. Open-stream counts and access-log look-ahead use the same
 finite-domain approach; no connection/exchange layout or callback ordering
 changes.
 
+FlightLedger state encodings carry their finite 0–999 domain, with -1 reserved
+for invalid lane combinations. Two-lane compression retains its 0–199 range.
+The exhaustive traversal uses bounded state indices, queue counts and typed
+queue elements; each enqueue/dequeue transfers a proven successor. The
+mandatory compile-time safety/conservation/liveness assertion is compiled once
+in `src/runtime/flight_ledger.cc`, an unconditional `rut_runtime` source,
+instead of re-evaluating the same proof in every including translation unit.
+The callable model verifier and the full three-lane test remain available.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

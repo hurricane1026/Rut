@@ -421,3 +421,37 @@ TEST(flight_ledger, iouring_tagged_send_close_underflow_quarantines_without_recl
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(flight_ledger, state_encoding_is_bounded_unique_and_rejects_invalid_lanes) {
+    bool seen[1000]{};
+    i64 count = 0;
+    for (u8 a = 0; a < 5; ++a)
+        for (u8 b = 0; b < 5; ++b)
+            for (u8 c = 0; c < 5; ++c)
+                for (u8 flags = 0; flags < 8; ++flags) {
+                    FlightStateModel model;
+                    const u8 codes[] = {a, b, c};
+                    const u8 bits[] = {FlightStateModel::kRecvBit,
+                                       FlightStateModel::kSendBit,
+                                       FlightStateModel::kUpstreamBit};
+                    for (u8 lane = 0; lane < 3; ++lane) {
+                        if (codes[lane] == 1 || codes[lane] == 2 || codes[lane] == 3)
+                            model.target_mask |= bits[lane];
+                        if (codes[lane] == 2 || codes[lane] == 4) model.cancel_mask |= bits[lane];
+                        if (codes[lane] == 3) model.cancel_retry_mask |= bits[lane];
+                    }
+                    model.timer_owned = (flags & 4) != 0;
+                    model.batch_pinned = (flags & 2) != 0;
+                    model.closing = (flags & 1) != 0;
+                    range_int<0, 1000> id;
+                    REQUIRE(id.try_set(model.encode_valid_state().value()));
+                    CHECK_FALSE(id.at(seen));
+                    id.at(seen) = true;
+                    ++count;
+                }
+    CHECK_EQ(count, 1000);
+    for (const auto present : seen) CHECK(present);
+    FlightStateModel invalid;
+    invalid.cancel_retry_mask = FlightStateModel::kRecvBit;
+    CHECK_EQ(invalid.encode_valid_state().value(), -1);
+}

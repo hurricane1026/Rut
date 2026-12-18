@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
@@ -377,7 +378,7 @@ public:
     }
 #pragma GCC diagnostic pop
 
-    [[nodiscard]] constexpr i64 encode_valid_state() const {
+    [[nodiscard]] constexpr range_int<-1, 1000> encode_valid_state() const {
         auto lane_code = [](bool target, bool cancel, bool retry) constexpr -> i64 {
             if (!target && !cancel && !retry) return 0;
             if (target && !cancel && !retry) return 1;
@@ -386,21 +387,26 @@ public:
             if (!target && cancel && !retry) return 4;
             return -1;
         };
-        const i64 l0 = lane_code((target_mask & kRecvBit) != 0,
-                                 (cancel_mask & kRecvBit) != 0,
-                                 (cancel_retry_mask & kRecvBit) != 0);
-        const i64 l1 = lane_code((target_mask & kSendBit) != 0,
-                                 (cancel_mask & kSendBit) != 0,
-                                 (cancel_retry_mask & kSendBit) != 0);
-        const i64 l2 = lane_code((target_mask & kUpstreamBit) != 0,
-                                 (cancel_mask & kUpstreamBit) != 0,
-                                 (cancel_retry_mask & kUpstreamBit) != 0);
-        if (l0 < 0 || l1 < 0 || l2 < 0) return -1;
-        i64 code = ((l0 * 5 + l1) * 5 + l2);
-        code = code * 2 + (timer_owned ? 1 : 0);
-        code = code * 2 + (batch_pinned ? 1 : 0);
-        code = code * 2 + (closing ? 1 : 0);
-        return code;
+        const i64 raw_l0 = lane_code((target_mask & kRecvBit) != 0,
+                                     (cancel_mask & kRecvBit) != 0,
+                                     (cancel_retry_mask & kRecvBit) != 0);
+        const i64 raw_l1 = lane_code((target_mask & kSendBit) != 0,
+                                     (cancel_mask & kSendBit) != 0,
+                                     (cancel_retry_mask & kSendBit) != 0);
+        const i64 raw_l2 = lane_code((target_mask & kUpstreamBit) != 0,
+                                     (cancel_mask & kUpstreamBit) != 0,
+                                     (cancel_retry_mask & kUpstreamBit) != 0);
+        range_int<0, 5> l0, l1, l2;
+        if (!l0.try_set(raw_l0) || !l1.try_set(raw_l1) || !l2.try_set(raw_l2))
+            return range_constant<-1>();
+        const auto flag = [](bool value) constexpr -> range_int<0, 2> {
+            if (value) return range_constant<1>();
+            return range_constant<0>();
+        };
+        const auto lanes = (l0.scaled_by<5>() + l1).scaled_by<5>() + l2;
+        const auto flags =
+            flag(timer_owned).scaled_by<4>() + flag(batch_pinned).scaled_by<2>() + flag(closing);
+        return lanes.scaled_by<8>() + flags;
     }
 };
 
@@ -490,39 +496,50 @@ template <bool kIncludeUpstreamLane>
         FlightAction::DuplicateOrStaleCqe,
     };
 
-    auto encode = [](const FlightStateModel& s) constexpr -> i64 {
-        const i64 full = s.encode_valid_state();
-        if (full < 0) return -1;
+    using StateEncoding = range_int<-1, kMaxStates>;
+    auto encode = [](const FlightStateModel& s) constexpr -> StateEncoding {
+        range_int<0, 1000> full;
+        if (!full.try_set(s.encode_valid_state().value())) return range_constant<-1>();
         if constexpr (kIncludeUpstreamLane) {
             return full;
         } else {
             // Upstream lane is always 0 when excluded; compress index to [0, 200).
-            const i64 flags = full % 8;
-            const i64 lanes = full / 8;
-            const i64 l0 = lanes / 25;
-            const i64 l1 = (lanes / 5) % 5;
-            const i64 l2 = lanes % 5;
-            if (l2 != 0) return -1;
-            return (l0 * 5 + l1) * 8 + flags;
+            const auto flags = bounded_remainder<8>(full.to_u64());
+            const auto lanes = full.divided_by<8>();
+            const auto l0 = lanes.divided_by<25>();
+            const auto l1 = bounded_remainder<5>(lanes.divided_by<5>().to_u64());
+            const auto l2 = bounded_remainder<5>(lanes.to_u64());
+            if (l2 != 0) return range_constant<-1>();
+            return (l0.scaled_by<5>() + l1).scaled_by<8>() + flags;
         }
     };
 
     bool visited[kMaxStates]{};
     FlightStateModel states[kMaxStates]{};
-    i64 queue[kMaxStates]{};
-    i64 head = 0;
-    i64 tail = 0;
+    using StateIndex = range_int<0, kMaxStates>;
+    StateIndex queue[kMaxStates]{};
+    range_int<0, kMaxStates + 1> head, tail;
+    auto enqueue = [&](StateIndex id) constexpr -> bool {
+        StateIndex slot;
+        if (!slot.try_set(tail.value())) return false;
+        slot.at(queue) = id;
+        tail = slot + range_constant<1>();
+        return true;
+    };
 
     const FlightStateModel init{};
-    const i64 init_id = encode(init);
-    if (init_id < 0 || init_id >= kMaxStates) return false;
-    visited[init_id] = true;
-    states[init_id] = init;
-    queue[tail++] = init_id;
+    StateIndex init_id;
+    if (!init_id.try_set(encode(init).value())) return false;
+    init_id.at(visited) = true;
+    init_id.at(states) = init;
+    if (!enqueue(init_id)) return false;
 
-    while (head < tail) {
-        const i64 cur_id = queue[head++];
-        const FlightStateModel cur = states[cur_id];
+    while (head < tail.value()) {
+        StateIndex slot;
+        if (!slot.try_set(head.value())) return false;
+        const auto cur_id = slot.at(queue);
+        head = slot + range_constant<1>();
+        const FlightStateModel cur = cur_id.at(states);
 
         // Theorem 1 (Conservation): pending_ops exactly equals active targets + cancels.
         if (cur.pending_ops != cur.expected_pending_ops()) return false;
@@ -572,12 +589,12 @@ template <bool kIncludeUpstreamLane>
         auto explore = [&](FlightAction action) constexpr -> bool {
             const FlightStateModel next = cur.step(action);
             if (next.quarantined) return false;
-            const i64 next_id = encode(next);
-            if (next_id < 0 || next_id >= kMaxStates) return false;
-            if (!visited[next_id]) {
-                visited[next_id] = true;
-                states[next_id] = next;
-                queue[tail++] = next_id;
+            StateIndex next_id;
+            if (!next_id.try_set(encode(next).value())) return false;
+            if (!next_id.at(visited)) {
+                next_id.at(visited) = true;
+                next_id.at(states) = next;
+                if (!enqueue(next_id)) return false;
             }
             return true;
         };
@@ -595,9 +612,11 @@ template <bool kIncludeUpstreamLane>
 
     // Theorem 5 (Liveness): every reachable state can deterministically drain
     // to a quiescent closed state (no permanent slot/slice deadlock).
-    for (i64 id = 0; id < kMaxStates; id++) {
-        if (!visited[id]) continue;
-        FlightStateModel s = states[id];
+    checked_index_range<kMaxStates> indices;
+    if (!decltype(indices)::try_make(kMaxStates, &indices)) return false;
+    for (const auto id : indices) {
+        if (!id.at(visited)) continue;
+        FlightStateModel s = id.at(states);
         s = s.step(FlightAction::BeginClose);
         s = s.step(FlightAction::RetryCancelRecv);
         s = s.step(FlightAction::RetryCancelSend);
@@ -620,8 +639,5 @@ template <bool kIncludeUpstreamLane>
 [[nodiscard]] consteval bool verify_flight_state_model_exhaustive() {
     return verify_flight_state_model_bfs<false>();
 }
-
-static_assert(verify_flight_state_model_exhaustive(),
-              "FlightStateModel exhaustive safety/conservation/liveness proof failed");
 
 }  // namespace rut

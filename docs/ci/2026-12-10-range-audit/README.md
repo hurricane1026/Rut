@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## FlightLedger model bounds and proof consolidation
+
+The [model report](flight-model-bounds.md) removes all 16 arithmetic candidates
+and keeps the mandatory compile-time proof in one runtime source. Header-only
+syntax time falls to about 31% of baseline on this host. All nine model cases
+pass normal and sanitizer/leak runs; the project retains 452 entries.
+
 ## gRPC header and snapshot bounds
 
 The [gRPC report](grpc-header-bounds.md) removes all 25 candidates in the
