@@ -73,7 +73,8 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     range_int<0, 64> leading_zeros;
     if (!leading_zeros.try_set(LeadingZeros::count_leading_zeros(hash).value())) return {};
     using Wide = unsigned __int128;
-    Wide x = Wide{hash} << leading_zeros.to_u64();
+    const Wide wide_hash{hash};
+    Wide x = wide_hash << leading_zeros.to_u64();
     u32 fraction = 0;
     // Visit each fractional bit exactly once, from most to least significant.
     for (u32 bit = u32{1} << (kFractionBits - 1); bit != 0; bit >>= 1) {

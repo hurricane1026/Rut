@@ -268,7 +268,7 @@ void rut_helper_req_routing_string(void* conn,
         const auto kRemaining = range_int<262144, 262145>{} - target_length;
         auto& arena = connection.json_arena;
         if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-            __int128_t{arena.space_used()} > __int128_t{kRemaining.value()})
+            arena.space_used() > kRemaining.to_u64())
             return;
         auto* bytes = reinterpret_cast<char*>(arena.alloc(target_len));
         i64 normalized_length = 0;
@@ -584,7 +584,7 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
     auto& arena = conn.json_arena;
     const auto kRemaining = range_int<262144, 262145>{} - frame_bytes - request_bytes;
     if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
-        __int128_t{arena.space_used()} > kRemaining.value())
+        arena.space_used() > kRemaining.to_u64())
         return nullptr;
     void* frame_storage = arena.alloc(size);
     if (!frame_storage) return nullptr;
@@ -601,13 +601,14 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
     for (u32 i = 0; i < kParamCount; ++i) {
         auto& param = ctx.route_params[i];
         const uintptr_t kValueStart = reinterpret_cast<uintptr_t>(param.value);
-        // RUT_INTEGER_RANGE: addresses can use the full uintptr_t range.
-        const auto kDistance = __int128_t{kValueStart} - __int128_t{kRequestStart};
-        if (!param.value || kDistance < 0 || kDistance > length) continue;
-        const u32 kOffset = static_cast<u32>(kDistance);
-        const auto kAvailable = request_bytes - range_int(kOffset);
+        if (!param.value || kValueStart < kRequestStart) continue;
+        const u64 distance =
+            wrap_seq<RingSeqTag>(kValueStart).distance_since(wrap_seq<RingSeqTag>(kRequestStart));
+        range_int<0, 262145> offset;
+        if (distance > request_bytes.to_u64() || !offset.try_set(distance)) continue;
+        const auto kAvailable = request_bytes - offset;
         if (param.value_len < 0 || param.value_len > kAvailable.value()) continue;
-        param.value = reinterpret_cast<const char*>(snapshot + range_int(kOffset).value());
+        param.value = reinterpret_cast<const char*>(snapshot + offset.value());
     }
     __builtin_memcpy(ctx.slots(), static_cast<const void*>(&frame), sizeof(HttpCallFrameHeader*));
     return frame;
@@ -646,7 +647,8 @@ extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
                                       opening ? Str{} : Str{data, data_length},
                                       amount,
                                       timeout);
-    if (reply.status == NetReply::kPending) return (u64{reply.retry_ms} << 32) | 0x80000000u;
+    if (reply.status == NetReply::kPending)
+        return (range_int{reply.retry_ms}.to_u64() << 32) | 0x80000000u;
     if (reply.status != 0) return 0;
     *scalar = reply.scalar;
     if (reply.length) {
@@ -710,7 +712,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
             reply = http_call_for_request(connection, endpoint, {request, request_len}, timeout);
     }
     if (reply.status == static_cast<i32>(0x80000000u))
-        return (u64{reply.retry_ms} << 32) | 0x80000000u;
+        return (range_int{reply.retry_ms}.to_u64() << 32) | 0x80000000u;
     Str result{reply.document, reply.length};
     if (reply.status != 0) {
         result = reply.status == -2 ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"timeout\"}")
@@ -1060,7 +1062,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
                                  kMethod,
                                  {reinterpret_cast<const char*>(kTarget), cursor - kTarget},
                                  timeout_ms);
-    if (kReply.status == INT32_MIN) return (u64{kReply.retry_ms} << 32) | 0x80000000u;
+    if (kReply.status == INT32_MIN)
+        return (range_int{kReply.retry_ms}.to_u64() << 32) | 0x80000000u;
     if (kReply.status == 1) {
         range_int<1, sizeof(policy.identity_header)> name_length;
         if (!name_length.try_set(strnlen(policy.identity_header, sizeof(policy.identity_header))))
@@ -1103,7 +1106,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
         return 0;
     const auto kReply = verify_password_for_request(connection, password, kRecordView, timeout_ms);
     if (kReply.status == PasswordRequestStatus::Pending)
-        return (u64{kReply.retry_ms} << 32) | 0x80000000u;
+        return (range_int{kReply.retry_ms}.to_u64() << 32) | 0x80000000u;
     if (kReply.status == PasswordRequestStatus::Matched) return 1;
     if (kReply.status == PasswordRequestStatus::Rejected) return 0;
     if (kReply.status == PasswordRequestStatus::TimedOut) return 0xfffffffeu;

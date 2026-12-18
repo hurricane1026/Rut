@@ -316,7 +316,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     connection.connection.keep_alive = scenario.request_len == 0 || parsed_request.keep_alive;
     connection.connection.request_config.set_borrowed(&scenario.target->program.config);
 
-    (void)connection.connection.capture_routing_host(parsed_request);
+    connection.connection.capture_routing_host(parsed_request);
     RouteParam route_params[kMaxRouteParams]{};
     u32 route_param_count = 0;
     const RouteEntry* route =
@@ -523,10 +523,10 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     }
 
     if (out.harness.outcome == Outcome::Passed && out.has_terminal)
-        (void)account_terminal_output(harness, out.harness, connection.connection, out.terminal);
+        account_terminal_output(harness, out.harness, connection.connection, out.terminal);
 
     if (out.has_terminal && out.harness.outcome == Outcome::Passed)
-        (void)publish_terminal(harness, out.harness, out.terminal, out.harness.virtual_time_us);
+        publish_terminal(harness, out.harness, out.terminal, out.harness.virtual_time_us);
 
     if (out.harness.outcome == Outcome::Passed && out.has_terminal &&
         !expectation_matches(scenario.expected, out.terminal)) {
@@ -548,7 +548,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         event.value0 = out.connection_invariant_violations;
         if (range_int{out.harness.semantic_events} < harness.limits.max_semantic_events &&
             add_harness_count(&out.harness.semantic_events, range_constant<1>())) {
-            (void)harness.observations.publish(event);
+            harness.observations.publish(event);
         }
     }
     connection.destroy();

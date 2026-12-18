@@ -8,8 +8,8 @@
 namespace rut {
 inline char route_host_lower(char byte) {
     range_int<'A', 'Z' + 1> upper;
-    if (!upper.try_set(u8(byte))) return byte;
-    return char((upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>());
+    if (!upper.try_set(byte_value(byte))) return byte;
+    return (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<char>();
 }
 inline bool route_host_ipv6(Str host, in6_addr* address) {
     range_int<4, 48> length;

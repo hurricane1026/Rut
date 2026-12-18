@@ -4793,7 +4793,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
-        if (arg.int_value <= 0 || arg.int_value > i32{kMaxTupleSlots})
+        if (arg.int_value <= 0 || arg.int_value > range_constant<kMaxTupleSlots>().value())
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
@@ -18285,7 +18285,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
-        if (arg.int_value <= 0 || arg.int_value > i32{kMaxTupleSlots})
+        if (arg.int_value <= 0 || arg.int_value > range_constant<kMaxTupleSlots>().value())
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot out of range"));
@@ -20104,7 +20104,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     };
     auto placeholder_slot_expr =
         [&](const HirExpr& source, i32 slot, Span span) -> FrontendResult<HirExpr> {
-        if (slot <= 0 || slot > i32{kMaxTupleSlots})
+        if (slot <= 0 || slot > range_constant<kMaxTupleSlots>().value())
             return fail_call(span, "placeholder slot out of range", nullptr);
         if (source.type != HirTypeKind::Tuple) {
             if (slot != 1)
@@ -26351,7 +26351,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     wait.event_kind = WaitEventKind::Any;
     if (!range_int{timer_ms}.to(&wait.ms))
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-    wait.arm_mask = u8{kWaitEventArmRecv | kWaitEventArmTimer};
+    wait.arm_mask = range_constant<kWaitEventArmRecv | kWaitEventArmTimer>().to<u8>();
     const u32 wait_index = route.waits.len;
     if (!route.waits.push(wait)) return frontend_error(FrontendError::TooManyItems, stmt.span);
 
@@ -33096,7 +33096,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             timer_count++;
             // A selector outside the process shard range would compile into a
             // timer that never fires on any shard.
-            if (item.timer.shard >= i32{kMaxShards})
+            if (item.timer.shard >= range_constant<kMaxShards>().value())
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
                     item.timer.span,

@@ -424,7 +424,7 @@ struct Shard {
                 CPU_ZERO(&cpuset);
                 CPU_SET(pin_cpu, &cpuset);
                 // Best-effort: if setaffinity fails, continue unpinned
-                (void)pthread_attr_setaffinity_np(&attr, sizeof(cpuset), &cpuset);
+                pthread_attr_setaffinity_np(&attr, sizeof(cpuset), &cpuset);
 #else
                 // musl has no affinity attribute; pin inside the new thread
                 // before it enters the event loop instead.

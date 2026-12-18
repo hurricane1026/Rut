@@ -13,7 +13,7 @@ void close_owned_descriptors(Connection& connection) {
         for (u32 j = 0; j < i; j++) {
             if (descriptors[j] == descriptors[i]) duplicate = true;
         }
-        if (!duplicate) (void)::close(descriptors[i]);
+        if (!duplicate) ::close(descriptors[i]);
     }
 }
 

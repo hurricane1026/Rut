@@ -742,6 +742,8 @@ def main():
                         help='separate migration boundary for numeric functional casts')
     parser.add_argument('--strict-bench-casts', action='store_true',
                         help='scan all tracked benchmark sources and reject every cast in bench/')
+    parser.add_argument('--strict-prod-c-and-functional-casts', action='store_true',
+                        help='reject all C-style casts and prohibited functional casts in include/ and src/')
     parser.add_argument('--cast-inventory', type=Path, help='write all static_cast and C-style cast sites')
     parser.add_argument('--diagnostic-inventory', type=Path,
                         help='write every diagnostic emitted by the audit')
@@ -1386,7 +1388,16 @@ def main():
         functional = site[-1] in FUNCTIONAL_CAST_MESSAGES
         base = args.functional_cast_base if functional and args.functional_cast_base else args.cast_base
         changed_lines = functional_cast_changed if functional else cast_changed
-        strict = not base or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))
+        prod = path.is_relative_to(ROOT / 'include') or path.is_relative_to(ROOT / 'src')
+        strict = (
+            not base
+            or (args.strict_bench_casts and path.is_relative_to(ROOT / 'bench'))
+            or (
+                args.strict_prod_c_and_functional_casts
+                and prod
+                and site[-1] != 'static_cast is prohibited'
+            )
+        )
         if strict or any(interval and interval.start <= last and first < interval.stop
                                      for interval in changed_lines.get(path, ())):
             failures.append(site)

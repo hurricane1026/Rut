@@ -288,11 +288,12 @@ bool parse_http_date(Str value, u64& seconds) {
     return true;
 }
 
-bool fresh_enough(u64 timestamp, i64 now) {
+[[nodiscard]] bool fresh_enough(u64 timestamp, i64 now) {
     if (now <= 0) return false;
-    // RUT_INTEGER_RANGE: the untrusted timestamp can use the full u64 range.
-    const auto kDelta = __int128_t{timestamp} - __int128_t{now};
-    return kDelta >= -300 && kDelta <= 300;
+    const u64 kNow = range_int{now}.max(range_constant<0>()).to_u64();
+    u64 delta = 0;
+    if (timestamp >= kNow) return !sub_overflow(timestamp, kNow, &delta) && delta <= 300;
+    return !sub_overflow(kNow, timestamp, &delta) && delta <= 300;
 }
 
 [[nodiscard]] bool matches_canonical_base64(Str value, const u8* bytes, i64 length) {

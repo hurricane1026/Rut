@@ -49,7 +49,7 @@ inline constexpr u32 kIoUserDataMaxUpstreamEpisode = 0x00FFFFFFu;
 // nonzero value for a malformed upstream token so dispatch treats it as stale
 // rather than falling back to a neutral legacy event.
 inline constexpr u32 kInvalidUpstreamEventEpisode =
-    u32{range_int{kIoUserDataMaxUpstreamEpisode}.template to<i64>() + 1};
+    (range_constant<kIoUserDataMaxUpstreamEpisode>() + range_constant<1>()).value();
 inline constexpr u64 kInvalidIoUserData = ~u64{0};
 
 inline constexpr bool io_event_is_upstream(IoEventType type) {
@@ -159,7 +159,7 @@ inline constexpr bool valid_non_upstream_user_data(const NonUpstreamUserData& va
 inline constexpr u64 encode_non_upstream_user_data(const NonUpstreamUserData& value) {
     if (!valid_non_upstream_user_data(value)) return kInvalidIoUserData;
     return static_cast<u64>(static_cast<u8>(value.type)) | (static_cast<u64>(value.conn_id) << 8) |
-           (u64{value.generation} << 32);
+           (range_int{value.generation}.to_u64() << 32);
 }
 
 inline constexpr bool decode_non_upstream_user_data(u64 data, NonUpstreamUserData* out) {

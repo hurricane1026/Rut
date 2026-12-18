@@ -100,7 +100,7 @@ void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
     auto& c = session->callback;
     if (c.ws_session_started && !c.ws_session_close_notified) {
         c.ws_session_close_notified = true;
-        if (c.ws_close_handler) (void)c.ws_close_handler(&c, WsOpcode::Text, nullptr, 0, true);
+        if (c.ws_close_handler) c.ws_close_handler(&c, WsOpcode::Text, nullptr, 0, true);
     }
     c.json_arena.destroy();
     c.free_ws_codecs(pool);

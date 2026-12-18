@@ -88,7 +88,7 @@ bool capture_file_header_valid(const CaptureFileHeader* hdr);
 
 struct CaptureRing {
     static constexpr u32 kCapacity = 256;
-    static constexpr u32 kMask = u32{range_int{kCapacity}.template to<i64>() - 1};
+    static constexpr u64 kMask = (range_constant<kCapacity>() - range_constant<1>()).to_u64();
 
     alignas(64) std::atomic<u32> write_pos;
     alignas(64) std::atomic<u32> read_pos;

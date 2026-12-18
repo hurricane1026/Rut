@@ -47,8 +47,10 @@ int main(int argc, char** argv) {
     if (!temporary || !temporary[0]) temporary = "/tmp";
     char directory[4096];
     // Leave room for program.so and its temporary object file below.
+    constexpr rut::i64 kMaxDirectoryLength =
+        (rut::range_constant<sizeof(directory)>() - rut::range_constant<16>()).value();
     if (snprintf(directory, sizeof(directory), "%s/rut-compile-XXXXXX", temporary) >=
-        int{sizeof(directory) - 16}) {
+        kMaxDirectoryLength) {
         fprintf(stderr, "rut-compile temporary directory is too long\n");
         return 1;
     }

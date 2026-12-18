@@ -43,7 +43,7 @@ namespace {
 }  // namespace
 
 void LoadedProgram::destroy() {
-    (void)cache_registry_unpublish_if_owner(this);
+    cache_registry_unpublish_if_owner(this);
     jit::dispose_module(native_module, native_context);
     native_module = nullptr;
     native_context = nullptr;

@@ -880,9 +880,7 @@ struct Builder {
 
     Result<ValueId> emit_ctx_slot_count(SourceLoc loc = {}) {
         auto* ty = TRY(make_type(TypeKind::I32));
-        auto [inst, value] = TRY(emit(Opcode::CtxSlotCount, ty, loc));
-        (void)inst;
-        return value;
+        return TRY(emit(Opcode::CtxSlotCount, ty, loc)).vid;
     }
 
     Result<ValueId> emit_ctx_load_scalar(u32 slot, TypeKind kind, SourceLoc loc = {}) {
@@ -2257,7 +2255,7 @@ struct Builder {
         if (policy_id == 0) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::RetRedirect, nullptr, loc));
         r.inst->operand_count = 0;
-        r.inst->imm.i32_val = i32{policy_id};
+        r.inst->imm.i32_val = range_int{policy_id}.to<decltype(r.inst->imm.i32_val)>();
         return {};
     }
 
