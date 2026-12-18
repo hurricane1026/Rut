@@ -27,6 +27,24 @@ file(WRITE "${src_file}" [=[
 using namespace rut;
 
 #ifdef __linux__
+void record_upstream_pause(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_DROP_UPSTREAM_PAUSE)
+    (void)backend.submit_upstream_recv_pause(conn);
+#else
+    auto submission = backend.submit_upstream_recv_pause(conn);
+#if !defined(BAD_UNCHECKED_UPSTREAM_PAUSE)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_UPSTREAM_PAUSE_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_UPSTREAM_PAUSE)
+    submission.record(conn);
+#endif
+#endif
+}
+
 void record_pause(IoUringBackend& backend, Connection& conn, bool branch) {
 #if defined(BAD_FORGE_PAUSE)
     IoUringBackend::RecvPauseSubmission forged{0};
@@ -129,7 +147,9 @@ set(negative_cases
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND negative_cases BAD_FORGE_PAUSE BAD_DROP_PAUSE BAD_UNCHECKED_PAUSE
-         BAD_LEAK_PAUSE_BRANCH BAD_DOUBLE_PAUSE)
+         BAD_LEAK_PAUSE_BRANCH BAD_DOUBLE_PAUSE
+         BAD_DROP_UPSTREAM_PAUSE BAD_UNCHECKED_UPSTREAM_PAUSE
+         BAD_LEAK_UPSTREAM_PAUSE_BRANCH BAD_DOUBLE_UPSTREAM_PAUSE)
 endif()
 
 foreach(case_macro IN LISTS negative_cases)

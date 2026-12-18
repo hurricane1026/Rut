@@ -210,13 +210,16 @@ insertion. The loop checks connection identity at close time. Clang checks
 the proof's linear use, while the actual completion counts, cancellation
 state and slot identity remain runtime checks.
 
-On Linux, io_uring downstream receive pauses return a linear
+On Linux, io_uring downstream and upstream receive pauses return a linear
 `RecvPauseSubmission`. Check the result and call `record(conn)` exactly
 once on success. The cancel owns a separate count from the receive target.
-The loop preserves the cancel marker through close and blocks reclamation
-until its terminal completion. A missing marker, nonterminal cancel or
-counter underflow quarantines the slot. The marker cannot distinguish an
-old completion from a later cancellation using the same slot and tag.
+The loop preserves that ownership through close and blocks reclamation
+until terminal completion. Upstream registration checks the slot and
+episode. Dispatch ignores upstream pause completions without a matching
+receive owner before generic stale-event accounting can debit the count.
+A live matching nonterminal cancel or count underflow quarantines the slot.
+These checks cannot distinguish repeated cancellations with identical
+slot, episode and tag.
 
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside

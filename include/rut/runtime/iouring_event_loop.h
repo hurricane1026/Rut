@@ -3601,6 +3601,14 @@ public:
         c.free_ws_codecs(pool);
         c.ws_c2u_msg.release(pool);
         c.ws_u2c_msg.release(pool);
+        // Direct free can also bypass close_conn_impl. Preserve the exact pause
+        // owner across reset even when the aggregate count is already zero.
+        if (c.upstream_recv_pause_cancel_pending && !c.upstream_close_pause_cancel_owned) {
+            if (c.upstream_close_episode != 0 && c.upstream_close_episode != c.upstream_episode)
+                RUT_TRAP("conflicting upstream pause and close episodes");
+            c.upstream_close_episode = c.upstream_episode;
+            c.upstream_close_pause_cancel_owned = true;
+        }
         // Reclaim immediately only when FlightLedger proves every ordinary op,
         // independent kernel owner, deadline send close ledger, and batch reuse
         // pin have drained and accounting is not quarantined.
@@ -7891,17 +7899,15 @@ public:
         // re-arms the recv (see try_deferred_upstream_rearm): the recv is re-armed only
         // after the cancel drains, so the in-flight cancel can never match a freshly-
         // armed recv on the reused conn_id, and the slot can't be reclaimed until then.
-        if (!backend.pause_upstream_recv(c.upstream_fd, c.id, c.upstream_episode)) return false;
-        c.upstream_recv_pause_cancel_pending = true;
-        // The armed recv will now produce a terminal CQE (-ECANCELED, or a normal
-        // completion that beat the cancel). Track it independently of upstream_recv_armed
-        // so the re-arm waits for it even after proxy_stream_complete clears armed.
-        c.upstream_recv_cancel_inflight = true;
+        auto submission = backend.submit_upstream_recv_pause(c);
+        if (!submission) return false;
+        // A terminal receive can race the cancel even after proxy_stream_complete
+        // clears armed. Record both owners before returning to dispatch.
+        submission.record(c);
         // Capture whether the body was already complete: if so, the cancelled recv's
         // terminal is stale post-body data to suppress. Captured now because
         // proxy_stream_complete clears resp_fully_buffered before that terminal drains.
         c.upstream_recv_terminal_stale = c.upstream_recv_terminal_stale || c.resp_fully_buffered;
-        record_submitted_op(c);
         return true;
     }
 
@@ -9077,6 +9083,20 @@ public:
                     if (consume_strict_upstream_retirement_event(conn, ev)) break;
                     if (consume_response_read_deadline_send_event(conn, ev)) break;
                     if (consume_prebuilt_http1_header_send_event(conn, ev)) break;
+                    // Close and retirement owners have already been routed. A
+                    // pause from another episode must never debit a live target.
+                    if (ev.aux == kPauseCancelAux && io_event_is_upstream(ev.type)) {
+                        if (ev.type == IoEventType::UpstreamRecv) {
+                            if (!valid_upstream_episode(ev.upstream_episode) ||
+                                ev.upstream_episode != conn.upstream_episode ||
+                                !conn.upstream_recv_pause_cancel_pending)
+                                break;
+                        } else if (conn.upstream_recv_pause_cancel_pending) {
+                            // A different operation cannot retire the pause. Without
+                            // a pause owner, retain ordinary connect/send validation.
+                            break;
+                        }
+                    }
                     const bool stale_tagged_upstream =
                         io_event_is_tagged_stale(ev, conn.upstream_episode);
                     if (stale_tagged_upstream) {
@@ -9239,7 +9259,14 @@ public:
                     // armed recv on this conn_id can no longer be matched by it — re-arm
                     // now if the recv side has also drained. Carries no data.
                     if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
-                        if (conn.pending_ops > 0) conn.record_completed_op();
+                        if (ev.more ||
+                            !FlightLedger::consume_owned_op(&conn.pending_ops,
+                                                            &conn.flight_accounting_quarantined)) {
+                            conn.flight_accounting_quarantined = true;
+                            backend.fatal_error.store(EPROTO, std::memory_order_release);
+                            running_.store(false, std::memory_order_release);
+                            break;
+                        }
                         conn.upstream_recv_pause_cancel_pending = false;
                         if (conn.fd < 0) {
                             // Connection already closed — this is a stale/close-path cancel

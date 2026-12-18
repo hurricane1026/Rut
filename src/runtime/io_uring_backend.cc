@@ -952,11 +952,17 @@ IoUringBackend::RecvPauseSubmission IoUringBackend::submit_recv_pause(const Conn
 }
 
 void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
-    if (slot < 0 || slot != range_int{conn.id}.value() || conn.recv_pause_cancel_pending ||
-        !try_add_to(&conn.pending_ops, 1))
-        RUT_TRAP("invalid downstream pause cancellation accounting");
-    conn.recv_pause_cancel_pending = true;
-    conn.recv_pause_target_inflight = true;
+    const bool upstream = episode != 0;
+    bool& pending =
+        upstream ? conn.upstream_recv_pause_cancel_pending : conn.recv_pause_cancel_pending;
+    if (slot < 0 || slot != range_int{conn.id}.value() || pending ||
+        (upstream && episode != conn.upstream_episode) || !try_add_to(&conn.pending_ops, 1))
+        RUT_TRAP("invalid receive pause cancellation accounting");
+    pending = true;
+    if (upstream)
+        conn.upstream_recv_cancel_inflight = true;
+    else
+        conn.recv_pause_target_inflight = true;
     slot = -1;
 }
 
@@ -966,15 +972,19 @@ void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
 // connection rather than being silently dropped: the loop counts it in pending_ops
 // (pinning the slot until it drains) and re-arms the recv only once it arrives — so
 // the in-flight cancel can never match a freshly-armed recv on the reused conn_id.
-bool IoUringBackend::pause_upstream_recv(i32 fd, u32 conn_id, u32 upstream_episode) {
-    if (fd < 0 || conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode))
-        return false;
-    return cancel_by_user_data(
-        encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode),
-        conn_id,
-        IoEventType::UpstreamRecv,
-        kPauseCancelAux,
-        upstream_episode);
+IoUringBackend::RecvPauseSubmission IoUringBackend::submit_upstream_recv_pause(
+    const Connection& conn) {
+    const auto episode = conn.upstream_episode;
+    if (conn.upstream_fd < 0 || conn.id >= connection_capacity ||
+        !valid_upstream_episode(episode) || conn.upstream_recv_pause_cancel_pending ||
+        conn.pending_ops == UINT32_MAX ||
+        !cancel_by_user_data(encode_upstream_user_data(conn.id, IoEventType::UpstreamRecv, episode),
+                             conn.id,
+                             IoEventType::UpstreamRecv,
+                             kPauseCancelAux,
+                             episode))
+        return RecvPauseSubmission{-1};
+    return RecvPauseSubmission{range_int{conn.id}.value(), episode};
 }
 
 bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode) {
