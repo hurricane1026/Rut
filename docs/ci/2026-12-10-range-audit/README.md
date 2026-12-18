@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## RIR layouts and yield-heap proof bounds
+
+The [RIR/proof report](rir-layout-yield-proof.md) removes all 16 remaining RIR
+header/yield-proof candidates. 100,000 layout comparisons, RIR and scheduler/
+timer tests pass ordinary and sanitizer/leak runs; the mandatory proof remains.
+The project retains 266 entries (258 unannotated).
+
 ## Tool and HIR-loader counters; fixture resource cleanup
 
 The [tool/loader report](tool-loader-counters.md) removes all 13 remaining tool/

@@ -11,32 +11,37 @@ namespace {
 consteval bool removal_preserves_timers() {
     constexpr u64 kDue[] = {1, 4, 2, 9, 4, 3, 8};
     constexpr u32 kCount = sizeof(kDue) / sizeof(kDue[0]);
-    for (u32 count = 0; count <= kCount; ++count) {
-        for (u32 mask = 0; mask < (1u << count); ++mask) {
+    for (range_int<0, kCount + 2> count; count <= kCount; ++count) {
+        for (range_int<0, (1LL << kCount) + 1> mask; mask < (1u << count.value()); ++mask) {
             Entry entries[kCount]{};
             u32 expected_survivors = 0;
-            for (u32 i = 0; i < count; ++i) {
-                const bool kCancel = (mask & (1u << i)) != 0;
-                entries[i] = {
-                    kDue[i],
-                    i,
-                    kCancel ? 0u : (range_constant<1>() + bounded_remainder<2>(i)).to<u8>()};
-                if (!kCancel) expected_survivors |= u32{1u << i};
+            for (range_int<0, kCount + 1> i; i < count.value(); ++i) {
+                const bool kCancel = (mask.to_u64() & (1u << i.value())) != 0;
+                entries[i.index()] = {
+                    kDue[i.index()],
+                    i.to<decltype(Entry::handler_gen)>(),
+                    kCancel ? 0u
+                            : (range_constant<1>() + bounded_remainder<2>(i.to_u64())).to<u8>()};
+                if (!kCancel) expected_survivors |= 1u << i.value();
             }
-            i64 size = count;
+            i64 size = count.value();
             const i64 kRemoved = remove_by_conn(entries, &size, 0);
-            if (size > count || kRemoved != range_int{count}.value() - size) return false;
-            for (u32 i = 0; i < size; ++i) {
-                const auto& entry = entries[i];
-                const u32 kGeneration = entry.handler_gen;
-                if (kGeneration >= count || !(expected_survivors & (1u << kGeneration)) ||
-                    entry.deadline_ns != kDue[kGeneration] ||
+            range_int<0, kCount + 1> retained;
+            if (!retained.try_set(size) || retained > count.value() ||
+                kRemoved != (count - retained).value())
+                return false;
+            for (range_int<0, kCount + 1> i; i < retained.value(); ++i) {
+                const auto& entry = entries[i.index()];
+                range_int<0, kCount> generation;
+                if (!generation.try_set(entry.handler_gen) || generation >= count.value() ||
+                    !(expected_survivors & (1u << generation.value())) ||
+                    entry.deadline_ns != generation.at(kDue) ||
                     entry.conn_id !=
-                        (range_constant<1>() + bounded_remainder<2>(kGeneration)).to<u8>())
+                        (range_constant<1>() + bounded_remainder<2>(generation.to_u64())).to<u8>())
                     return false;
-                expected_survivors &= ~(1u << kGeneration);
+                expected_survivors &= ~(1u << generation.value());
                 range_int<1, kCount> child_index;
-                if (child_index.try_set(i) &&
+                if (child_index.try_set(i.value()) &&
                     (child_index - range_constant<1>()).divided_by<2>().at(entries).deadline_ns >
                         entry.deadline_ns)
                     return false;

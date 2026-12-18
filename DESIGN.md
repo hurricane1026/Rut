@@ -1015,6 +1015,16 @@ exits. Six WebSocket cases previously left 13 program instances alive; their
 regression run and the complete loader suite retain leak detection. Loader suites
 run serially because some existing fixtures use fixed /tmp paths.
 
+Collected-element layout uses bounded local widths, alignments and string counts
+while preserving the physical layout record. Successful children contribute at
+most 512 bytes, alignment 16 and 16 strings. Padding and the next field addition
+retain their wider intermediate ranges before the existing 512-byte/16-string
+rejection. Partial failure outputs and depth admission are unchanged. Block
+terminator indexing admits a positive full-u32 instruction count before taking
+its predecessor. The yield-heap mandatory exhaustive cancellation proof retains
+its existing state set and identity/order assertions, with typed mask, index and
+survivor domains; no production heap algorithm or assertion is removed.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code
