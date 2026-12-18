@@ -140,6 +140,81 @@ void forward_element(const Table& table RUT_NOESCAPE) {
 
 using Entries = FixedVec<Entry, 2>;
 
+void save_in_helper(const Entry& item, const Entry*& output) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = &item;
+}
+
+void forward_in_helper(const Entry*& output, const Entry& item) {
+    save_in_helper(item, output);
+}
+
+i64 read_in_helper(const Entry& item, bool again) {
+    return again ? read_in_helper(item, false) : item.value;
+}
+
+void use_helpers(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    forward_in_helper(output, entries[0]);
+    (void)read_in_helper(entries[1], true);
+}
+
+struct Scratch {
+    const Entry* selected;
+};
+
+const Entry* return_field(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{};
+    local.selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return local.selected;
+}
+
+void forward_field(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    Scratch local{};
+    auto& alias = local;
+    alias.selected = &entries[0];
+    const auto* selected = local.selected;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = selected;
+}
+
+i64 read_field(const Entries& entries RUT_NOESCAPE, const Entry* other) {
+    Scratch local{}, unborrowed{other};
+    local.selected = &entries[0];
+    retain_pointer(unborrowed.selected);
+    return local.selected->value;
+}
+
+Scratch return_scratch(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{};
+    local.selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return local;
+}
+
+auto capture_scratch(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{};
+    local.selected = &entries[0];
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return [local] { return local.selected->value; };
+}
+
+const Entry* return_initialized_field(const Entries& entries RUT_NOESCAPE) {
+    Scratch local{&entries[0]};
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return local.selected;
+}
+
+template <class T>
+void save_pointer(const T* item, const T*& output) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = item;
+}
+
+void use_template(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    save_pointer(&entries[0], output);
+}
+
 struct EntryRef {
     const Entry& item;
 };

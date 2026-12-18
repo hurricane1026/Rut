@@ -147,13 +147,18 @@ It tracks local element references through further aliases. For example,
 `const auto& entry = table.at(i)` permits synchronous reads, while
 `return &entry` and escaping reference captures fail the gate.
 
-Overloaded subscripts on annotated parameters have partial coverage. The
-plugin tracks direct local reference and pointer aliases and rejects
-returns, nonlocal stores, escaping captures and calls without a visible
-definition or a noescape contract. It does not prove that visible helpers
-preserve these elements or follow later copies of local scratch objects
-containing element pointers. The audit also relies on external declarations
-and does not check the implementation of arbitrary accessor receivers.
+For overloaded subscripts on annotated parameters the plugin also tracks
+local pointer aliases. It maps arguments to pointer and reference parameters
+of visible direct callees, revisiting each newly borrowed parameter even
+when a helper precedes the caller or recurses. Opaque calls still require a
+noescape contract. The analysis tracks pointer fields assigned on local
+objects or initialized in simple aggregates. It rejects whole-object copies
+and checks reads of those fields for returns, stores and escaping captures.
+
+This is a conservative AST check. It can merge array elements of a local
+scratch buffer. It does not model all aliases through pointers to scratch
+objects, mutations across loop iterations, or arbitrary accessor bodies.
+External declarations still require trusted contracts.
 
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
