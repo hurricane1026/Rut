@@ -14,6 +14,7 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_base.h"
+#include "rut/runtime/flight_ledger.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/sim_engine.h"
@@ -856,7 +857,7 @@ static void copy_sim_connection_state(Connection& dst, const Connection& src) {
     // The source loop owns the staged header bytes.
     dst.capture_header_len = 0;
     dst.req_start_us = src.req_start_us;
-    dst.pending_ops = src.pending_ops;
+    FlightLedger::record_submission(dst, src.pending_ops);
 }
 
 static SimulateResult simulate_resume_candidate(const Engine& engine,

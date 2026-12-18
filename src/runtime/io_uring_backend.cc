@@ -9,6 +9,7 @@
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/error.h"
+#include "rut/runtime/flight_ledger.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/io_timespec.h"
 #include "rut/runtime/io_uring_memlock.h"
@@ -740,8 +741,9 @@ IoUringBackend::RecvSubmission IoUringBackend::submit_recv(Connection& conn,
 
 void IoUringBackend::RecvSubmission::record(Connection& conn) {
     if (slot < 0 || slot != range_int{conn.id}.value() || generation != conn.recv_generation ||
-        conn.recv_armed || !try_add_to(&conn.pending_ops, 1))
+        conn.recv_armed)
         RUT_TRAP("invalid downstream receive accounting");
+    FlightLedger::record_submission(conn);
     conn.recv_armed = true;
     conn.recv_pause_rearm_pending = false;
     slot = -1;
@@ -793,8 +795,9 @@ void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
                   : type == IoEventType::UpstreamConnect ? conn.upstream_connect_armed
                                                          : conn.upstream_send_armed;
     if (slot < 0 || slot != range_int{conn.id}.value() || episode != conn.upstream_episode ||
-        fd != conn.upstream_fd || armed || !try_add_to(&conn.pending_ops, 1))
+        fd != conn.upstream_fd || armed)
         RUT_TRAP("invalid upstream submission accounting");
+    FlightLedger::record_submission(conn);
     armed = true;
     if (recv) {
         conn.upstream_recv_direct_armed = direct;
@@ -925,18 +928,18 @@ bool IoUringBackend::add_recv_upstream_direct(
 void IoUringBackend::WaitSubmission::record(Connection& conn) {
     if (slot != conn.id || type == IoEventType::Count) RUT_TRAP("invalid io_uring wait receipt");
     if (type == IoEventType::HandlerTimer) {
-        if (token != conn.yield_timer_gen || fd != conn.fd || conn.yield_timeout_armed ||
-            !try_add_to(&conn.pending_ops, 1))
+        if (token != conn.yield_timer_gen || fd != conn.fd || conn.yield_timeout_armed)
             RUT_TRAP("invalid handler timeout owner");
+        FlightLedger::record_submission(conn);
         conn.yield_armed = true;
         conn.yield_timeout_armed = true;
     } else {
         const bool read = type == IoEventType::RelayRead;
         auto& relay = conn.relay_owner;
         if (token != relay.upstream_episode || fd != (read ? conn.upstream_fd : conn.fd) ||
-            !relay.active() || relay.close_pending || relay.read_armed || relay.write_armed ||
-            !try_add_to(&conn.pending_ops, 1))
+            !relay.active() || relay.close_pending || relay.read_armed || relay.write_armed)
             RUT_TRAP("invalid relay poll owner");
+        FlightLedger::record_submission(conn);
         relay.read_armed = read;
         relay.write_armed = !read;
         relay.phase = read ? RelayPhase::Reading : RelayPhase::Writing;
@@ -1011,8 +1014,9 @@ void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
     if (slot < 0 || slot != range_int{conn.id}.value() || pending ||
         generation !=
             (upstream ? conn.upstream_recv_pause_generation : conn.recv_pause_generation) ||
-        (upstream && episode != conn.upstream_episode) || !try_add_to(&conn.pending_ops, 1))
+        (upstream && episode != conn.upstream_episode))
         RUT_TRAP("invalid receive pause cancellation accounting");
+    FlightLedger::record_submission(conn);
     pending = true;
     if (upstream)
         conn.upstream_recv_cancel_inflight = true;
@@ -1071,7 +1075,7 @@ void IoUringBackend::CancelSubmission::record(Connection& conn) {
             break;
         }
     }
-    if (!try_add_to(&conn.pending_ops, count)) RUT_TRAP("cancellation count overflow");
+    FlightLedger::record_submission(conn, count);
     slot = -1;
 }
 
@@ -1200,9 +1204,9 @@ IoUringBackend::SendSubmission IoUringBackend::submit_file(Connection& conn,
 
 void IoUringBackend::SendSubmission::record(Connection& conn) {
     if (slot < 0 || slot != range_int{conn.id}.value() ||
-        generation != conn.response_read_deadline_send_generation || conn.send_armed ||
-        !try_add_to(&conn.pending_ops, 1))
+        generation != conn.response_read_deadline_send_generation || conn.send_armed)
         RUT_TRAP("invalid downstream send accounting");
+    FlightLedger::record_submission(conn);
     conn.send_armed = true;
     slot = -1;
 }

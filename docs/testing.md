@@ -210,6 +210,17 @@ insertion. The loop checks connection identity at close time. Clang checks
 the proof's linear use, while the actual completion counts, cancellation
 state and slot identity remain runtime checks.
 
+The Clang CFG gate checks uses of `ConnectionBase::pending_ops` in
+`include/` and `src/`. Read the count by value. Use
+`FlightLedger::record_submission` for newly queued operations or counts
+preserved across reset, and check `FlightLedger::consume_completion` for
+a terminal event whose ownership has been established. The gate rejects
+direct writes, references, addresses and pointers to the field, including
+in instantiated templates. Connection reset can initialize the count to
+zero. Test fixtures can inject inconsistent states to exercise quarantine.
+The check does not prove that a given CQE owns a count. Dispatch must
+still validate the operation identity and exclude duplicates.
+
 The io_uring event loop uses a linear `RecvSubmission` for downstream
 multishot and bounded one-shot receives. Check the submission and record
 it once. Each slot keeps a 30-bit receive generation across resets. The

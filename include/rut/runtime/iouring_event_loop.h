@@ -2331,7 +2331,7 @@ public:
         // HeaderSend target. Retire that one count before close; never let the
         // generic branch consume a recv or retirement owner. F_MORE above is
         // non-terminal and remains armed for close-ledger cancellation.
-        if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
+        if (!FlightLedger::consume_completion(c)) {
             c.upstream_episode = kInvalidUpstreamEventEpisode;
             c.upstream_episode_quarantined = true;
             backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2354,8 +2354,7 @@ public:
                                        : &c.response_read_deadline_send_close_target_owned;
             if (*owned && !ev.more) {
                 *owned = false;
-                if (!FlightLedger::consume_owned_op(&c.pending_ops,
-                                                    &c.flight_accounting_quarantined)) {
+                if (!FlightLedger::consume_completion(c)) {
                     c.upstream_episode = kInvalidUpstreamEventEpisode;
                     c.upstream_episode_quarantined = true;
                     backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2416,7 +2415,7 @@ public:
         // This authenticated, terminal raw CQE owns exactly one real kernel
         // target whether it succeeded or failed. The TLS drain must never let
         // generic dispatch decrement it a second time.
-        c.pending_ops--;
+        if (!retire_completion(c)) return true;
         c.send_armed = false;
         // These are generic terminal Send-dispatch side effects. Apply them
         // before either the TLS continuation or fail-closed error handling.
@@ -2615,8 +2614,8 @@ public:
         // Only a matching terminal record may retire this Send target's one
         // pending count.  Forged generations and duplicates above consume no
         // accounting; F_MORE leaves the live target for close cancellation.
-        if (c.send_armed && c.pending_ops > 0) {
-            c.pending_ops--;
+        if (c.send_armed) {
+            if (!retire_completion(c)) return true;
             c.send_armed = false;
             backend.send_state[c.id] = {};
         }
@@ -2799,7 +2798,7 @@ public:
             // Ownership is counted when the target was armed or after the
             // cancel SQE was queued. A zero aggregate here is corrupt state;
             // fail the shard explicitly without inventing a decrement.
-            if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
+            if (!FlightLedger::consume_completion(c)) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2877,7 +2876,7 @@ public:
                 if (owned && !ev.more) c.upstream_close_pause_cancel_owned = false;
             }
             if (!owned || ev.more) return true;
-            if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
+            if (!FlightLedger::consume_completion(c)) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -3253,6 +3252,13 @@ public:
     }
 
 private:
+    [[nodiscard]] bool retire_completion(Connection& conn) {
+        if (FlightLedger::consume_completion(conn)) return true;
+        backend.fatal_error.store(EPROTO, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        return false;
+    }
+
     // Build the snapshot from the same live slot that the proof identifies.
     [[nodiscard]] QuiescentProof prove_slot_quiescent(ConnectionSlotIndex slot) const {
         const auto cid = slot.template to<decltype(Connection::id)>();
@@ -3528,7 +3534,7 @@ public:
         conns[cid].tls_in_slice = tin;
         if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
         conns[cid].tls_out_slice = tout;
-        conns[cid].pending_ops = ops;
+        FlightLedger::record_submission(conns[cid], ops);
         conns[cid].recv_pause_cancel_pending = pause_cancel_pending;
         conns[cid].recv_armed = recv_owned;
         conns[cid].upstream_retiring_episode = retiring_episode;
@@ -7548,11 +7554,10 @@ public:
                     if (!owner.valid || ev.result != 0 || ev.more || ev.aux != 0 ||
                         ev.copy_witness != IoEventCopyWitness::None ||
                         ev.upstream_episode != owner.upstream_episode || !c.upstream_recv_armed ||
-                        c.pending_ops == 0) {
+                        !retire_completion(c)) {
                         owner.valid = false;
                     } else {
                         c.upstream_recv_armed = false;
-                        c.pending_ops--;
                         c.on_upstream_recv = nullptr;
                         owner.bounded_terminal_recv_seen = true;
                     }
@@ -7792,9 +7797,8 @@ public:
         if (ev.type == IoEventType::UpstreamConnect) armed = &c.upstream_connect_armed;
         if (ev.type == IoEventType::UpstreamSend) armed = &c.upstream_send_armed;
         if (ev.type == IoEventType::UpstreamRecv) armed = &c.upstream_recv_armed;
-        if (!armed || !*armed || c.pending_ops == 0) return true;
+        if (!armed || !*armed || !retire_completion(c)) return true;
         *armed = false;
-        --c.pending_ops;
         if (ev.type == IoEventType::UpstreamRecv) c.upstream_recv_direct_armed = false;
         this->dispatch_event(c, ev);
         return true;
@@ -8553,7 +8557,7 @@ public:
                 // close lands while the timer is in flight.
                 if (ev.conn_id < slots_initialized) {
                     auto& c = conns[ev.conn_id];
-                    if (c.pending_ops > 0) c.pending_ops--;
+                    if (!retire_completion(c)) break;
                     const bool matching_generation =
                         ev.result == static_cast<i32>(c.yield_timer_gen);
                     const bool was_yield_armed = c.yield_armed;
@@ -8709,12 +8713,7 @@ public:
                     // Retire one target across all terminal paths. A closed
                     // slot no longer has live pause/rearm callback state.
                     if (tagged_recv && !ev.more) {
-                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
-                                                            &conn.flight_accounting_quarantined)) {
-                            backend.fatal_error.store(EPROTO, std::memory_order_release);
-                            running_.store(false, std::memory_order_release);
-                            break;
-                        }
+                        if (!retire_completion(conn)) break;
                         conn.recv_armed = false;
                         if (conn.fd < 0) {
                             if (conn.pending_ops == 0) reclaim_slot(conn.id);
@@ -8758,7 +8757,7 @@ public:
                         // Retire only this completion's lifetime accounting; do
                         // not touch current callbacks, armed flags, timers, or
                         // handler state.
-                        if (!ev.more && conn.pending_ops > 0) conn.pending_ops--;
+                        if (!ev.more && conn.pending_ops > 0 && !retire_completion(conn)) break;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }
@@ -8767,9 +8766,7 @@ public:
                     // cancel's tagged completion carries no bytes and must not
                     // clear/rearm the target's recv_armed state.
                     if (ev.type == IoEventType::Recv && ev.aux == kDownstreamCloseCancelAux) {
-                        if (ev.more ||
-                            !FlightLedger::consume_owned_op(&conn.pending_ops,
-                                                            &conn.flight_accounting_quarantined)) {
+                        if (ev.more || !FlightLedger::consume_completion(conn)) {
                             conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
@@ -8788,8 +8785,7 @@ public:
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
                         if (ev.more || !conn.recv_pause_cancel_pending ||
-                            !FlightLedger::consume_owned_op(&conn.pending_ops,
-                                                            &conn.flight_accounting_quarantined)) {
+                            !FlightLedger::consume_completion(conn)) {
                             conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
@@ -8815,7 +8811,7 @@ public:
                         ev.result == -ENOBUFS) {
                         // F_MORE means the multishot recv is still live.
                         if (ev.more) break;
-                        if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
+                        if (!tagged_recv && conn.pending_ops > 0 && !retire_completion(conn)) break;
                         conn.recv_armed = false;
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
@@ -8841,7 +8837,8 @@ public:
                         (conn.http1_boundary_deferred ||
                          conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None)) {
                         if (!ev.more) {
-                            if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
+                            if (!tagged_recv && conn.pending_ops > 0 && !retire_completion(conn))
+                                break;
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight)
                                 conn.recv_pause_target_inflight = false;
@@ -8892,7 +8889,8 @@ public:
                         // last owner is the only one allowed to re-arm.
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
-                            if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
+                            if (!tagged_recv && conn.pending_ops > 0 && !retire_completion(conn))
+                                break;
                         }
                         conn.recv_pause_rearm_pending = true;
                         conn.recv_armed = false;
@@ -8913,9 +8911,7 @@ public:
                     // armed recv on this conn_id can no longer be matched by it — re-arm
                     // now if the recv side has also drained. Carries no data.
                     if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
-                        if (ev.more ||
-                            !FlightLedger::consume_owned_op(&conn.pending_ops,
-                                                            &conn.flight_accounting_quarantined)) {
+                        if (ev.more || !FlightLedger::consume_completion(conn)) {
                             conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
@@ -8980,7 +8976,7 @@ public:
                             conn.h2_proxy_recv_draining = false;
                             conn.upstream_recv_buf.reset();
                         }
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0 && !retire_completion(conn)) break;
                         if (!conn.response_read_deadline_post_commit_terminal_pending &&
                             (conn.response_read_deadline_state ==
                                  ResponseReadDeadlineState::Armed ||
@@ -9071,7 +9067,7 @@ public:
                                 conn.upstream_recv_armed = false;
                                 conn.upstream_recv_cancel_inflight = false;
                                 conn.upstream_recv_terminal_stale = false;
-                                if (conn.pending_ops > 0) conn.pending_ops--;
+                                if (conn.pending_ops > 0 && !retire_completion(conn)) break;
                             }
                             this->close_conn(conn);
                             break;
@@ -9080,7 +9076,7 @@ public:
                             conn.upstream_recv_armed = false;
                             conn.upstream_recv_cancel_inflight = false;
                             conn.upstream_recv_terminal_stale = false;
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (conn.pending_ops > 0 && !retire_completion(conn)) break;
                             if (conn.fd < 0) {
                                 // A deferred close pools idle_return_fd + performs its
                                 // postponed slot-free via the rearm helper once the recv has
@@ -9118,15 +9114,11 @@ public:
                     }
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (ev.type == IoEventType::Send && ev.non_upstream_generation != 0) {
-                            if (!FlightLedger::consume_owned_op(
-                                    &conn.pending_ops, &conn.flight_accounting_quarantined)) {
-                                backend.fatal_error.store(EPROTO, std::memory_order_release);
-                                running_.store(false, std::memory_order_release);
-                                break;
-                            }
-                        } else if (!tagged_recv && conn.pending_ops > 0)
-                            conn.pending_ops--;
+                        const bool tagged_send =
+                            ev.type == IoEventType::Send && ev.non_upstream_generation != 0;
+                        if (!tagged_recv && (tagged_send || conn.pending_ops > 0) &&
+                            !retire_completion(conn))
+                            break;
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight) {
@@ -9395,12 +9387,9 @@ public:
                          (cancel ? relay.write_cancel_owned : relay.write_armed));
                     if (!owned || ev.upstream_episode != relay.upstream_episode)
                         break;  // stale/duplicate: no ownership mutation
-                    if (conn.pending_ops == 0) {
+                    if (!retire_completion(conn)) {
                         conn.upstream_episode = kInvalidUpstreamEventEpisode;
                         conn.upstream_episode_quarantined = true;
-                        conn.flight_accounting_quarantined = true;
-                        backend.fatal_error.store(EPROTO, std::memory_order_release);
-                        running_.store(false, std::memory_order_release);
                         break;
                     }
                     const u32 wait_kind = ev.type == IoEventType::RelayRead ? 0 : 1;
@@ -9411,7 +9400,6 @@ public:
                         if (!sub_overflow(monotonic_ns(), started, &wait_ns))
                             study_record_wait(wait_kind, wait_ns);
                     }
-                    --conn.pending_ops;
                     if (ev.type == IoEventType::RelayRead) {
                         if (cancel)
                             relay.read_cancel_owned = false;
