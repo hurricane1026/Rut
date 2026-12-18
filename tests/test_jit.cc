@@ -11546,6 +11546,41 @@ TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     tc.destroy();
 }
 
+TEST(jit, regex_non_string_globals_reject_and_release_prepared_slots) {
+    JitEngine engine;
+    REQUIRE(engine.init());
+    for (i64 kind = 0; kind < 3; ++kind) {
+        LLVMContextRef context = LLVMContextCreate();
+        LLVMModuleRef module = LLVMModuleCreateWithNameInContext("bad_regex_global", context);
+        auto pattern = LLVMConstStringInContext(context, "a", 1, 1);
+        auto good = LLVMAddGlobal(module, LLVMTypeOf(pattern), "__rut_regex_pattern_good");
+        LLVMSetInitializer(good, pattern);
+        auto pointer = LLVMPointerTypeInContext(context, 0);
+        auto database = LLVMAddGlobal(module, pointer, "__rut_regex_db_good");
+        LLVMSetInitializer(database, LLVMConstNull(pointer));
+        auto type = kind == 1 ? LLVMInt64TypeInContext(context)
+                              : LLVMArrayType(LLVMInt8TypeInContext(context), 1);
+        auto bad = LLVMAddGlobal(module, type, "__rut_regex_pattern_bad");
+        if (kind != 2) LLVMSetInitializer(bad, LLVMConstNull(type));
+        // compile consumes module/context on every path. The preceding valid
+        // pattern must also be released when the later global is rejected.
+        CHECK(!engine.compile(module, context));
+        CHECK_EQ(engine.regex_slot_count, 0);
+        CHECK_EQ(engine.ctx_count, 0);
+    }
+    LLVMContextRef context = LLVMContextCreate();
+    LLVMModuleRef module = LLVMModuleCreateWithNameInContext("regex_recovery", context);
+    auto pattern = LLVMConstStringInContext(context, "a", 1, 1);
+    auto good = LLVMAddGlobal(module, LLVMTypeOf(pattern), "__rut_regex_pattern_recovery");
+    LLVMSetInitializer(good, pattern);
+    auto pointer = LLVMPointerTypeInContext(context, 0);
+    auto database = LLVMAddGlobal(module, pointer, "__rut_regex_db_recovery");
+    LLVMSetInitializer(database, LLVMConstNull(pointer));
+    REQUIRE(engine.compile(module, context));
+    CHECK_EQ(engine.regex_slot_count, 1);
+    engine.shutdown();
+}
+
 // Test: Handler that reads a header.
 // RIR equivalent:
 //   %auth = req.header "Authorization"

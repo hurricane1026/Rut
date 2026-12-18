@@ -112,15 +112,20 @@ static bool name_has_prefix(const char* name, size_t name_len, const char* prefi
 
 static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32* out_len) {
     LLVMValueRef init = LLVMGetInitializer(global);
-    if (!init) return false;
+    if (!init || !LLVMIsAConstantDataSequential(init) || !LLVMIsConstantString(init)) return false;
     size_t len = 0;
     const char* bytes = LLVMGetAsString(init, &len);
     if (!bytes) return false;
-    if (len > 0 && bytes[len - 1] == '\0') len--;
-    if (len > 0xffffffffu) return false;
+    // Only one optional NUL can be removed before the native-u32 boundary.
+    range_int<0, __int128_t{UINT32_MAX} + 2> count;
+    if (!count.try_set(len)) return false;
+    range_int<1, __int128_t{UINT32_MAX} + 2> nonempty;
+    if (nonempty.try_set(count.value()) && bytes[(nonempty - range_constant<1>()).index()] == '\0')
+        count = nonempty - range_constant<1>();
+    range_int<0, __int128_t{UINT32_MAX} + 1> length;
+    if (!length.try_set(count.value())) return false;
     *out_ptr = bytes;
-    *out_len = static_cast<u32>(len);
-    return true;
+    return length.to(out_len);
 }
 
 [[nodiscard]] JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {

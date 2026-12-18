@@ -57,7 +57,7 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
                                              char (&buffer)[kWideFormatIntegerBufferSize]) {
     const bool negative = value < 0;
     __uint128_t magnitude = value;
-    if (negative) {
+    if (value < 0) {
         magnitude = -(value + 1);
         if (add_overflow(magnitude, __uint128_t{1}, &magnitude)) return {};
     }

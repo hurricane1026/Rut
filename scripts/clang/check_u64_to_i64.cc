@@ -726,7 +726,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             return expr_range(list->getInit(0), type, depth + 1);
         if (const auto* cast = dyn_cast<CastExpr>(expr)) {
             const auto* input = cast->getSubExpr();
-            if (input->getType()->isIntegerType()) {
+            if (input->getType()->isIntegralOrEnumerationType()) {
                 const auto narrower = expr_range(input, input->getType(), depth + 1);
                 if (fits(narrower, type_range(expr->getType())) && fits(narrower, limits))
                     return narrower;
@@ -1149,10 +1149,88 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         }
     }
 
+    // Guard and update must name the same ordinary object without calls or
+    // intervening statements. Preserve base casts, including diamond paths.
+    bool same_stable_object(const Expr* a, const Expr* b, unsigned depth = 0) const {
+        if (!a || !b || depth >= 32) return false;
+        a = a->IgnoreParens();
+        b = b->IgnoreParens();
+        if (a->getType().isVolatileQualified() || b->getType().isVolatileQualified() ||
+            !context.hasSameType(a->getType(), b->getType()))
+            return false;
+        if (const auto* ca = dyn_cast<ImplicitCastExpr>(a)) {
+            const auto* cb = dyn_cast<ImplicitCastExpr>(b);
+            if (!cb || ca->getCastKind() != cb->getCastKind() || ca->path_size() != cb->path_size())
+                return false;
+            const auto kind = ca->getCastKind();
+            if (kind != CK_LValueToRValue && kind != CK_NoOp && kind != CK_DerivedToBase &&
+                kind != CK_UncheckedDerivedToBase)
+                return false;
+            auto ia = ca->path_begin(), ib = cb->path_begin();
+            for (; ia != ca->path_end(); ++ia, ++ib)
+                if (*ia != *ib) return false;
+            return same_stable_object(ca->getSubExpr(), cb->getSubExpr(), depth + 1);
+        }
+        if (const auto* da = dyn_cast<DeclRefExpr>(a)) {
+            const auto* db = dyn_cast<DeclRefExpr>(b);
+            return db && da->getDecl()->getCanonicalDecl() == db->getDecl()->getCanonicalDecl() &&
+                   !da->getDecl()->getType().isVolatileQualified();
+        }
+        if (isa<CXXThisExpr>(a)) return isa<CXXThisExpr>(b);
+        const auto* ma = dyn_cast<MemberExpr>(a);
+        const auto* mb = dyn_cast<MemberExpr>(b);
+        return ma && mb && isa<FieldDecl>(ma->getMemberDecl()) &&
+               ma->getMemberDecl() == mb->getMemberDecl() && ma->isArrow() == mb->isArrow() &&
+               !ma->getMemberDecl()->getType().isVolatileQualified() &&
+               same_stable_object(ma->getBase(), mb->getBase(), depth + 1);
+    }
+
+    bool guarded_member_decrement(const UnaryOperator& step) const {
+        if (!step.isDecrementOp()) return false;
+        const auto* member = dyn_cast<MemberExpr>(step.getSubExpr()->IgnoreParens());
+        if (!member || !isa<FieldDecl>(member->getMemberDecl()) ||
+            !member->getType()->isIntegerType() || member->getType().isVolatileQualified())
+            return false;
+        auto node = DynTypedNode::create(step);
+        const Stmt* child = &step;
+        for (unsigned depth = 0; depth < 32; ++depth) {
+            const auto parents = context.getParents(node);
+            if (parents.size() != 1) return false;
+            node = parents[0];
+            if (const auto* parentheses = node.get<ParenExpr>()) {
+                child = parentheses;
+                continue;
+            }
+            if (const auto* block = node.get<CompoundStmt>()) {
+                if (block->size() != 1 || *block->body_begin() != child) return false;
+                child = block;
+                continue;
+            }
+            const auto* branch = node.get<IfStmt>();
+            if (!branch || branch->getThen() != child) return false;
+            const auto* comparison = dyn_cast<BinaryOperator>(branch->getCond()->IgnoreParens());
+            if (!comparison ||
+                (comparison->getOpcode() != BO_GT && comparison->getOpcode() != BO_LT))
+                return false;
+            const auto* value =
+                comparison->getOpcode() == BO_GT ? comparison->getLHS() : comparison->getRHS();
+            const auto* zero =
+                comparison->getOpcode() == BO_GT ? comparison->getRHS() : comparison->getLHS();
+            const auto constant = zero->getIntegerConstantExpr(context);
+            // Comparison conversion must preserve negative values as well.
+            // A signed member compared with 0ULL cannot prove positivity.
+            return constant && constant->isZero() && value->getType()->isIntegerType() &&
+                   fits(type_range(member->getType()), type_range(value->getType())) &&
+                   same_stable_object(member, value->IgnoreParenImpCasts());
+        }
+        return false;
+    }
+
     bool bounded_step(const UnaryOperator& step) {
         if (!step.isIncrementDecrementOp()) return false;
         const Int delta(Width, step.isIncrementOp() ? 1 : -1, true);
-        return bounded_update(step, variable(step.getSubExpr()), {delta, delta});
+        return guarded_member_decrement(step) ||
+               bounded_update(step, variable(step.getSubExpr()), {delta, delta});
     }
 
     // A conservative, function-local range proof for negation and binary +/-.

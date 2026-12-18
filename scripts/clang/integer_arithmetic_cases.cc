@@ -1471,3 +1471,86 @@ i64 switch_label_bypasses_zero_exclusion(i64 x, i64 y, i64 choice) {
             return 0;
     }
 }
+
+struct GuardedMember {
+    u64 unsigned_count;
+    i64 signed_count;
+    volatile u64 volatile_count;
+    void decrement() {
+        if (unsigned_count > 0) unsigned_count--;
+        if (0 < signed_count) {
+            --signed_count;
+        }
+        if (signed_count > 0ULL)
+            signed_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+        if (volatile_count > 0) {
+            // expected-warning@+1 {{deprecated}}
+            volatile_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+        }
+    }
+};
+struct MemberOuter {
+    GuardedMember inner;
+    GuardedMember* pointer;
+};
+void direct_member_guards(GuardedMember* value, MemberOuter& nested) {
+    if (value->unsigned_count > 0) value->unsigned_count--;
+    if (nested.inner.unsigned_count > 0) {
+        {
+            --nested.inner.unsigned_count;
+        }
+    }
+    if (nested.pointer->signed_count > 0) --nested.pointer->signed_count;
+}
+void wrong_member_guards(GuardedMember* a, GuardedMember* b) {
+    if (a->unsigned_count > 0)
+        b->unsigned_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+    if (a->unsigned_count > 0)
+        a->signed_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+    if (a->signed_count != 0)
+        a->signed_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+    if (a->unsigned_count > 0) {
+        a->unsigned_count = 0;
+        a->unsigned_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+    if (a->unsigned_count > 0) {
+        b = a;
+        b->unsigned_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+    }
+}
+GuardedMember* opaque_member();
+void unstable_member_guards(GuardedMember* input) {
+    GuardedMember* volatile pointer = input;
+    if (pointer->unsigned_count > 0)
+        pointer->unsigned_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+    if (opaque_member()->unsigned_count > 0)
+        opaque_member()
+            ->unsigned_count--;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+struct MemberBase {
+    u64 count;
+};
+struct MemberLeft : MemberBase {};
+struct MemberRight : MemberBase {};
+struct MemberDiamond : MemberLeft, MemberRight {
+    void mismatched_subobjects() {
+        if (MemberLeft::count > 0)
+            --MemberRight::count;  // expected-warning {{integer arithmetic needs a range proof}}
+        if (MemberLeft::count > 0) --MemberLeft::count;
+    }
+};
+
+enum class ByteOrdinal : unsigned char { First = 0, Last = 255 };
+enum class WideOrdinal : unsigned long long { First = 0 };
+enum class SignedOrdinal : signed char { First = -1, Last = 127 };
+u64 byte_ordinal_pack(ByteOrdinal ordinal) {
+    return static_cast<u64>(ordinal) << 56;
+}
+u64 wide_ordinal_pack(WideOrdinal ordinal) {
+    return static_cast<u64>(ordinal)
+           << 56;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+u64 signed_ordinal_pack(SignedOrdinal ordinal) {
+    return static_cast<u64>(ordinal)
+           << 56;  // expected-warning {{integer arithmetic needs a range proof}}
+}

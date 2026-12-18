@@ -449,7 +449,11 @@ u32 JwksRetry::failure(const RemoteJwks& policy, u32 server_hint) {
     if (!kCap || !local_seconds_) {
         local_seconds_ = policy.retry_seconds;
     } else {
-        local_seconds_ = local_seconds_ > kCap / 2 ? kCap : local_seconds_ * 2;
+        range_int<0, 1LL << 31> half;
+        if (local_seconds_ > kCap / 2 || !half.try_set(local_seconds_))
+            local_seconds_ = kCap;
+        else
+            local_seconds_ = half.scaled_by<2>().to<decltype(local_seconds_)>();
     }
     return server_hint > local_seconds_ ? server_hint : local_seconds_;
 }

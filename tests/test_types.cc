@@ -884,3 +884,19 @@ TEST(types, dynamic_wrapping_shift_enforces_count_domains_and_modulo_width) {
     CHECK(dynamic_shift_matches_modulo_width<u64>());
     CHECK(dynamic_shift_matches_modulo_width<unsigned __int128>());
 }
+
+template <i64 Count>
+concept AcceptsConstantIndices = requires { checked_index_range<32>::template constant<Count>(); };
+static_assert(AcceptsConstantIndices<0> && AcceptsConstantIndices<1> && AcceptsConstantIndices<32>);
+static_assert(!AcceptsConstantIndices<-1> && !AcceptsConstantIndices<33>);
+static_assert(checked_index_range<INT64_MAX>::constant<INT64_MAX>().size().value() == INT64_MAX);
+static_assert([] {
+    constexpr auto empty = checked_index_range<32>::constant<0>();
+    if (!(empty.begin() == empty.end())) return false;
+    range_int<0, 33> seen;
+    for (const auto index : checked_index_range<32>::constant<32>()) {
+        if (index.value() != seen.value()) return false;
+        ++seen;
+    }
+    return seen == 32;
+}());

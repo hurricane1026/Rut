@@ -436,6 +436,23 @@ u32 count before deriving its last slot; LLVM context publication uses the
 existing 64-slot array bound. ART edge chunk widths stay [1,9), byte iterators
 [0,8), packing shifts [0,57), and path intermediates retain full-u32 domains until
 LLVM ABI conversion. Native records, cleanup and publication order stay intact.
+Fixed iteration budgets can use checked_index_range::constant<Count>(), whose
+constraints reject negative and over-capacity counts at compile time. Mandatory
+I/O wire/generation proofs retain exact body-bit ranges without runtime loops.
+Timer staging admits every native signed sequence except INT64_MAX before typed
+successor calculation; preserve coalescing/full/exhaustion order and native fields.
+JWKS retry doubling carries an admitted u32-half range through multiplication.
+Wide formatting exposes its negative-value guard directly to range inference.
+The gate may prove a positive, adjacent native-member decrement only when guard
+and update name the same stable object and field, with no intervening operation.
+Preserve implicit base-cast paths, reject volatile/call bases and comparison casts
+that lose signed negatives. Enum-to-integer summaries retain the complete
+underlying storage range only through representable conversions.
+LLVM regex extraction requires ConstantDataSequential string data before calling
+LLVMGetAsString: an i8 array can instead be ConstantAggregateZero. Reject invalid
+representations and roll back earlier prepared regex slots. A bounded trim count
+includes UINT32_MAX+1 before optional trailing-NUL removal; oversized inputs are
+rejected without losing any native-u32-representable result.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

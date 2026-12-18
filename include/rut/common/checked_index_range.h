@@ -67,6 +67,14 @@ public:
         return true;
     }
 
+    template <i64 Count>
+        requires(Count >= 0 && Count <= Cap)
+    [[nodiscard]] static consteval checked_index_range constant() {
+        checked_index_range candidate;
+        candidate.count_ = count_type::template constant<Count>();
+        return candidate;
+    }
+
     [[nodiscard]] constexpr count_type size() const { return count_; }
 
     [[nodiscard]] constexpr iterator begin() const { return iterator(count_); }

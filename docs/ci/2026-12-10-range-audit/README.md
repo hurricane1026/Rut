@@ -1,5 +1,13 @@
 # CI and integer-range audit evidence
 
+## Stable member guards and fixed compile-time domains
+
+The [member/fixed-domain report](member-fixed-domains.md) removes seventeen
+candidates with stable guards, enum ranges, fixed index factories and bounded
+sequence/format/retry/trim arithmetic. Reproduce and fix an LLVM constant-data
+precondition crash; rollback/recovery, boundary probes, focused sanitizer suites
+and full gate pass. 106 entries remain (98 unannotated).
+
 ## Compiler and JIT emission domains
 
 The [emission report](emission-domains.md) removes twenty-seven candidates using

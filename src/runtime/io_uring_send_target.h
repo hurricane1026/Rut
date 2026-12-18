@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/io_event.h"
 
 #include <linux/io_uring.h>
@@ -22,8 +23,8 @@ consteval bool downstream_send_target_contract() {
             return false;
         // A difference in any wire bit, including the cancel marker, makes
         // this a different operation even when the low generation bits match.
-        for (u32 bit = 0; bit < 32; ++bit) {
-            const u32 kOther = owner ^ (1u << bit);
+        for (const auto bit : checked_index_range<32>::constant<32>()) {
+            const auto kOther = owner ^ (1u << bit.value());
             if (matches_downstream_send_target(owner, kOther, 0) ||
                 matches_downstream_send_target(kOther, owner, 0))
                 return false;
