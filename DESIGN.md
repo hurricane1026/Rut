@@ -893,6 +893,13 @@ in `src/runtime/flight_ledger.cc`, an unconditional `rut_runtime` source,
 instead of re-evaluating the same proof in every including translation unit.
 The callable model verifier and the full three-lane test remain available.
 
+Main-program shard lifecycle loops reuse the single startup-admitted shard
+range for statistics, consumer publication/adoption, spawning, failure
+observation, draining and shutdown. A failed spawn constructs the already
+spawned prefix and stops every member before joining any member, preserving
+the original cleanup order. Physical CPU and diagnostic shard IDs convert
+from typed slots only at their existing ABI boundaries.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

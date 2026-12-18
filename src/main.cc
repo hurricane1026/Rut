@@ -944,10 +944,10 @@ template <typename EventLoopType>
                 u64 admissions = 0;
                 u64 pulled = 0;
                 u64 written = 0;
-                for (u32 i = 0; i < shard_count; ++i) {
-                    admissions = wrapping_add(admissions, shards[i].loop->relay_admissions);
-                    pulled = wrapping_add(pulled, shards[i].loop->relay_pulled_bytes);
-                    written = wrapping_add(written, shards[i].loop->relay_written_bytes);
+                for (const auto i : shard_slots) {
+                    admissions = wrapping_add(admissions, i.at(shards).loop->relay_admissions);
+                    pulled = wrapping_add(pulled, i.at(shards).loop->relay_pulled_bytes);
+                    written = wrapping_add(written, i.at(shards).loop->relay_written_bytes);
                 }
                 write_str("RUT_RELAY_STATS admissions=");
                 write_u64(admissions);
@@ -960,8 +960,8 @@ template <typename EventLoopType>
         }
         if (relay_stats_enabled) {
             if constexpr (requires { shards[0].loop->study_relay_turns; }) {
-                for (u32 i = 0; i < shard_count; ++i) {
-                    const auto& loop = *shards[i].loop;
+                for (const auto i : shard_slots) {
+                    const auto& loop = *i.at(shards).loop;
                     write_str("RUT_SMALL_PHASE_SAMPLES count=");
                     write_u64(loop.study_small_phase_samples);
                     write_str(" drops=");
@@ -1071,30 +1071,34 @@ template <typename EventLoopType>
                 }
             }
         }
-        for (u32 i = 0; i < shard_count; i++) shards[i].shutdown();
+        for (const auto i : shard_slots) i.at(shards).shutdown();
         return success;
     };
 
-    const i64 kConsumerShardCount = shard_count;
     auto publish_consumers = [&]() {
-        for (i64 i = 0; i < kConsumerShardCount; ++i)
-            shards[i].control.pending_consumers.store(active_consumers, std::memory_order_release);
+        for (const auto i : shard_slots)
+            i.at(shards).control.pending_consumers.store(active_consumers,
+                                                         std::memory_order_release);
     };
     bool adopting = consumer_file_path != nullptr;
     bool reload_requested = false;
     if (adopting) publish_consumers();
 
     // Spawn shard threads
-    for (u32 i = 0; i < shard_count; i++) {
-        i32 pin = pin_cpus ? static_cast<i32>(i) : -1;
-        auto rc = shards[i].spawn(pin);
+    for (const auto i : shard_slots) {
+        auto pin = -1;
+        if (pin_cpus) pin = i.template to<decltype(pin)>();
+        auto rc = i.at(shards).spawn(pin);
         if (!rc) {
             write_str("Failed to spawn shard ");
-            write_u32(i);
+            write_u32(i.template to<decltype(shard_count)>());
             write_error("", rc.error());
             // Stop all already-spawned shards
-            for (u32 j = 0; j < i; j++) shards[j].stop();
-            for (u32 j = 0; j < i; j++) shards[j].join();
+            ShardSlots spawned;
+            if (!ShardSlots::try_make(i.value(), &spawned))
+                RUT_TRAP("spawned shard prefix exceeds startup range");
+            for (const auto j : spawned) j.at(shards).stop();
+            for (const auto j : spawned) j.at(shards).join();
             if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
@@ -1105,8 +1109,8 @@ template <typename EventLoopType>
         auto flusher_rc = log_flusher.start();
         if (!flusher_rc) {
             write_error("Failed to start access log flusher", flusher_rc.error());
-            for (u32 i = 0; i < shard_count; i++) shards[i].stop();
-            for (u32 i = 0; i < shard_count; i++) shards[i].join();
+            for (const auto i : shard_slots) i.at(shards).stop();
+            for (const auto i : shard_slots) i.at(shards).join();
             if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
@@ -1119,8 +1123,8 @@ template <typename EventLoopType>
     write_str(" shard(s)\n");
 
     auto stop_all_shards = [&]() {
-        for (u32 i = 0; i < shard_count; i++) shards[i].stop();
-        for (u32 i = 0; i < shard_count; i++) shards[i].join();
+        for (const auto i : shard_slots) i.at(shards).stop();
+        for (const auto i : shard_slots) i.at(shards).join();
         return finish_access_logs_and_shutdown();
     };
 
@@ -1139,10 +1143,10 @@ template <typename EventLoopType>
     };
     auto observe_backend_failure = [&]() {
         if (backend_error != 0) return true;
-        for (u32 i = 0; i < shard_count; i++) {
-            const i32 code = shards[i].backend_failure_code();
+        for (const auto i : shard_slots) {
+            const auto code = i.at(shards).backend_failure_code();
             if (code != 0) {
-                failed_shard = i;
+                failed_shard = i.template to<decltype(failed_shard)>();
                 backend_error = code;
                 return true;
             }
@@ -1201,8 +1205,8 @@ template <typename EventLoopType>
         if (consumer_file_path && sig == SIGHUP) reload_requested = true;
         if (adopting) {
             bool pending_adoption = false;
-            for (i64 i = 0; i < kConsumerShardCount; ++i) {
-                if (shards[i].control.pending_consumers.load(std::memory_order_acquire))
+            for (const auto i : shard_slots) {
+                if (i.at(shards).control.pending_consumers.load(std::memory_order_acquire))
                     pending_adoption = true;
             }
             if (!pending_adoption) {
@@ -1242,10 +1246,10 @@ template <typename EventLoopType>
     // Each shard will: respond with Connection: close on new requests,
     // probabilistically close idle connections, and exit when empty or
     // when the drain deadline is reached.
-    for (u32 i = 0; i < shard_count; i++) shards[i].drain(drain_secs);
+    for (const auto i : shard_slots) i.at(shards).drain(drain_secs);
 
     // Wait for all shard threads to finish (they exit after drain completes).
-    for (u32 i = 0; i < shard_count; i++) shards[i].join();
+    for (const auto i : shard_slots) i.at(shards).join();
     const bool source_live_failed_during_drain = observe_source_live_failure();
     const bool backend_failed_during_drain = observe_backend_failure();
 

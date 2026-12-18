@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Main-program shard lifecycle bounds
+
+The [main report](main-shard-bounds.md) removes all 15 remaining candidates in
+the CLI. Normal and sanitizer lifecycle tests and the native no-C++/ELF check
+pass. The project retains 437 entries.
+
 ## FlightLedger model bounds and proof consolidation
 
 The [model report](flight-model-bounds.md) removes all 16 arithmetic candidates
