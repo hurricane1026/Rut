@@ -104,6 +104,11 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
     }
     {
         FlightQuiescenceInput in = clean;
+        in.handler_timer_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
         in.recv_close_cancel_owned = true;
         expect_blocked(in);
     }
@@ -215,7 +220,7 @@ TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_unde
 TEST(flight_ledger, same_dispatch_cannot_retire_two_operations) {
     Connection conn{};
     FlightLedger::record_submission(conn, 2);
-    CompletionDispatch flight(IoEvent{.conn_id = conn.id, .type = IoEventType::HandlerTimer});
+    CompletionDispatch flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Send});
     CHECK(FlightLedger::consume_completion(conn, flight.claim()));
     CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
     CHECK_EQ(conn.pending_ops, 1u);
@@ -733,6 +738,145 @@ TEST(flight_ledger, handler_wait_rejects_replacement_and_retires_once) {
     CHECK_FALSE(conn->yield_timeout_armed);
     CHECK_EQ(conn->pending_ops, 0u);
     conn->fd = -1;
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, handler_timer_window_never_evicts_an_outstanding_target) {
+    HandlerTimerOwners owners;
+    for (i64 i = 0; i < 31; ++i) REQUIRE(owners.record_target());
+    CHECK_FALSE(owners.record_target());
+    CHECK(owners.owns(31, 1, false));
+    CHECK_FALSE(owners.owns(31, 32, false));
+    owners.retire(31, 1, false);
+    REQUIRE(owners.record_target());
+    CHECK_FALSE(owners.owns(32, 1, false));
+    CHECK(owners.owns(32, 2, false));
+    CHECK(owners.owns(32, 32, false));
+    REQUIRE(owners.record_close());
+    CHECK_FALSE(owners.record_close());
+    CHECK_FALSE(owners.owns(32, 31, true));
+    owners.retire(32, 32, false);
+    CHECK(owners.owns(32, 32, true));
+    CHECK_FALSE(owners.owns(32, 32, false));
+}
+
+TEST(flight_ledger, handler_timer_close_and_target_drain_in_either_order_across_reuse) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    IoEvent previous{};
+    constexpr bool orders[] = {true, false};
+    for (const bool cancel_first : orders) {
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        REQUIRE(loop->arm_throttle_timer(*conn, 60'000'000'000ull));
+        auto submission = loop->backend.submit_close_cancels(*conn, false);
+        if (!submission) {
+            FAIL("timer close cancellation was not queued");
+            return;
+        }
+        submission.record(*conn);
+        auto duplicate = loop->backend.submit_close_cancels(*conn, false);
+        if (duplicate) {
+            duplicate.record(*conn);
+            FAIL("duplicate timer close cancellation queued");
+            return;
+        }
+        REQUIRE_EQ(conn->pending_ops, 2u);
+        loop->free_conn(*conn);
+        IoEvent events[2]{};
+        i64 count = 0;
+        const auto started = monotonic_ns();
+        while (count < 2 && monotonic_ns() - started < 1'000'000'000ull) {
+            if (loop->backend.wait(
+                    &events[count], 1, loop->conns, loop->slots_initialized, false) &&
+                events[count].type == IoEventType::HandlerTimer)
+                ++count;
+        }
+        REQUIRE_EQ(count, 2);
+        const auto& cancel = events[events[0].aux == kHandlerTimerCancelAux ? 0 : 1];
+        const auto& target = events[events[0].aux == kHandlerTimerCancelAux ? 1 : 0];
+        REQUIRE_EQ(cancel.aux, kHandlerTimerCancelAux);
+        REQUIRE_EQ(target.aux, 0u);
+        CHECK_EQ(cancel.result, target.result);
+        CHECK_EQ(target.result, cancel_first ? 1 : 2);
+        if (!cancel_first) {
+            REQUIRE_EQ(conn->id, previous.conn_id);
+            loop->dispatch(previous);
+            CHECK_EQ(conn->pending_ops, 2u);
+        }
+        loop->dispatch(cancel_first ? cancel : target);
+        loop->dispatch(cancel_first ? cancel : target);
+        CHECK_EQ(conn->pending_ops, 1u);
+        CHECK_EQ(loop->pending_free_count, 1u);
+        CHECK_FALSE(conn->yield_timer_owners.empty());
+        loop->dispatch(cancel_first ? target : cancel);
+        CHECK_EQ(conn->pending_ops, 0u);
+        CHECK_EQ(loop->pending_free_count, 0u);
+        CHECK(conn->yield_timer_owners.empty());
+        CHECK_FALSE(conn->flight_accounting_quarantined);
+        previous = cancel;
+    }
+}
+
+TEST(flight_ledger, handler_timer_disarm_drains_without_consuming_successor) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    REQUIRE(loop->arm_throttle_timer(*conn, 60'000'000'000ull));
+    loop->disarm_yield_timer(*conn);
+    REQUIRE(loop->arm_throttle_timer(*conn, 60'000'000'000ull));
+    REQUIRE_EQ(conn->pending_ops, 2u);
+    REQUIRE_EQ(conn->yield_timer_gen, 2u);
+    const IoEvent old{conn->id, 1, 0, 0, IoEventType::HandlerTimer, 0};
+    loop->dispatch(old);
+    loop->dispatch(old);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK(conn->yield_timeout_armed);
+    CHECK(conn->yield_armed);
+    loop->dispatch({conn->id, 2, 0, 0, IoEventType::HandlerTimer, 0});
+    CHECK_EQ(conn->pending_ops, 0u);
+    CHECK(conn->yield_timer_owners.empty());
+    CHECK_FALSE(conn->yield_armed);
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, malformed_handler_timer_flags_are_rejected_before_publication) {
+    constexpr decltype(io_uring_cqe::flags) flags[] = {IORING_CQE_F_MORE, IORING_CQE_F_BUFFER};
+    for (const auto flag : flags) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        auto& backend = loop->backend;
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+        auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+        cqe.user_data = encode_non_upstream_user_data({conn->id, IoEventType::HandlerTimer, 1});
+        cqe.res = -ETIME;
+        cqe.flags = flag;
+        __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+        IoEvent event{};
+        CHECK_EQ(backend.wait(&event, 1, loop->conns, loop->slots_initialized, false), 0u);
+        CHECK_EQ(backend.failure_code(), EPROTO);
+        loop->free_conn(*conn);
+    }
+}
+
+TEST(flight_ledger, handler_timer_exhaustion_does_not_wrap_or_submit) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->yield_timer_gen = kHandlerTimerMax;
+    const auto tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    CHECK_FALSE(loop->arm_throttle_timer(*conn, 1));
+    CHECK_EQ(conn->yield_timer_gen, kHandlerTimerMax);
+    CHECK_EQ(conn->pending_ops, 0u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail);
     loop->free_conn(*conn);
 }
 
@@ -1326,6 +1470,7 @@ TEST(flight_ledger, handler_timer_underflow_stops_dispatch_before_reuse) {
     conn->yield_armed = true;
     conn->yield_timeout_armed = true;
     conn->yield_timer_gen = 7;
+    REQUIRE(conn->yield_timer_owners.record_target());
     const auto free_before = loop->free_top;
     loop->dispatch({conn->id, 7, 0, 0, IoEventType::HandlerTimer, 0});
     CHECK_EQ(loop->backend.failure_code(), EPROTO);

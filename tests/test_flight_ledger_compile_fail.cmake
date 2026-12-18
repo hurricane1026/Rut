@@ -185,6 +185,8 @@ void record_pause(IoUringBackend& backend, Connection& conn, bool branch) {
 struct CountedSlot {
     decltype(IoEvent::conn_id) id = 0;
     u32 pending_ops = 1;
+    HandlerTimerGeneration yield_timer_gen = 0;
+    HandlerTimerOwners yield_timer_owners;
     IoRecvGeneration recv_generation = 0;
     IoPauseGeneration recv_pause_generation = 0;
     bool recv_armed = false;

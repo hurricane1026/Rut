@@ -1110,6 +1110,9 @@ struct ConnectionBase {
     bool response_read_timer_target_owned = false;
     bool response_read_timer_cancel_owned = false;
 
+    // Independent handler timer state fits the alignment gap before request_config.
+    HandlerTimerOwners yield_timer_owners;
+
     template <typename Self, typename Visitor>
     static void visit_response_read_timer_owner_fields(Self& c, Visitor&& visit) {
         visit(c.response_read_timer_timespec.tv_sec,
@@ -1496,6 +1499,7 @@ struct ConnectionBase {
     // stable lifetime. Unused by the epoll backend (which uses a shared
     // yield_timer_fd + min-heap).
     IoTimespec yield_timespec;
+    // Per-slot identity survives reset until every delayed CQE has drained.
     u32 yield_timer_gen = 0;
 
     bool keep_alive;
@@ -2478,9 +2482,7 @@ struct ConnectionBase {
         jit_ready_queued = false;
         jit_ready_generation = 0;
         jit_ready_state = 0;
-        yield_timespec.tv_sec = 0;
-        yield_timespec.tv_nsec = 0;
-        yield_timer_gen = 0;
+        if (yield_timer_owners.empty()) yield_timespec = {};
         keep_alive = false;
         tls_active = false;
         tls_handshake_complete = false;

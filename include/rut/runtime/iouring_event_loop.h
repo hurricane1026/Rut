@@ -3404,6 +3404,7 @@ private:
         input.batch_reuse_pinned = response_read_batch_reuse_pinned(cid);
         input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
         input.recv_close_cancel_owned = c.recv_close_cancel_owned;
+        input.handler_timer_owned = !c.yield_timer_owners.empty();
         input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
@@ -8310,11 +8311,6 @@ public:
         const bool timeout_armed = conn.yield_timeout_armed;
         conn.yield_armed = false;
         conn.yield_timeout_armed = false;
-        // The final generation is never issued to the kernel. Once reached,
-        // it stays invalid even when a later wheel-backed wait is disarmed.
-        conn.yield_timer_gen = (range_int{old_gen} + range_constant<1>())
-                                   .min(range_constant<UINT32_MAX>())
-                                   .to<decltype(conn.yield_timer_gen)>();
         timer.remove(&conn);
         if (timeout_armed) backend.cancel_yield_timeout(conn.id, old_gen);
     }
@@ -8834,23 +8830,17 @@ public:
                 on_accept(ev);
                 break;
             case IoEventType::HandlerTimer:
-                // JIT handler yield timer fired (or was cancelled — same
-                // resume path; any error bubbles through the handler).
-                //
-                // Decrement pending_ops unconditionally: IORING_OP_TIMEOUT
-                // never sets CQE_F_MORE, and the cancel SQE submitted in
-                // close_conn_impl shares this user_data — both CQEs route
-                // here and must each decrement. yield_armed can't gate this
-                // because free_conn_impl::reset() clears the flag when a
-                // close lands while the timer is in flight.
                 if (ev.conn_id < slots_initialized) {
                     auto& c = conns[ev.conn_id];
+                    HandlerTimerGeneration generation = 0;
+                    const bool cancel = ev.aux == kHandlerTimerCancelAux;
+                    if (!range_int{ev.result}.to(&generation) ||
+                        !c.yield_timer_owners.owns(c.yield_timer_gen, generation, cancel))
+                        break;
                     if (!retire_completion(c, flight.claim())) break;
+                    // Disarmed targets and close cancels only retire their own count.
                     const bool matching_generation =
-                        (ev.result >= 0
-                             ? range_int{ev.result}.value()
-                             : (range_int{ev.result} + range_constant<u64{1} << 32u>()).value()) ==
-                        range_int{c.yield_timer_gen}.value();
+                        !cancel && c.yield_timeout_armed && generation == c.yield_timer_gen;
                     const bool was_yield_armed = c.yield_armed;
                     if (matching_generation) {
                         c.yield_armed = false;

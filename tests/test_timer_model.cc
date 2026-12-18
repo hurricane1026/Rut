@@ -152,6 +152,8 @@ TEST(timer_model, stale_uring_completion_preserves_successor) {
     // No live descriptors, SQ or kernel are needed: exercise production CQE
     // dispatch with the two outstanding old/new timeout identities.
     c->yield_timer_gen = 2;
+    REQUIRE(c->yield_timer_owners.record_target());
+    REQUIRE(c->yield_timer_owners.record_target());
     c->yield_armed = true;
     c->yield_timeout_armed = true;
     c->pending_ops = 2;

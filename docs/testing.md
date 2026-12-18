@@ -278,6 +278,20 @@ Only one relay direction may be armed at a time. Reusing an existing
 WebSocket timer or falling back to the timer wheel adds no kernel operation.
 Precise response-read timers retain their separate target and cancel flags.
 
+Handler timers use a persistent 31-bit slot generation. The high bit of
+the io_uring token identifies a close cancellation. The backend publishes
+the generation in `IoEvent::result` and marks that cancellation with
+`kHandlerTimerCancelAux`. A mid-wait disarm suppresses the callback and
+leaves the target outstanding. Its cancel CQE is consumed by the backend
+without a pending count. A close cancellation has its own pending count.
+
+`HandlerTimerOwners` tracks the latest 31 target generations and one close
+cancellation in four bytes. The ledger checks the exact owner before
+decrementing. Slot reuse waits for every owner to drain. If a submission
+would evict a live generation or wrap the counter, the backend declines
+the precise timer and the caller applies its existing fallback. The
+timer wheel can represent handler waits of up to 63 seconds.
+
 The io_uring close path records a linear `CancelSubmission` carrying the
 number of queued cancels and the corresponding ownership bits. A full SQ
 can accept only part of a batch. Upstream retirement and relay retries
