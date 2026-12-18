@@ -397,18 +397,24 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
     friend class CompletionDispatch;
     friend struct FlightLedger;
     static constexpr i64 kConsumed = -2;
-    i64 slot;
+    enum class Owner : u8 { Other, RecvTarget, RecvPause };
+    struct Identity {
+        i64 slot = -1;
+        IoRecvGeneration generation = 0;
+        Owner owner = Owner::Other;
+    };
+    Identity identity;
 
     RUT_RETURN_TYPESTATE(unconsumed)
-    explicit CompletionProof(i64 index) : slot(index) {}
+    explicit CompletionProof(Identity value) : identity(value) {}
 
     RUT_CALLABLE_WHEN(unconsumed)
     RUT_SET_TYPESTATE(consumed)
-    [[nodiscard]] i64 consume() {
-        if (slot == kConsumed) RUT_TRAP("completion already consumed");
-        const i64 index = slot;
-        slot = kConsumed;
-        return index;
+    [[nodiscard]] Identity consume() {
+        if (identity.slot == kConsumed) RUT_TRAP("completion already consumed");
+        const auto value = identity;
+        identity.slot = kConsumed;
+        return value;
     }
 
 public:
@@ -416,7 +422,7 @@ public:
     [[nodiscard]] CompletionProof& operator=(const CompletionProof&) = delete;
     RUT_CALLABLE_WHEN(consumed)
     ~CompletionProof() {
-        if (slot != kConsumed) RUT_TRAP("completion dropped");
+        if (identity.slot != kConsumed) RUT_TRAP("completion dropped");
     }
 
     RUT_CALLABLE_WHEN(unconsumed)
@@ -428,23 +434,37 @@ public:
 // Share one source across all handlers for this event. Stale or unowned
 // events can leave without a claim. Handlers still validate operation tokens.
 class CompletionDispatch {
-    i64 slot = -1;
+    CompletionProof::Identity identity;
 
 public:
     explicit CompletionDispatch(const IoEvent& ev) {
-        if (!ev.more &&
-            (ev.type == IoEventType::Recv || ev.type == IoEventType::Send ||
-             ev.type == IoEventType::HandlerTimer || io_event_uses_upstream_episode(ev.type)))
-            slot = range_int{ev.conn_id}.value();
+        if (ev.more) return;
+        if (ev.type == IoEventType::Recv) {
+            if (ev.aux == 0) {
+                if (ev.pause_generation != 0) return;
+                identity.owner = CompletionProof::Owner::RecvTarget;
+                identity.generation = ev.non_upstream_generation;
+            } else if (ev.aux == kPauseCancelAux) {
+                if (ev.non_upstream_generation != 0) return;
+                identity.owner = CompletionProof::Owner::RecvPause;
+                identity.generation = ev.pause_generation;
+            } else if (ev.aux != kDownstreamCloseCancelAux) {
+                return;
+            }
+        } else if (ev.type != IoEventType::Send && ev.type != IoEventType::HandlerTimer &&
+                   !io_event_uses_upstream_episode(ev.type)) {
+            return;
+        }
+        identity.slot = range_int{ev.conn_id}.value();
     }
     CompletionDispatch(const CompletionDispatch&) = delete;
     [[nodiscard]] CompletionDispatch& operator=(const CompletionDispatch&) = delete;
 
     RUT_RETURN_TYPESTATE(unconsumed)
     [[nodiscard]] CompletionProof claim() {
-        const i64 index = slot;
-        slot = -1;
-        return CompletionProof{index};
+        const auto value = identity;
+        identity.slot = -1;
+        return CompletionProof{value};
     }
 };
 
@@ -460,12 +480,23 @@ struct FlightLedger {
     template <typename Conn>
     [[nodiscard]] static bool consume_completion(Conn& conn,
                                                  RUT_CONSUME_PARAM CompletionProof&& proof) {
-        const i64 slot = proof.consume();
-        if (slot < 0 || slot != range_int{conn.id}.value()) {
+        const auto id = proof.consume();
+        const bool target = id.owner == CompletionProof::Owner::RecvTarget;
+        const bool pause = id.owner == CompletionProof::Owner::RecvPause;
+        // Recheck at consumption, even if a different dispatch already
+        // harvested this CQE. Generation zero denotes an untagged target.
+        if (id.slot < 0 || id.slot != range_int{conn.id}.value() ||
+            (target &&
+             (id.generation != conn.recv_generation || (id.generation != 0 && !conn.recv_armed))) ||
+            (pause &&
+             (id.generation != conn.recv_pause_generation || !conn.recv_pause_cancel_pending))) {
             conn.flight_accounting_quarantined = true;
             return false;
         }
-        return consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined);
+        if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
+        if (target && id.generation != 0) conn.recv_armed = false;
+        if (pause) conn.recv_pause_cancel_pending = false;
+        return true;
     }
 
     // Sole minter of QuiescentProof. Returns a valid (unconsumed) proof if and
