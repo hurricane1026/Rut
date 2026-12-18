@@ -132,9 +132,18 @@ capturing them. The plugin rejects binding a separate pointer or reference
 to the borrowed object or its members, returning that view, and capturing
 the guard by reference. This conservative rule includes local aliases and
 immediately invoked lambdas. It follows pointer and reference results of
-calls. Passing a derived pointer or reference requires a direct call with
-a corresponding `RUT_NOESCAPE` parameter. This expands to
-`[[clang::noescape]]` on Clang. A scalar copy can still be passed by value.
+calls. Passing a pointer or reference derived from the guard requires a
+known target with a corresponding `RUT_NOESCAPE` parameter. This expands to
+`[[clang::noescape]]` on Clang. The target can be a named function or a
+chain of const function pointers initialized from that function. A mutable
+pointer, callback parameter or cast of a function pointer does not establish
+the contract. A scalar copy can still be passed by value.
+
+The check follows explicit pointer and reference casts of local records
+including erasure to `void*` and conversion back. It rejects conversion of
+tracked addresses to integers and non-pointer bit copies of those addresses.
+Indirect calls also check temporary record addresses like `callback(&local)`
+when a field contains a borrowed pointer.
 
 The plugin checks project definitions of annotated parameters for direct
 storage, returns and forwarding to unannotated parameters. A local lambda

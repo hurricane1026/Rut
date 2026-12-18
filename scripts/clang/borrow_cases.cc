@@ -393,6 +393,65 @@ i64 use_lookup(const Lookup& lookup RUT_NOESCAPE, const Entry*& output) {
     return lookup.read(output).value + lookup.read_and_store(output) + lookup[0].value;
 }
 
+uintptr_t encode_address(const Entry& item RUT_NOESCAPE) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return reinterpret_cast<uintptr_t>(&item);
+}
+
+uintptr_t bit_copy_address(const Entry& item RUT_NOESCAPE) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return __builtin_bit_cast(uintptr_t, &item);
+}
+
+void encode_owner(Owner& owner) {
+    const auto view = owner.borrow();
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto bits = reinterpret_cast<uintptr_t>(&*view);
+    (void)bits;
+}
+
+void use_erased(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    Scratch local{};
+    void* opaque = &local;
+    local.selected = &entries[0];
+    const auto* restored = static_cast<const Scratch*>(opaque);
+    read_pointer(restored->selected);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = restored->selected;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_pointer(static_cast<const Scratch*>(opaque)->selected);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto bits = reinterpret_cast<uintptr_t>(opaque);
+    (void)bits;
+}
+
+void use_indirect(const Entries& entries RUT_NOESCAPE, void (*unknown)(const void*)) {
+    Scratch local{&entries[0]};
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    unknown(&local);
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    unknown(static_cast<const void*>(&local));
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    const auto bits = reinterpret_cast<uintptr_t>(&local);
+    (void)bits;
+}
+
+void fixed_callbacks(const Entry& item RUT_NOESCAPE, void (*unknown)(const Entry&)) {
+    const auto read = &inspect;
+    const auto copy = read;
+    read(item);
+    (*copy)(item);
+    const auto unchecked = &retain_reference;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    unchecked(item);
+    const auto opaque = unknown;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    opaque(item);
+    auto mutable_callback = &inspect;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    mutable_callback(item);
+}
+
 struct EntryRef {
     const Entry& item;
 };
