@@ -2508,7 +2508,7 @@ public:
         // This authenticated, terminal raw CQE owns exactly one real kernel
         // target whether it succeeded or failed. The TLS drain must never let
         // generic dispatch decrement it a second time.
-        c.pending_ops--;
+        c.record_completed_op();
         c.send_armed = false;
         // These are generic terminal Send-dispatch side effects. Apply them
         // before either the TLS continuation or fail-closed error handling.
@@ -2702,7 +2702,7 @@ public:
         // pending count.  Forged generations and duplicates above consume no
         // accounting; F_MORE leaves the live target for close cancellation.
         if (c.send_armed && c.pending_ops > 0) {
-            c.pending_ops--;
+            c.record_completed_op();
             c.send_armed = false;
             backend.send_state[c.id] = {};
         }
@@ -7768,7 +7768,7 @@ public:
                         owner.valid = false;
                     } else {
                         c.upstream_recv_armed = false;
-                        c.pending_ops--;
+                        c.record_completed_op();
                         c.on_upstream_recv = nullptr;
                         owner.bounded_terminal_recv_seen = true;
                     }
@@ -8007,7 +8007,7 @@ public:
         if (ev.type == IoEventType::UpstreamRecv) armed = &c.upstream_recv_armed;
         if (!armed || !*armed || c.pending_ops == 0) return true;
         *armed = false;
-        --c.pending_ops;
+        c.record_completed_op();
         if (ev.type == IoEventType::UpstreamRecv) c.upstream_recv_direct_armed = false;
         this->dispatch_event(c, ev);
         return true;
@@ -8830,7 +8830,7 @@ public:
                 // close lands while the timer is in flight.
                 if (ev.conn_id < slots_initialized) {
                     auto& c = conns[ev.conn_id];
-                    if (c.pending_ops > 0) c.pending_ops--;
+                    if (c.pending_ops > 0) c.record_completed_op();
                     const bool matching_generation =
                         ev.result == static_cast<i32>(c.yield_timer_gen);
                     const bool was_yield_armed = c.yield_armed;
@@ -8992,7 +8992,7 @@ public:
                         // Retire only this completion's lifetime accounting; do
                         // not touch current callbacks, armed flags, timers, or
                         // handler state.
-                        if (!ev.more && conn.pending_ops > 0) conn.pending_ops--;
+                        if (!ev.more && conn.pending_ops > 0) conn.record_completed_op();
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }
@@ -9047,7 +9047,7 @@ public:
                         ev.result == -ENOBUFS) {
                         // F_MORE means the multishot recv is still live.
                         if (ev.more) break;
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0) conn.record_completed_op();
                         conn.recv_armed = false;
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
@@ -9073,7 +9073,7 @@ public:
                         (conn.http1_boundary_deferred ||
                          conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None)) {
                         if (!ev.more) {
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (conn.pending_ops > 0) conn.record_completed_op();
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight)
                                 conn.recv_pause_target_inflight = false;
@@ -9128,7 +9128,7 @@ public:
                         // last owner is the only one allowed to re-arm.
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (conn.pending_ops > 0) conn.record_completed_op();
                         }
                         conn.recv_pause_rearm_pending = true;
                         conn.recv_armed = false;
@@ -9149,7 +9149,7 @@ public:
                     // armed recv on this conn_id can no longer be matched by it — re-arm
                     // now if the recv side has also drained. Carries no data.
                     if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0) conn.record_completed_op();
                         conn.upstream_recv_pause_cancel_pending = false;
                         if (conn.fd < 0) {
                             // Connection already closed — this is a stale/close-path cancel
@@ -9206,7 +9206,7 @@ public:
                             conn.h2_proxy_recv_draining = false;
                             conn.upstream_recv_buf.reset();
                         }
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0) conn.record_completed_op();
                         if (!conn.response_read_deadline_post_commit_terminal_pending &&
                             (conn.response_read_deadline_state ==
                                  ResponseReadDeadlineState::Armed ||
@@ -9294,7 +9294,7 @@ public:
                                 conn.upstream_recv_armed = false;
                                 conn.upstream_recv_cancel_inflight = false;
                                 conn.upstream_recv_terminal_stale = false;
-                                if (conn.pending_ops > 0) conn.pending_ops--;
+                                if (conn.pending_ops > 0) conn.record_completed_op();
                             }
                             this->close_conn(conn);
                             break;
@@ -9303,7 +9303,7 @@ public:
                             conn.upstream_recv_armed = false;
                             conn.upstream_recv_cancel_inflight = false;
                             conn.upstream_recv_terminal_stale = false;
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (conn.pending_ops > 0) conn.record_completed_op();
                             if (conn.fd < 0) {
                                 // A deferred close pools idle_return_fd + performs its
                                 // postponed slot-free via the rearm helper once the recv has
@@ -9338,7 +9338,7 @@ public:
                     }
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0) conn.record_completed_op();
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight) {
@@ -9623,7 +9623,7 @@ public:
                         if (!sub_overflow(monotonic_ns(), started, &wait_ns))
                             study_record_wait(wait_kind, wait_ns);
                     }
-                    --conn.pending_ops;
+                    conn.record_completed_op();
                     if (ev.type == IoEventType::RelayRead) {
                         if (cancel)
                             relay.read_cancel_owned = false;

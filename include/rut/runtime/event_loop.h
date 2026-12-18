@@ -2214,7 +2214,7 @@ public:
                         // intermediate CQEs — the SQE stays armed, so the op is
                         // still in-flight and must not be counted as complete.
                         if (!ev.more) {
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (conn.pending_ops > 0) conn.record_completed_op();
                             // Multishot recv ended — clear the armed flag using
                             // event type (not state) to distinguish client vs upstream.
                             if (ev.type == IoEventType::Recv) conn.recv_armed = false;

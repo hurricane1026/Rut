@@ -1,8 +1,14 @@
 # CI and integer-range audit evidence
 
+## Connection completion accounting
+
+The [completion report](pending-bounds.md) records 16 unified decrement call
+sites, 15 inventory removals and a full 1,766-case network pass. The project
+retains 743 entries.
+
 ## Status and endpoint views
 
-The [view report](view-bounds.md) records four subtraction removals in health
+The [view report](view-bounds.md) records four candidate removals in health
 bitmaps, buffer re-anchoring and I/O copy spans. The project retains 758 entries.
 
 ## Simulation engine bounds

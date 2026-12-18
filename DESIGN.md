@@ -409,6 +409,13 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+Connection completion accounting uses one `record_completed_op` operation in
+both generic asynchronous dispatch and io_uring-specific ownership paths. It
+admits a positive pending count, subtracts within range_int and publishes the
+statically representable compact result. Existing stale/duplicate-event guards,
+quarantine, fatal-error and close-ledger ordering remain in place; a violated
+internal positive-count precondition traps before changing the count, matching
+submitted-operation overflow handling.
 Health-status bitmaps admit HTTP 200–599 before computing their zero-based
 word and bit positions, retaining range_int through the subtraction and index.
 Borrowed buffer re-anchoring admits nonnegative destination sizes and offsets
