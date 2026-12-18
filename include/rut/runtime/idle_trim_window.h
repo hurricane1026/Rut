@@ -34,8 +34,9 @@ struct IdleTrimWindow {
         (range_int(timeout) - range_int(kOldest)).max(range_int<0, 1>{}).to<u32>();
     const u32 kLastOffset =
         (range_int(timeout) - range_int(kYoungest)).max(range_int<0, 1>{}).to<u32>();
-    return {wrapping_add(cursor, kFirstOffset),
-            wrapping_add(wrapping_add(cursor, kLastOffset), u32{1})};
+    const auto begin = wrap_seq<ClockSeqTag>(cursor).next(kFirstOffset);
+    const auto end = wrap_seq<ClockSeqTag>(cursor).next(kLastOffset).next();
+    return {begin.raw(), end.raw()};
 }
 
 }  // namespace rut

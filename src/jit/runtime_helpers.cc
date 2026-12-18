@@ -7,6 +7,7 @@
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/timer_status.h"
@@ -1431,7 +1432,7 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
     record_req_header(conn, name, nlen, "", 0, false);
     range_int<0, ConnectionBase::kMaxReqHeaderOverrides> bit;
     if (bit.try_set(index)) {
-        const auto flag = wrapping_shift_left(u16{1}, bit);
+        const auto flag = ModularBits{u16{1}}.shift_left(bit).bits();
         c->req_header_remove_mask |= flag;
     }
 }
@@ -3026,12 +3027,13 @@ struct RegexScratchIndexEntry {
 };
 
 u64 regex_generation_hash(u64 generation) {
-    generation ^= generation >> 30;
-    generation = wrapping_mul(generation, u64{0xBF58476D1CE4E5B9ull});
-    generation ^= generation >> 27;
-    generation = wrapping_mul(generation, u64{0x94D049BB133111EBull});
-    generation ^= generation >> 31;
-    return generation;
+    ModularBits bits{generation};
+    bits ^= bits.shift_right<30>();
+    bits *= ModularBits{u64{0xBF58476D1CE4E5B9ull}};
+    bits ^= bits.shift_right<27>();
+    bits *= ModularBits{u64{0x94D049BB133111EBull}};
+    bits ^= bits.shift_right<31>();
+    return bits.bits();
 }
 
 struct RegexScratchCache {
@@ -3374,7 +3376,7 @@ static bool register_regex_handle(RegexHandle* handle) {
     for (u64 attempt = 0; attempt <= g_regex_live_count; attempt++) {
         constexpr auto kOne = decltype(g_regex_generation){1};
         const auto candidate = g_regex_generation == 0 ? kOne : g_regex_generation;
-        g_regex_generation = wrapping_add(candidate, kOne);
+        g_regex_generation = wrap_seq<GenerationSeqTag>(candidate).next(kOne).raw();
         generation_available = true;
         for (u32 i = 0; i < g_regex_live_count; i++) {
             if (g_regex_live_handles[i].generation == candidate) {
@@ -3880,7 +3882,7 @@ namespace {
             value = 63;
         else
             return false;
-        acc = wrapping_shift_left<6>(acc) | value;
+        acc = ModularBits{acc}.shift_left<6>().bits() | value;
         const auto accumulated = bits + range_constant<6>();
         if (accumulated >= 8) {
             bits = accumulated.max(range_constant<8>()) - range_constant<8>();
@@ -4748,7 +4750,7 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
     Fnv32Bits hash = 2166136261u;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash = wrapping_mul(hash, Fnv32Bits{16777619u});
+        hash = (ModularBits{hash} * ModularBits{Fnv32Bits{16777619u}}).bits();
     }
     constexpr u64 kSignBit = u64{1} << 31;
     const auto low = bounded_remainder<kSignBit>(hash);
@@ -4761,7 +4763,7 @@ extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
     u64 hash = 14695981039346656037ULL;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash = wrapping_mul(hash, u64{1099511628211ULL});
+        hash = (ModularBits{hash} * ModularBits{u64{1099511628211ULL}}).bits();
     }
     return signed_wrapping_value(hash);
 }

@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/buffer.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/buffered_send_vector.h"
 #include "rut/runtime/connection_capacity.h"
@@ -24,9 +25,12 @@ namespace rut {
 // The kernel ABI advances these positions modulo 2^32. Shared loads and stores
 // remain at the call sites so their memory ordering is visible.
 struct IoUringPosition {
+    using RingWord = u32;  // RUT_32BIT: ABI Linux io_uring SQ/CQ ring head/tail sequence.
     u32 value;
 
-    constexpr IoUringPosition advanced_by(u32 count) const { return {wrapping_add(value, count)}; }
+    [[nodiscard]] constexpr IoUringPosition advanced_by(RingWord count) const {
+        return {wrap_seq<RingSeqTag>(value).next(count).raw()};
+    }
 
     constexpr bool operator==(const IoUringPosition&) const = default;
 
@@ -35,7 +39,9 @@ struct IoUringPosition {
         return *this;
     }
 
-    constexpr u32 distance_to(u32 end) const { return wrapping_sub(end, value); }
+    [[nodiscard]] constexpr RingWord distance_to(RingWord end) const {
+        return wrap_seq<RingSeqTag>(end).distance_since(wrap_seq<RingSeqTag>(value));
+    }
 
     constexpr u32 slot(u32 mask) const { return value & mask; }
 };
@@ -641,11 +647,13 @@ private:
                                out_count.value() <= count.value();
             if (valid) {
                 using WindowIndex = decltype(downstream_recv_terminal_window_start);
-                const auto ring_mask = wrapping_sub(capacity.to<WindowIndex>(), WindowIndex{1});
+                const auto ring_mask = (capacity - range_constant<1>()).to<WindowIndex>();
                 range_int<0, UINT32_MAX> offset;
                 while (offset.value() < count.value()) {
-                    const auto masked_slot =
-                        wrapping_add(start.to<WindowIndex>(), offset.to<WindowIndex>()) & ring_mask;
+                    const auto masked_slot = wrap_seq<RingSeqTag>(start.to<WindowIndex>())
+                                                 .next(offset.to<WindowIndex>())
+                                                 .raw() &
+                                             ring_mask;
                     range_int<0, UINT32_MAX> slot;
                     if (!slot.try_set(masked_slot) || slot.value() >= capacity.value()) break;
                     auto& window = downstream_recv_terminal_windows[slot.index()];

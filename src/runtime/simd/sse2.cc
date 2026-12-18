@@ -25,7 +25,8 @@ namespace rut::simd {
                 buf[(idx + range_constant<3>()).index()] == '\n') {
                 return (idx + range_constant<4>()).value();
             }
-            mask &= wrapping_sub(mask, decltype(mask){1});
+            const ModularBits mask_bits{mask};
+            mask = (mask_bits & (mask_bits - ModularBits{decltype(mask){1}})).bits();
         }
         advance_scan<16>(pos);
     }

@@ -14,13 +14,15 @@
 
 using namespace rut;
 template <typename T, unsigned Shift>
-constexpr bool supports_wrapping_shift = requires(T value) { wrapping_shift_left<Shift>(value); };
+constexpr bool supports_wrapping_shift =
+    requires(ModularBits<T> value) { value.template shift_left<Shift>(); };
 static_assert(!supports_wrapping_shift<u8, 8> && !supports_wrapping_shift<u16, 16> &&
               !supports_wrapping_shift<decltype(UINT32_MAX), 32> &&
               !supports_wrapping_shift<u64, 64>);
-static_assert(wrapping_shift_left<1>(u8{0x80}) == 0 && wrapping_shift_left<1>(u16{0x8000}) == 0 &&
-              wrapping_shift_left<1>(decltype(UINT32_MAX){0x80000000u}) == 0 &&
-              wrapping_shift_left<13>(UINT64_MAX) == 0xffffffffffffe000ull);
+static_assert(ModularBits{u8{0x80}}.shift_left<1>().bits() == 0 &&
+              ModularBits{u16{0x8000}}.shift_left<1>().bits() == 0 &&
+              ModularBits{decltype(UINT32_MAX){0x80000000u}}.shift_left<1>().bits() == 0 &&
+              ModularBits{UINT64_MAX}.shift_left<13>().bits() == 0xffffffffffffe000ull);
 static_assert([] {
     u64 count = UINT64_MAX;
     if (!try_subtract_from(&count, UINT64_MAX) || count != 0 || try_subtract_from(&count, u64{1}) ||
@@ -847,7 +849,7 @@ TEST(range_int, runtime_positive_modulus_preserves_full_unsigned_input) {
 
 template <typename T, typename Count>
 concept AcceptsDynamicWrappingShift =
-    requires(T value, Count count) { wrapping_shift_left(value, count); };
+    requires(ModularBits<T> value, Count count) { value.shift_left(count); };
 static_assert(AcceptsDynamicWrappingShift<u8, range_int<0, 8>>);
 static_assert(!AcceptsDynamicWrappingShift<u8, range_int<-1, 8>>);
 static_assert(!AcceptsDynamicWrappingShift<u8, range_int<0, 9>>);
@@ -856,7 +858,7 @@ static_assert(!AcceptsDynamicWrappingShift<i64, range_int<0, 64>>);
 template <detail::WrappingInteger T>
 [[nodiscard]] constexpr bool dynamic_shift_matches_modulo_width() {
     constexpr auto kBits = sizeof(T) * __CHAR_BIT__;
-    const T maximum = wrapping_sub(T{0}, T{1});
+    const T maximum = (ModularBits{T{0}} - ModularBits{T{1}}).bits();
     const T values[] = {T{0}, T{1}, maximum};
     for (range_int<0, kBits + 1> n; n < kBits; ++n) {
         range_int<0, kBits> distance;
@@ -865,7 +867,7 @@ template <detail::WrappingInteger T>
             const unsigned __int128 wide = value;
             const unsigned __int128 mask = maximum;
             const T expected = (wide << distance.value()) & mask;
-            if (wrapping_shift_left(value, distance) != expected) return false;
+            if (ModularBits{value}.shift_left(distance).bits() != expected) return false;
         }
     }
     return true;

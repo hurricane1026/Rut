@@ -1,6 +1,7 @@
 #include "rut/runtime/password_worker.h"
 
 #include "core/expected.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
@@ -118,7 +119,7 @@ PasswordTask PasswordWorker::submit(Str password, Str record) {
         for (i64 j = 0; j < record.len.value(); ++j) slot.record[j] = record.ptr[j];
         slot.password_len = password_length.to<u32>();
         slot.generation = next_generation;
-        next_generation = wrapping_add(next_generation, u64{1});
+        next_generation = wrap_seq<GenerationSeqTag>(next_generation).next().raw();
         __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
         return {this, slot.generation, i};
     }

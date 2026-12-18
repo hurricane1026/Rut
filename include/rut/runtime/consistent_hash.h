@@ -112,12 +112,12 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     if (!hash_digest_parts(HashAlgorithm::Sha256, parts, 3, {}, false, output, 32, length) ||
         length != 32)
         return false;
-    u64 hash = 0;
+    ModularBits<u64> hash{0};
     range_int<0, 8> i;
     do {
-        hash = wrapping_mul(hash, u64{256}) | output[i.index()];
+        hash = hash.shift_left<8>() | ModularBits<u64>{output[i.index()]};
     } while (i.try_set((i + range_constant<1>()).value()));
-    cost = consistent_hash_cost(hash);
+    cost = consistent_hash_cost(hash.bits());
     return true;
 }
 

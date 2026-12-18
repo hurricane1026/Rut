@@ -1712,8 +1712,7 @@ struct ConnectionBase {
     }
 
     void begin_request_metadata_episode() {
-        req_metadata_episode =
-            wrapping_add(req_metadata_episode, decltype(req_metadata_episode){1});
+        req_metadata_episode = wrap_seq<GenerationSeqTag>(req_metadata_episode).next().raw();
         if (req_metadata_episode == 0) req_metadata_episode = 1;
         clear_raw_request_target_witness();
         clear_access_log_target_snapshot();

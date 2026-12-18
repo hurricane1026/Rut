@@ -106,11 +106,12 @@ struct CacheTable {
     // Seeded multiply-mix (splitmix64 finalizer shape). Forced non-zero so
     // 0 stays the empty-slot sentinel.
     [[nodiscard]] static u64 mix(u64 key, u64 mix_seed) {
-        u64 h = wrapping_mul(key ^ mix_seed, u64{0x9E3779B97F4A7C15ull});
-        h ^= h >> 29;
-        h = wrapping_mul(h, u64{0xBF58476D1CE4E5B9ull});
-        h ^= h >> 32;
-        return h == 0 ? 1 : h;
+        ModularBits<u64> h =
+            ModularBits<u64>{key ^ mix_seed} * ModularBits<u64>{0x9E3779B97F4A7C15ull};
+        h ^= h.shift_right<29>();
+        h *= ModularBits<u64>{0xBF58476D1CE4E5B9ull};
+        h ^= h.shift_right<32>();
+        return h.bits() == 0 ? 1 : h.bits();
     }
 
     [[nodiscard]] KeyHash hash_key(u64 key) const { return KeyHash{mix(key, seed)}; }
@@ -207,12 +208,12 @@ inline CacheRegistry& cache_registry() {
 // FNV-1a of the declaration name — the instance's identity across reloads.
 // Never returns 0 (0 marks an empty thread-local identity slot).
 [[nodiscard]] inline u64 cache_instance_identity(const char* name, i64 name_len) {
-    u64 h = 0xCBF29CE484222325ull;
+    ModularBits<u64> h{0xCBF29CE484222325ull};
     for (i64 i = 0; i < name_len; i++) {
-        h ^= byte_value(name[i]);
-        h = wrapping_mul(h, u64{0x100000001B3ull});
+        h ^= ModularBits<u64>{byte_value(name[i])};
+        h *= ModularBits<u64>{0x100000001B3ull};
     }
-    return h == 0 ? 1 : h;
+    return h.bits() == 0 ? 1 : h.bits();
 }
 
 // Test hook — must run before any shard touches its tables.
@@ -256,7 +257,9 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
             range_int<0, 1'000'000'000> nanoseconds;
             u64 clock_seed = 0;
             if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && nanoseconds.try_set(ts.tv_nsec))
-                clock_seed = wrapping_mul(nanoseconds.to_u64(), u64{0x9E3779B97F4A7C15ull});
+                clock_seed = (ModularBits<u64>{nanoseconds.to_u64()} *
+                              ModularBits<u64>{0x9E3779B97F4A7C15ull})
+                                 .bits();
             const u64 a = reinterpret_cast<u64>(&reg);
             const u64 b = reinterpret_cast<u64>(&reg.seed);
             const auto folded = bounded_remainder<(u64{1} << 32)>(a ^ (a >> 32));
@@ -281,7 +284,7 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
                           reg.identities[i].load(std::memory_order_relaxed) == identities[i] &&
                           reg.capacities[i].load(std::memory_order_relaxed) == capacities[i];
         if (!same)
-            reg.birth_generations[i].store(wrapping_add(prev_gen, decltype(prev_gen){2}),
+            reg.birth_generations[i].store(wrap_seq<GenerationSeqTag>(prev_gen).next(2).raw(),
                                            std::memory_order_relaxed);
         reg.capacities[i].store(capacities[i], std::memory_order_relaxed);
         reg.identities[i].store(identities[i], std::memory_order_relaxed);
@@ -289,7 +292,8 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
     reg.count.store(count, std::memory_order_relaxed);
     reg.owner.store(reinterpret_cast<uintptr_t>(owner), std::memory_order_relaxed);
     // Leave the odd state: even generation = descriptors consistent.
-    reg.generation.store(wrapping_add(prev_gen, decltype(prev_gen){2}), std::memory_order_release);
+    reg.generation.store(wrap_seq<GenerationSeqTag>(prev_gen).next(2).raw(),
+                         std::memory_order_release);
 }
 
 inline void cache_registry_publish(const i64* capacities,

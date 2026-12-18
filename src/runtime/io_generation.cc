@@ -1,5 +1,6 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/io_event.h"
 
@@ -20,23 +21,24 @@ consteval bool allocation_matches(u32 initial, u32 maximum) {
 }
 
 consteval bool allocation_contract(u32 maximum) {
-    if (!allocation_matches(wrapping_sub(maximum, 1u), maximum) ||
+    if (!allocation_matches(wrap_seq<GenerationSeqTag>(maximum).prev().raw(), maximum) ||
         !allocation_matches(maximum, maximum) || !allocation_matches(0xffffffffu, maximum))
         return false;
     // Exercise every carry length, and both sides of every power of two.
     for (const auto bit : checked_index_range<32>::constant<32>()) {
         const auto kPivot = 1u << bit.value();
-        if (!allocation_matches(wrapping_sub(kPivot, 1u), maximum) ||
+        if (!allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).prev().raw(), maximum) ||
             !allocation_matches(kPivot, maximum) ||
-            !allocation_matches(wrapping_add(kPivot, 1u), maximum))
+            !allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).next().raw(), maximum))
             return false;
     }
     return true;
 }
 
-static_assert(kNonUpstreamSendGenerationMask == wrapping_sub(kNonUpstreamSendCancelBit, 1u) &&
+static_assert(kNonUpstreamSendGenerationMask ==
+                      wrap_seq<GenerationSeqTag>(kNonUpstreamSendCancelBit).prev().raw() &&
                   kResponseReadTimerGenerationMask ==
-                      wrapping_sub(kResponseReadTimerCancelBit, 1u) &&
+                      wrap_seq<GenerationSeqTag>(kResponseReadTimerCancelBit).prev().raw() &&
                   kNonUpstreamSendCancelBit == (1u << 31) &&
                   kResponseReadTimerCancelBit == (1u << 31),
               "Cancellation marker must remain outside the generation range");

@@ -15,12 +15,14 @@ namespace rut {
                                                              u64 now_ns) {
     u64 deadline = 0;
     // RUT_INTEGER_RANGE: both timestamps can use the full u64 range.
-    if (last_progress_ns == 0 || add_overflow(last_progress_ns, timeout_ns, &deadline) ||
-        now_ns >= deadline)
+    if (last_progress_ns == 0 || add_overflow(last_progress_ns, timeout_ns, &deadline)) return 0;
+    // Underflow rejects elapsed or exact deadlines (now_ns >= deadline).
+    u64 remaining_ns = 0;
+    u64 rounded = 0;
+    if (sub_overflow(deadline, now_ns, &remaining_ns) ||
+        sub_overflow(remaining_ns, u64{1}, &rounded))
         return 0;
-    // The guard establishes now_ns < deadline, so both differences fit u64.
-    const u64 kRounded = wrapping_sub(wrapping_sub(deadline, now_ns), u64{1});
-    const auto kMillis = bounded_quotient<1'000'000>(kRounded) + range_int<1, 2>{};
+    const auto kMillis = bounded_quotient<1'000'000>(rounded) + range_int<1, 2>{};
     return kMillis.min(range_int<UINT32_MAX, __int128_t{UINT32_MAX} + 1>{}).to<u32>();
 }
 

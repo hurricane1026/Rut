@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
@@ -167,7 +168,8 @@ bool hop_header(Str name) {
 }
 [[nodiscard]] u64 hash_bytes(u64 hash, const void* bytes, i64 size) {
     const auto* data = static_cast<const u8*>(bytes);
-    for (i64 i = 0; i < size; ++i) hash = wrapping_mul(hash ^ data[i], u64{1099511628211ull});
+    for (i64 i = 0; i < size; ++i)
+        hash = (ModularBits{hash ^ data[i]} * ModularBits{u64{1099511628211ull}}).bits();
     return hash;
 }
 [[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {

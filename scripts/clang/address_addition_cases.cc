@@ -1,6 +1,11 @@
 // Exercised with Clang -verify by the integer safety audit.
 #include "rut/common/byte_span.h"
 
+namespace rut {
+template <typename T>
+T wrapping_add(T, T);
+}
+
 using namespace rut;
 
 bool checked_absolute(const void* buffer, u32 len, uintptr_t* end) {

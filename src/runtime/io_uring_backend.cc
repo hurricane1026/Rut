@@ -67,7 +67,8 @@ template <typename T, i64 Begin, __int128_t End>
     range_int<0, UINT32_MAX + 1LL> bits) {
     using RingWord = decltype(IoUringPosition::value);
     constexpr auto kSign = range_constant<1LL << 31>();
-    const auto biased = wrapping_sub(bits.to<RingWord>(), kSign.to<RingWord>());
+    const auto biased = wrap_seq<RingSeqTag>(bits.to<RingWord>())
+                            .distance_since(wrap_seq<RingSeqTag>(kSign.to<RingWord>()));
     return (range_int{biased} - kSign).to<IoEvent::Result>();
 }
 
@@ -488,9 +489,10 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     // Terminal-recv quarantine inventory (see the header): a FIFO ring sized for
     // the worst case of one window per CQ slot, plus an 8-byte-per-connection
     // side table.  Both are demand-paged so an idle shard pays nothing.
-    if (cq_ring_entries == 0 ||
-        (cq_ring_entries & wrapping_sub(range_int{cq_ring_entries}.template to<u32>(), u32{1})) !=
-            0) {
+    range_int<1, __int128_t{UINT32_MAX} + 1> cq_entries_range;
+    if (!cq_entries_range.try_set(cq_ring_entries) ||
+        (cq_ring_entries &
+         (cq_entries_range - range_constant<1>()).to<decltype(cq_ring_entries)>()) != 0) {
         last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
         shutdown();
         return core::make_unexpected(Error::make(EINVAL, Error::Source::IoUring));
@@ -599,8 +601,8 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
             page_bytes.try_set(page_size) && reg.ring_addr != 0 &&
             (reg.ring_addr % page_bytes.to_u64()) == 0 && reg.ring_entries == kProvidedBufCount &&
             reg.ring_entries != 0 &&
-            (reg.ring_entries &
-             wrapping_sub(range_int{reg.ring_entries}.template to<u32>(), u32{1})) == 0 &&
+            (reg.ring_entries & (range_constant<kProvidedBufCount>() - range_constant<1>())
+                                    .to<decltype(reg.ring_entries)>()) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
         if (registration.error().code == EINVAL && registration_is_valid)
             last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingUnsupported;
@@ -705,9 +707,8 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         buf->addr = reinterpret_cast<u64>(provided_buffer_data(buf_id));
         buf->len = kLargeProvidedBufSize;
         buf->bid = buf_id;
-        __atomic_store_n(&large_buf_ring->tail,
-                         wrapping_add(range_int{tail}.template to<u16>(), u16{1}),
-                         __ATOMIC_RELEASE);
+        __atomic_store_n(
+            &large_buf_ring->tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         return;
     }
     // Add buffer back to the provided ring
@@ -724,9 +725,7 @@ void IoUringBackend::return_buffer(u16 buf_id) {
     buf->len = kProvidedBufSize;
     buf->bid = buf_id;
 
-    __atomic_store_n(&buf_ring->tail,
-                     wrapping_add(range_int{tail}.template to<u16>(), u16{1}),
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&buf_ring->tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
 }
 
 void IoUringBackend::submit_timer_read() {
@@ -1584,9 +1583,10 @@ u32 IoUringBackend::wait(IoEvent* events,
         return 0;
     }
     using WindowIndex = decltype(downstream_recv_terminal_window_start);
-    const auto ring_mask = window_capacity.value() == 0
-                               ? WindowIndex{0}
-                               : wrapping_sub(window_capacity.to<WindowIndex>(), WindowIndex{1});
+    range_int<1, __int128_t{UINT32_MAX} + 1> positive_capacity;
+    const auto ring_mask = positive_capacity.try_set(window_capacity.value())
+                               ? (positive_capacity - range_constant<1>()).to<WindowIndex>()
+                               : WindowIndex{0};
     auto terminal_window_lookup = [&](CompletionUserData user_data, u32& window_tail) -> i32 {
         // Steady state: no live window, so never touch the side table.
         if (downstream_recv_terminal_window_count == 0) return -1;
@@ -1618,8 +1618,10 @@ u32 IoUringBackend::wait(IoEvent* events,
         if (out_count.value() == 0) return -1;
         range_int<0, UINT32_MAX> offset;
         while (offset.value() < window_count.value()) {
-            const auto masked_slot =
-                wrapping_add(window_start.to<WindowIndex>(), offset.to<WindowIndex>()) & ring_mask;
+            const auto masked_slot = wrap_seq<RingSeqTag>(window_start.to<WindowIndex>())
+                                         .next(offset.to<WindowIndex>())
+                                         .raw() &
+                                     ring_mask;
             range_int<0, UINT32_MAX> slot;
             if (!slot.try_set(masked_slot) || slot.value() >= window_capacity.value()) return -2;
             const auto& window = downstream_recv_terminal_windows[slot.index()];
@@ -1665,7 +1667,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             next_window_count = live_count - range_constant<1>();
             range_int<0, UINT32_MAX> next_start;
             const auto next_start_value =
-                wrapping_add(window_start.to<WindowIndex>(), WindowIndex{1}) & ring_mask;
+                wrap_seq<RingSeqTag>(window_start.to<WindowIndex>()).next().raw() & ring_mask;
             if (!next_start.try_set(next_start_value) ||
                 next_start.value() >= window_capacity.value()) {
                 protocol_failure();
@@ -1723,9 +1725,10 @@ u32 IoUringBackend::wait(IoEvent* events,
             protocol_failure();
             return false;
         }
-        const auto raw_window_index =
-            wrapping_add(window_start.to<WindowIndex>(), current_count.to<WindowIndex>()) &
-            ring_mask;
+        const auto raw_window_index = wrap_seq<RingSeqTag>(window_start.to<WindowIndex>())
+                                          .next(current_count.to<WindowIndex>())
+                                          .raw() &
+                                      ring_mask;
         range_int<0, UINT32_MAX> window_slot;
         if (!window_slot.try_set(raw_window_index) ||
             window_slot.value() >= window_capacity.value()) {

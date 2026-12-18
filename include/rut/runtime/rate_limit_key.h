@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/modular_int.h"
 #include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/types.h"
 #include "rut/runtime/route_params.h"
@@ -88,12 +89,13 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
     range_int<0> checked_n;
     if (!checked_n.try_set(n)) return false;
     range_int<0, INT64_MAX> position;
+    ModularBits<u64> mixed{h};
     while (position < checked_n.value()) {
-        h ^= b[position.index()];
-        h = wrapping_mul(h, u64{1099511628211ull});
+        mixed ^= ModularBits<u64>{b[position.index()]};
+        mixed *= ModularBits<u64>{1099511628211ull};
         if (!position.try_set((position + range_constant<1>()).value())) break;
     }
-    *out = h;
+    *out = mixed.bits();
     return true;
 }
 

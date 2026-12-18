@@ -199,7 +199,7 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
     w.str("# TYPE rut_grpc_duration_seconds histogram\n");
     u64 grpc_cumulative = 0;
     for (u32 i = 0; i < LatencyHistogram::kBucketCount; i++) {
-        grpc_cumulative = wrapping_add(grpc_cumulative, u64{m.grpc_latency.buckets[i]});
+        TelemetryCounter<u64>::increment(&grpc_cumulative, m.grpc_latency.buckets[i]);
         w.str("rut_grpc_duration_seconds_bucket{le=\"");
         w.str(kPromLatencyLe[i]);
         w.str("\"} ");
@@ -217,7 +217,7 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
     w.str("# TYPE rut_request_duration_seconds histogram\n");
     u64 cumulative = 0;
     for (u32 i = 0; i < LatencyHistogram::kBucketCount; i++) {
-        cumulative = wrapping_add(cumulative, u64{m.request_latency.buckets[i]});
+        TelemetryCounter<u64>::increment(&cumulative, m.request_latency.buckets[i]);
         w.str("rut_request_duration_seconds_bucket{le=\"");
         w.str(kPromLatencyLe[i]);
         w.str("\"} ");

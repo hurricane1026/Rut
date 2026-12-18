@@ -1,6 +1,7 @@
 #include "rut/runtime/access_log_live_producer.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 
 #include <errno.h>
 
@@ -110,7 +111,8 @@ SourceLiveAccessLogPublishResult SourceLiveAccessLogProducer::publish_host(
 
     const u64 position = ring_->published_pos.load(std::memory_order_relaxed);
     const u64 committed = ring_->committed_pos.load(std::memory_order_acquire);
-    const u64 pending = wrapping_sub(position, committed);
+    const u64 pending =
+        wrap_seq<RingSeqTag>(position).distance_since(wrap_seq<RingSeqTag>(committed));
     if (pending > LiveAccessLogRing::kCapacity) {
         session_->report_producer_fatal(
             SourceLiveAccessLogFatalKind::Protocol, ring_index_, EPROTO);

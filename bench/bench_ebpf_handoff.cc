@@ -119,7 +119,8 @@ struct ThreadMeasurement {
     }
 };
 u8 payload(u32 offset) {
-    return bounded_remainder<251>(wrapping_add(wrapping_mul(offset, u32{131}), offset / 4096u))
+    return bounded_remainder<251>(
+               (ModularBits{offset} * ModularBits{131u} + ModularBits{offset / 4096u}).bits())
         .to<u8>();
 }
 struct Writer {

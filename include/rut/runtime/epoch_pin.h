@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/linear_type.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include <atomic>
@@ -33,7 +34,8 @@ struct alignas(64) ShardEpoch {
 
 inline void advance_shard_epoch(ShardEpoch* epoch) {
     if (epoch != nullptr) {
-        const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
+        const u64 next =
+            wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed)).next().raw();
         epoch->epoch.store(next, std::memory_order_release);
     }
 }

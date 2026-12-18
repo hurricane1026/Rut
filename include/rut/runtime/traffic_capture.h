@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"  // realtime_us()
 #include <atomic>
@@ -103,7 +104,7 @@ struct CaptureRing {
     bool begin_push(CaptureEntry** out, u32* expected_wp) {
         const u32 wp = write_pos.load(std::memory_order_relaxed);
         const u32 rp = read_pos.load(std::memory_order_acquire);
-        const u32 distance = wrapping_sub(wp, rp);
+        const auto distance = wrap_seq<RingSeqTag>(wp).distance_since(wrap_seq<RingSeqTag>(rp));
         if (distance >= kCapacity) {
             return false;  // full
         }
@@ -118,7 +119,7 @@ struct CaptureRing {
 
     // Producer: complete a reservation started by begin_push().
     void commit_push(u32 expected_wp) {
-        write_pos.store(wrapping_add(expected_wp, u32{1}), std::memory_order_release);
+        write_pos.store(wrap_seq<RingSeqTag>(expected_wp).next().raw(), std::memory_order_release);
     }
 
     // Producer: write an entry. Returns false if full (entry dropped).
@@ -141,14 +142,14 @@ struct CaptureRing {
         if (rp == wp) return false;
 
         out = entries[rp & kMask];
-        read_pos.store(wrapping_add(rp, u32{1}), std::memory_order_release);
+        read_pos.store(wrap_seq<RingSeqTag>(rp).next().raw(), std::memory_order_release);
         return true;
     }
 
     u32 available() const {
         u32 wp = write_pos.load(std::memory_order_acquire);
         u32 rp = read_pos.load(std::memory_order_relaxed);
-        return wrapping_sub(wp, rp);
+        return wrap_seq<RingSeqTag>(wp).distance_since(wrap_seq<RingSeqTag>(rp));
     }
 };
 

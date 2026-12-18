@@ -249,11 +249,12 @@ struct RouteEntry {
 
 [[nodiscard]] inline u64 rate_limit_id_mix(u64 hash, const void* data, i64 len) {
     const auto* bytes = static_cast<const u8*>(data);
+    ModularBits<u64> mixed{hash};
     for (i64 i = 0; i < len; i++) {
-        hash ^= bytes[i];
-        hash = wrapping_mul(hash, u64{1099511628211ull});
+        mixed ^= ModularBits<u64>{bytes[i]};
+        mixed *= ModularBits<u64>{1099511628211ull};
     }
-    return hash;
+    return mixed.bits();
 }
 
 using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit identity bytes.

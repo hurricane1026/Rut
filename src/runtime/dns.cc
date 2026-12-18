@@ -1,6 +1,7 @@
 #include "rut/runtime/dns.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
@@ -329,7 +330,7 @@ void DnsResolver::init() {
                 !selected.try_set(e.next % cached_count.to<decltype(e.result.count)>()))
                 continue;
             q.result = e.result;
-            e.next = wrapping_add(e.next, decltype(e.next){1});
+            e.next = wrap_seq<RingSeqTag>(e.next).next().raw();
             auto& first = range_constant<0>().at(q.result.addresses);
             auto& alternate = selected.at(q.result.addresses);
             const auto kFirst = first;
@@ -505,7 +506,7 @@ void DnsResolver::init() {
     if (result.ttl && *expires > now) {
         constexpr auto kCacheSlots = sizeof(cache) / sizeof(cache[0]);
         auto& e = bounded_remainder<kCacheSlots>(replacement).at(cache);
-        replacement = wrapping_add(replacement, decltype(replacement){1});
+        replacement = wrap_seq<RingSeqTag>(replacement).next().raw();
         e = {};
         if (copy_dns_name(e.name, host)) {
             e.server = server;

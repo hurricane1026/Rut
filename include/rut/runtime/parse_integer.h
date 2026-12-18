@@ -15,16 +15,19 @@ namespace integer_detail {
     word = __builtin_bswap64(word);
 #endif
     constexpr u64 kAsciiZero = 0x3030303030303030ULL;
-    if ((wrapping_add(word, u64{0x4646464646464646ULL}) | wrapping_sub(word, kAsciiZero)) &
+    const ModularBits<u64> bits{word};
+    const ModularBits<u64> ascii_zero{kAsciiZero};
+    if (((bits + ModularBits<u64>{0x4646464646464646ULL}) | (bits - ascii_zero)).bits() &
         0x8080808080808080ULL)
         return false;
     // The packed arithmetic intentionally keeps the low bits of each word.
-    word = wrapping_sub(word, kAsciiZero);
-    word = wrapping_add(wrapping_mul(word, u64{10}), word >> 8);
-    constexpr u64 kPairMask = 0x000000ff000000ffULL;
+    auto packed_digits = bits - ascii_zero;
+    packed_digits = packed_digits * ModularBits<u64>{10} + packed_digits.shift_right<8>();
+    constexpr ModularBits<u64> kPairMask{0x000000ff000000ffULL};
     const u64 packed =
-        wrapping_add(wrapping_mul(word & kPairMask, u64{0x000f424000000064ULL}),
-                     wrapping_mul((word >> 16) & kPairMask, u64{0x0000271000000001ULL}));
+        ((packed_digits & kPairMask) * ModularBits<u64>{0x000f424000000064ULL} +
+         (packed_digits.shift_right<16>() & kPairMask) * ModularBits<u64>{0x0000271000000001ULL})
+            .bits();
     *result = bounded_quotient<(u64{1} << 32)>(packed).to<u32>();
     return true;
 }
@@ -36,11 +39,16 @@ namespace integer_detail {
     word = __builtin_bswap32(word);
 #endif
     constexpr u32 kAsciiZero = 0x30303030u;
-    if ((wrapping_add(word, u32{0x46464646}) | wrapping_sub(word, kAsciiZero)) & 0x80808080u)
+    using Word = u32;  // RUT_32BIT: ABI 4-byte SWAR digit word loaded from input.
+    const ModularBits<Word> bits{word};
+    const ModularBits<Word> ascii_zero{kAsciiZero};
+    if (((bits + ModularBits<Word>{0x46464646u}) | (bits - ascii_zero)).bits() & 0x80808080u)
         return false;
-    word = wrapping_sub(word, kAsciiZero);
-    word = wrapping_add(wrapping_mul(word, u32{10}), word >> 8);
-    *result = wrapping_mul(word & u32{0x00ff00ff}, u32{0x00640001}) >> 16;
+    auto packed_digits = bits - ascii_zero;
+    packed_digits = packed_digits * ModularBits<Word>{10} + packed_digits.shift_right<8>();
+    *result = ((packed_digits & ModularBits<Word>{0x00ff00ffu}) * ModularBits<Word>{0x00640001u})
+                  .shift_right<16>()
+                  .bits();
     return true;
 }
 
@@ -104,14 +112,17 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
         while (length >= 8) {
             u32 block;
             if (!Digits::read8(data, &block)) return false;
-            number = wrapping_add(wrapping_mul(number, u64{100000000}), u64{block});
+            number =
+                (ModularBits<u64>{number} * ModularBits<u64>{100000000} + ModularBits<u64>{block})
+                    .bits();
             data += 8;
             if (!integer_detail::subtract_length<8>(&length)) return false;
         }
         if (length >= 4) {
             u32 block;
             if (!integer_detail::digits4(data, &block)) return false;
-            number = wrapping_add(wrapping_mul(number, u64{10000}), u64{block});
+            number = (ModularBits<u64>{number} * ModularBits<u64>{10000} + ModularBits<u64>{block})
+                         .bits();
             data += 4;
             if (!integer_detail::subtract_length<4>(&length)) return false;
         }
@@ -121,13 +132,16 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
         if (byte < '0' || byte > '9') return false;
         // In ASCII the low nibble of a validated digit is its decimal value.
         static_assert('0' == 0x30 && '9' == 0x39);
-        number = wrapping_add(wrapping_mul(number, u64{10}), bounded_remainder<16>(byte).to_u64());
+        number = (ModularBits<u64>{number} * ModularBits<u64>{10} +
+                  ModularBits<u64>{bounded_remainder<16>(byte).to_u64()})
+                     .bits();
         if (!integer_detail::subtract_length<1>(&length)) return false;
     }
     constexpr u64 kPositiveLimit = Wide ? INT64_MAX : INT32_MAX;
-    const u64 limit = wrapping_add(kPositiveLimit, u64{negative});
+    const u64 limit = (ModularBits<u64>{kPositiveLimit} + ModularBits<u64>{negative}).bits();
     if (number > limit) return false;
-    *output = signed_wrapping_value(negative ? wrapping_sub(u64{0}, number) : number);
+    *output = signed_wrapping_value(
+        negative ? (ModularBits<u64>{0} - ModularBits<u64>{number}).bits() : number);
     return true;
 }
 

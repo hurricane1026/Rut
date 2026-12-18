@@ -165,16 +165,16 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             request_age > 60ull * 1000000u)
             return;
         u32 rng = study_phase_rng;
-        rng ^= wrapping_shift_left<13>(rng);
+        rng ^= ModularBits{rng}.shift_left<13>().bits();
         rng ^= rng >> 17;
-        rng ^= wrapping_shift_left<5>(rng);
+        rng ^= ModularBits{rng}.shift_left<5>().bits();
         study_phase_rng = rng;
         if ((rng & 63u) != 0) return;
         auto& slot = study_request_slots[c.id & 127u];
         if (slot.req_us != 0 && slot.conn_id != c.id) {
             u64 slot_age = 0;
             if (!sub_overflow(now_us, slot.req_us, &slot_age) && slot_age < 1000000u) {
-                study_small_phase_drops = wrapping_add(study_small_phase_drops, u64{1});
+                TelemetryCounter<u64>::increment(&study_small_phase_drops);
                 return;
             }
         }
@@ -210,16 +210,16 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             sub_overflow(now, snapshot.req_us, &total_us))
             return;
         const u64 phases[4] = {total_us, queue_phase_us, snapshot.upstream_us, final_phase_us};
-        study_small_phase_samples = wrapping_add(study_small_phase_samples, u64{1});
+        TelemetryCounter<u64>::increment(&study_small_phase_samples);
         checked_index_range<4> phase_slots;
         if (!checked_index_range<4>::try_make(4, &phase_slots))
             RUT_TRAP("study phase range invariant violated");
         for (const auto phase : phase_slots) {
             const u64 elapsed = phase.at(phases);
             auto& cell = study_histogram_bin(elapsed).at(phase.at(study_small_phase_hist));
-            cell = wrapping_add(cell, u64{1});
+            TelemetryCounter<u64>::increment(&cell);
             auto& sum = phase.at(study_small_phase_sum_us);
-            sum = wrapping_add(sum, elapsed);
+            TelemetryCounter<u64>::increment(&sum, elapsed);
             auto& max = phase.at(study_small_phase_max_us);
             if (elapsed > max) max = elapsed;
         }
@@ -257,8 +257,8 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         const auto micros = bounded_quotient<1000>(ns);
         const auto bin = study_histogram_bin(micros.to_u64());
         auto& cell = bin.at(study_wait_hist[phase.index()]);
-        cell = wrapping_add(cell, u64{1});
-        study_wait_sum_ns[phase.index()] = wrapping_add(study_wait_sum_ns[phase.index()], ns);
+        TelemetryCounter<u64>::increment(&cell);
+        TelemetryCounter<u64>::increment(&study_wait_sum_ns[phase.index()], ns);
         if (ns > study_wait_max_ns[phase.index()]) study_wait_max_ns[phase.index()] = ns;
     }
     void study_record_syscall(u32 kind, u64 ns) {
@@ -267,7 +267,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
         const auto micros = bounded_quotient<1000>(ns);
         const auto bin = study_histogram_bin(micros.to_u64());
         auto& cell = bin.at(study_syscall_hist[phase.index()]);
-        cell = wrapping_add(cell, u64{1});
+        TelemetryCounter<u64>::increment(&cell);
     }
 
     bool study_yield_enabled = true;
@@ -414,17 +414,19 @@ public:
     static constexpr bool kSupportsHealthProbe = true;
     static constexpr bool kSupportsExplicitFirstResponseDeadline = true;
     static constexpr u32 kTlsInputSize =
-        wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{1024});
+        (range_constant<SlicePool::kSliceSize>() + range_constant<1024>())
+            .to<decltype(connection_capacity)>();
     // Owned ciphertext output buffer + watermark backpressure for proxy-over-TLS
     // streaming on io_uring. See docs/iouring-tls-output-buffer.md.
     static constexpr u32 kTlsRecordMax =
-        wrapping_add(range_int{SlicePool::kSliceSize}.template to<u32>(), u32{256});
+        (range_constant<SlicePool::kSliceSize>() + range_constant<256>())
+            .to<decltype(connection_capacity)>();
     static constexpr u32 kTlsOutBufCap =
         range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
             .template scaled_by<4>()
             .template to<u32>();
-    static constexpr u32 kTlsOutHigh = wrapping_sub(range_int{kTlsOutBufCap}.template to<u32>(),
-                                                    range_int{kTlsRecordMax}.template to<u32>());
+    static constexpr i64 kTlsOutHigh =
+        (range_constant<kTlsOutBufCap>() - range_constant<kTlsRecordMax>()).value();
     static constexpr u32 kTlsOutLow = kTlsOutBufCap / 4;  // resume below this
     static constexpr u32 kTlsDrainChunk = kTlsRecordMax;  // keep one TLS record within a raw send
     static constexpr u32 kDefaultKeepaliveTimeout = 60;
@@ -977,13 +979,19 @@ public:
 
     void epoch_enter() {
         if (epoch) {
-            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
+            const u64 next =
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw();
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
-            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
+            const u64 next =
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw();
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
@@ -2821,7 +2829,7 @@ public:
             !c.upstream_episode_quarantined &&
             c.upstream_retiring_episode < kIoUserDataMaxUpstreamEpisode &&
             c.upstream_episode ==
-                wrapping_add(range_int{c.upstream_retiring_episode}.template to<u32>(), u32{1});
+                wrap_seq<GenerationSeqTag>(c.upstream_retiring_episode).next().raw();
         const bool exact_quarantined_successor =
             c.upstream_episode_quarantined &&
             c.upstream_retiring_episode == kIoUserDataMaxUpstreamEpisode &&
@@ -4097,17 +4105,16 @@ public:
             c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Body &&
             len >= 32 * 1024 && backend.nop_inject_result && backend.sq_has_room()) {
             const u32 extra_flags = c.plaintext_send_has_follow_up(len) ? MSG_MORE : 0;
-            study_direct_body_attempts = wrapping_add(study_direct_body_attempts, u64{1});
+            TelemetryCounter<u64>::increment(&study_direct_body_attempts);
             const ssize_t n =
                 vector
                     ? ::sendmsg(c.fd, &vector->message, MSG_DONTWAIT | MSG_NOSIGNAL | extra_flags)
                     : ::send(c.fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL | extra_flags);
             if (n > 0) {
-                study_direct_body_progress = wrapping_add(study_direct_body_progress, u64{1});
+                TelemetryCounter<u64>::increment(&study_direct_body_progress);
                 const auto sent = bounded_remainder<__int128_t{UINT32_MAX} + 1>(
                     range_int{n}.max(range_constant<0>()).to_u64());
-                if (sent == len)
-                    study_direct_body_full = wrapping_add(study_direct_body_full, u64{1});
+                if (sent == len) TelemetryCounter<u64>::increment(&study_direct_body_full);
                 if (backend.add_send_after_direct_write(c.fd,
                                                         c.id,
                                                         buf,
@@ -4461,7 +4468,7 @@ public:
     }
 
     bool has_ordinary_cq_work() {
-        study_cq_probes = wrapping_add(study_cq_probes, u64{1});
+        TelemetryCounter<u64>::increment(&study_cq_probes);
         if (!backend.cq_head || !backend.cq_tail) return false;
         const IoUringPosition head{__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE)};
         const u32 tail = __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE);
@@ -4474,7 +4481,7 @@ public:
         const u32 count = available < 32u ? available : 32u;
         for (u32 i = 0; i < count; ++i) {
             const auto& cqe = backend.cq_entries[head.advanced_by(i).slot(*backend.cq_ring_mask)];
-            study_cq_entries = wrapping_add(study_cq_entries, u64{1});
+            TelemetryCounter<u64>::increment(&study_cq_entries);
             const u32 tag = static_cast<u32>(cqe.user_data & 0xFFu);
             const u32 type_count = static_cast<u32>(IoEventType::Count);
             const u32 type = tag < type_count ? tag : type_count;
@@ -4482,7 +4489,7 @@ public:
             if (!decode_upstream_event_token(cqe.user_data, &token) ||
                 (token.type != IoEventType::RelayRead && token.type != IoEventType::RelayWrite) ||
                 token.aux != 0 || cqe.res < 0 || token.conn_id >= slots_initialized) {
-                study_yield_types[type] = wrapping_add(study_yield_types[type], u64{1});
+                TelemetryCounter<u64>::increment(&study_yield_types[type]);
                 return true;
             }
             const Connection& c = conns[token.conn_id];
@@ -4497,7 +4504,7 @@ public:
     }
 
     void flush_deferred_relay_reads() {
-        study_relay_turns = wrapping_add(study_relay_turns, u64{1});
+        TelemetryCounter<u64>::increment(&study_relay_turns);
         const u64 phase_started = monotonic_ns();
         const u32 start_calls = relay_budget_calls;
         const u32 kCount = deferred_relay_read_count;
@@ -4521,7 +4528,7 @@ public:
                     u64 ordinary_wait_ns = 0;
                     if (sub_overflow(now, ordinary_since_ns, &ordinary_wait_ns)) break;
                     if (ordinary_wait_ns >= ordinary_cq_wait_limit_ns) {
-                        study_relay_yields = wrapping_add(study_relay_yields, u64{1});
+                        TelemetryCounter<u64>::increment(&study_relay_yields);
                         break;
                     }
                 } else {
@@ -4584,12 +4591,13 @@ public:
                 if (!submit_recv_upstream(c)) close_conn(c);
             }
         }
-        const u64 relay_calls =
-            wrapping_sub(range_int{start_calls}.to_u64(), range_int{relay_budget_calls}.to_u64());
-        study_relay_calls = wrapping_add(study_relay_calls, relay_calls);
+        const u64 relay_calls = (range_int{start_calls} - range_int{relay_budget_calls})
+                                    .max(range_constant<0>())
+                                    .to_u64();
+        TelemetryCounter<u64>::increment(&study_relay_calls, relay_calls);
         u64 flush_phase_ns = 0;
         if (!sub_overflow(monotonic_ns(), phase_started, &flush_phase_ns))
-            study_flush_phase_ns = wrapping_add(study_flush_phase_ns, u64{flush_phase_ns});
+            TelemetryCounter<u64>::increment(&study_flush_phase_ns, flush_phase_ns);
     }
 
     void clear_deferred_relay_read(u32 id) {
@@ -4659,9 +4667,9 @@ public:
                 return false;
             }
             if (capacity >= 128 * 1024)
-                study_large_pipes = wrapping_add(study_large_pipes, u64{1});
+                TelemetryCounter<u64>::increment(&study_large_pipes);
             else
-                study_small_pipes = wrapping_add(study_small_pipes, u64{1});
+                TelemetryCounter<u64>::increment(&study_small_pipes);
             c.relay_owner.pipe_read = fds[0];
             c.relay_owner.pipe_write = fds[1];
         }
@@ -4680,7 +4688,7 @@ public:
             c.relay_owner.initial_declined = false;
             return false;
         }
-        relay_admissions = wrapping_add(relay_admissions, u64{1});
+        TelemetryCounter<u64>::increment(&relay_admissions);
         // Once the pipe has been admitted, the response is owned by the relay
         // state machine even if the first synchronous attempt completes it or
         // closes the connection.  Returning false here would make the caller
@@ -4736,9 +4744,8 @@ public:
             }
             const auto chunk = remaining.min(range_constant<kResponseSpliceChunkSize>());
             const auto want = chunk.min(range_int{relay_budget_bytes}.divided_by<2>());
-            if (study_inside_cq)
-                study_cq_splice_calls = wrapping_add(study_cq_splice_calls, u64{1});
-            study_splice_calls[0] = wrapping_add(study_splice_calls[0], u64{1});
+            if (study_inside_cq) TelemetryCounter<u64>::increment(&study_cq_splice_calls);
+            TelemetryCounter<u64>::increment(&study_splice_calls[0]);
             const bool sampled = (study_splice_calls[0] & 63u) == 0;
             const u64 syscall_start = sampled ? monotonic_ns() : 0;
             const ssize_t n = ::splice(c.upstream_fd,
@@ -4754,14 +4761,13 @@ public:
                     study_record_syscall(0, syscall_ns);
             }
             errno = splice_errno;
-            if (n > 0 && n < want.value())
-                study_splice_short[0] = wrapping_add(study_splice_short[0], u64{1});
+            if (n > 0 && n < want.value()) TelemetryCounter<u64>::increment(&study_splice_short[0]);
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
                 close_conn(c);
                 return;
             }
             if (n < 0) {
-                study_splice_eagain[0] = wrapping_add(study_splice_eagain[0], u64{1});
+                TelemetryCounter<u64>::increment(&study_splice_eagain[0]);
                 if (!arm_response_splice_read(c)) {
                     // Before the first byte is pulled, a readiness-SQE
                     // admission failure is a clean decline to the ordinary
@@ -4787,8 +4793,8 @@ public:
             }
             r.segment_len = completed.value();
             relay_budget_bytes = budget_after;
-            relay_pulled_bytes =
-                wrapping_add(relay_pulled_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
+            TelemetryCounter<u64>::increment(&relay_pulled_bytes,
+                                             range_int{n}.max(range_int<0, 1>{}).to_u64());
             r.segment_sent = 0;
             r.body_bytes = body_bytes_after;
             c.resp_body_remaining = remaining_after.value();
@@ -4801,7 +4807,7 @@ public:
         }
         r.write_armed = false;
         if (relay_budget_calls == 0 || relay_budget_bytes == 0) {
-            study_write_budget_polls = wrapping_add(study_write_budget_polls, u64{1});
+            TelemetryCounter<u64>::increment(&study_write_budget_polls);
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
@@ -4821,8 +4827,8 @@ public:
             return;
         }
         const auto write_want = remaining.min(range_int{relay_budget_bytes});
-        if (study_inside_cq) study_cq_splice_calls = wrapping_add(study_cq_splice_calls, u64{1});
-        study_splice_calls[1] = wrapping_add(study_splice_calls[1], u64{1});
+        if (study_inside_cq) TelemetryCounter<u64>::increment(&study_cq_splice_calls);
+        TelemetryCounter<u64>::increment(&study_splice_calls[1]);
         const bool sampled = (study_splice_calls[1] & 63u) == 0;
         const u64 syscall_start = sampled ? monotonic_ns() : 0;
         const ssize_t n = ::splice(r.pipe_read,
@@ -4839,9 +4845,9 @@ public:
         }
         errno = splice_errno;
         if (n > 0 && n < write_want.value())
-            study_splice_short[1] = wrapping_add(study_splice_short[1], u64{1});
+            TelemetryCounter<u64>::increment(&study_splice_short[1]);
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            study_splice_eagain[1] = wrapping_add(study_splice_eagain[1], u64{1});
+            TelemetryCounter<u64>::increment(&study_splice_eagain[1]);
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
@@ -4861,11 +4867,11 @@ public:
         }
         r.segment_sent = sent_after;
         relay_budget_bytes = budget_after;
-        relay_written_bytes =
-            wrapping_add(relay_written_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
+        TelemetryCounter<u64>::increment(&relay_written_bytes,
+                                         range_int{n}.max(range_int<0, 1>{}).to_u64());
         if (study_inside_cq)
-            study_cq_splice_bytes =
-                wrapping_add(study_cq_splice_bytes, range_int{n}.max(range_int<0, 1>{}).to_u64());
+            TelemetryCounter<u64>::increment(&study_cq_splice_bytes,
+                                             range_int{n}.max(range_int<0, 1>{}).to_u64());
         c.resp_body_sent = body_sent_after;
         refresh_relay_progress_timer(c);
         if (r.segment_sent != r.segment_len) {
@@ -5584,14 +5590,14 @@ public:
                 }
             return 0;
         }
-        const auto hash = wrapping_mul(cid, 2654435761u);
+        const auto hash = (ModularBits{cid} * ModularBits{2654435761u}).bits();
         u32 slot = hash & kResponseReadOwnerIndexMask;
         for (u32 probes = 0; probes < kResponseReadOwnerIndexSize; ++probes) {
             const u16 index = response_read_batch_owner_index[slot];
             if (index == 0) return 0;
             if (response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id == cid)
                 return index;
-            slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;
+            slot = wrap_seq<RingSeqTag>(slot).next().raw() & kResponseReadOwnerIndexMask;
         }
         return 0;
     }
@@ -5606,10 +5612,10 @@ public:
         if (response_read_batch_owner_index_active) {
             const u32 cid =
                 response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id;
-            const auto hash = wrapping_mul(cid, 2654435761u);
+            const auto hash = (ModularBits{cid} * ModularBits{2654435761u}).bits();
             u32 slot = hash & kResponseReadOwnerIndexMask;
             while (response_read_batch_owner_index[slot] != 0)
-                slot = wrapping_add(slot, u32{1}) & kResponseReadOwnerIndexMask;
+                slot = wrap_seq<RingSeqTag>(slot).next().raw() & kResponseReadOwnerIndexMask;
             response_read_batch_owner_index[slot] = index;
         }
         return index;
@@ -7743,7 +7749,7 @@ private:
                 const u64 bit_mask = u64{1} << bit.value();
                 body_pump_ready_words.data()[word_index.index()] &= ~bit_mask;
                 // Exclude this lane and all earlier lanes without shifting by 64.
-                remaining_mask = ~(bit_mask | wrapping_sub(bit_mask, u64{1}));
+                remaining_mask = ~(bit_mask | (ModularBits{bit_mask} - ModularBits{u64{1}}).bits());
 
                 if (id >= slots_initialized) continue;
                 Connection& c = conns[id];
@@ -7832,7 +7838,7 @@ public:
         study_inside_cq = false;
         u64 cq_phase_ns = 0;
         if (!sub_overflow(monotonic_ns(), study_turn_started_ns, &cq_phase_ns))
-            study_cq_phase_ns = wrapping_add(study_cq_phase_ns, u64{cq_phase_ns});
+            TelemetryCounter<u64>::increment(&study_cq_phase_ns, cq_phase_ns);
         resolve_response_body_idle_expiries();
         this->resolve_upstream_write_idle_expiries(slots_initialized);
         settle_response_read_deadline_batch();
@@ -8723,8 +8729,8 @@ public:
     // bytes advised (the kernel stops at the first bad range and reports what it
     // did so far), or -1.
     long idle_trim_advise_batch(const struct iovec* iov, u32 n) {
-        idle_trim_batches =
-            wrapping_add(idle_trim_batches, u64{1});  // attempted calls, whether injected or real
+        TelemetryCounter<u64>::increment(
+            &idle_trim_batches);  // attempted calls, whether injected or real
         const i64 inject = detail::idle_trim_inject(detail::IdleTrimBatchAdvise, n);
         if (inject == 0 || inject == -2) {
             errno = inject == 0 ? EPERM : EAGAIN;
@@ -8786,13 +8792,13 @@ public:
                 bool ok = (i - base).value() < advised.value();
                 if (!ok) {
                     ok = idle_trim_advise_slice(idle_trim_iov[i.index()]);
-                    if (ok) idle_trim_fallback = wrapping_add(idle_trim_fallback, u64{1});
+                    if (ok) TelemetryCounter<u64>::increment(&idle_trim_fallback);
                 }
                 if (!ok) continue;
-                idle_trim_madvise = wrapping_add(idle_trim_madvise, u64{1});
+                TelemetryCounter<u64>::increment(&idle_trim_madvise);
                 if (conn != counted) {
                     counted = conn.value();
-                    idle_trim_conns = wrapping_add(idle_trim_conns, u64{1});
+                    TelemetryCounter<u64>::increment(&idle_trim_conns);
                 }
             }
             base = end;
@@ -8815,8 +8821,8 @@ public:
                                            u32* examined,
                                            u32* queued) {
         ListNode* head =
-            &timer.slots[expiry &
-                         wrapping_sub(range_int{TimerWheel::kSlots}.template to<u32>(), u32{1})];
+            &timer.slots[expiry & (range_constant<TimerWheel::kSlots>() - range_constant<1>())
+                                      .to<decltype(expiry)>()];
         ListNode* const last = head->prev;  // rotated nodes land after this one
         if (last == head) return true;
         const i64 node_offset = TimerWheel::timer_node_offset();
@@ -8833,7 +8839,7 @@ public:
             if (!examined_count.try_set(*examined) ||
                 !(examined_count + range_constant<1>()).to(examined))
                 return false;
-            idle_trim_examined = wrapping_add(idle_trim_examined, u64{1});
+            TelemetryCounter<u64>::increment(&idle_trim_examined);
             if (idle_trim_connection(*c)) {
                 range_int<0, kIdleTrimMaxTrims> queued_count;
                 if (!queued_count.try_set(*queued) ||
@@ -8872,7 +8878,7 @@ public:
         u32 examined = 0;
         u32 queued = 0;
         for (auto expiry = kWindow.begin; expiry != kWindow.end;
-             expiry = wrapping_add(expiry, decltype(expiry){1})) {
+             expiry = wrap_seq<RingSeqTag>(expiry).next().raw()) {
             if (!idle_trim_walk_list(expiry, deadline_ns, &examined, &queued)) break;
         }
         idle_trim_flush();

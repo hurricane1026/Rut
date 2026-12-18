@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -425,7 +426,7 @@ HttpCallReply http_call_for_request(void* connection,
     if (!frame.race_active()) {
         auto& next_epoch = current_gateway->next_race_epoch;
         const auto epoch = next_epoch == 0 ? u64{1} : next_epoch;
-        next_epoch = wrapping_add(epoch, u64{1});
+        next_epoch = wrap_seq<GenerationSeqTag>(epoch).next().raw();
         auto reservation =
             current_gateway->http_calls.reserve_batch(connection_id, generation, epoch);
         if (!reservation.valid()) {

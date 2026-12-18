@@ -1,6 +1,7 @@
 #include "rut/runtime/net_client.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/platform/socket.h"
@@ -151,7 +152,7 @@ void NetClientWorker::adopt_config(const void* config) {
     pool_config_token = token;
     // Epoch zero disables reuse. Never wrap into an old pool generation.
     const u64 epoch = __atomic_load_n(&pool_epoch, __ATOMIC_RELAXED);
-    const u64 next = epoch ? wrapping_add(epoch, u64{1}) : 0;
+    const u64 next = epoch ? wrap_seq<GenerationSeqTag>(epoch).next().raw() : 0;
     __atomic_store_n(&pool_epoch, next, __ATOMIC_RELEASE);
 }
 void NetClientWorker::cancel(u32 owner, u64 generation) {
