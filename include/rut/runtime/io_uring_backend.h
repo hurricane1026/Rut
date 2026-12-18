@@ -318,12 +318,15 @@ struct IoUringBackend {
                                  bool separate_body_ring = false,
                                  bool one_shot = false);
 
-    // Pause downstream recv while a send wait is pending.
+    // A neutral episode identifies downstream pauses. Upstream pauses carry
+    // the same nonzero episode as the receive target.
     // The cancel completion is tagged so ownership is retained until it drains.
     class RUT_CONSUMABLE(unknown) RecvPauseSubmission {
         friend struct IoUringBackend;
         i64 slot;
-        explicit RecvPauseSubmission(i64 id) : slot(id) {}
+        IoUpstreamEpisode episode;
+        explicit RecvPauseSubmission(i64 id, IoUpstreamEpisode upstream = 0)
+            : slot(id), episode(upstream) {}
 
     public:
         RecvPauseSubmission(const RecvPauseSubmission&) = delete;
@@ -331,7 +334,7 @@ struct IoUringBackend {
 
         RUT_CALLABLE_WHEN(consumed)
         ~RecvPauseSubmission() {
-            if (slot >= 0) RUT_TRAP("unrecorded downstream pause cancellation");
+            if (slot >= 0) RUT_TRAP("unrecorded receive pause cancellation");
         }
 
         RUT_TEST_TYPESTATE(unconsumed)
@@ -345,7 +348,7 @@ struct IoUringBackend {
     [[nodiscard]] RecvPauseSubmission submit_recv_pause(const Connection& conn);
     // Cancel the multishot upstream recv by user_data (recv-only). The cancel's own
     // completion is tagged kPauseCancelAux so dispatch re-arms only once it drains.
-    bool pause_upstream_recv(i32 fd, u32 conn_id, u32 upstream_episode = 1);
+    [[nodiscard]] RecvPauseSubmission submit_upstream_recv_pause(const Connection& conn);
     // Exact-token cancel used by bounded upstream-episode retirement. The
     // cancel's own CQE retains the selected operation type and is tagged
     // separately from pause/rearm cancellation. Returns true only after the

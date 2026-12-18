@@ -7381,7 +7381,13 @@ TEST(uring, pause_upstream_recv_cancels_recv_spares_send) {
     IoEvent ev[8]{};
     backend.wait(ev, 8, &conn, 1);  // submit; buffer is full so neither completes
 
-    REQUIRE(backend.pause_upstream_recv(fds[0], conn.id));  // recv-only cancel
+    conn.upstream_fd = fds[0];
+    auto pause = backend.submit_upstream_recv_pause(conn);
+    if (!pause) {
+        FAIL("upstream receive pause submission failed");
+        return;
+    }
+    pause.record(conn);
 
     UpstreamCqeProbe p;
     drain_upstream_cqes(backend, conn, p, 8);
@@ -7415,8 +7421,9 @@ static void mark_upstream_recv_delivered(void* /*lp*/, Connection& /*conn*/, IoE
 }
 
 // A pause cancel's own tracked completion (kPauseCancelAux) as a synthetic CQE.
-static IoEvent pause_cancel_cqe(u32 conn_id) {
-    IoEvent e = make_ev(conn_id, IoEventType::UpstreamRecv, 0);
+static IoEvent pause_cancel_cqe(const Connection& conn) {
+    IoEvent e = make_ev(conn.id, IoEventType::UpstreamRecv, 0);
+    e.upstream_episode = conn.upstream_episode;
     e.aux = kPauseCancelAux;
     return e;
 }
@@ -7460,7 +7467,7 @@ TEST(uring, upstream_recv_pause_cancel_wins_recv_first_rearms_on_cancel) {
     CHECK(conn.upstream_recv_pause_rearm_pending);   // re-arm still deferred — NOT yet
     CHECK_EQ(conn.pending_ops, 1u);                  // recv accounted; cancel pending
 
-    loop->dispatch(pause_cancel_cqe(conn.id));  // cancel drains
+    loop->dispatch(pause_cancel_cqe(conn));  // cancel drains
     CHECK(!conn.upstream_recv_pause_cancel_pending);
     CHECK(!conn.upstream_recv_pause_rearm_pending);
     CHECK(conn.upstream_recv_armed);  // re-armed only after cancel drained
@@ -7480,7 +7487,7 @@ TEST(uring, upstream_recv_pause_cancel_cqe_first_rearms_on_recv) {
     Connection& conn = loop->conns[0];
     arm_paused_upstream(conn);
 
-    loop->dispatch(pause_cancel_cqe(conn.id));  // cancel drains first
+    loop->dispatch(pause_cancel_cqe(conn));  // cancel drains first
     CHECK(!conn.upstream_recv_pause_cancel_pending);
     CHECK(conn.upstream_recv_cancel_inflight);      // the recv's terminal hasn't drained
     CHECK(conn.upstream_recv_pause_rearm_pending);  // re-arm still deferred — NOT yet
@@ -7508,7 +7515,7 @@ TEST(uring, upstream_recv_pause_cancel_first_armed_cleared_waits_for_recv) {
     arm_paused_upstream(conn);
     conn.upstream_recv_armed = false;  // proxy_stream_complete cleared it; recv still in flight
 
-    loop->dispatch(pause_cancel_cqe(conn.id));  // cancel drains first
+    loop->dispatch(pause_cancel_cqe(conn));  // cancel drains first
     CHECK(!conn.upstream_recv_pause_cancel_pending);
     CHECK(conn.upstream_recv_cancel_inflight);  // old recv's terminal still pending
     CHECK(!conn.upstream_recv_armed);           // NOT re-armed on a not-yet-drained recv
@@ -7535,7 +7542,7 @@ TEST(uring, upstream_recv_pause_submit_in_window_remembers_rearm) {
     arm_paused_upstream(conn);
     conn.upstream_recv_pause_rearm_pending = false;  // no re-arm requested yet
 
-    loop->dispatch(pause_cancel_cqe(conn.id));  // cancel wins; recv terminal still in flight
+    loop->dispatch(pause_cancel_cqe(conn));  // cancel wins; recv terminal still in flight
     CHECK(conn.upstream_recv_cancel_inflight);
     CHECK(conn.upstream_recv_armed);  // doomed recv, but armed is still set
 
@@ -7567,7 +7574,7 @@ TEST(uring, upstream_recv_pause_cancel_loses_suppresses_stale_and_rearms) {
     CHECK(conn.upstream_recv_pause_cancel_pending);  // cancel still in flight
     CHECK(!g_upstream_recv_delivered);               // stale post-body terminal NOT delivered (P2)
 
-    loop->dispatch(pause_cancel_cqe(conn.id));
+    loop->dispatch(pause_cancel_cqe(conn));
     CHECK(conn.upstream_recv_armed);  // re-armed after cancel drained
     CHECK(!g_upstream_recv_delivered);
     loop->shutdown();
@@ -7686,7 +7693,7 @@ TEST(uring, upstream_recv_pause_cancel_no_rearm_after_close) {
     conn.upstream_recv_armed = false;  // recv already drained; cancel still in flight
     conn.upstream_fd = -1;             // close_conn closed the upstream
 
-    loop->dispatch(pause_cancel_cqe(conn.id));
+    loop->dispatch(pause_cancel_cqe(conn));
     CHECK(!conn.upstream_recv_pause_cancel_pending);  // cancel accounted
     CHECK(!conn.upstream_recv_armed);                 // NOT re-armed on the dead fd
     loop->shutdown();

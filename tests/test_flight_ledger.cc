@@ -288,6 +288,85 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
 }
 
 #ifdef __linux__
+TEST(flight_ledger, upstream_pause_requires_exact_live_episode_and_single_completion) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->upstream_episode = 7;
+    conn->upstream_recv_pause_cancel_pending = true;
+    conn->pending_ops = 2;
+    IoEvent cancel{conn->id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kPauseCancelAux, 6};
+    loop->dispatch(cancel);
+    cancel.upstream_episode = 0;
+    loop->dispatch(cancel);
+    cancel.upstream_episode = 7;
+    cancel.type = IoEventType::UpstreamSend;
+    loop->dispatch(cancel);
+    CHECK_EQ(conn->pending_ops, 2u);
+    CHECK(conn->upstream_recv_pause_cancel_pending);
+    cancel.type = IoEventType::UpstreamRecv;
+    loop->dispatch(cancel);
+    CHECK_FALSE(conn->upstream_recv_pause_cancel_pending);
+    CHECK_EQ(conn->pending_ops, 1u);
+    loop->dispatch(cancel);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK_FALSE(conn->flight_accounting_quarantined);
+    conn->pending_ops = 0;
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, upstream_pause_survives_reset_until_exact_close_completion) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    const auto id = conn->id;
+    const auto free_before = loop->free_top;
+    conn->upstream_episode = 7;
+    conn->upstream_recv_pause_cancel_pending = true;
+    conn->pending_ops = 1;
+    loop->free_conn(*conn);
+    REQUIRE(loop->conns[id].upstream_close_pause_cancel_owned);
+    IoEvent cancel{id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kPauseCancelAux, 6};
+    loop->dispatch(cancel);
+    CHECK_EQ(loop->conns[id].pending_ops, 1u);
+    CHECK_EQ(loop->free_top, free_before);
+    cancel.upstream_episode = 7;
+    loop->dispatch(cancel);
+    CHECK_FALSE(loop->conns[id].upstream_close_pause_cancel_owned);
+    CHECK_EQ(loop->pending_free_count, 0u);
+    CHECK_EQ(loop->conns[id].pending_ops, 0u);
+    CHECK_EQ(loop->conns[id].recv_slice.data(), nullptr);
+    const auto free_after = loop->free_top;
+    CHECK_GT(free_after, free_before);
+    loop->dispatch(cancel);
+    CHECK_EQ(loop->free_top, free_after);
+}
+
+TEST(flight_ledger, upstream_pause_underflow_and_nonterminal_completion_quarantine) {
+    constexpr bool cases[] = {false, true};
+    for (const bool more : cases) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->upstream_episode = 7;
+        conn->upstream_recv_pause_cancel_pending = true;
+        conn->pending_ops = more ? 1 : 0;
+        IoEvent cancel{conn->id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kPauseCancelAux, 7};
+        cancel.more = more;
+        loop->dispatch(cancel);
+        CHECK(conn->flight_accounting_quarantined);
+        CHECK(conn->upstream_recv_pause_cancel_pending);
+        CHECK_EQ(conn->pending_ops, more ? 1u : 0u);
+        CHECK_EQ(loop->backend.fatal_error.load(std::memory_order_acquire), EPROTO);
+    }
+}
+
 TEST(flight_ledger, iouring_failed_pause_keeps_only_the_receive_owner) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");

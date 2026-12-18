@@ -77104,7 +77104,19 @@ TEST(iouring_episode, upstream_submissions_carry_episode_and_aux) {
     CHECK(backend.add_recv_upstream(-1, kConnId, kEpisode));
     CHECK(backend.add_recv_upstream_once(-1, kConnId, kEpisode));
     CHECK(backend.add_recv_upstream_once(-1, kConnId, kEpisode, 1u));
-    CHECK(backend.pause_upstream_recv(42, kConnId, kEpisode));
+    Connection paused{};
+    paused.id = kConnId;
+    paused.upstream_fd = 42;
+    paused.upstream_episode = kEpisode;
+    auto pause = backend.submit_upstream_recv_pause(paused);
+    if (!pause) {
+        FAIL("upstream receive pause submission failed");
+        return;
+    }
+    pause.record(paused);
+    CHECK(paused.upstream_recv_pause_cancel_pending);
+    CHECK(paused.upstream_recv_cancel_inflight);
+    CHECK_EQ(paused.pending_ops, 1u);
     CHECK(backend.cancel_retiring_upstream_recv(kConnId, kEpisode));
     CHECK(backend.cancel_retiring_upstream(kConnId, IoEventType::UpstreamConnect, kEpisode));
     CHECK(backend.cancel_retiring_upstream(kConnId, IoEventType::UpstreamSend, kEpisode));
@@ -77569,8 +77581,19 @@ TEST(iouring_episode, invalid_upstream_episodes_do_not_acquire_sqe_or_state) {
     CHECK_FALSE(backend.add_recv_upstream_once(-1, kConnId, 1u, 0u));
     CHECK_FALSE(
         backend.add_recv_upstream_once(-1, kConnId, 1u, backend.upstream_once_max_len() + 1u));
-    CHECK_FALSE(backend.pause_upstream_recv(42, kConnId, 0));
-    CHECK_FALSE(backend.pause_upstream_recv(42, kConnId, kIoUserDataMaxUpstreamEpisode + 1u));
+    Connection paused{};
+    paused.id = kConnId;
+    paused.upstream_fd = 42;
+    constexpr IoUpstreamEpisode invalid_episodes[] = {0, kIoUserDataMaxUpstreamEpisode + 1u};
+    for (const auto episode : invalid_episodes) {
+        paused.upstream_episode = episode;
+        auto pause = backend.submit_upstream_recv_pause(paused);
+        if (pause) {
+            pause.record(paused);
+            FAIL("invalid episode accepted");
+        }
+    }
+    CHECK_EQ(paused.pending_ops, 0u);
     CHECK_FALSE(backend.cancel_retiring_upstream_recv(kConnId, 0));
     CHECK_FALSE(backend.cancel_retiring_upstream_recv(kConnId, kIoUserDataMaxUpstreamEpisode + 1u));
     CHECK_FALSE(backend.cancel_retiring_upstream(kConnId, IoEventType::Recv, 1));
