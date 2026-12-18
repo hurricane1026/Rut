@@ -1164,8 +1164,9 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     }
     if (o.response_body_idx != 0 && cfg != nullptr &&
         o.response_body_idx <= cfg->response_body_count) {
-        const auto& b = cfg->response_bodies[wrapping_sub(
-            range_int{o.response_body_idx}.template to<u32>(), u32{1})];
+        const auto& b = cfg->response_bodies[(range_int{o.response_body_idx} - range_constant<1>())
+                                                 .max(range_constant<0>())
+                                                 .index()];
         body = reinterpret_cast<const u8*>(b.data);
         body_len = b.len;
     }
@@ -1184,11 +1185,12 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     };
     if (o.response_headers_idx != 0 && cfg != nullptr &&
         o.response_headers_idx <= cfg->response_header_set_count) {
-        const auto& ref = cfg->response_header_sets[wrapping_sub(
-            range_int{o.response_headers_idx}.template to<u32>(), u32{1})];
+        const auto& ref =
+            cfg->response_header_sets[(range_int{o.response_headers_idx} - range_constant<1>())
+                                          .max(range_constant<0>())
+                                          .index()];
         for (u16 i = 0; i < ref.count; i++) {
-            const u32 key_index = wrapping_add(range_int{ref.offset}.template to<u32>(),
-                                               range_int{i}.template to<u32>());
+            const auto key_index = (range_int{ref.offset} + range_int{i}).index();
             const char* kn = cfg->header_keys[key_index].data;
             const u32 kl = cfg->header_keys[key_index].len;
             // Connection-specific fields are prohibited in HTTP/2 (RFC 7540
@@ -1573,9 +1575,9 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                 return;
             }
             kOutcome.response_read_timeout_seconds =
-                cfg
-                    ->policy_bundles[wrapping_sub(
-                        range_int{kOutcome.policy_bundle_id}.template to<u32>(), u32{1})]
+                cfg->policy_bundles[(range_int{kOutcome.policy_bundle_id} - range_constant<1>())
+                                        .max(range_constant<0>())
+                                        .index()]
                     .response_read_timeout_seconds;
         }
         if (kOutcome.response_read_timeout_seconds != 0) {
@@ -2971,8 +2973,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             }
             kOutcome.response_read_timeout_seconds =
                 async_cfg
-                    ->policy_bundles[wrapping_sub(
-                        range_int{kOutcome.policy_bundle_id}.template to<u32>(), u32{1})]
+                    ->policy_bundles[(range_int{kOutcome.policy_bundle_id} - range_constant<1>())
+                                         .max(range_constant<0>())
+                                         .index()]
                     .response_read_timeout_seconds;
         }
         if (kOutcome.response_read_timeout_seconds != 0) {
@@ -2985,8 +2988,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || async_cfg == nullptr ||
          !async_cfg->target_transform_id_is_valid(conn.target_transform_id) ||
          async_cfg
-                 ->target_transforms[wrapping_sub(
-                     range_int{conn.target_transform_id}.template to<u32>(), u32{1})]
+                 ->target_transforms[(range_int{conn.target_transform_id} - range_constant<1>())
+                                         .max(range_constant<0>())
+                                         .index()]
                  .mode == ForwardTargetTransformMode::CleanPrefix)) {
         u8 resp[8192];
         H2Dispatch<Loop> d{loop, &conn, resp, sizeof(resp), 0, false};

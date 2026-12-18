@@ -509,11 +509,9 @@ void capture_request_metadata(Connection& conn) {
         if (conn.req_body_mode == BodyMode::None) {
             conn.req_initial_send_len = parser.header_end;
         } else if (conn.req_body_mode == BodyMode::ContentLength) {
-            const u32 kBodyInBuf =
-                kLen > parser.header_end
-                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
-                                   range_int{parser.header_end}.template to<u32>())
-                    : 0;
+            const auto kBodyInBuf = (range_int{kLen} - range_int{parser.header_end})
+                                        .max(range_constant<0>())
+                                        .to<decltype(conn.recv_buf.len())>();
             const u32 kBodyInInitial = range_int{conn.req_content_length}
                                            .max(range_int{u32{0}})
                                            .min(range_int{kBodyInBuf})

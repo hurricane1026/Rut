@@ -63,7 +63,7 @@ template <i64 Width, typename T>
 template <i64 Begin, __int128_t End>
     requires(Begin >= 0 && End <= 64)
 [[nodiscard]] constexpr u64 scan_prefix_mask(range_int<Begin, End> lane) {
-    return wrapping_sub(u64{1} << lane.value(), u64{1});
+    return (ModularBits<u64>{1}.shift_left(lane) - ModularBits<u64>{1}).bits();
 }
 
 template <i64 Width>

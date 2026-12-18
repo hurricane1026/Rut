@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include <utility>
 
 namespace rut {
 
@@ -40,12 +41,12 @@ struct TimerWheel {
 
     // Tick is a modular timestamp. Advancement and elapsed ticks follow the same rollover.
     [[nodiscard]] friend constexpr Tick& operator++(Tick& t) {
-        t = Tick{wrapping_add(static_cast<u32>(t), u32{1})};
+        t = Tick{wrap_seq<ClockSeqTag>(std::to_underlying(t)).next().raw()};
         return t;
     }
 
     [[nodiscard]] friend constexpr Tick& operator--(Tick& t) {
-        t = Tick{wrapping_sub(static_cast<u32>(t), u32{1})};
+        t = Tick{wrap_seq<ClockSeqTag>(std::to_underlying(t)).prev().raw()};
         return t;
     }
 
@@ -64,7 +65,7 @@ struct TimerWheel {
     }
 
     [[nodiscard]] constexpr Tick tick_after(u32 seconds) const {
-        return Tick{wrapping_add(static_cast<u32>(cursor), seconds)};
+        return Tick{wrap_seq<ClockSeqTag>(std::to_underlying(cursor)).next(seconds).raw()};
     }
 
     [[nodiscard]] constexpr u32 slot_after(u32 seconds) const {
@@ -73,7 +74,8 @@ struct TimerWheel {
 
     // Elapsed ticks for intervals shorter than one complete 32-bit cycle.
     [[nodiscard]] static constexpr u32 elapsed_ticks(Tick start, Tick now) {
-        return wrapping_sub(static_cast<u32>(now), static_cast<u32>(start));
+        return wrap_seq<ClockSeqTag>(std::to_underlying(now))
+            .distance_since(wrap_seq<ClockSeqTag>(std::to_underlying(start)));
     }
 
     [[nodiscard]] static constexpr u32 remaining_ticks(u32 timeout, u32 elapsed) {

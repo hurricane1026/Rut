@@ -428,11 +428,10 @@ struct FlightLedger {
     [[nodiscard]] static constexpr bool consume_owned_op(CounterT* pending_ops,
                                                          bool* flight_accounting_quarantined) {
         if (pending_ops == nullptr || flight_accounting_quarantined == nullptr) return false;
-        if (*pending_ops == 0) {
+        if (*pending_ops == 0 || !try_subtract_from(pending_ops, CounterT{1})) {
             *flight_accounting_quarantined = true;
             return false;
         }
-        *pending_ops = wrapping_sub(*pending_ops, CounterT{1});
         return true;
     }
 };

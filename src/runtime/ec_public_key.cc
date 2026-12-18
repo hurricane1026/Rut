@@ -3,6 +3,7 @@
 #include "crypto_ec_math_internal.h"
 #include "crypto_rsa_math_internal.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
 
@@ -53,7 +54,7 @@ bool coordinate(Str input, u8 (&output)[32]) {
             value = 63;
         else
             return false;
-        accumulator = wrapping_shift_left<6>(accumulator) | value;
+        accumulator = ModularBits{accumulator}.shift_left<6>().bits() | value;
         const auto appended = pending + range_constant<6>();
         pending = bounded_remainder<8>(appended.to_u64());
         if (appended >= 8) {

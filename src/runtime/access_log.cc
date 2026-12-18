@@ -1,6 +1,7 @@
 #include "rut/runtime/access_log.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/access_log_host.h"
 #include "rut/runtime/format_integer.h"
@@ -502,13 +503,14 @@ bool AccessLogRing::push(const AccessLogEntry& entry) {
     u32 wp = write_pos.load(std::memory_order_relaxed);
     u32 rp = read_pos.load(std::memory_order_acquire);
 
-    const i64 distance = range_int{wrapping_sub(wp, rp)}.value();
+    const i64 distance =
+        range_int{wrap_seq<RingSeqTag>(wp).distance_since(wrap_seq<RingSeqTag>(rp))}.value();
     if (distance >= range_int{kCapacity}.template to<i64>()) {
         return false;  // full — drop this entry
     }
 
     entries[wp & kMask] = entry;
-    write_pos.store(wrapping_add(wp, 1u), std::memory_order_release);
+    write_pos.store(wrap_seq<RingSeqTag>(wp).next().raw(), std::memory_order_release);
     return true;
 }
 
@@ -519,14 +521,14 @@ bool AccessLogRing::pop(AccessLogEntry& out) {
     if (rp == wp) return false;  // empty
 
     out = entries[rp & kMask];
-    read_pos.store(wrapping_add(rp, 1u), std::memory_order_release);
+    read_pos.store(wrap_seq<RingSeqTag>(rp).next().raw(), std::memory_order_release);
     return true;
 }
 
 u32 AccessLogRing::available() const {
     u32 wp = write_pos.load(std::memory_order_acquire);
     u32 rp = read_pos.load(std::memory_order_relaxed);
-    return wrapping_sub(wp, rp);
+    return wrap_seq<RingSeqTag>(wp).distance_since(wrap_seq<RingSeqTag>(rp));
 }
 
 // Local receivers expect the traditional libc syslog envelope. Network

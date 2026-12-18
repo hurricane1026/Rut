@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include <atomic>
 
@@ -83,9 +84,9 @@ struct RateLimiter {
                                                        u64 now_us) {
         RateLimitDecision out{};
         if (emit_us == 0) return out;  // disabled
-        u64 h = wrapping_mul(key, u64{0x9E3779B97F4A7C15ull});
-        h ^= h >> 29;
-        Slot& s = slots[h % kSlots];
+        ModularBits<u64> h = ModularBits<u64>{key} * ModularBits<u64>{0x9E3779B97F4A7C15ull};
+        h ^= h.shift_right<29>();
+        Slot& s = slots[h.bits() % kSlots];
         if (s.key != key) {
             // Replacing active state would let alternating colliding keys refill
             // their buckets without waiting. Only a fully idle slot is reusable.
@@ -147,9 +148,9 @@ struct GlobalRateLimiter {
                                                        u64 now_us) {
         RateLimitDecision out{};
         if (emit_us == 0) return out;  // disabled
-        u64 h = wrapping_mul(key, u64{0x9E3779B97F4A7C15ull});
-        h ^= h >> 29;
-        std::atomic<u64>& slot = slots[h % kSlots];
+        ModularBits<u64> h = ModularBits<u64>{key} * ModularBits<u64>{0x9E3779B97F4A7C15ull};
+        h ^= h.shift_right<29>();
+        std::atomic<u64>& slot = slots[h.bits() % kSlots];
         u64 tat = slot.load(std::memory_order_relaxed);
         for (;;) {
             out.next_wait_us = detail::rate_limit_wait(tat, now_us, tau_us);

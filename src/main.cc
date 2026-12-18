@@ -1,5 +1,6 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/platform/socket.h"
@@ -84,8 +85,9 @@ u32 live_dns_cursor = 0;
 u32 live_dns_active = RouteConfig::kMaxUpstreams;
 
 [[nodiscard]] u64 live_dns_deadline(u64 ttl) {
-    if (ttl > wrapping_sub(UINT64_MAX, live_dns_stale_ms)) return UINT64_MAX;
-    return wrapping_add(ttl, live_dns_stale_ms);
+    u64 deadline = 0;
+    if (add_overflow(ttl, live_dns_stale_ms, &deadline)) return UINT64_MAX;
+    return deadline;
 }
 void live_dns_tick() {
     if (!live_dns_config) return;
@@ -945,9 +947,14 @@ template <typename EventLoopType>
                 u64 pulled = 0;
                 u64 written = 0;
                 for (const auto i : shard_slots) {
-                    admissions = wrapping_add(admissions, i.at(shards).loop->relay_admissions);
-                    pulled = wrapping_add(pulled, i.at(shards).loop->relay_pulled_bytes);
-                    written = wrapping_add(written, i.at(shards).loop->relay_written_bytes);
+                    admissions = TelemetryCounter{admissions}
+                                     .plus(i.at(shards).loop->relay_admissions)
+                                     .raw();
+                    pulled =
+                        TelemetryCounter{pulled}.plus(i.at(shards).loop->relay_pulled_bytes).raw();
+                    written = TelemetryCounter{written}
+                                  .plus(i.at(shards).loop->relay_written_bytes)
+                                  .raw();
                 }
                 write_str("RUT_RELAY_STATS admissions=");
                 write_u64(admissions);

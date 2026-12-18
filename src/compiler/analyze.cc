@@ -4,6 +4,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/shard_limits.h"
@@ -4730,7 +4731,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                     return false;
                 if (kind == HirExprKind::BitShl) {
                     bits = a;
-                    bits = wrapping_shift_left(bits, distance);
+                    bits = ModularBits{bits}.shift_left(distance).bits();
                 } else {
                     bits = a >> distance.value();
                 }
@@ -4738,7 +4739,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
             break;
     }
     const auto shift = range_constant<128>() - width;
-    bits = wrapping_shift_left(bits, shift);
+    bits = ModularBits{bits}.shift_left(shift).bits();
     const __uint128_t normalized = unsigned_integer(type) ? bits >> shift.value() : bits;
     __int128 folded{};
     __builtin_memcpy(&folded, &normalized, sizeof(folded));
@@ -4980,9 +4981,12 @@ template <typename T>
     __builtin_memcpy(&b, &rhs, sizeof(b));
     a &= mask;
     b &= mask;
-    __uint128_t raw = kind == HirExprKind::Add   ? wrapping_add(a, b)
-                      : kind == HirExprKind::Sub ? wrapping_sub(a, b)
-                                                 : wrapping_mul(a, b);
+    const ModularBits ma{a};
+    const ModularBits mb{b};
+    __uint128_t raw = (kind == HirExprKind::Add   ? ma + mb
+                       : kind == HirExprKind::Sub ? ma - mb
+                                                  : ma * mb)
+                          .bits();
     raw &= mask;
     __int128 result{};
     __builtin_memcpy(&result, &raw, sizeof(result));

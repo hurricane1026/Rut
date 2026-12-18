@@ -43468,7 +43468,7 @@ TEST(iouring_relay, study_wait_and_syscall_histogram_bins_cover_u64_boundaries) 
     CHECK_EQ(loop->study_wait_hist[2][0], 3u);
     CHECK_EQ(loop->study_wait_hist[2][1], 2u);
     CHECK_EQ(loop->study_wait_hist[2][31], 0u);
-    CHECK_EQ(loop->study_wait_sum_ns[2], wrapping_add(kMax, u64{6999}));
+    CHECK_EQ(loop->study_wait_sum_ns[2], TelemetryCounter{kMax}.plus(u64{6999}).raw());
     CHECK_EQ(loop->study_wait_max_ns[2], kMax);
 
     loop->study_record_syscall(0, 0);
@@ -45644,7 +45644,7 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
     backend.return_buffer(kSmallFirstBufId);
     backend.return_buffer(kSmallLastBufId);
     CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
-             wrapping_add(ordinary_tail_before, u16{2}));
+             wrap_seq<RingSeqTag>(ordinary_tail_before).next(u16{2}).raw());
     CHECK_EQ(backend.buf_ring->bufs[0].bid, kSmallFirstBufId);
     CHECK_EQ(backend.buf_ring->bufs[0].addr,
              reinterpret_cast<u64>(backend.provided_buffer_data(kSmallFirstBufId)));

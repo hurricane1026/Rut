@@ -137,7 +137,7 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     const bool kNegative = value < 0;
     // Unsigned negation also gives the exact magnitude of INT64_MIN.
     const u64 bits = value;  // Conversion to unsigned is modulo 2^64.
-    const u64 magnitude = kNegative ? wrapping_sub(u64{0}, bits) : bits;
+    const u64 magnitude = kNegative ? (ModularBits<u64>{0} - ModularBits<u64>{bits}).bits() : bits;
     range_int<0, kFormatIntegerBufferSize + 1> cursor;
     if (!cursor.try_set(sizeof(buffer))) return {};
     auto append_pair = [&](range_int<0, 100> remainder) {

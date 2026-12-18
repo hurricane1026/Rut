@@ -205,7 +205,7 @@ bool compare_checked_multiply(i32 left, i32 right, i32* out) {
 
 u32 compare_wrapping_add(u32 left, u32 right) {
 #ifdef RUT_USE_RANGE_INT
-    return wrapping_add(left, right);
+    return (ModularBits{left} + ModularBits{right}).bits();
 #else
     return left + right;
 #endif
@@ -213,7 +213,7 @@ u32 compare_wrapping_add(u32 left, u32 right) {
 
 u64 compare_wrapping_sub(u64 left, u64 right) {
 #ifdef RUT_USE_RANGE_INT
-    return wrapping_sub(left, right);
+    return (ModularBits<u64>{left} - ModularBits<u64>{right}).bits();
 #else
     return left - right;
 #endif
@@ -221,9 +221,25 @@ u64 compare_wrapping_sub(u64 left, u64 right) {
 
 u64 compare_wrapping_multiply(u64 left, u64 right) {
 #ifdef RUT_USE_RANGE_INT
-    return wrapping_mul(left, right);
+    return (ModularBits<u64>{left} * ModularBits<u64>{right}).bits();
 #else
     return left * right;
+#endif
+}
+
+u64 compare_wrap_seq_advance(u64 seq, u64 delta) {
+#ifdef RUT_USE_RANGE_INT
+    return wrap_seq<ClockSeqTag>(seq).next(delta).raw();
+#else
+    return seq + delta;
+#endif
+}
+
+u64 compare_telemetry_counter_inc(u64 count, u64 delta) {
+#ifdef RUT_USE_RANGE_INT
+    return TelemetryCounter<u64>{count}.plus(delta).raw();
+#else
+    return count + delta;
 #endif
 }
 

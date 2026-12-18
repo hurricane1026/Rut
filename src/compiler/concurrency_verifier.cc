@@ -1,6 +1,7 @@
 #include "rut/compiler/concurrency_verifier.h"
 
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/arena.h"
@@ -303,9 +304,11 @@ struct Explorer {
     u64 hash(const State& state) const {
         u64 value = state.bits ^ 0x9e3779b97f4a7c15ull;
         for (const auto actor : actor_slots)
-            value = wrapping_mul(value ^ state.locations[actor.index()], u64{0x100000001b3ull});
+            value = (ModularBits{value ^ state.locations[actor.index()]} *
+                     ModularBits{u64{0x100000001b3ull}})
+                        .bits();
         value ^= value >> 33;
-        value = wrapping_mul(value, u64{0xff51afd7ed558ccdull});
+        value = (ModularBits{value} * ModularBits{u64{0xff51afd7ed558ccdull}}).bits();
         return value ^ (value >> 33);
     }
 

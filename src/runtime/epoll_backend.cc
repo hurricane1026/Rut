@@ -173,7 +173,7 @@ static i32 set_fd_interest(EpollBackend::FdInterest* interest,
         return Error::make(err, Error::Source::Epoll).negative_result();
     }
     if (last != nullptr) {
-        const u32 next = wrapping_add(last->gen, u32{1});
+        const auto next = wrap_seq<GenerationSeqTag>(last->gen).next().raw();
         *last = {fd, events, ev.data.u64, next};
     }
     return 0;
@@ -280,7 +280,8 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
         send_state[i] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
         upstream_send_state[i] = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
         u32 slot = 0;
-        if (!fd_interest_slot(i, IoEventType::Recv, &slot)) {
+        range_int<0, __int128_t{kMaxConnectionCapacity} * 2 - 1> even_slot;
+        if (!fd_interest_slot(i, IoEventType::Recv, &slot) || !even_slot.try_set(slot)) {
             fd_interest.destroy();
             upstream_send_state.destroy();
             send_state.destroy();
@@ -289,8 +290,8 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
             downstream_fd_map.destroy();
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         }
-        fd_interest[slot] = {};
-        fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})] = {};
+        fd_interest[even_slot.to<decltype(slot)>()] = {};
+        fd_interest[(even_slot + range_constant<1>()).to<decltype(slot)>()] = {};
     }
     connection_capacity = capacity;
     return {};
@@ -773,7 +774,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
             View::Borrowed::from(buf, len),
             fd,
             sent,
-            wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
+            (bytes - range_int{sent}).max(range_constant<0>()).to<decltype(SendState::remaining)>(),
             IoEventType::UpstreamSend,
             false,
             0,
@@ -918,7 +919,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
             View::Borrowed::from(buf, len),
             fd,
             sent,
-            wrapping_sub(range_int{len}.template to<u32>(), range_int{sent}.template to<u32>()),
+            (bytes - range_int{sent}).max(range_constant<0>()).to<decltype(SendState::remaining)>(),
             IoEventType::Send,
             false,
             0,

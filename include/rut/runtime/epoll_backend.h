@@ -2,6 +2,8 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/connection.h"
@@ -76,7 +78,7 @@ struct EpollBackend {
         return true;
     }
     static void reset_fd_interest(FdInterest& r) {
-        const u32 next = wrapping_add(r.gen, u32{1});
+        const auto next = wrap_seq<GenerationSeqTag>(r.gen).next().raw();
         r = {-1, 0, 0, next};
     }
 
@@ -166,22 +168,27 @@ struct EpollBackend {
     void forget_fd_interest(u32 conn_id) {
         if (conn_id >= connection_capacity) return;
         u32 slot = 0;
-        if (!fd_interest_slot(conn_id, IoEventType::Recv, &slot)) return;
-        reset_fd_interest(fd_interest[slot]);
-        reset_fd_interest(fd_interest[wrapping_add(range_int{slot}.template to<u32>(), u32{1})]);
+        range_int<0, __int128_t{kMaxConnectionCapacity} * 2 - 1> even_slot;
+        if (!fd_interest_slot(conn_id, IoEventType::Recv, &slot) || !even_slot.try_set(slot))
+            return;
+        reset_fd_interest(fd_interest[even_slot.to<decltype(slot)>()]);
+        reset_fd_interest(fd_interest[(even_slot + range_constant<1>()).to<decltype(slot)>()]);
     }
     // An interest change set_fd_interest() did not make: drop records for fd
     // and age both sides' harvested readiness.
     void invalidate_fd_interest(u32 conn_id, i32 fd) {
         if (conn_id >= connection_capacity) return;
         u32 first_slot = 0;
-        if (!fd_interest_slot(conn_id, IoEventType::Recv, &first_slot)) return;
-        for (u32 side = 0; side < 2; side++) {
-            FdInterest& r = fd_interest[wrapping_add(first_slot, side)];
+        range_int<0, __int128_t{kMaxConnectionCapacity} * 2 - 1> even_slot;
+        if (!fd_interest_slot(conn_id, IoEventType::Recv, &first_slot) ||
+            !even_slot.try_set(first_slot))
+            return;
+        for (const auto side : checked_index_range<2>::constant<2>()) {
+            FdInterest& r = fd_interest[(even_slot + side).to<decltype(first_slot)>()];
             if (r.fd == fd)
                 reset_fd_interest(r);
             else
-                r.gen = wrapping_add(r.gen, decltype(r.gen){1});
+                r.gen = wrap_seq<GenerationSeqTag>(r.gen).next().raw();
         }
     }
     bool add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode);

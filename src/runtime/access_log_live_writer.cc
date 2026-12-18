@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/write.h"
 
@@ -156,7 +157,8 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
         }
         const u64 published = bindings[i].ring->published_pos.load(std::memory_order_acquire);
         const u64 committed = bindings[i].ring->committed_pos.load(std::memory_order_acquire);
-        const u64 pending = wrapping_sub(published, committed);
+        const u64 pending =
+            wrap_seq<RingSeqTag>(published).distance_since(wrap_seq<RingSeqTag>(committed));
         if (pending > LiveAccessLogRing::kCapacity)
             return core::make_unexpected(SourceLiveAccessLogStartError{
                 SourceLiveAccessLogStartErrorKind::InvalidRingState, static_cast<u8>(i), 0});

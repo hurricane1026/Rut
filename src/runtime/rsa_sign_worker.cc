@@ -1,6 +1,7 @@
 #include "rut/runtime/rsa_sign_worker.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 
@@ -158,7 +159,7 @@ RsaSignTask RsaSignWorker::submit(Str message) {
         __builtin_memcpy(slot.message, message.ptr, size.to_u64());
         slot.message_len = size.value();
         slot.generation = next_generation;
-        next_generation = wrapping_add(next_generation, u64{1});
+        next_generation = wrap_seq<GenerationSeqTag>(next_generation).next().raw();
         __atomic_store_n(&slot.state, Queued, __ATOMIC_RELEASE);
         return {this, slot.generation, i};
     }

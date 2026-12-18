@@ -138,7 +138,10 @@ int main() {
                             int64_t value = 0;
                             bool ok = functions[which](e.text, e.len, &value);
                             // Negative values contribute modulo 2^64 to the checksum.
-                            checksum = rut::wrapping_add<uint64_t>(checksum, ok ? value : 13);
+                            checksum = (rut::ModularBits<uint64_t>{checksum} +
+                                        rut::ModularBits<uint64_t>{
+                                            __builtin_bit_cast(uint64_t, ok ? value : int64_t{13})})
+                                           .bits();
                         }
                     double elapsed = now() - start;
                     if (elapsed < best) best = elapsed;

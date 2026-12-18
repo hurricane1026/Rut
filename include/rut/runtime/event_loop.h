@@ -1745,13 +1745,19 @@ public:
     // Zero-cost when epoch pointer is null (no control plane wired).
     void epoch_enter() {
         if (epoch) {
-            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
+            const u64 next =
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw();
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
     void epoch_leave() {
         if (epoch) {
-            const u64 next = wrapping_add(epoch->epoch.load(std::memory_order_relaxed), u64{1});
+            const u64 next =
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw();
             epoch->epoch.store(next, std::memory_order_release);
         }
     }
@@ -2207,8 +2213,7 @@ public:
                                               c.upstream_fd >= 0);
                     }
                 }();
-                c.pending_ops = wrapping_add(range_int{c.pending_ops}.template to<u32>(),
-                                             range_int{cancelled}.template to<u32>());
+                c.pending_ops = wrap_seq<GenerationSeqTag>(c.pending_ops).next(cancelled).raw();
             }
         }
         if (c.fd >= 0) {

@@ -440,7 +440,9 @@ TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
         std::snprintf(wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", 0u);
     REQUIRE(header_len > 0);
     const u32 bounded_header_len = range_int{header_len}.max(range_int<0, 1>{}).to<u32>();
-    const u32 body_len = wrapping_sub(cap, bounded_header_len);
+    const auto body_len = (range_constant<cap>() - range_int{bounded_header_len})
+                              .max(range_constant<0>())
+                              .to<unsigned>();
     REQUIRE(std::snprintf(
                 wire, sizeof(wire), "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n", body_len) ==
             header_len);

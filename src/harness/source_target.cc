@@ -1,6 +1,7 @@
 #include "rut/harness/source_target.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 
 #include <sys/stat.h>
@@ -85,7 +86,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
     }
 
     prepared = true;
-    generation = wrapping_add(generation, u64{1});
+    generation = wrap_seq<GenerationSeqTag>(generation).next().raw();
     if (generation == 0) generation = 1;
     result.outcome = Outcome::Passed;
     result.phase = Phase::Start;

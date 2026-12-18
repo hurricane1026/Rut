@@ -59,7 +59,7 @@ static_assert(kLargeProvidedBufIdBase == kProvidedBufCount,
 static_assert(kProvidedBufCount <= 0x10000u,
               "ordinary provided buffer ids must fit the CQE's 16-bit buffer id");
 static_assert((kLargeProvidedBufCount &
-               wrapping_sub(range_int{kLargeProvidedBufCount}.template to<u32>(), u32{1})) == 0,
+               (range_constant<kLargeProvidedBufCount>() - range_constant<1>()).to_u64()) == 0,
               "provided buffer ring entries must be a power of two");
 static_assert(range_int{kLargeProvidedBufIdBase}.template to<i64>() +
                       range_int{kLargeProvidedBufCount}.template to<i64>() <=

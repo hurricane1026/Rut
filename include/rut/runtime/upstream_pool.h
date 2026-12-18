@@ -138,7 +138,10 @@ struct UpstreamPool {
         for (u32 i = idle_head; i != kNoSlot;) {
             const u32 next = idle_next[i];
             UpstreamConn& c = conns[i];
-            const u32 idle = wrapping_sub(now_sec, static_cast<u32>(c.parked_time));
+            const auto parked_sec =
+                bounded_remainder<(u64{1} << 32)>(c.parked_time).to<decltype(now_sec)>();
+            const auto idle =
+                wrap_seq<ClockSeqTag>(now_sec).distance_since(wrap_seq<ClockSeqTag>(parked_sec));
             u64 idle_us = 0;
             if (idle_timeout_configured
                     ? !sub_overflow(now_us, c.parked_time, &idle_us) &&
@@ -311,11 +314,13 @@ private:
         conns[i] = UpstreamConn{};
         push_free_slot(i);
         u32 count = idle_count.load(std::memory_order_relaxed);
-        while (count > 0 && !idle_count.compare_exchange_weak(
-                                count,
-                                wrapping_sub(range_int{count}.template to<u32>(), u32{1}),
-                                std::memory_order_release,
-                                std::memory_order_relaxed)) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> live_count;
+        while (live_count.try_set(count) &&
+               !idle_count.compare_exchange_weak(
+                   count,
+                   (live_count - range_constant<1>()).to<decltype(count)>(),
+                   std::memory_order_release,
+                   std::memory_order_relaxed)) {
         }
     }
 };

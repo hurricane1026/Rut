@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/request_policy.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
@@ -14,7 +15,7 @@ namespace rut {
 
 // Callers validate these identifiers before indexing the corresponding table.
 inline u16 response_read_deadline_prevalidated_index(u16 value) {
-    return wrapping_sub(value, u16{1});
+    return wrap_seq<ProtocolSeqTag>(value).prev().raw();
 }
 
 // Reuse is admitted only for the bodyless plaintext GET buffering profile.
@@ -1084,9 +1085,10 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
     ForwardResponseBufferingMode buffering,
     bool allow_retired_episode = false) {
     const RouteConfig* cfg = c.request_config.config_ptr();
+    u16 bundle_index = 0;
     if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id) ||
-        cfg->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})]
-                .response_buffering != buffering ||
+        !(range_int{bundle_id} - range_constant<1>()).to(&bundle_index) ||
+        cfg->policy_bundles[bundle_index].response_buffering != buffering ||
         !response_read_deadline_fixed_upload_profile_method_admitted(
             profile, c.req_method, buffering) ||
         proof.handler_generation == 0 || proof.handler_generation != c.handler_gen ||
@@ -1192,8 +1194,9 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !response_read_deadline_fixed_upload_materialization_is_stable(
             c, proof, profile, true, bundle_id, route_method, buffering, allow_retired_episode))
         return false;
-    const auto& bundle =
-        config->policy_bundles[wrapping_sub(range_int{bundle_id}.template to<u16>(), u16{1})];
+    u16 bundle_index = 0;
+    if (!(range_int{bundle_id} - range_constant<1>()).to(&bundle_index)) return false;
+    const auto& bundle = config->policy_bundles[bundle_index];
     if (bundle.response_buffering != buffering ||
         bundle.response_policy_id != c.response_policy_id ||
         bundle.failure_policy_id != c.failure_policy_id ||
@@ -1203,10 +1206,13 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !config->failure_policy_id_is_valid(bundle.failure_policy_id) ||
         !config->timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id))
         return false;
-    const auto& response = config->response_policies[wrapping_sub(
-        range_int{bundle.response_policy_id}.template to<u16>(), u16{1})];
-    const auto& failure = config->failure_policies[wrapping_sub(
-        range_int{bundle.failure_policy_id}.template to<u16>(), u16{1})];
+    u16 response_index = 0;
+    u16 failure_index = 0;
+    if (!(range_int{bundle.response_policy_id} - range_constant<1>()).to(&response_index) ||
+        !(range_int{bundle.failure_policy_id} - range_constant<1>()).to(&failure_index))
+        return false;
+    const auto& response = config->response_policies[response_index];
+    const auto& failure = config->failure_policies[failure_index];
     u16 timeout_index = 0;
     if (!(range_int{bundle.timeout_failure_policy_id} - range_int<1, 2>{}).to(&timeout_index))
         return false;

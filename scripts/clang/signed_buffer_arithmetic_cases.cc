@@ -7,6 +7,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+namespace rut {
+template <typename T>
+T wrapping_sub(T, T);
+}
+
 using rut::i64;
 using Bytes = rut::u32;
 
@@ -83,7 +88,7 @@ extern void zlib_boundary(Bytes);
 extern void emit_stream_id(Bytes);
 void signed_or_representation_only(char* out, const char* data, Bytes stream_id, i64 length) {
     emit_stream_id(stream_id & 0x7fffffffu);
-    const auto hash = rut::wrapping_mul(stream_id, Bytes{2654435761u});
+    const auto hash = (rut::ModularBits<Bytes>{stream_id} * rut::ModularBits<Bytes>{2654435761u}).bits();
     emit_stream_id(hash % 30);
     rut::range_int<0, 65536> admitted;
     if (admitted.try_set(length)) {

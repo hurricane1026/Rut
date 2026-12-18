@@ -317,7 +317,7 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
     entry.resp_size = x.staged_response_bytes > 0xffffffffull
                           ? 0xffffffffu
                           : static_cast<u32>(x.staged_response_bytes);
-    entry.grpc_status_plus_one = wrapping_add(range_int{kStatus}.template to<u8>(), u8{1});
+    entry.grpc_status_plus_one = wrap_seq<ProtocolSeqTag>(kStatus).next().raw();
     if (loop->access_log && loop->live_access_log)
         loop->live_access_log->fail_protocol(EINVAL);
     else if (loop->live_access_log && !loop->live_access_log->captures_downstream_host())
@@ -454,8 +454,7 @@ bool grpc_grow_recv(Loop* loop, Connection& conn) {
     return reserve_request_receive_headroom(
         loop->pool,
         conn,
-        wrapping_add(range_int{kDefaultMaxFrameSize}.template to<u32>(),
-                     range_int{kFrameHeaderSize}.template to<u32>()));
+        (range_constant<kDefaultMaxFrameSize>() + range_constant<kFrameHeaderSize>()).value());
 }
 
 // Client session callbacks only stage owned bytes. They never close a session
@@ -1772,8 +1771,10 @@ template <typename Loop>
         return false;
     }
     const Http2WireStreamId usid =
-        wrapping_sub(wrapping_add(up_h2->last_stream_id, Http2WireStreamId{2}),
-                     up_h2->last_stream_id == 0 ? Http2WireStreamId{1} : Http2WireStreamId{0});
+        wrap_seq<ProtocolSeqTag>(up_h2->last_stream_id)
+            .next(Http2WireStreamId{2})
+            .prev(up_h2->last_stream_id == 0 ? Http2WireStreamId{1} : Http2WireStreamId{0})
+            .raw();
     auto* stream = up_h2->open_stream(usid);
     auto* down_stream = down_h2->find_stream(sid);
     if (!stream || !down_stream) {
@@ -2485,7 +2486,10 @@ template <typename Loop>
             if (!j.try_set((j + range_constant<1>()).value())) break;
         }
         hs[n] = {{reinterpret_cast<const char*>(name), header.name.len.value()}, header.value};
-        n = wrapping_add(range_int{n}.template to<u32>(), u32{1});
+        n = (range_int{n}.min(range_constant<Http2Conn::kMaxHeadersPerReq>() -
+                              range_constant<1>()) +
+             range_constant<1>())
+                .to<decltype(n)>();
         used = name_end;
     }
     return grpc_start(d.loop, *down, sid, cfg, uid, hs, n, req, end);

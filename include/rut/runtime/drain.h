@@ -41,14 +41,16 @@ struct DrainConfig {
     // Preserve the established u32 distribution for all CLI periods. For wider
     // internal durations, use the cache table's full-width multiply-mix shape.
     const u64 owner = range_int{conn_id}.max(range_constant<0>()).to_u64();
-    u64 hash = wrapping_mul(owner, u64{2654435761u}) & UINT32_MAX;
+    ModularBits<u64> hash =
+        (ModularBits<u64>{owner} * ModularBits<u64>{2654435761u}) & ModularBits<u64>{UINT32_MAX};
     if (period > UINT32_MAX) {
-        hash = wrapping_mul(owner ^ u64{0x9E3779B97F4A7C15ull}, u64{0x9E3779B97F4A7C15ull});
-        hash ^= hash >> 29;
-        hash = wrapping_mul(hash, u64{0xBF58476D1CE4E5B9ull});
-        hash ^= hash >> 32;
+        hash = ModularBits<u64>{owner ^ 0x9E3779B97F4A7C15ull} *
+               ModularBits<u64>{0x9E3779B97F4A7C15ull};
+        hash ^= hash.shift_right<29>();
+        hash *= ModularBits<u64>{0xBF58476D1CE4E5B9ull};
+        hash ^= hash.shift_right<32>();
     }
-    const u64 threshold = hash % period_range.to_u64();
+    const u64 threshold = hash.bits() % period_range.to_u64();
     return threshold < elapsed;
 }
 

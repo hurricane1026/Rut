@@ -20,12 +20,12 @@ inline u32 low_group(__m128i groups) {
 inline u64 combine16(__m128i groups) {
     // Validated four-digit groups are <=9999; read8 is <=99,999,999 and read16 is
     // <=9,999,999,999,999,999, so wrapping operations are bit-identical here.
-    const u64 high = wrapping_add(wrapping_mul(u64{low_group(groups)}, u64{10000}),
-                                  u64{low_group(_mm_srli_si128(groups, 4))});
-    const u64 low =
-        wrapping_add(wrapping_mul(u64{low_group(_mm_srli_si128(groups, 8))}, u64{10000}),
-                     u64{low_group(_mm_srli_si128(groups, 12))});
-    return wrapping_add(wrapping_mul(high, u64{100000000}), low);
+    const ModularBits<u64> high = ModularBits<u64>{low_group(groups)} * ModularBits<u64>{10000} +
+                                  ModularBits<u64>{low_group(_mm_srli_si128(groups, 4))};
+    const ModularBits<u64> low =
+        ModularBits<u64>{low_group(_mm_srli_si128(groups, 8))} * ModularBits<u64>{10000} +
+        ModularBits<u64>{low_group(_mm_srli_si128(groups, 12))};
+    return (high * ModularBits<u64>{100000000} + low).bits();
 }
 
 #if defined(RUT_INTEGER_ARCH_SSE2) || defined(RUT_INTEGER_ARCH_AVX2)
@@ -58,8 +58,10 @@ struct X86Digits {
             _mm_sub_epi8(_mm_cvtsi64_si128(signed_wrapping_value(word)), _mm_set1_epi8('0'));
         if (!valid_digits(digits, 0xff)) return false;
         const auto groups = four_digit_groups(digits);
-        *result = wrapping_add(wrapping_mul(low_group(groups), u32{10000}),
-                               low_group(_mm_srli_si128(groups, 4)));
+        using GroupWord = u32;  // RUT_32BIT: ABI 32-bit SIMD digit-group lane.
+        *result = (ModularBits<GroupWord>{low_group(groups)} * ModularBits<GroupWord>{10000} +
+                   ModularBits<GroupWord>{low_group(_mm_srli_si128(groups, 4))})
+                      .bits();
         return true;
     }
     [[nodiscard]] static bool read16(const char* data, u64* result) {
@@ -87,8 +89,10 @@ struct Avx512Digits {
     [[nodiscard]] static bool read8(const char* data, u32* result) {
         __m128i blocks;
         if (!groups(data, 0xff, blocks)) return false;
-        *result = wrapping_add(wrapping_mul(low_group(blocks), u32{10000}),
-                               low_group(_mm_srli_si128(blocks, 4)));
+        using GroupWord = u32;  // RUT_32BIT: ABI 32-bit SIMD digit-group lane.
+        *result = (ModularBits<GroupWord>{low_group(blocks)} * ModularBits<GroupWord>{10000} +
+                   ModularBits<GroupWord>{low_group(_mm_srli_si128(blocks, 4))})
+                      .bits();
         return true;
     }
     [[nodiscard]] static bool read16(const char* data, u64* result) {
@@ -108,8 +112,10 @@ struct NeonDigits {
         const u32 pair_weights[] = {100, 1, 100, 1};
         const auto pairs = vpaddlq_u16(vmull_u8(digits, vld1_u8(byte_weights)));
         const auto groups = vpaddlq_u32(vmulq_u32(pairs, vld1q_u32(pair_weights)));
-        const u64 combined = wrapping_add(wrapping_mul(vgetq_lane_u64(groups, 0), u64{10000}),
-                                          vgetq_lane_u64(groups, 1));
+        const u64 combined =
+            (ModularBits<u64>{vgetq_lane_u64(groups, 0)} * ModularBits<u64>{10000} +
+             ModularBits<u64>{vgetq_lane_u64(groups, 1)})
+                .bits();
         return bounded_remainder<(u64{1} << 32)>(combined).to<u32>();
     }
     [[nodiscard]] static bool read8(const char* data, u32* result) {
@@ -121,8 +127,9 @@ struct NeonDigits {
     [[nodiscard]] static bool read16(const char* data, u64* result) {
         const auto digits = vsubq_u8(vld1q_u8(reinterpret_cast<const u8*>(data)), vdupq_n_u8('0'));
         if (vmaxvq_u8(digits) > 9) return false;
-        *result = wrapping_add(wrapping_mul(u64{reduce8(vget_low_u8(digits))}, u64{100000000}),
-                               u64{reduce8(vget_high_u8(digits))});
+        *result = (ModularBits<u64>{reduce8(vget_low_u8(digits))} * ModularBits<u64>{100000000} +
+                   ModularBits<u64>{reduce8(vget_high_u8(digits))})
+                      .bits();
         return true;
     }
 };

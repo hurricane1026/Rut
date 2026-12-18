@@ -44,37 +44,56 @@ template <typename T>
 concept WrappingInteger = __is_same(T, unsigned char) || __is_same(T, unsigned short) ||
                           __is_same(T, unsigned int) || __is_same(T, unsigned long) ||
                           __is_same(T, unsigned long long) || __is_same(T, unsigned __int128);
-}
-
-// Modular arithmetic for protocols and counters whose rollover is intentional.
-template <detail::WrappingInteger T>
-[[nodiscard, gnu::always_inline]] constexpr T wrapping_add(T left, T right) {
-    T result{};
-    [[maybe_unused]] const bool wrapped = __builtin_add_overflow(left, right, &result);
-    return result;
-}
+}  // namespace detail
 
 template <detail::WrappingInteger T>
-[[nodiscard, gnu::always_inline]] constexpr T wrapping_sub(T left, T right) {
-    T result{};
-    [[maybe_unused]] const bool wrapped = __builtin_sub_overflow(left, right, &result);
-    return result;
-}
+class ModularBits;
+
+template <typename Tag, detail::WrappingInteger T>
+class WrapSeq;
 
 template <detail::WrappingInteger T>
-[[nodiscard, gnu::always_inline]] constexpr T wrapping_mul(T left, T right) {
-    T result{};
-    [[maybe_unused]] const bool wrapped = __builtin_mul_overflow(left, right, &result);
-    return result;
-}
+class TelemetryCounter;
 
-// An unsigned bit-pattern shift intentionally discards high bits. Constrain
-// its distance at compile time and use the same modulo product as wrapping_mul.
-template <unsigned Shift, detail::WrappingInteger T>
-    requires(Shift < sizeof(T) * __CHAR_BIT__)
-[[nodiscard, gnu::always_inline]] constexpr T wrapping_shift_left(T value) {
-    const T factor = T{1} << Shift;
-    return wrapping_mul(value, factor);
-}
+namespace detail {
+// Restrict raw modular arithmetic primitives to the typed modular domain
+// wrappers so arbitrary lengths, offsets, or capacities cannot call them.
+class ModularAccess {
+    template <WrappingInteger T>
+    friend class ::rut::ModularBits;
+    template <typename Tag, WrappingInteger T>
+    friend class ::rut::WrapSeq;
+    template <WrappingInteger T>
+    friend class ::rut::TelemetryCounter;
+
+    template <WrappingInteger T>
+    [[nodiscard, gnu::always_inline]] static constexpr T add(T left, T right) {
+        T result{};
+        [[maybe_unused]] const bool wrapped = __builtin_add_overflow(left, right, &result);
+        return result;
+    }
+
+    template <WrappingInteger T>
+    [[nodiscard, gnu::always_inline]] static constexpr T sub(T left, T right) {
+        T result{};
+        [[maybe_unused]] const bool wrapped = __builtin_sub_overflow(left, right, &result);
+        return result;
+    }
+
+    template <WrappingInteger T>
+    [[nodiscard, gnu::always_inline]] static constexpr T mul(T left, T right) {
+        T result{};
+        [[maybe_unused]] const bool wrapped = __builtin_mul_overflow(left, right, &result);
+        return result;
+    }
+
+    template <unsigned Shift, WrappingInteger T>
+        requires(Shift < sizeof(T) * __CHAR_BIT__)
+    [[nodiscard, gnu::always_inline]] static constexpr T shift_left(T value) {
+        const T factor = T{1} << Shift;
+        return mul(value, factor);
+    }
+};
+}  // namespace detail
 
 }  // namespace rut
