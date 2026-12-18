@@ -58,7 +58,9 @@ static rut::u64 checked_rate_limit_key(rut::u64 id,
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using rut::test_fault::ScopedFakeSocket;
@@ -39267,6 +39269,43 @@ TEST(legacy_loop, ws_arm_terminate_rejects_invalid_limits_before_allocating) {
     arena.destroy();
 }
 #endif
+
+// A caller with a synthetic FlightQuiescenceInput must not be able to
+// submit its proof to a live loop or obtain a proof from a live slot.
+template <typename Loop>
+concept ExposesSlotFinalizer = requires { &Loop::finalize_quiescent_slot; };
+template <typename Loop>
+concept ExposesSlotProof = requires { &Loop::prove_slot_quiescent; };
+
+static_assert(!ExposesSlotFinalizer<EventLoop<AsyncMockBackend>>);
+static_assert(!ExposesSlotProof<EventLoop<AsyncMockBackend>>);
+#ifdef __linux__
+static_assert(!ExposesSlotFinalizer<IoUringEventLoop>);
+static_assert(!ExposesSlotProof<IoUringEventLoop>);
+#endif
+
+TEST(legacy_async_loop, rejects_foreign_connection_with_matching_slot) {
+    auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();
+    REQUIRE(loop->init(0, -1).has_value());
+    auto* local = loop->alloc_conn();
+    REQUIRE(local != nullptr);
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        const rlimit no_core{};
+        if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
+        Connection foreign{};
+        foreign.id = local->id;
+        loop->free_conn_impl(foreign);
+        _exit(0);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status) && (WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP));
+    local->fd = -1;
+    loop->free_conn(*local);
+    loop->shutdown();
+}
 
 TEST(legacy_async_loop, immediate_free_releases_all_lazy_buffers) {
     auto loop = rut::make_mapped<EventLoop<AsyncMockBackend>>();

@@ -203,6 +203,13 @@ This check cannot establish the lifetime of an arbitrary incoming pointer,
 verify that a pool lease stays live, or infer retention through every wrapper.
 It does not prove that the correct completion retired a particular operation.
 
+For asynchronous slot reclamation, both EventLoop and IoUringEventLoop
+keep the live snapshot and finalizer private. The finalizer consumes a
+`QuiescentProof` and uses its slot for both buffer release and free-list
+insertion. The loop checks connection identity at close time. Clang checks
+the proof's linear use, while the actual completion counts, cancellation
+state and slot identity remain runtime checks.
+
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.
