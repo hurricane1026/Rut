@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## io_uring interval and cursor bounds
+
+The [interval report](iouring-intervals.md) removes all 27 remaining io_uring
+candidates. All 1,954 relevant cases pass normal and sanitizer/leak runs; the
+project retains 686 entries.
+
 ## Retained body and arithmetic domains
 
 The [body report](body-bounds.md) records 11 removals, a bounded response-body

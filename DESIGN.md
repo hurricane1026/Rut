@@ -409,6 +409,15 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+io_uring response accounting validates nonnegative intervals before computing
+distances. Terminal-custody beginnings use checked full-i64 addition and publish
+only representable results; combined-send staging lengths are admitted before
+timer, send or origin ownership changes. Deferred-receive scans retain a positive
+word divisor and bounded budget; body-pump word/lane indices prove connection IDs
+and use an equivalent bit-mask expression without a shift by 64. Idle-trim owner,
+range and chunk cursors retain their physical table limits, and examined/queued
+budgets are checked before compact publication. Existing scheduling, fallback,
+retirement and quarantine rules remain unchanged.
 ResponseBodyChain retains its logical size in `[0,kMaxBody]` throughout append,
 commit, consume and release. The range storage keeps the previous i64 size and
 alignment, with compile-time checks. Typed front and combined-length accessors

@@ -3748,21 +3748,20 @@ public:
         if (recv_rearm_count == 0) return;
         const u32 pinned = backend.cq_unharvested();
         if (!force && pinned >= kProvidedBufCount / 2) return;
-        u32 budget = pinned < kProvidedBufCount
-                         ? wrapping_sub(range_int{kProvidedBufCount}.template to<u32>(),
-                                        range_int{pinned}.template to<u32>())
-                         : 0;
-        if (budget == 0 && force) budget = 1;  // the backstop always makes progress
-        const u32 words = (range_int{slots_initialized} + range_int<63, 64>{})
-                              .template divided_by<64>()
-                              .template to<u32>();
+        auto budget =
+            (range_constant<kProvidedBufCount>() - range_int{pinned}).max(range_constant<0>());
+        if (budget == 0 && force) budget = range_constant<1>();
+        const auto slots = checked_connection_count(slots_initialized, connection_capacity);
+        const auto words = (slots + range_constant<63>()).divided_by<64>();
         if (words == 0) return;
-        const u32 start = recv_rearm_cursor < words ? recv_rearm_cursor : 0;
-        for (u32 n = 0; n < words && recv_rearm_count != 0 && budget != 0; ++n) {
+        const auto divisor = words.max(range_constant<1>());
+        checked_index_range<(kMaxConnectionCapacity + 63) / 64> scan;
+        if (!decltype(scan)::try_make(words.value(), &scan)) return;
+        const auto start = words > recv_rearm_cursor ? recv_rearm_cursor : 0;
+        for (const auto n : scan) {
+            if (recv_rearm_count == 0 || budget == 0) break;
             u32 w = 0;
-            const i64 word_index =
-                (range_int{start}.template to<i64>() + range_int{n}.template to<i64>()) %
-                range_int{words}.template to<i64>();
+            const i64 word_index = (range_int{start} + n).value() % divisor.value();
             if (!range_int{word_index}.to(&w)) return;
             u64 bits = recv_rearm_words[w];
             u64 retained = 0;
@@ -3797,13 +3796,12 @@ public:
                         retained |= bit;
                         continue;
                     }
-                    budget--;
+                    if (!budget.try_decrement()) RUT_TRAP("deferred receive budget underflow");
                 }
                 clear_deferred_recv(cid);
             }
             recv_rearm_words[w] |= retained;
-            const i64 next_word =
-                (range_int{w}.template to<i64>() + 1) % range_int{words}.template to<i64>();
+            const i64 next_word = (range_int{w} + range_constant<1>()).value() % divisor.value();
             if (!range_int{next_word}.to(&recv_rearm_cursor)) return;
         }
     }
@@ -4082,12 +4080,12 @@ public:
                 return false;
             }
             const auto* next = c.response_body_tail.head->next;
-            const i64 first = c.buffered_response_front_size();
+            const auto first = c.buffered_response_front_extent();
             if (!c.response_send_vector.bind(
                     buf,
-                    first,
+                    first.value(),
                     ResponseBodyChain::payload(next) + range_int(next->offset).value(),
-                    range_int{len}.value() - first)) {
+                    (range_int{len} - first).value())) {
                 if (deadline_send) c.clear_response_read_deadline_send_owner();
                 return false;
             }
@@ -5682,6 +5680,20 @@ public:
         return publish_response_read_batch_owner();
     }
 
+    [[nodiscard]] static bool try_terminal_buffer_begin(i64 received,
+                                                        i64 completed,
+                                                        i64 header,
+                                                        i64* output) {
+        range_int<0, kI64ExclusiveEnd> received_count, completed_count, header_count;
+        if (!received_count.try_set(received) || !completed_count.try_set(completed) ||
+            !header_count.try_set(header) || received_count < completed_count.value())
+            return false;
+        i64 candidate = header_count.value();
+        if (!try_add_to(&candidate, (received_count - completed_count).value())) return false;
+        *output = candidate;
+        return true;
+    }
+
     u16 find_or_add_bounded_terminal_custody_owner(u32 cid) {
         if (cid >= slots_initialized) return 0;
         if (const u16 index = find_response_read_batch_owner(cid)) {
@@ -5697,10 +5709,9 @@ public:
                                                ResponseReadDeadlinePostCommitPhase::Buffering
                                        ? c.response_read_deadline_post_commit_raw_header_end
                                        : 0;
-                const bool ordered = completed >= 0 && received >= completed && header >= 0;
-                const i64 delta = ordered ? received - completed : 0;
-                const bool valid_begin = ordered && delta <= INT64_MAX - header;
-                owner.bounded_terminal_buffer_begin = valid_begin ? header + delta : 0;
+                owner.bounded_terminal_buffer_begin = 0;
+                const bool valid_begin = try_terminal_buffer_begin(
+                    received, completed, header, &owner.bounded_terminal_buffer_begin);
                 owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
                 owner.post_commit_at_start = true;
                 owner.valid =
@@ -5731,10 +5742,9 @@ public:
                                        ResponseReadDeadlinePostCommitPhase::Buffering
                                ? c.response_read_deadline_post_commit_raw_header_end
                                : 0;
-        const bool ordered = completed >= 0 && received >= completed && header >= 0;
-        const i64 delta = ordered ? received - completed : 0;
-        const bool valid_begin = ordered && delta <= INT64_MAX - header;
-        owner.bounded_terminal_buffer_begin = valid_begin ? header + delta : 0;
+        owner.bounded_terminal_buffer_begin = 0;
+        const bool valid_begin = try_terminal_buffer_begin(
+            received, completed, header, &owner.bounded_terminal_buffer_begin);
         owner.expected_copy_end = owner.bounded_terminal_buffer_begin;
         owner.valid =
             valid_begin && c.fd >= 0 && c.response_read_deadline_post_commit_terminal_pending &&
@@ -6035,8 +6045,9 @@ public:
                 if (owner.saw_positive &&
                     (owner.positive_bytes < 0 ||
                      owner.expected_copy_end < (owner.bounded_terminal_buffer_begin) ||
-                     owner.positive_bytes !=
-                         owner.expected_copy_end - (owner.bounded_terminal_buffer_begin) ||
+                     !nonnegative_interval_has_size(owner.bounded_terminal_buffer_begin,
+                                                    owner.expected_copy_end,
+                                                    owner.positive_bytes) ||
                      owner.expected_copy_end != c.buffered_response_len()))
                     owner.valid = false;
                 continue;
@@ -6090,7 +6101,8 @@ public:
             if (owner.saw_positive) {
                 if (owner.first_copy_begin < 0 || owner.positive_bytes < 0 ||
                     owner.expected_copy_end < owner.first_copy_begin ||
-                    owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin ||
+                    !nonnegative_interval_has_size(
+                        owner.first_copy_begin, owner.expected_copy_end, owner.positive_bytes) ||
                     owner.expected_copy_end != c.buffered_response_len())
                     owner.valid = false;
             }
@@ -6168,7 +6180,7 @@ public:
         const i64 total = c.buffered_response_len();
         if (total == 0 || owner.expected_copy_end != total || owner.first_copy_begin < 0 ||
             owner.positive_bytes < 0 || owner.expected_copy_end < owner.first_copy_begin ||
-            owner.positive_bytes != total - owner.first_copy_begin)
+            !nonnegative_interval_has_size(owner.first_copy_begin, total, owner.positive_bytes))
             return false;
         const bool no_prior_progress = c.response_read_deadline_progress_generation == 0 &&
                                        c.response_read_deadline_progress_episode == 0 &&
@@ -6227,7 +6239,8 @@ public:
             (owner.terminal_fault && !bounded_clean_eof && next_received != declared) ||
             (owner.saw_positive &&
              (owner.first_copy_begin < 0 || owner.expected_copy_end < owner.first_copy_begin ||
-              owner.positive_bytes != owner.expected_copy_end - owner.first_copy_begin)) ||
+              !nonnegative_interval_has_size(
+                  owner.first_copy_begin, owner.expected_copy_end, owner.positive_bytes))) ||
             (!owner.saw_positive && (owner.positive_bytes != 0 || owner.first_copy_begin != 0 ||
                                      owner.expected_copy_end != 0)) ||
             !ResponseBodyChain::matches_buffered_length(
@@ -6261,8 +6274,7 @@ public:
             raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
             raw_header_end > c.upstream_recv_buf.len())
             return false;
-        const i64 initial_body = range_int{c.buffered_response_len()}.template to<i64>() -
-                                 range_int{raw_header_end}.template to<i64>();
+        const auto initial_body = c.buffered_response_length() - range_int{raw_header_end};
         if (initial_body > declared_body) return false;
         if (initial_body != declared_body) {
             if (ev.result <= 0 || ev.aux != 0 || ev.upstream_episode != c.upstream_episode)
@@ -6301,7 +6313,7 @@ public:
         c.response_read_deadline_post_commit_episode = c.upstream_episode;
         c.response_read_deadline_post_commit_raw_header_end = raw_header_end;
         c.response_read_deadline_post_commit_declared_body = declared_body;
-        c.response_read_deadline_post_commit_origin_received = initial_body;
+        c.response_read_deadline_post_commit_origin_received = initial_body.value();
         c.response_read_deadline_post_commit_downstream_submitted = 0;
         c.response_read_deadline_post_commit_downstream_completed = 0;
         c.response_read_deadline_post_commit_inflight_body = 0;
@@ -6341,8 +6353,7 @@ public:
             !complete_content_length_raw_origin_matches_pinned(
                 c, raw_header_end, declared_body, &classification))
             return false;
-        const i64 initial_body = range_int{c.buffered_response_len()}.template to<i64>() -
-                                 range_int{raw_header_end}.template to<i64>();
+        const auto initial_body = c.buffered_response_length() - range_int{raw_header_end};
         if (initial_body > declared_body) return false;
         const bool precise_header_timer = response_read_deadline_uses_precise_timer(c);
         if (precise_header_timer && c.response_read_timer_phase != ResponseReadTimerPhase::Armed)
@@ -6367,7 +6378,7 @@ public:
         c.response_read_deadline_post_commit_range_first = classification.first;
         c.response_read_deadline_post_commit_range_last = classification.last;
         c.response_read_deadline_post_commit_range_total = classification.total;
-        c.response_read_deadline_post_commit_origin_received = initial_body;
+        c.response_read_deadline_post_commit_origin_received = initial_body.value();
         c.response_read_deadline_post_commit_downstream_submitted = 0;
         c.response_read_deadline_post_commit_downstream_completed = 0;
         c.response_read_deadline_post_commit_inflight_body = 0;
@@ -6828,31 +6839,35 @@ public:
             if (!bodyless_get_complete_content_length_precise_buffering_is_stable(c))
                 return CombinedSendEligibility::Invalid;
             const u32 header_len = c.response_header_buf.len();
-            const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
-            if (c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
-                header_len == 0 || header_len > c.response_header_buf.capacity() ||
-                raw_header_end <= 0 || raw_header_end > c.buffered_response_len() ||
-                range_int{declared}.template to<i64>() !=
-                    range_int{c.buffered_response_len()}.template to<i64>() -
-                        range_int{raw_header_end}.template to<i64>())
+            range_int<1, __int128_t{UINT32_MAX} + 1> raw_header_end;
+            range_int<0, kI64ExclusiveEnd> header_capacity;
+            if (!header_capacity.try_set(c.response_header_buf.capacity()) ||
+                !raw_header_end.try_set(c.response_read_deadline_post_commit_raw_header_end))
                 return CombinedSendEligibility::Invalid;
-            if (range_int{declared}.template to<i64>() >
-                c.response_header_buf.capacity() - range_int{header_len}.template to<i64>())
+            if (c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
+                header_len == 0 || header_capacity < header_len ||
+                raw_header_end > c.buffered_response_len() ||
+                (c.buffered_response_length() - raw_header_end) != declared)
+                return CombinedSendEligibility::Invalid;
+            if ((header_capacity - range_int{header_len}) < declared)
                 return CombinedSendEligibility::Fallback;
             return CombinedSendEligibility::Eligible;
         };
         const CombinedSendEligibility combined_send_state = combined_send_eligibility();
         if (combined_send_state == CombinedSendEligibility::Invalid) return false;
         const bool combined_send = combined_send_state == CombinedSendEligibility::Eligible;
-        const i64 raw_end = c.response_read_deadline_post_commit_raw_header_end;
-        const i64 header_len = c.response_header_buf.len();
-        if (raw_end <= 0 || raw_end > c.upstream_recv_buf.len() || raw_end > UINT32_MAX ||
-            body_to_send < 0 ||
-            (combined_send &&
-             (body_to_send > UINT32_MAX - header_len || body_to_send > UINT32_MAX - raw_end)))
+        using SendSize = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        range_int<1, __int128_t{UINT32_MAX} + 1> raw_end;
+        if (!raw_end.try_set(c.response_read_deadline_post_commit_raw_header_end) ||
+            raw_end > c.upstream_recv_buf.len() || body_to_send < 0)
             return false;
-        u32 checked_raw_end = 0;
-        if (!range_int{raw_end}.to(&checked_raw_end)) return false;
+        SendSize staged_body, combined_len, upstream_send_len;
+        if (combined_send && (!staged_body.try_set(body_to_send) ||
+                              !combined_len.try_set(
+                                  (range_int{c.response_header_buf.len()} + staged_body).value()) ||
+                              !upstream_send_len.try_set((raw_end + staged_body).value())))
+            return false;
+        const auto checked_raw_end = raw_end.to<decltype(c.upstream_send_len)>();
         if (c.response_read_timer_phase != ResponseReadTimerPhase::None) {
             if (c.response_read_timer_phase != ResponseReadTimerPhase::Armed ||
                 !bodyless_get_complete_content_length_precise_buffering_is_stable(c) ||
@@ -6890,30 +6905,24 @@ public:
         c.upstream_keep_alive = false;
         c.proxy_resp_started = true;
         if (combined_send) {
-            const u32 header_len = c.response_header_buf.len();
-            const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
-            const i64 combined_len = range_int{header_len}.template to<i64>() +
-                                     range_int{body_to_send}.template to<i64>();
-            const i64 upstream_send_len = range_int{raw_header_end}.template to<i64>() +
-                                          range_int{body_to_send}.template to<i64>();
             // Use the header buffer's writable tail only as I/O staging. Keep
             // its logical length equal to the pure rewritten header so all
             // pinned-header proofs and response accounting retain their
             // existing meaning.
-            __builtin_memcpy(
-                c.response_header_buf.write_ptr(),
-                c.upstream_recv_buf.data() + range_int{raw_header_end}.template to<i64>(),
-                body_to_send);
+            __builtin_memcpy(c.response_header_buf.write_ptr(),
+                             c.upstream_recv_buf.data() + raw_end.index(),
+                             staged_body.to_u64());
             c.response_read_deadline_post_commit_phase =
                 ResponseReadDeadlinePostCommitPhase::CombinedSend;
             c.response_read_deadline_post_commit_downstream_submitted = body_to_send;
             c.response_read_deadline_post_commit_downstream_completed = 0;
             c.response_read_deadline_post_commit_inflight_body = body_to_send;
             c.resp_body_remaining = 0;
-            c.resp_body_sent = combined_len;
-            c.upstream_send_len = static_cast<u32>(upstream_send_len);
+            c.resp_body_sent = combined_len.value();
+            c.upstream_send_len = upstream_send_len.to<decltype(c.upstream_send_len)>();
             c.transition_to_sending(&on_complete_response_sent<Self>);
-            return submit_send(c, c.response_header_buf.data(), static_cast<u32>(combined_len));
+            return submit_send(
+                c, c.response_header_buf.data(), combined_len.to<decltype(c.upstream_send_len)>());
         }
 
         c.response_read_deadline_post_commit_phase =
@@ -7646,13 +7655,13 @@ public:
                 c.buffered_response_len() != 0 || c.send_armed ||
                 c.response_read_deadline_send_owner_active || c.send_progress != 0 ||
                 c.resp_body_mode != BodyMode::ContentLength ||
-                c.resp_body_remaining !=
-                    static_cast<i64>(c.response_read_deadline_post_commit_declared_body) -
-                        static_cast<i64>(c.response_read_deadline_post_commit_origin_received) ||
-                c.response_read_deadline_post_commit_origin_received >
-                    INT64_MAX - range_int{c.response_header_buf.len()}.template to<i64>() ||
-                c.resp_body_sent != range_int{c.response_header_buf.len()}.template to<i64>() +
-                                        c.response_read_deadline_post_commit_origin_received ||
+                !nonnegative_interval_has_size(c.response_read_deadline_post_commit_origin_received,
+                                               c.response_read_deadline_post_commit_declared_body,
+                                               c.resp_body_remaining) ||
+                !nonnegative_interval_has_size(
+                    c.response_header_buf.len(),
+                    c.resp_body_sent,
+                    c.response_read_deadline_post_commit_origin_received) ||
                 c.on_send != &on_response_body_sent<Self>)
                 return false;
             // ExpiryPending is the single timer-side entry point. Completion consumes
@@ -7720,19 +7729,21 @@ private:
     void drain_response_read_deadline_body_pump_ready(Callback&& callback) {
         if (!response_read_deadline_body_pump_pending) return;
         response_read_deadline_body_pump_pending = false;
-        for (u32 word_index = 0; word_index < body_pump_ready_words.size(); ++word_index) {
+        checked_index_range<(kMaxConnectionCapacity + 63) / 64> words;
+        if (!decltype(words)::try_make(body_pump_ready_words.size(), &words))
+            RUT_TRAP("body pump bitmap exceeds connection capacity");
+        for (const auto word_index : words) {
             u64 remaining_mask = ~u64{0};
             while (remaining_mask != 0) {
-                const u64 ready = body_pump_ready_words[word_index] & remaining_mask;
+                const u64 ready = body_pump_ready_words.data()[word_index.index()] & remaining_mask;
                 if (ready == 0) break;
-                const u32 bit = static_cast<u32>(__builtin_ctzll(ready));
-                const i64 id_wide = range_int{word_index}.template to<i64>() * 64 +
-                                    range_int{bit}.template to<i64>();
-                const u32 id = static_cast<u32>(id_wide);
-                const u64 bit_mask = u64{1} << bit;
-                body_pump_ready_words[word_index] &= ~bit_mask;
-                remaining_mask =
-                    bit == 63u ? 0 : (~u64{0} << (range_int{bit}.template to<i64>() + 1));
+                range_int<0, 64> bit;
+                if (!bit.try_set(__builtin_ctzll(ready))) RUT_TRAP("invalid ready bitmap lane");
+                const auto id = (word_index.scaled_by<64>() + bit).to<decltype(Connection::id)>();
+                const u64 bit_mask = u64{1} << bit.value();
+                body_pump_ready_words.data()[word_index.index()] &= ~bit_mask;
+                // Exclude this lane and all earlier lanes without shifting by 64.
+                remaining_mask = ~(bit_mask | wrapping_sub(bit_mask, u64{1}));
 
                 if (id >= slots_initialized) continue;
                 Connection& c = conns[id];
@@ -8737,45 +8748,50 @@ public:
     // madvise. A connection counts as trimmed only if one of its slices was
     // actually advised.
     void idle_trim_flush() {
-        const u32 total = idle_trim_nranges;
-        u32 queued = idle_trim_queued;
+        const auto total_raw = idle_trim_nranges;
+        const auto queued_raw = idle_trim_queued;
         idle_trim_nranges = 0;
         idle_trim_queued = 0;
+        range_int<0, kIdleTrimMaxRanges + 1> total;
+        if (!total.try_set(total_raw)) RUT_TRAP("idle trim range count exceeds capacity");
         if (total == 0) return;
-        idle_trim_first[queued] = static_cast<u16>(total);
-        u32 conn = 0;       // connection owning range `i`
+        range_int<1, kIdleTrimMaxTrims + 1> queued;
+        if (!queued.try_set(queued_raw)) RUT_TRAP("idle trim owner count exceeds capacity");
+        queued.at(idle_trim_first) = total.to<u16>();
+        range_int<0, kIdleTrimMaxTrims> conn;  // connection owning range `i`
         u32 counted = ~0u;  // last connection added to idle_trim_conns
         bool hard_failure = false;
-        for (u32 base = 0; base < total;) {
-            const i64 remaining =
-                range_int{total}.template to<i64>() - range_int{base}.template to<i64>();
-            const u32 chunk = remaining < range_int{kIdleTrimIovChunk}.template to<i64>()
-                                  ? static_cast<u32>(remaining)
-                                  : kIdleTrimIovChunk;
+        range_int<0, kIdleTrimMaxRanges + 1> base;
+        while (base < total.value()) {
+            const auto chunk =
+                (total - base).max(range_constant<0>()).min(range_constant<kIdleTrimIovChunk>());
             long r = -1;
             if (!hard_failure) {
-                r = idle_trim_advise_batch(&idle_trim_iov[base], chunk);
+                r = idle_trim_advise_batch(&idle_trim_iov[base.index()],
+                                           chunk.to<decltype(idle_trim_nranges)>());
                 // EINTR / EAGAIN are transient: this tick falls back, the next tries
                 // the batch again. Anything else means the batch is refused for good.
                 if (r < 0 && errno != EINTR && errno != EAGAIN) hard_failure = true;
             }
             // Whole ranges the kernel reports done; a partly advised range is redone.
-            const u32 advised =
-                r > 0 ? static_cast<u32>(static_cast<u64>(r) / SlicePool::kSliceSize) : 0;
-            const u32 end = wrapping_add(range_int{base}.template to<u32>(),
-                                         range_int{chunk}.template to<u32>());
-            for (u32 i = base; i < end; i++) {
-                while (idle_trim_first[range_int{conn}.template to<i64>() + 1] <= i) ++conn;
-                bool ok = range_int{i}.template to<i64>() - range_int{base}.template to<i64>() <
-                          range_int{advised}.template to<i64>();
+            const auto advised =
+                range_int{r}.max(range_constant<0>()).divided_by<SlicePool::kSliceSize>();
+            range_int<0, kIdleTrimMaxRanges + 1> end;
+            if (!end.try_set((base + chunk).value())) RUT_TRAP("idle trim chunk exceeds capacity");
+            for (auto position = base; position < end.value();) {
+                const auto i = position;
+                if (!position.try_increment()) RUT_TRAP("idle trim cursor exceeds capacity");
+                while (i >= (conn + range_constant<1>()).at(idle_trim_first))
+                    if (!conn.try_increment()) RUT_TRAP("idle trim owner exceeds capacity");
+                bool ok = (i - base).value() < advised.value();
                 if (!ok) {
-                    ok = idle_trim_advise_slice(idle_trim_iov[i]);
+                    ok = idle_trim_advise_slice(idle_trim_iov[i.index()]);
                     if (ok) idle_trim_fallback = wrapping_add(idle_trim_fallback, u64{1});
                 }
                 if (!ok) continue;
                 idle_trim_madvise = wrapping_add(idle_trim_madvise, u64{1});
                 if (conn != counted) {
-                    counted = conn;
+                    counted = conn.to<decltype(counted)>();
                     idle_trim_conns = wrapping_add(idle_trim_conns, u64{1});
                 }
             }
@@ -8813,9 +8829,17 @@ public:
             const bool at_end = node == last;
             c->idle_trim_examined = true;
             node->move_to_tail(*head);
-            ++*examined;
+            range_int<0, kIdleTrimMaxExamined> examined_count;
+            if (!examined_count.try_set(*examined) ||
+                !(examined_count + range_constant<1>()).to(examined))
+                return false;
             idle_trim_examined = wrapping_add(idle_trim_examined, u64{1});
-            if (idle_trim_connection(*c)) ++*queued;
+            if (idle_trim_connection(*c)) {
+                range_int<0, kIdleTrimMaxTrims> queued_count;
+                if (!queued_count.try_set(*queued) ||
+                    !(queued_count + range_constant<1>()).to(queued))
+                    return false;
+            }
             // The time budget is checked after the node, so every tick makes progress.
             const u64 flush_cost = static_cast<u64>(idle_trim_nranges) * kIdleTrimFlushNsPerRange;
             u64 projected_deadline = 0;
