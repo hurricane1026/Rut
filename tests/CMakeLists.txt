@@ -1566,10 +1566,9 @@ add_test(NAME test_frontend.shard_2_of_4
     COMMAND test_frontend --shard-index=2 --shard-count=4)
 add_test(NAME test_frontend.shard_3_of_4
     COMMAND test_frontend --shard-index=3 --shard-count=4)
-# Recent sanitizer runs completed a shard in 112.5s once and exceeded 120s
-# twice; Debug runs can also cross 120s as the language surface grows. The
-# test-level timeout overrides the workflow's default, so allow real headroom.
-set(_RUT_FRONTEND_TEST_TIMEOUT 300)
+# Debug runners have repeatedly reached 300 s on shard 2 while still
+# progressing through cases. Keep the same shard membership and assertions.
+set(_RUT_FRONTEND_TEST_TIMEOUT 420)
 set_tests_properties(
     test_frontend.shard_0_of_4
     test_frontend.shard_1_of_4
