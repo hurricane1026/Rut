@@ -594,10 +594,11 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     if (!registration) {
         last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingRegistration;
         const long page_size = sysconf(_SC_PAGESIZE);
+        range_int<1, 0x7fffffffffffffffLL> page_bytes;
         bool registration_is_valid =
-            page_size > 0 && reg.ring_addr != 0 &&
-            (reg.ring_addr % static_cast<u64>(page_size)) == 0 &&
-            reg.ring_entries == kProvidedBufCount && reg.ring_entries != 0 &&
+            page_bytes.try_set(page_size) && reg.ring_addr != 0 &&
+            (reg.ring_addr % page_bytes.to_u64()) == 0 && reg.ring_entries == kProvidedBufCount &&
+            reg.ring_entries != 0 &&
             (reg.ring_entries &
              wrapping_sub(range_int{reg.ring_entries}.template to<u32>(), u32{1})) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;

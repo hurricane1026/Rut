@@ -97,11 +97,16 @@ struct UpstreamPool {
             (max_requests &&
              (add_overflow(completed, 1, &completed_after) || completed_after >= max_requests)))
             return false;
+        FreeCount endpoint_count;
         if (fd < 0 || upstream_id >= RouteConfig::kMaxUpstreams ||
             disabled_upstreams[upstream_id] || backend_idx >= UpstreamTarget::kMaxBackends ||
-            endpoint_counts[upstream_id][backend_idx] >= endpoint_capacity || !pop_free_slot(idx))
+            !endpoint_count.try_set(endpoint_counts[upstream_id][backend_idx]) ||
+            endpoint_count.to<u32>() >= endpoint_capacity || !pop_free_slot(idx))
             return false;
-        ++endpoint_counts[upstream_id][backend_idx];
+        FreeCount next_endpoint_count;
+        if (!next_endpoint_count.try_set((endpoint_count + range_constant<1>()).value()))
+            RUT_TRAP("UpstreamPool endpoint count exceeds capacity");
+        endpoint_counts[upstream_id][backend_idx] = next_endpoint_count.to<u32>();
         conns[idx] = {fd,
                       upstream_id,
                       backend_idx,
@@ -296,7 +301,12 @@ private:
 
     void release_slot(u32 i) {
         unlink_idle(i);
-        --endpoint_counts[conns[i].upstream_id][conns[i].backend_idx];
+        auto& endpoint_count = endpoint_counts[conns[i].upstream_id][conns[i].backend_idx];
+        range_int<1, __int128_t{kMaxConns} + 1> current_endpoint_count;
+        if (current_endpoint_count.try_set(endpoint_count))
+            endpoint_count = (current_endpoint_count - range_constant<1>()).to<u32>();
+        else
+            endpoint_count = 0;
         conns[i] = UpstreamConn{};
         push_free_slot(i);
         u32 count = idle_count.load(std::memory_order_relaxed);

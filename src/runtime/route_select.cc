@@ -54,7 +54,8 @@ bool path_has_param_segment(Str path) {
 
 [[nodiscard]] bool has_boundary_sensitive_overlap(const Str* paths, i64 n) {
     for (i64 i = 0; i < n; i++) {
-        for (i64 j = i + 1; j < n; j++) {
+        for (i64 j = 0; j < n; j++) {
+            if (j <= i) continue;
             const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len.value());
             const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len.value());
             Str shorter;
