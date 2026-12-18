@@ -238,9 +238,12 @@ struct IoEvent {
 
 // A full positive copy must cover exactly the next interval in the buffer.
 [[nodiscard]] constexpr bool matches_positive_copy_span(const IoEvent& event, i64 expected_begin) {
-    return event.copy_witness == IoEventCopyWitness::Full && event.result > 0 &&
-           event.copy_begin >= 0 && event.copy_end >= event.copy_begin &&
-           event.copy_begin == expected_begin && event.copy_end - event.copy_begin == event.result;
+    if (event.copy_witness != IoEventCopyWitness::Full || event.result <= 0 ||
+        event.copy_begin != expected_begin)
+        return false;
+    range_int<0, kI64ExclusiveEnd> begin, end;
+    return begin.try_set(event.copy_begin) && end.try_set(event.copy_end) && end >= begin.value() &&
+           (end - begin).value() == event.result;
 }
 
 // ResponseReadTimer is a transport-only event. Accept only the exact result

@@ -409,6 +409,12 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+Health-status bitmaps admit HTTP 200–599 before computing their zero-based
+word and bit positions, retaining range_int through the subtraction and index.
+Borrowed buffer re-anchoring admits nonnegative destination sizes and offsets
+before computing remaining capacity. Positive I/O copy witnesses likewise keep
+both endpoints in the nonnegative i64 range through their distance calculation.
+These checks preserve the existing rejection and view-clearing behavior.
 The simulation engine carries manifest-file positions and output cursors in
 the full unsigned 32-bit range, with terminal positions included. Fixed route
 patterns, segment depths and parameter counts retain their array bounds through

@@ -1,5 +1,10 @@
 # CI and integer-range audit evidence
 
+## Status and endpoint views
+
+The [view report](view-bounds.md) records four subtraction removals in health
+bitmaps, buffer re-anchoring and I/O copy spans. The project retains 758 entries.
+
 ## Simulation engine bounds
 
 The [simulator report](sim-bounds.md) records 39 removals, full-width checked

@@ -121,13 +121,10 @@ struct BufferEpoch {
     i64 offset = 0;
     if (!byte_span_offset_within(old_base, old_len, value->ptr, value->len.value(), &offset))
         return true;
-    if (new_base == nullptr || new_len < 0 || offset > new_len ||
-        value->len.value() > new_len - offset) {
-        *value = Str{};
-        return false;
-    }
+    range_int<0, kI64ExclusiveEnd> size;
     range_int<0, kI64ExclusiveEnd> bounded_offset;
-    if (!bounded_offset.try_set(offset)) {
+    if (new_base == nullptr || !size.try_set(new_len) || !bounded_offset.try_set(offset) ||
+        bounded_offset > size.value() || value->len.value() > (size - bounded_offset).value()) {
         *value = Str{};
         return false;
     }
