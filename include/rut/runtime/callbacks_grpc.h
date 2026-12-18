@@ -16,6 +16,38 @@
 #include "rut/runtime/ws_handshake.h"
 
 namespace rut {
+using GrpcHeaderCount = range_int<0, Http2Conn::kMaxHeadersPerReq + 1>;
+
+template <i64 Begin, __int128_t End>
+inline void grpc_advance_count(range_int<Begin, End>& count) {
+    if (!count.try_set((count + range_constant<1>()).value()))
+        RUT_TRAP("gRPC local count exceeds its range");
+}
+
+template <__int128_t End>
+inline void grpc_retreat_count(range_int<0, End>& count) {
+    range_int<1, End> nonempty;
+    if (!nonempty.try_set(count.value())) RUT_TRAP("gRPC local count is empty");
+    count = nonempty - range_constant<1>();
+}
+
+template <typename T, size_t N, __int128_t End>
+inline void grpc_append_bounded(T (&items)[N], range_int<0, End>& count, const T& item) {
+    range_int<0, N> slot;
+    if (!slot.try_set(count.value())) RUT_TRAP("gRPC header count exceeds its array");
+    slot.at(items) = item;
+    if (!count.try_set((slot + range_constant<1>()).value()))
+        RUT_TRAP("gRPC header count exceeds its range");
+}
+
+template <i64 Capacity, typename Count>
+[[nodiscard]] inline auto grpc_indices(Count count) {
+    checked_index_range<Capacity> indices;
+    if (!decltype(indices)::try_make(count, &indices))
+        RUT_TRAP("gRPC snapshot count exceeds its array");
+    return indices;
+}
+
 template <typename Loop>
 [[nodiscard]] inline ConnHandle grpc_conn_handle_of(Loop* loop, const Connection& c) {
     if (!loop) return ConnHandle::invalid();
@@ -481,11 +513,13 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     return true;
 }
 
+template <size_t N>
 [[nodiscard]] inline bool grpc_apply_response_mutations(GrpcExchange& x,
-                                                        hpack::Header* headers,
-                                                        i64* count,
+                                                        hpack::Header (&headers)[N],
+                                                        range_int<0, __int128_t{N} + 1>* count,
                                                         i64 capacity) {
-    if (*count < 0 || *count > capacity) return false;
+    range_int<0, __int128_t{N} + 1> limit;
+    if (!limit.try_set(capacity) || count->value() > capacity) return false;
     for (i64 mi = 0; mi < x.response_mutation_count; mi++) {
         const auto& mutation = x.response_mutations[mi];
         const auto* storage = x.response_mutation_storage;
@@ -507,26 +541,41 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
             HttpHeaderValidation::Ok)
             return false;
         if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {
-            for (i64 i = 0; i < *count;) {
-                if (!http_header_name_eq_ci(headers[i].name.ptr,
-                                            headers[i].name.len.value(),
+            for (range_int<0, __int128_t{N} + 1> i; i < count->value();) {
+                if (!http_header_name_eq_ci(headers[i.index()].name.ptr,
+                                            headers[i.index()].name.len.value(),
                                             name,
                                             mutation.name_len.value())) {
-                    i++;
+                    grpc_advance_count(i);
                     continue;
                 }
-                for (i64 move = i + 1; move < *count; move++) headers[move - 1] = headers[move];
-                --*count;
+                range_int<1, __int128_t{N} + 1> move;
+                if (!move.try_set((i + range_constant<1>()).value()))
+                    RUT_TRAP("gRPC header removal position exceeds its array");
+                for (; move < count->value(); grpc_advance_count(move))
+                    headers[(move - range_constant<1>()).index()] = headers[move.index()];
+                grpc_retreat_count(*count);
             }
         }
         if (!remove && !h2_is_prohibited_response_header(name, mutation.name_len.value())) {
-            if (*count >= capacity) return false;
-            headers[*count].name = {name, mutation.name_len};
-            headers[*count].value = {value, mutation.value_len};
-            (*count)++;
+            if (count->value() >= capacity) return false;
+            grpc_append_bounded(
+                headers, *count, {{name, mutation.name_len}, {value, mutation.value_len}});
         }
     }
     return true;
+}
+
+template <size_t N>
+[[nodiscard]] inline bool grpc_apply_response_mutations(GrpcExchange& x,
+                                                        hpack::Header (&headers)[N],
+                                                        i64* count,
+                                                        i64 capacity) {
+    range_int<0, __int128_t{N} + 1> bounded;
+    if (!bounded.try_set(*count)) return false;
+    const bool ok = grpc_apply_response_mutations(x, headers, &bounded, capacity);
+    *count = bounded.value();
+    return ok;
 }
 
 [[nodiscard]] inline bool grpc_has_status(const hpack::Header* hs, i64 n) {
@@ -653,7 +702,7 @@ void grpc_response_headers(
     if (x->websocket) {
         char extension[256];
         Header regular[Http2Conn::kMaxHeadersPerReq];
-        u32 count = 0;
+        GrpcHeaderCount count;
         bool accepted = false;
         bool status_seen = false;
         for (i64 i = 0; i < n; ++i) {
@@ -662,49 +711,56 @@ void grpc_response_headers(
                 status_seen = true;
                 accepted = hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '2';
             } else {
-                regular[count++] = {hs[i].name, hs[i].value, {}};
+                grpc_append_bounded(regular, count, {hs[i].name, hs[i].value, {}});
             }
         }
         if (!status_seen ||
-            (accepted &&
-             (end || !ws_h2_response_matches(regular, count, x->ws_offers, x->ws_offers_len)))) {
+            (accepted && (end || !ws_h2_response_matches(
+                                     regular, count.value(), x->ws_offers, x->ws_offers_len)))) {
             x->failure = 13;
             x->response_end = true;
             grpc_detach_upstream_exchange(dispatch->loop, h, *x);
             return;
         }
         hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
-        i64 filtered_n = 0;
+        GrpcHeaderCount filtered_n;
         for (i64 i = 0; i < n; ++i)
-            if (grpc_response_header_allowed(hs[i])) filtered[filtered_n++] = hs[i];
+            if (grpc_response_header_allowed(hs[i]))
+                grpc_append_bounded(filtered, filtered_n, hs[i]);
         // Preserve handshake-critical selection; user response mutations may
         // add ordinary fields but must not forge a subprotocol agreement.
         if (!grpc_apply_response_mutations(
                 *x, filtered, &filtered_n, Http2Conn::kMaxHeadersPerReq)) {
             x->failure = 8;
         } else {
-            count = 0;
-            for (i64 i = 0; i < filtered_n; ++i)
+            count = {};
+            for (i64 i = 0; i < filtered_n.value(); ++i)
                 if (filtered[i].name.ptr[0] != ':')
-                    regular[count++] = {filtered[i].name, filtered[i].value, {}};
-            if (accepted && !ws_h2_response_matches(regular, count, x->ws_offers, x->ws_offers_len))
+                    grpc_append_bounded(regular, count, {filtered[i].name, filtered[i].value, {}});
+            if (accepted &&
+                !ws_h2_response_matches(regular, count.value(), x->ws_offers, x->ws_offers_len))
                 x->failure = 13;
         }
         if (!x->failure && accepted && x->ws) {
             if constexpr (requires { dispatch->loop->pool; }) {
-                if (!ws_h2_accept(*x->ws, dispatch->loop->pool, regular, count)) x->failure = 13;
+                if (!ws_h2_accept(*x->ws, dispatch->loop->pool, regular, count.value()))
+                    x->failure = 13;
             } else
                 x->failure = 13;
-            for (i64 i = 0; i < filtered_n;) {
-                if (!http_header_name_eq_ci(filtered[i].name.ptr,
-                                            filtered[i].name.len.value(),
+            for (GrpcHeaderCount i; i < filtered_n.value();) {
+                if (!http_header_name_eq_ci(filtered[i.index()].name.ptr,
+                                            filtered[i.index()].name.len.value(),
                                             "sec-websocket-extensions",
                                             24)) {
-                    ++i;
+                    grpc_advance_count(i);
                     continue;
                 }
-                for (i64 j = i + 1; j < filtered_n; ++j) filtered[j - 1] = filtered[j];
-                --filtered_n;
+                range_int<1, Http2Conn::kMaxHeadersPerReq + 1> j;
+                if (!j.try_set((i + range_constant<1>()).value()))
+                    RUT_TRAP("gRPC header removal position exceeds its array");
+                for (; j < filtered_n.value(); grpc_advance_count(j))
+                    filtered[(j - range_constant<1>()).index()] = filtered[j.index()];
+                grpc_retreat_count(filtered_n);
             }
             if (x->ws->callback.ws_downstream_deflate.enabled) {
                 if (filtered_n == Http2Conn::kMaxHeadersPerReq)
@@ -715,8 +771,10 @@ void grpc_response_headers(
                     if (!kLength)
                         x->failure = 13;
                     else
-                        filtered[filtered_n++] = {{"sec-websocket-extensions", 24},
-                                                  {extension, kLength}};
+                        grpc_append_bounded(
+                            filtered,
+                            filtered_n,
+                            {{"sec-websocket-extensions", 24}, {extension, kLength}});
                 }
             }
         }
@@ -726,7 +784,7 @@ void grpc_response_headers(
                     down_h2 && down_h2->grpc.websocket_http1_downstream) {
                     const i64 kWritten = h1ws_h2_response(*down,
                                                           filtered,
-                                                          filtered_n,
+                                                          filtered_n.value(),
                                                           accepted,
                                                           x->response_headers,
                                                           sizeof(x->response_headers));
@@ -740,7 +798,7 @@ void grpc_response_headers(
                                                              sizeof(x->response_headers),
                                                              x->downstream_stream,
                                                              filtered,
-                                                             filtered_n,
+                                                             filtered_n.value(),
                                                              end);
                     if (kWritten < 0 ||
                         kWritten > range_constant<sizeof(x->response_headers)>().value())
@@ -753,7 +811,7 @@ void grpc_response_headers(
                                                          sizeof(x->response_headers),
                                                          x->downstream_stream,
                                                          filtered,
-                                                         filtered_n,
+                                                         filtered_n.value(),
                                                          end);
                 if (kWritten < 0 ||
                     kWritten > range_constant<sizeof(x->response_headers)>().value())
@@ -830,11 +888,12 @@ void grpc_response_headers(
         return;
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
-    i64 filtered_n = 0;
+    GrpcHeaderCount filtered_n;
     const bool backend_terminal = end && grpc_has_status(hs, n);
     for (i64 i = 0; i < n; i++) {
         if (!grpc_response_header_allowed(hs[i])) continue;
-        if (filtered_n < Http2Conn::kMaxHeadersPerReq) filtered[filtered_n++] = hs[i];
+        if (filtered_n < Http2Conn::kMaxHeadersPerReq)
+            grpc_append_bounded(filtered, filtered_n, hs[i]);
     }
     if (!grpc_apply_response_mutations(*x, filtered, &filtered_n, Http2Conn::kMaxHeadersPerReq)) {
         x->failure = 8;
@@ -846,7 +905,7 @@ void grpc_response_headers(
                                              sizeof(x->response_headers),
                                              x->downstream_stream,
                                              filtered,
-                                             filtered_n,
+                                             filtered_n.value(),
                                              backend_terminal);
     if (kWritten <= 0 || kWritten > range_constant<sizeof(x->response_headers)>().value()) {
         x->failure = 8;
@@ -859,8 +918,9 @@ void grpc_response_headers(
     // END_STREAM on the initial headers is a trailers-only response. Response
     // mutations apply to those headers, so telemetry must observe the same
     // filtered grpc-status that the downstream receives.
-    if (end) x->response_status = grpc_observed_status(filtered, filtered_n);
-    if (end && (!grpc_has_status(hs, n) || !grpc_has_status(filtered, filtered_n))) x->failure = 2;
+    if (end) x->response_status = grpc_observed_status(filtered, filtered_n.value());
+    if (end && (!grpc_has_status(hs, n) || !grpc_has_status(filtered, filtered_n.value())))
+        x->failure = 2;
     if (end && x->has_response_length &&
         (x->expected_response_bytes < 0 ||
          x->response_bytes !=
@@ -886,19 +946,20 @@ void grpc_response_trailers(
         return;
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
-    u32 filtered_n = 0;
+    GrpcHeaderCount filtered_n;
     for (i64 i = 0; i < n; i++) {
         if (hs[i].name.eq({"content-length", 14})) {
             x->failure = 13;
         }
         if (!grpc_response_header_allowed(hs[i])) continue;
-        if (filtered_n < Http2Conn::kMaxHeadersPerReq) filtered[filtered_n++] = hs[i];
+        if (filtered_n < Http2Conn::kMaxHeadersPerReq)
+            grpc_append_bounded(filtered, filtered_n, hs[i]);
     }
     const i64 kWritten = http2_write_headers(x->response_trailers,
                                              sizeof(x->response_trailers),
                                              x->downstream_stream,
                                              filtered,
-                                             filtered_n,
+                                             filtered_n.value(),
                                              true);
     if (!kWritten || !range_int{kWritten}.to(&x->response_trailers_len)) {
         x->failure = 8;
@@ -1190,13 +1251,13 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
         __builtin_memcpy(out, g.control, n);
         g.control_len = 0;
     } else {
-        u32 opened = 0;
+        range_int<0, GrpcProxyState::kStreamSlots + 1> opened;
         u32 next_header = 0x7fffffffu;
         for (auto* x : g.streams) {
             if (!x) continue;
             auto* stream = h.find_stream(x->upstream_stream);
             if (x->request_headers_sent) {
-                if (stream && stream->state != Http2StreamState::Closed) opened++;
+                if (stream && stream->state != Http2StreamState::Closed) grpc_advance_count(opened);
                 continue;
             }
             if (x->failure || (x->response_end && !x->ws_accepted)) continue;
@@ -1366,21 +1427,20 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
         H2Handle h2_handle;
         u32 handler_gen;
     } downstreams[GrpcProxyState::kStreamSlots];
-    u32 downstream_count = 0;
+    range_int<0, GrpcProxyState::kStreamSlots + 1> downstream_count;
     for (auto* x : g.streams) {
         if (!x || !x->downstream.valid()) continue;
         bool seen = false;
-        for (u32 i = 0; i < downstream_count; i++)
-            if (downstreams[i].conn_handle == x->downstream) seen = true;
+        for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(downstream_count.value()))
+            if (i.at(downstreams).conn_handle == x->downstream) seen = true;
         if (!seen) {
             Connection* down = grpc_resolve_conn(loop, x->downstream);
             if (!down) continue;
             GrpcProxyState::Slot slot;
-            if (slot.try_set(downstream_count)) {
+            if (slot.try_set(downstream_count.value())) {
                 slot.at(downstreams) = {
                     x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
-                downstream_count =
-                    (slot + range_constant<1>()).template to<decltype(downstream_count)>();
+                downstream_count = slot + range_constant<1>();
             }
         }
     }
@@ -1436,8 +1496,8 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     // exchange, then kick each connection once after releasing busy.
     g.busy = false;
     // A timer-arm failure can leave a downstream error parked indefinitely.
-    for (u32 i = 0; i < downstream_count; i++) {
-        auto& snapshot = downstreams[i];
+    for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(downstream_count.value())) {
+        auto& snapshot = i.at(downstreams);
         Connection* resolved_conn = grpc_resolve_conn(loop, snapshot.conn_handle);
         if (!resolved_conn || resolved_conn->h2.empty() ||
             resolved_conn->handler_gen != snapshot.handler_gen)
@@ -1709,15 +1769,15 @@ template <typename Loop>
         return false;
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
-    u32 filtered_n = 0;
+    GrpcHeaderCount filtered_n;
     for (i64 i = 0; i < nh; i++) {
         if (!grpc_request_header_allowed(hs[i]) || filtered_n >= Http2Conn::kMaxHeadersPerReq)
             continue;
         if (x->ws && hs[i].name.ptr[0] != ':') continue;
-        filtered[filtered_n] = hs[i];
-        if (hs[i].name.eq({":scheme", 7}))
-            filtered[filtered_n].value = target.tls.enabled ? Str{"https", 5} : Str{"http", 4};
-        filtered_n++;
+        auto header = hs[i];
+        if (header.name.eq({":scheme", 7}))
+            header.value = target.tls.enabled ? Str{"https", 5} : Str{"http", 4};
+        grpc_append_bounded(filtered, filtered_n, header);
     }
     char inspected_names[Http2Conn::kHeaderScratchCap];
     u32 inspected_name_bytes = 0;
@@ -1732,7 +1792,7 @@ template <typename Loop>
                 !name_length.try_set(header.name.len.value()) ||
                 !(range_int{inspected_name_bytes} + name_length).to(&name_end) ||
                 name_end > sizeof(inspected_names)) {
-                filtered_n = 0;
+                filtered_n = {};
                 break;
             }
             range_int<0, sizeof(inspected_names)> start;
@@ -1748,7 +1808,8 @@ template <typename Loop>
             }
             inspected_name_bytes = name_end;
             const hpack::Header kNormalized{{name, header.name.len.value()}, header.value};
-            if (grpc_request_header_allowed(kNormalized)) filtered[filtered_n++] = kNormalized;
+            if (grpc_request_header_allowed(kNormalized))
+                grpc_append_bounded(filtered, filtered_n, kNormalized);
         }
     }
     const i64 kWritten = kHttp1 ? ws_build_h1_handshake(*opening_request,
@@ -1757,13 +1818,13 @@ template <typename Loop>
                                                         x->ws_offers,
                                                         sizeof(x->ws_offers),
                                                         &offers_len)
-                                : (filtered_n ? http2_write_headers(x->request_headers,
-                                                                    sizeof(x->request_headers),
-                                                                    usid,
-                                                                    filtered,
-                                                                    filtered_n,
-                                                                    false)
-                                              : 0);
+                                : (filtered_n != 0 ? http2_write_headers(x->request_headers,
+                                                                         sizeof(x->request_headers),
+                                                                         usid,
+                                                                         filtered,
+                                                                         filtered_n.value(),
+                                                                         false)
+                                                   : 0);
     range_int<0, range_constant<sizeof(x->ws_offers)>().value() + 1> bounded_offers;
     if (!kWritten || !bounded_offers.try_set(offers_len) || kWritten < 0 ||
         kWritten > range_constant<sizeof(x->request_headers)>().value()) {
@@ -1822,14 +1883,12 @@ template <typename Loop>
         grpc_log_target(entry, kPath, loop->access_log && loop->access_log->path_only);
         break;
     }
-    for (i64 i = 0;
-         i + 1 < range_int<(sizeof(entry.upstream)), __int128_t{(sizeof(entry.upstream))} + 1>{}
-                     .template to<i64>() &&
-         i < range_int<(sizeof(target.name)), __int128_t{(sizeof(target.name))} + 1>{}
-                 .template to<i64>();
-         i++) {
-        entry.upstream[i] = target.name[i];
-        if (!target.name[i]) break;
+    for (range_int<0, sizeof(entry.upstream)> i;
+         (i + range_constant<1>()).value() < range_constant<sizeof(entry.upstream)>().value() &&
+         i < range_constant<sizeof(target.name)>().value();
+         grpc_advance_count(i)) {
+        i.at(entry.upstream) = target.name[i.index()];
+        if (!target.name[i.index()]) break;
     }
     x = exchange_lease.release_ownership_as<GrpcExchange>();
     grpc_attach(*down_h2, x);
@@ -2168,27 +2227,27 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
             H2Handle h2_handle;
             u32 handler_gen;
         } upstreams[GrpcProxyState::kStreamSlots];
-        u32 upstream_count = 0;
+        range_int<0, GrpcProxyState::kStreamSlots + 1> upstream_count;
         struct DownstreamSnapshot {
             ConnHandle conn_handle;
             H2Handle h2_handle;
             u32 handler_gen;
         } downstreams[GrpcProxyState::kStreamSlots];
-        u32 downstream_count = 0;
+        range_int<0, GrpcProxyState::kStreamSlots + 1> downstream_count;
         for (auto* x : g.streams) {
             if (!x || !x->downstream.valid()) continue;
             bool seen = false;
-            for (u32 i = 0; i < downstream_count; i++)
-                if (downstreams[i].conn_handle == x->downstream) seen = true;
+            for (const auto i :
+                 grpc_indices<GrpcProxyState::kStreamSlots>(downstream_count.value()))
+                if (i.at(downstreams).conn_handle == x->downstream) seen = true;
             if (!seen) {
                 Connection* down = grpc_resolve_conn(loop, x->downstream);
                 if (!down) continue;
                 GrpcProxyState::Slot slot;
-                if (slot.try_set(downstream_count)) {
+                if (slot.try_set(downstream_count.value())) {
                     slot.at(downstreams) = {
                         x->downstream, grpc_h2_handle_of(loop, *down), down->handler_gen};
-                    downstream_count =
-                        (slot + range_constant<1>()).template to<decltype(downstream_count)>();
+                    downstream_count = slot + range_constant<1>();
                 }
             }
         }
@@ -2213,19 +2272,18 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
                 x->slot_held = false;
             }
             bool seen_upstream = false;
-            for (u32 i = 0; i < upstream_count; i++)
-                if (upstreams[i].conn_handle == up_handle) seen_upstream = true;
+            for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(upstream_count.value()))
+                if (i.at(upstreams).conn_handle == up_handle) seen_upstream = true;
             if (!seen_upstream) {
                 GrpcProxyState::Slot slot;
-                if (slot.try_set(upstream_count)) {
+                if (slot.try_set(upstream_count.value())) {
                     slot.at(upstreams) = {up_handle, grpc_h2_handle_of(loop, *up), up->handler_gen};
-                    upstream_count =
-                        (slot + range_constant<1>()).template to<decltype(upstream_count)>();
+                    upstream_count = slot + range_constant<1>();
                 }
             }
         }
-        for (u32 i = 0; i < upstream_count; i++) {
-            auto& snapshot = upstreams[i];
+        for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(upstream_count.value())) {
+            auto& snapshot = i.at(upstreams);
             Connection* resolved_up = grpc_resolve_conn(loop, snapshot.conn_handle);
             Http2Conn* resolved_up_h2 = resolved_up ? grpc_resolve_h2(loop, *resolved_up) : nullptr;
             if (!resolved_up || !resolved_up_h2 ||
@@ -2235,8 +2293,8 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
                 continue;
             grpc_drive_upstream(loop, *resolved_up);
         }
-        for (u32 i = 0; i < downstream_count; i++) {
-            auto& snapshot = downstreams[i];
+        for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(downstream_count.value())) {
+            auto& snapshot = i.at(downstreams);
             Connection* resolved_down = grpc_resolve_conn(loop, snapshot.conn_handle);
             if (!resolved_down || resolved_down->h2.empty() ||
                 resolved_down->handler_gen != snapshot.handler_gen)
@@ -2269,7 +2327,7 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
         H2Handle h2_handle;
         u32 handler_gen;
     } upstreams[GrpcProxyState::kStreamSlots];
-    u32 upstream_count = 0;
+    range_int<0, GrpcProxyState::kStreamSlots + 1> upstream_count;
     for (auto* x : downstream_h2->grpc.streams) {
         if (!x || !x->deadline_us || now < x->deadline_us) continue;
         x->failure = 4;
@@ -2291,19 +2349,18 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
             x->slot_held = false;
         }
         bool seen_upstream = false;
-        for (u32 i = 0; i < upstream_count; i++)
-            if (upstreams[i].conn_handle == up_handle) seen_upstream = true;
+        for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(upstream_count.value()))
+            if (i.at(upstreams).conn_handle == up_handle) seen_upstream = true;
         if (!seen_upstream) {
             GrpcProxyState::Slot slot;
-            if (slot.try_set(upstream_count)) {
+            if (slot.try_set(upstream_count.value())) {
                 slot.at(upstreams) = {up_handle, grpc_h2_handle_of(loop, *up), up->handler_gen};
-                upstream_count =
-                    (slot + range_constant<1>()).template to<decltype(upstream_count)>();
+                upstream_count = slot + range_constant<1>();
             }
         }
     }
-    for (u32 i = 0; i < upstream_count; i++) {
-        auto& snapshot = upstreams[i];
+    for (const auto i : grpc_indices<GrpcProxyState::kStreamSlots>(upstream_count.value())) {
+        auto& snapshot = i.at(upstreams);
         Connection* resolved_up = grpc_resolve_conn(loop, snapshot.conn_handle);
         Http2Conn* resolved_up_h2 = resolved_up ? grpc_resolve_h2(loop, *resolved_up) : nullptr;
         if (!resolved_up || !resolved_up_h2 || resolved_up->handler_gen != snapshot.handler_gen ||

@@ -4916,6 +4916,14 @@ TEST(grpc_proxy, grpc_response_mutations_snapshot_per_exchange) {
         CHECK_FALSE(grpc_apply_response_mutations(first, headers, &invalid_count, 8));
         CHECK(headers[0].name.eq({"x-first", 7}));
     }
+    const i64 invalid_capacities[] = {-1, 9, INT64_MAX};
+    for (const auto invalid_capacity : invalid_capacities) {
+        i64 unchanged_count = 4;
+        CHECK_FALSE(
+            grpc_apply_response_mutations(first, headers, &unchanged_count, invalid_capacity));
+        CHECK_EQ(unchanged_count, 4);
+        CHECK(headers[0].name.eq({"x-first", 7}));
+    }
     REQUIRE(grpc_apply_response_mutations(first, headers, &count, 8));
     CHECK_EQ(count, 3u);
     CHECK(headers[0].name.eq({"content-type", 12}));

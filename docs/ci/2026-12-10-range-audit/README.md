@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## gRPC header and snapshot bounds
+
+The [gRPC report](grpc-header-bounds.md) removes all 25 candidates in the
+callback header. Its 119 cases pass normal and sanitizer/leak runs. The
+project retains 468 entries.
+
 ## DNS and OAuth resource arithmetic
 
 The [DNS/OAuth report](dns-oauth-bounds.md) removes all 26 candidates from

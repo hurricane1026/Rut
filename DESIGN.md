@@ -873,6 +873,17 @@ IPv6 text uses its actual array range, and hostname labels admit the rejected
 and capacity as nonnegative signed-64-bit ranges before subtracting them.
 URI policy, input/output limits and failure-before-write behavior are unchanged.
 
+gRPC header filtering retains a count in [0, kMaxHeadersPerReq]. Appending
+admits an actual array slot and transfers the typed successor back to the
+count. Response mutation accepts fixed arrays, validates the requested
+capacity against their extent, and keeps removal cursors and positive counts
+through compaction. Scalar callers use an adapter that publishes the bounded
+count on success or failure, preserving partial mutation behavior. Connection
+snapshots retain the stream-slot bound across deduplication and later callback
+re-entry checks. Open-stream counts and access-log look-ahead use the same
+finite-domain approach; no connection/exchange layout or callback ordering
+changes.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code
