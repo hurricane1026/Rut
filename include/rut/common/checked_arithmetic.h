@@ -41,9 +41,9 @@ template <typename Result, typename Decrement>
 
 namespace detail {
 template <typename T>
-concept WrappingInteger =
-    __is_same(T, unsigned char) || __is_same(T, unsigned short) || __is_same(T, unsigned int) ||
-    __is_same(T, unsigned long) || __is_same(T, unsigned long long);
+concept WrappingInteger = __is_same(T, unsigned char) || __is_same(T, unsigned short) ||
+                          __is_same(T, unsigned int) || __is_same(T, unsigned long) ||
+                          __is_same(T, unsigned long long) || __is_same(T, unsigned __int128);
 }
 
 // Modular arithmetic for protocols and counters whose rollover is intentional.

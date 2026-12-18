@@ -1,5 +1,13 @@
 # CI and integer-range audit evidence
 
+## Parser domains and explicit 128-bit modulo operations
+
+The [parser domain report](parser-domains.md) removes all thirteen parser and
+three wrapping-fold candidates. Radix, unit, tuple, bitmap, IPv4 and suffix
+ranges retain their domains; a new regression preserves large throttle totals.
+One million modulo comparisons, identical -O3 bodies and selected frontend/type
+suites pass normal and sanitizers/leaks. 188 entries remain (180 unannotated).
+
 ## JIT cache, frame, forest and symbol bounds
 
 The [JIT cardinality report](jit-cardinality.md) removes all twelve remaining

@@ -4957,7 +4957,9 @@ template <typename T>
     __builtin_memcpy(&b, &rhs, sizeof(b));
     a &= mask;
     b &= mask;
-    __uint128_t raw = kind == HirExprKind::Add ? a + b : kind == HirExprKind::Sub ? a - b : a * b;
+    __uint128_t raw = kind == HirExprKind::Add   ? wrapping_add(a, b)
+                      : kind == HirExprKind::Sub ? wrapping_sub(a, b)
+                                                 : wrapping_mul(a, b);
     raw &= mask;
     __int128 result{};
     __builtin_memcpy(&result, &raw, sizeof(result));

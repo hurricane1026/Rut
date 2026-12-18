@@ -238,12 +238,13 @@ struct Parser {
         return expect(type);
     }
 
-    static u64 byte_size_multiplier(Str unit) {
-        if (unit.eq(lit_str("b"))) return 1;
-        if (unit.eq(lit_str("kb"))) return 1024;
-        if (unit.eq(lit_str("mb"))) return 1024ull * 1024;
-        if (unit.eq(lit_str("gb"))) return 1024ull * 1024 * 1024;
-        return 0;
+    using ByteSizeMultiplier = range_int<0, (1LL << 30) + 1>;
+    [[nodiscard]] static ByteSizeMultiplier byte_size_multiplier(Str unit) {
+        if (unit.eq(lit_str("b"))) return range_constant<1>();
+        if (unit.eq(lit_str("kb"))) return range_constant<1024>();
+        if (unit.eq(lit_str("mb"))) return range_constant<1024 * 1024>();
+        if (unit.eq(lit_str("gb"))) return range_constant<(1LL << 30)>();
+        return range_constant<0>();
     }
 
     using HexDigit = range_int<0, 16>;
@@ -280,12 +281,12 @@ struct Parser {
     [[nodiscard]] static FrontendResult<UInt> parse_integer_literal(const Token& token,
                                                                     UInt maximum) {
         const Str kText = token.text;
-        u32 radix = 10;
+        range_int<2, 17> radix = range_constant<10>();
         i64 begin = 0;
         if (kText.len.value() >= 2 && kText.ptr[0] == '0') {
-            if (kText.ptr[1] == 'b') radix = 2;
-            if (kText.ptr[1] == 'o') radix = 8;
-            if (kText.ptr[1] == 'x') radix = 16;
+            if (kText.ptr[1] == 'b') radix = range_constant<2>();
+            if (kText.ptr[1] == 'o') radix = range_constant<8>();
+            if (kText.ptr[1] == 'x') radix = range_constant<16>();
             if (radix != 10) begin = 2;
         }
         if (begin == kText.len.value() || kText.ptr[begin] == '_')
@@ -298,10 +299,11 @@ struct Parser {
             if (!decode_hex_digit(kC, &digit))
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
             const u64 kDigit = digit.to_u64();
-            if (kDigit >= radix || kDigit > maximum || value > (maximum - kDigit) / radix)
+            if (kDigit >= radix.to_u64() || kDigit > maximum ||
+                value > (maximum - kDigit) / radix.to_u64())
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
             UInt next = 0;
-            if (mul_overflow(value, radix, &next) || add_overflow(next, kDigit, &value))
+            if (mul_overflow(value, radix.to_u64(), &next) || add_overflow(next, kDigit, &value))
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
         }
         return value;
@@ -1240,13 +1242,13 @@ struct Parser {
                   (tok.text.ptr[1] == 'b' || tok.text.ptr[1] == 'o' || tok.text.ptr[1] == 'x'));
             if (decimal_token && cur().type == TokenType::Ident && cur().start == tok.end) {
                 const Token& unit = cur();
-                const u64 mult = byte_size_multiplier(unit.text);
-                if (mult != 0) {
-                    auto amount = parse_integer_literal(tok, 0x7fffffffffffffffull / mult);
+                range_int<1, (1LL << 30) + 1> mult;
+                if (mult.try_set(byte_size_multiplier(unit.text).value())) {
+                    auto amount = parse_integer_literal(tok, 0x7fffffffffffffffull / mult.to_u64());
                     if (!amount) return core::make_unexpected(amount.error());
                     advance();  // consume the unit
                     expr.kind = AstExprKind::ByteSizeLit;
-                    if (mul_overflow(amount.value(), mult, &expr.int_value))
+                    if (mul_overflow(amount.value(), mult.to_u64(), &expr.int_value))
                         return frontend_error(
                             FrontendError::InvalidInteger, span_from(tok), tok.text);
                     expr.span = Span{tok.start, unit.end, tok.line, tok.col};
@@ -1507,9 +1509,19 @@ struct Parser {
                     AstExpr slot{};
                     slot.kind = AstExprKind::TupleSlot;
                     slot.lhs = lhs_ptr.value();
-                    slot.int_value = (slot_token.text.ptr[0] - '0');
-                    if (slot_token.text.len.value() == 2)
-                        slot.int_value = slot.int_value * 10 + (slot_token.text.ptr[1] - '0');
+                    range_int<0, 10> first_digit;
+                    if (!first_digit.try_set(slot_token.text.ptr[0] - '0'))
+                        return frontend_error(
+                            FrontendError::InvalidInteger, span_from(slot_token), slot_token.text);
+                    slot.int_value = first_digit.value();
+                    if (slot_token.text.len.value() == 2) {
+                        range_int<0, 10> last_digit;
+                        if (!last_digit.try_set(slot_token.text.ptr[1] - '0'))
+                            return frontend_error(FrontendError::InvalidInteger,
+                                                  span_from(slot_token),
+                                                  slot_token.text);
+                        slot.int_value = (first_digit.scaled_by<10>() + last_digit).value();
+                    }
                     slot.span =
                         Span{expr.span.start, slot_token.end, expr.span.line, expr.span.col};
                     expr = slot;
@@ -1728,7 +1740,8 @@ struct Parser {
         auto magnitude = parse_integer_literal(token, negative ? sign_bit : sign_bit - 1);
         if (!magnitude) return core::make_unexpected(magnitude.error());
         // Decode the magnitude modulo 2^128 so that the signed minimum is representable.
-        const __uint128_t bits = negative ? __uint128_t{0} - magnitude.value() : magnitude.value();
+        const __uint128_t bits =
+            negative ? wrapping_sub(__uint128_t{0}, magnitude.value()) : magnitude.value();
         __int128 value{};
         __builtin_memcpy(&value, &bits, sizeof(value));
         AstExpr expr{};
@@ -4026,10 +4039,13 @@ struct Parser {
             auto parsed = parse_integer_literal<599>(*literal.value());
             if (!parsed) return core::make_unexpected(parsed.error());
             const u32 kStatus = parsed.value().to<u32>();
-            if (kStatus < 200 || PassiveHealthPolicy::contains(statuses, kStatus))
+            range_int<200, 600> status;
+            if (!status.try_set(kStatus) || PassiveHealthPolicy::contains(statuses, kStatus))
                 return frontend_error(
                     FrontendError::InvalidInteger, span_from(*literal.value()), name);
-            statuses[(kStatus - 200) / 64] |= u64{1} << ((kStatus - 200) % 64);
+            const auto ordinal = status - range_constant<200>();
+            const auto bit = bounded_remainder<64>(ordinal.to_u64());
+            statuses[ordinal.divided_by<64>().index()] |= u64{1} << bit.value();
             if (!take(TokenType::Comma)) break;
         }
         auto end = expect(TokenType::RBracket);
@@ -4390,17 +4406,17 @@ struct Parser {
                         auto key = expect(TokenType::Ident);
                         if (!key) return core::make_unexpected(key.error());
                         const Str kName = key.value()->text;
-                        u32 index = 6;
-                        if (kName.eq({"tcp_failures", 12})) index = 0;
-                        if (kName.eq({"timeouts", 8})) index = 1;
-                        if (kName.eq({"http_failures", 13})) index = 2;
-                        if (kName.eq({"successes", 9})) index = 3;
-                        if (kName.eq({"healthy_statuses", 16})) index = 4;
-                        if (kName.eq({"unhealthy_statuses", 18})) index = 5;
-                        if (index == 6 || (seen & (1u << index)))
+                        range_int<0, 7> index = range_constant<6>();
+                        if (kName.eq({"tcp_failures", 12})) index = range_constant<0>();
+                        if (kName.eq({"timeouts", 8})) index = range_constant<1>();
+                        if (kName.eq({"http_failures", 13})) index = range_constant<2>();
+                        if (kName.eq({"successes", 9})) index = range_constant<3>();
+                        if (kName.eq({"healthy_statuses", 16})) index = range_constant<4>();
+                        if (kName.eq({"unhealthy_statuses", 18})) index = range_constant<5>();
+                        if (index == 6 || (seen & (1u << index.value())))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*key.value()), kName);
-                        seen |= 1u << index;
+                        seen |= 1u << index.value();
                         auto colon = expect(TokenType::Colon);
                         if (!colon) return core::make_unexpected(colon.error());
                         if (index < 4) {
@@ -4899,8 +4915,12 @@ struct Parser {
             for (const auto* token : octets) {
                 auto octet = parse_bounded_decimal(*token, 255u, true);
                 if (!octet) return core::make_unexpected(octet.error());
-                // At most three previously admitted octets occupy 24 bits before the shift.
-                ipv4_host = (ipv4_host << 8u) | octet.value();
+                range_int<0, 1LL << 24> prefix;
+                range_int<0, 256> byte;
+                if (!prefix.try_set(ipv4_host) || !byte.try_set(octet.value()))
+                    return frontend_error(
+                        FrontendError::InvalidInteger, span_from(*token), token->text);
+                ipv4_host = (prefix.scaled_by<256>() + byte).to<decltype(ipv4_host)>();
             }
             exact_address_span =
                 Span{octets[0]->start, octets[3]->end, octets[0]->line, octets[0]->col};
@@ -6088,13 +6108,13 @@ struct Parser {
     // up sub-second values to 1. Returns 0 on a malformed literal.
     static u32 dur_lit_to_seconds(Str t) {
         range_int<0, __int128_t{UINT32_MAX} + 1> digits;
-        i64 i = 0;
+        StrLength i;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> digit;
-            if (!digit.try_set(t.ptr[i] - '0')) break;
+            if (!digit.try_set(t.ptr[i.index()] - '0')) break;
             if (!digits.try_set((digits.scaled_by<10>() + digit).value())) return 0;
         }
-        const Str kUnit{t.ptr + i, t.len.value() - i};
+        const Str kUnit = t.slice(i.value(), t.len.value());
         decltype(digits.scaled_by<3600>()) secs;
         if (kUnit.eq({"ms", 2}))
             secs =
@@ -6380,12 +6400,13 @@ struct Parser {
             auto unit = expect(TokenType::Ident);
             if (!unit) return core::make_unexpected(unit.error());
             const Str kUnit = unit.value()->text;
-            const u64 kMult = byte_size_multiplier(kUnit);
-            const u64 kAmount = parsed.value().to_u64();
-            if (!kMult || !kAmount || kAmount > UINT32_MAX / kMult || !expect(TokenType::RParen))
+            range_int<1, (1LL << 30) + 1> mult;
+            const auto kAmount = parsed.value();
+            if (!mult.try_set(byte_size_multiplier(kUnit).value()) || kAmount == 0 ||
+                kAmount.value() > UINT32_MAX / mult.value() || !expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             range_int<0, __int128_t{UINT32_MAX} + 1> bytes;
-            if (!bytes.try_set(kAmount * kMult))
+            if (!bytes.try_set((kAmount * mult).value()))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             deco.request_body_limit = bytes.to<u32>();
             return deco;
@@ -6404,16 +6425,16 @@ struct Parser {
             if (!num) return core::make_unexpected(num.error());
             auto parsed_amount = parse_integer_literal<UINT32_MAX>(*num.value());
             if (!parsed_amount) return core::make_unexpected(parsed_amount.error());
-            const u64 kAmount = parsed_amount.value().to_u64();
+            const auto kAmount = parsed_amount.value();
             // ByteSize unit — a separate identifier token (e.g. "5mb" lexes as
             // IntLit "5" + Ident "mb"; the duration lexer doesn't claim it).
             auto unit = expect(TokenType::Ident);
             if (!unit) return core::make_unexpected(unit.error());
             const Str kUnit2 = unit.value()->text;
-            const u64 mult = byte_size_multiplier(kUnit2);
-            if (mult == 0)
+            range_int<1, (1LL << 30) + 1> mult;
+            if (!mult.try_set(byte_size_multiplier(kUnit2).value()))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, kUnit2);
-            const u64 kBytes = kAmount * mult;
+            const auto kBytes = (kAmount * mult).to_u64();
             if (!expect(TokenType::Comma))
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
             auto win_kw = expect(TokenType::Ident);

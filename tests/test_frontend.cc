@@ -54931,6 +54931,28 @@ TEST(frontend, upstream_write_timeout_bounds_and_prebound) {
     CHECK_FALSE(parse_file_heap(duplicate.value()));
 }
 
+TEST(frontend, throttle_preserves_large_byte_totals_before_window_division) {
+    for (const char* source : {
+             "@throttle(downstream: 5gb, window: 5s) route GET \"/\" { return 200 }",
+             "@throttle(downstream: 4294967295gb, window: 4294967295s) "
+             "route GET \"/\" { return 200 }",
+         }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE_EQ(rir.module.func_count, 1u);
+        CHECK_EQ(rir.module.functions[0].throttle_down_bps, 1'073'741'824u);
+        rir.destroy();
+    }
+}
+
 TEST(frontend, request_body_limit_decorator_bounds_and_lowering) {
     for (const char* value : {"4b", "1kb", "0x10 kb"}) {
         char source[256];

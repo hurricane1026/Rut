@@ -383,6 +383,17 @@ rather than incrementing a discarded rejection count; validated disjoint trees
 bound generated regex sequence IDs by kMaxConditions. Sequential root ranges
 include the existing rejecting event. Generated field order, symbol bytes,
 frame layouts and malformed-forest rejection remain unchanged.
+Parser literal radices carry [2,17), byte-unit multipliers retain their finite
+[0,2^30] domain across the helper boundary, and each division admits a positive
+multiplier. ByteSize/throttle intermediates retain the product of the full u32
+amount and 1 GiB: totals can exceed 4 GiB before window division. Decimal tuple
+slots, status bitmap indices/bits, four-octet IPv4 assembly and duration suffix
+cursors carry bounded intermediate values through publication. Full 128-bit
+negative-literal encoding and language wrapping folds deliberately use modulo
+2^128; extend the existing unsigned-only wrapping builtins to unsigned i128,
+without changing exact/checked arithmetic or permitting signed wrapping inputs.
+The modulo helpers compile to the same native add/sub/mul bodies; bounded
+counters continue to use range_int rather than modulo arithmetic.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must
