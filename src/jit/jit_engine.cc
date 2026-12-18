@@ -163,15 +163,17 @@ static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32
 }
 
 void JitEngine::rollback_regex_symbols(u32 start_count) {
-    while (regex_slot_count > start_count) {
-        RegexSlot* slot = regex_slots[regex_slot_count - 1];
+    range_int<1, __int128_t{UINT32_MAX} + 1> count;
+    while (count.try_set(regex_slot_count) && count > start_count) {
+        const auto last_slot = count - range_constant<1>();
+        RegexSlot* slot = regex_slots[last_slot.index()];
         if (slot) {
             rut_helper_regex_free(slot->db);
             slot->db = nullptr;
             free(slot);
         }
-        regex_slots[regex_slot_count - 1] = nullptr;
-        regex_slot_count--;
+        regex_slots[last_slot.index()] = nullptr;
+        regex_slot_count = last_slot.to<decltype(regex_slot_count)>();
     }
 }
 
@@ -470,8 +472,10 @@ bool JitEngine::compile(LLVMModuleRef mod, LLVMContextRef ctx) {
 
     // Track the orphaned context for cleanup in shutdown(), after LLJIT
     // has accepted the module.
-    if (ctx_count < kMaxContexts) {
-        contexts[ctx_count++] = ctx;
+    range_int<0, kMaxContexts> context_slot;
+    if (context_slot.try_set(ctx_count)) {
+        ctx_count = (context_slot + range_constant<1>()).to<decltype(ctx_count)>();
+        context_slot.at(contexts) = ctx;
     }
 
     return true;

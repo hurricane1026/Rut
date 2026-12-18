@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## Compiler and JIT emission domains
+
+The [emission report](emission-domains.md) removes twenty-seven candidates using
+bounded table/operand/cursor/ART domains and producer-owned PHI instruction IDs.
+Real RIR plan comparisons, the complete ordinary JIT suite, selected final-source
+frontend/JIT sanitizer runs and full gate pass. 123 entries remain (115 unannotated).
+
 ## Cache cursors, finite key sets and modulo publication
 
 The [cache/key report](cache-key-domains.md) removes fourteen candidates with

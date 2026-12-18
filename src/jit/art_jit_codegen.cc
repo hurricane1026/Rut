@@ -27,6 +27,7 @@
 
 #include "rut/jit/art_jit_codegen.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/jit/jit_engine.h"
 #include "rut/platform/write.h"
@@ -151,12 +152,12 @@ void emit_terminal_pickup(EmitCtx& c, const ArtNodeHeader& hdr) {
     LLVMBasicBlockRef any_bb = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "term_any");
 
     // Count specific cases
-    u32 ncases = 0;
+    range_int<0, __int128_t{kMethodSlots} + 1> ncases;
     for (u32 s = 1; s < kMethodSlots; s++) {
         if (t[s] != TrieNode::kInvalidRoute) ncases++;
     }
 
-    LLVMValueRef sw = LLVMBuildSwitch(c.builder, c.method_slot, any_bb, ncases);
+    LLVMValueRef sw = LLVMBuildSwitch(c.builder, c.method_slot, any_bb, ncases.to<unsigned>());
     for (u32 s = 1; s < kMethodSlots; s++) {
         if (t[s] == TrieNode::kInvalidRoute) continue;
         LLVMBasicBlockRef case_bb = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "term_specific");
@@ -206,21 +207,39 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     // Compare bounded native-width chunks. The full edge length was checked
     // above, so unaligned loads never read beyond the request (including at
     // a guard page). Long compressed edges no longer branch on every byte.
-    for (i64 k = 0; k < edge.len.value();) {
-        const i64 kRemaining = edge.len.value() - k;
-        const u32 kWidth = kRemaining >= 8 ? 8 : kRemaining >= 4 ? 4 : kRemaining >= 2 ? 2 : 1;
-        u64 expected = 0;
-        for (u32 j = 0; j < kWidth; ++j) {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-            const u32 kShift = (kWidth - 1 - j) * 8;
-#else
-            const u32 kShift = j * 8;
-#endif
-            expected |= static_cast<u64>(static_cast<u8>(edge.ptr[k + j])) << kShift;
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> k; k < edge_size.value();) {
+        const auto remaining = edge_size - k;
+        range_int<1, 9> width;
+        if (remaining.value() >= 8)
+            width = range_constant<8>();
+        else if (remaining.value() >= 4)
+            width = range_constant<4>();
+        else if (remaining.value() >= 2)
+            width = range_constant<2>();
+        checked_index_range<8> bytes;
+        if (!decltype(bytes)::try_make(width.value(), &bytes)) {
+            c.failed = true;
+            LLVMBuildBr(c.builder, c.return_best_bb);
+            return;
         }
-        LLVMTypeRef ty = LLVMIntTypeInContext(c.ctx, kWidth * 8);
+        u64 expected = 0;
+        for (const auto j : bytes) {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            range_int<0, 57> shift;
+            if (!shift.try_set((width - range_constant<1>() - j).scaled_by<8>().value())) {
+                c.failed = true;
+                LLVMBuildBr(c.builder, c.return_best_bb);
+                return;
+            }
+#else
+            const auto shift = j.scaled_by<8>();
+#endif
+            const auto byte = range_int{byte_value(edge.ptr[(k + j).index()])};
+            expected |= byte.to_u64() << shift.value();
+        }
+        LLVMTypeRef ty = LLVMIntTypeInContext(c.ctx, width.scaled_by<8>().to<unsigned>());
         u32 physical_offset;
-        if (!range_int{range_int{depth}.to<i64>() + k}.to(&physical_offset)) {
+        if (!(range_int{depth} + k).to(&physical_offset)) {
             c.failed = true;
             LLVMBuildBr(c.builder, c.return_best_bb);
             return;
@@ -232,7 +251,11 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
         LLVMValueRef eq =
             LLVMBuildICmp(c.builder, LLVMIntEQ, actual, LLVMConstInt(ty, expected, 0), "edge_eq");
         emit_check_or_break(c, eq, "edge_chunk_ok");
-        k += range_int{kWidth}.value();
+        if (!k.try_set((k + width).value())) {
+            c.failed = true;
+            LLVMBuildBr(c.builder, c.return_best_bb);
+            return;
+        }
     }
 
     // A terminal inside a request segment is not a route match. Keep descending:
@@ -273,12 +296,12 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
     static constexpr i64 kMaxKeys = 256;
     u8 keys[kMaxKeys];
     ArtChildRef refs[kMaxKeys];
-    i64 nkeys = 0;
+    range_int<0, kMaxKeys + 1> nkeys;
     const u16 idx = art_idx(node_ref);
     switch (art_type(node_ref)) {
         case kArtN4: {
             const auto& n = c.trie->n4_pool_[idx];
-            nkeys = n.child_count;
+            nkeys = range_int{n.child_count};
             for (i64 i = 0; i < nkeys; i++) {
                 keys[i] = n.keys[i];
                 refs[i] = n.children[i];
@@ -287,7 +310,7 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         }
         case kArtN16: {
             const auto& n = c.trie->n16_pool_[idx];
-            nkeys = n.child_count;
+            nkeys = range_int{n.child_count};
             for (i64 i = 0; i < nkeys; i++) {
                 keys[i] = n.keys[i];
                 refs[i] = n.children[i];
@@ -301,8 +324,8 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
                 if (slot1 == 0) continue;
                 range_int<0, 256> key_byte;
                 if (!key_byte.try_set(b)) continue;
-                keys[nkeys] = key_byte.to<u8>();
-                refs[nkeys] = n.children[slot1 - 1];
+                keys[nkeys.index()] = key_byte.to<u8>();
+                refs[nkeys.index()] = n.children[slot1 - 1];
                 nkeys++;
             }
             break;
@@ -313,8 +336,8 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
                 if (n.children[b] == kArtInvalidChildRef) continue;
                 range_int<0, 256> key_byte;
                 if (!key_byte.try_set(b)) continue;
-                keys[nkeys] = key_byte.to<u8>();
-                refs[nkeys] = n.children[b];
+                keys[nkeys.index()] = key_byte.to<u8>();
+                refs[nkeys.index()] = n.children[b];
                 nkeys++;
             }
             break;
@@ -335,7 +358,7 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
 
     LLVMValueRef next_byte = emit_load_byte(c, cur_off);
     range_int<0, kMaxKeys + 1> switch_cases;
-    if (!switch_cases.try_set(nkeys)) {
+    if (!switch_cases.try_set(nkeys.value())) {
         LLVMBuildBr(c.builder, c.return_best_bb);
         return;
     }

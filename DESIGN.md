@@ -424,6 +424,18 @@ hash mixing retain explicit unsigned modulo semantics. Cache registry seqlock
 publication keeps its native u32 wrap, memory orders and odd-before-descriptor /
 even-after-descriptor ordering, including rollover through zero; narrowing or
 saturating generations would change the existing protocol.
+RIR lowering keeps native table counts at storage boundaries while carrying
+transform/policy slots, six call-operand counts and full-u32 function/block/local
+cursors in bounded values. PHI patch tables reuse the instruction index already
+published by emit_phi in Value::def_inst, rather than reconstructing it from a
+mutable count. Header-pool failure classification widens before subtraction so
+an over-capacity internal count cannot wrap into apparent headroom. eBPF route
+and candidate counts include the 128-entry terminal state; its instruction look-
+ahead remains typed before adding one. JIT regex rollback admits a positive full-
+u32 count before deriving its last slot; LLVM context publication uses the
+existing 64-slot array bound. ART edge chunk widths stay [1,9), byte iterators
+[0,8), packing shifts [0,57), and path intermediates retain full-u32 domains until
+LLVM ABI conversion. Native records, cleanup and publication order stay intact.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

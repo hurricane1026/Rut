@@ -238,12 +238,13 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
     if (!copy(spec.strip_prefix, &strip) || !copy(spec.replace_prefix, &replace))
         return frontend_error(FrontendError::OutOfMemory, span);
 
-    const u32 index = mod.target_transform_count;
-    mod.target_transforms[index] = {strip, replace, spec.mode};
-    mod.target_transform_count++;
-    range_int<0, kMaxForwardTargetTransforms> id;
-    if (!id.try_set(index)) return frontend_error(FrontendError::TooManyItems, span);
-    return (id + range_constant<1>()).to<u16>();
+    range_int<0, kMaxForwardTargetTransforms> index;
+    if (!index.try_set(mod.target_transform_count))
+        return frontend_error(FrontendError::TooManyItems, span);
+    index.at(mod.target_transforms) = {strip, replace, spec.mode};
+    const auto next_count = index + range_constant<1>();
+    mod.target_transform_count = next_count.to<decltype(mod.target_transform_count)>();
+    return next_count.to<u16>();
 }
 
 static Str payload_field_name(MirTypeKind kind) {
@@ -4970,8 +4971,10 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 // distinguish "sets table full" or "pool full" from
                 // "arena OOM mid-copy".
                 const bool sets_full = b.mod->header_set_count >= rir::Module::kMaxHeaderSets;
-                const bool pool_full = term.response_headers.len >
-                                       rir::Module::kMaxHeaderPoolEntries - b.mod->header_pool_used;
+                const bool pool_full = range_int{term.response_headers.len}.value() >
+                                       (range_constant<rir::Module::kMaxHeaderPoolEntries>() -
+                                        range_int{b.mod->header_pool_used})
+                                           .value();
                 const auto err = (sets_full || pool_full) ? FrontendError::TooManyItems
                                                           : FrontendError::OutOfMemory;
                 return frontend_error(err, term.span);
@@ -5166,14 +5169,17 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 }
             }
             if (bundle_id == 0) {
-                if (b.mod->policy_bundle_count >= kMaxForwardFailurePolicies)
+                range_int<0, kMaxForwardFailurePolicies> slot;
+                if (!slot.try_set(b.mod->policy_bundle_count))
                     return frontend_error(FrontendError::TooManyItems, term.span);
-                bundle_id = static_cast<u16>(++b.mod->policy_bundle_count);
-                b.mod->policy_bundles[bundle_id - 1] = {term.forward_response_policy_id,
-                                                        term.forward_failure_policy_id,
-                                                        term.forward_timeout_failure_policy_id,
-                                                        term.forward_response_read_timeout_seconds,
-                                                        term.forward_response_buffering};
+                const auto next_count = slot + range_constant<1>();
+                b.mod->policy_bundle_count = next_count.to<decltype(b.mod->policy_bundle_count)>();
+                bundle_id = next_count.to<decltype(bundle_id)>();
+                slot.at(b.mod->policy_bundles) = {term.forward_response_policy_id,
+                                                  term.forward_failure_policy_id,
+                                                  term.forward_timeout_failure_policy_id,
+                                                  term.forward_response_read_timeout_seconds,
+                                                  term.forward_response_buffering};
             }
             auto bundle = b.emit_const_i32(i32{bundle_id}, {term.span.line, term.span.col});
             if (!bundle) return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -5282,7 +5288,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             if (race_ctx && race_ctx->result_type) *race_ctx->result_type = race_result_type;
         }
         rir::ValueId operands[6]{};
-        i64 operand_count = 0;
+        range_int<0, 7> operand_count;
         for (i64 arm = 0; arm < 2; arm++) {
             if (wait.arms[arm].kind == WaitArmKind::Timer) continue;
             const i64 ids[3] = {wait.arms[arm].policy_value_index,
@@ -5306,7 +5312,11 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                                       term.span,
                                                       race_ctx);
                 if (!materialized) return core::make_unexpected(materialized.error());
-                operands[operand_count++] = materialized.value();
+                range_int<0, 6> slot;
+                if (!slot.try_set(operand_count.value()))
+                    return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+                operand_count = slot + range_constant<1>();
+                slot.at(operands) = materialized.value();
             }
         }
         if (operand_count != 6 && operand_count != 3)
@@ -5321,7 +5331,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             }
         auto race_result = b.emit_yield_http_race(race_result_type,
                                                   operands,
-                                                  operand_count,
+                                                  operand_count.value(),
                                                   timer_arm,
                                                   timer_ms,
                                                   term.yield_next_state,
@@ -6385,7 +6395,10 @@ template <typename Predicate>
     }
 
     const rir::Type* http_race_result_type = nullptr;
-    for (u32 i = 0; i < mir.functions.len; i++) {
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> function_index;
+         function_index < mir.functions.len;
+         ++function_index) {
+        const auto i = function_index.to<decltype(mir.functions.len)>();
         if (mir.functions[i].is_ws_callback &&
             (mir.functions[i].blocks.len != 1 || mir.functions[i].waits.len != 0 ||
              mir.functions[i].is_timer || mir.functions[i].has_explicit_resume_blocks))
@@ -7009,7 +7022,10 @@ template <typename Predicate>
                     return true;
             }
             if (all_error_paths_safe(ci)) return true;
-            for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> block_index;
+                 block_index < mir.functions[i].blocks.len;
+                 ++block_index) {
+                const auto bi = block_index.to<decltype(mir.functions[i].blocks.len)>();
                 const auto& term = mir.functions[i].blocks[bi].term;
                 // A top-level guard/if-let condition (plain-branch cond OR match
                 // subject) counts as an unconditional recovery only when its
@@ -7421,7 +7437,10 @@ template <typename Predicate>
         RaceLoweringContext race_ctx{};
         race_ctx.function = &mir.functions[i];
         race_ctx.result_type = &http_race_result_type;
-        for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> block_index;
+             block_index < mir.functions[i].blocks.len;
+             ++block_index) {
+            const auto bi = block_index.to<decltype(mir.functions[i].blocks.len)>();
             auto block = b.create_block(fn.value(), mir.functions[i].blocks[bi].label);
             if (!block) {
                 out.destroy();
@@ -7941,7 +7960,10 @@ template <typename Predicate>
             return {};
         };
 
-        for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> block_index;
+             block_index < mir.functions[i].blocks.len;
+             ++block_index) {
+            const auto bi = block_index.to<decltype(mir.functions[i].blocks.len)>();
             b.set_insert_point(fn.value(),
                                bi == 0 && !has_error_prelude && mir.functions[i].waits.len == 0 &&
                                        !mir.functions[i].has_explicit_resume_blocks
@@ -8074,12 +8096,12 @@ template <typename Predicate>
                     }
                 }
             }
-            i64 next_local = 0;
+            range_int<0, __int128_t{UINT32_MAX} + 1> next_local;
             auto emit_locals_before = [&](i64 start) -> FrontendResult<void> {
                 if (!lexical_locals) return {};
                 for (; next_local < mir.functions[i].locals.len; ++next_local) {
                     const auto li = next_local;
-                    if (local_blocks[li] != bi) continue;
+                    if (local_blocks[li.index()] != bi) continue;
                     bool action_managed = false;
                     for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
                         for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
@@ -8088,8 +8110,8 @@ template <typename Predicate>
                                 mir.functions[i].blocks[abi].actions[xi].local_slot == li)
                                 action_managed = true;
                     if (action_managed) continue;
-                    const auto& local = mir.functions[i].locals[li];
-                    if (local_order_start[li] > start) break;
+                    const auto& local = mir.functions[i].locals[li.index()];
+                    if (local_order_start[li.index()] > start) break;
                     auto val = materialize_local_init(local,
                                                       mir,
                                                       variant_infos,
@@ -8119,7 +8141,7 @@ template <typename Predicate>
                         if (!checked) return checked;
                         b.set_insert_point(fn.value(), next.value());
                     }
-                    auto persisted = persist_local(li, val.value());
+                    auto persisted = persist_local(li.value(), val.value());
                     if (!persisted) return persisted;
                 }
                 return {};
@@ -8158,7 +8180,8 @@ template <typename Predicate>
                     return frontend_error(FrontendError::OutOfMemory, term.span);
                 }
                 loop_iter_phi[bi] = iter_phi_res.value();
-                loop_iter_phi_inst[bi] = b.cur_block->inst_count - 1;
+                // emit_phi publishes this exact instruction index with the value.
+                loop_iter_phi_inst[bi] = b.cur_func->values[iter_phi_res.value().id].def_inst;
                 loop_is_i64[bi] = is_i64;
                 loop_is_int[bi] = is_int;
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
@@ -8175,7 +8198,7 @@ template <typename Predicate>
                         return frontend_error(FrontendError::OutOfMemory, term.span);
                     }
                     loop_var_phi[bi][ref] = vphi.value();
-                    loop_var_phi_inst[bi][ref] = b.cur_block->inst_count - 1;
+                    loop_var_phi_inst[bi][ref] = b.cur_func->values[vphi.value().id].def_inst;
                     local_vals[ref] = vphi.value();
                 }
                 auto bound_res =
