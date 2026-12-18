@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/integer_conversion_base.h"
+#include "rut/common/trap.h"
 
 #include <limits.h>
 
@@ -371,6 +372,43 @@ constexpr auto bounded_quotient(u64 value) {
     constexpr u64 kSignBit = u64{1} << 63;
     const auto low = bounded_remainder<kSignBit>(bits);
     return bits < kSignBit ? low.value() : (range_int<INT64_MIN, INT64_MIN + 1>{} + low).value();
+}
+
+// Mutating steps first exclude the endpoint that cannot be updated. Their
+// arithmetic is representable even for a full signed-64-bit range, and the
+// resulting range widens back into the destination without a narrowing cast.
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End>& operator++(range_int<Begin, End>& value) {
+    range_int<Begin, End - 1> before;
+    if (!before.try_set(value.value())) RUT_TRAP("range_int increment exceeds upper bound");
+    value = before + range_constant<1>();
+    return value;
+}
+
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End> operator++(range_int<Begin, End>& value, int) {
+    const auto previous = value;
+    ++value;
+    return previous;
+}
+
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End>& operator--(range_int<Begin, End>& value) {
+    range_int<Begin + 1, End> before;
+    if (!before.try_set(value.value())) RUT_TRAP("range_int decrement exceeds lower bound");
+    value = before - range_constant<1>();
+    return value;
+}
+
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End> operator--(range_int<Begin, End>& value, int) {
+    const auto previous = value;
+    --value;
+    return previous;
 }
 
 }  // namespace rut

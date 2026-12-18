@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Bounded counter operators and epoll arithmetic
+
+The [counter/epoll report](counter-operators-epoll.md) adds checked range_int
+steps and removes all 15 epoll candidates. Type/network sanitizer and native
+CLI checks pass; six codegen pairs are identical. The project retains 411 entries.
+
 ## Parser scope, byte cursor and item counts
 
 The [parser report](parser-counter-bounds.md) removes 11 candidates. All 1,804

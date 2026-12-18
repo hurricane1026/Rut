@@ -1873,6 +1873,27 @@ public:
         if (const auto* method = dyn_cast<CXXMethodDecl>(decl);
             method && method->getParent()->isLambda())
             return true;
+        // Lvalue counter mutations return their operand or its old value.
+        // Const/by-value operations and separate status/result types retain
+        // the ordinary [[nodiscard]] requirement.
+        if (decl->getOverloadedOperator() == OO_PlusPlus ||
+            decl->getOverloadedOperator() == OO_MinusMinus) {
+            QualType parameter;
+            if (const auto* method = dyn_cast<CXXMethodDecl>(decl)) {
+                if (method->isImplicitObjectMemberFunction())
+                    parameter = method->getFunctionObjectParameterReferenceType();
+                else if (method->isExplicitObjectMemberFunction())
+                    parameter = method->getParamDecl(0)->getType();
+            } else if (decl->getNumParams() != 0) {
+                parameter = decl->getParamDecl(0)->getType();
+            }
+            const auto* reference =
+                parameter.isNull() ? nullptr : parameter->getAs<LValueReferenceType>();
+            if (reference && !reference->getPointeeType().isConstQualified() &&
+                context.hasSameType(result.getNonReferenceType().getUnqualifiedType(),
+                                    reference->getPointeeType().getUnqualifiedType()))
+                return true;
+        }
         if (!reported.insert(loc.getRawEncoding()).second) return true;
         auto end = loc;
         if (const auto* type = decl->getTypeSourceInfo()) {

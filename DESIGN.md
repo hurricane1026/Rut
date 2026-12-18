@@ -909,6 +909,26 @@ iterator advances. Route-group emitted counts retain the AST item-pool bound.
 The decoded-byte capacities, EOF/error precedence and owned body storage are
 unchanged; no grammar, source limit or artifact version changes.
 
+`range_int` prefix/postfix increment and decrement first admit the operand
+into a subrange excluding the endpoint that cannot be updated. The arithmetic
+therefore fits i64 even for a full signed-i64 destination, and its result
+widens back into the original range. Invalid runtime steps trap before
+arithmetic; invalid constant-evaluated steps fail compilation. Singleton
+ranges expose no mutating steps. Prefix returns the updated operand reference;
+postfix returns its previous value. Conventional mutable-lvalue counter
+operators returning that same type may discard their result. Status/result
+returns, const/by-value operations and explicit nodiscard contracts remain
+checked by the gate.
+
+Epoll pending-stack and burst-quota arithmetic retains their actual bounds
+without changing packed backend fields. The output count uses a nonnegative
+i64 range, matching the wait API, and the one-record readiness snapshot is
+iterated directly. State capacity retains the 24-bit connection bound when
+doubled for the FD table. Event flags preserve all 32 bits through a bounded
+bias/subtract conversion to the existing signed result; timer ticks preserve
+their existing INT32_MAX saturation. Queue publication, stale-event filtering
+and completion ordering are unchanged.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

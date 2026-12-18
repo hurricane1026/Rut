@@ -744,3 +744,82 @@ namespace {
     return v.push(0);
 }
 }  // namespace
+
+template <typename T>
+concept MutableCounter = requires(T x) {
+    ++x;
+    x++;
+    --x;
+    x--;
+};
+static_assert(!MutableCounter<range_int<0, 1>>);
+static_assert(MutableCounter<range_int<0, 2>>);
+static_assert(MutableCounter<range_int<INT64_MIN, __int128_t{INT64_MAX} + 1>>);
+static_assert([] {
+    range_int<-2, 3> x = range_constant<0>();
+    if (&++x != &x || x != 1) return false;
+    const auto old = x++;
+    if (old != 1 || x != 2) return false;
+    if (&--x != &x || x != 1) return false;
+    const auto previous = x--;
+    return previous == 1 && x == 0;
+}());
+static_assert([] {
+    using Full = range_int<INT64_MIN, __int128_t{INT64_MAX} + 1>;
+    Full high = range_constant<INT64_MAX - 1>();
+    if ((++high).value() != INT64_MAX) return false;
+    Full low = range_constant<INT64_MIN + 1>();
+    return (--low).value() == INT64_MIN;
+}());
+static_assert([] {
+    range_int<INT64_MAX - 1, __int128_t{INT64_MAX} + 1> high;
+    ++high;
+    --high;
+    return high == INT64_MAX - 1;
+}());
+static_assert([] {
+    range_int<INT64_MIN, INT64_MIN + 2> low;
+    ++low;
+    --low;
+    return low == INT64_MIN;
+}());
+
+TEST(range_int, mutating_steps_keep_endpoint_and_previous_values) {
+    auto value = range_int<-2, 3>::constant<0>();
+    CHECK(&++value == &value);
+    CHECK_EQ(value.value(), 1);
+    CHECK_EQ((value++).value(), 1);
+    CHECK_EQ(value.value(), 2);
+    CHECK(&--value == &value);
+    CHECK_EQ(value.value(), 1);
+    CHECK_EQ((value--).value(), 1);
+    CHECK_EQ(value.value(), 0);
+    using Full = range_int<INT64_MIN, __int128_t{INT64_MAX} + 1>;
+    volatile i64 high_raw = INT64_MAX - 1;
+    volatile i64 low_raw = INT64_MIN + 1;
+    Full high{high_raw}, low{low_raw};
+    CHECK_EQ((++high).value(), INT64_MAX);
+    CHECK_EQ((--low).value(), INT64_MIN);
+}
+
+TEST(range_int, invalid_mutating_steps_trap_before_arithmetic) {
+    using Full = range_int<INT64_MIN, __int128_t{INT64_MAX} + 1>;
+    check_trap(_tc, "increment exceeds upper bound", [] {
+        volatile i64 raw = INT64_MAX;
+        Full value{raw};
+        ++value;
+    });
+    check_trap(_tc, "decrement exceeds lower bound", [] {
+        volatile i64 raw = INT64_MIN;
+        Full value{raw};
+        --value;
+    });
+    check_trap(_tc, "increment exceeds upper bound", [] {
+        auto value = range_int<0, 2>::constant<1>();
+        value++;
+    });
+    check_trap(_tc, "decrement exceeds lower bound", [] {
+        auto value = range_int<0, 2>::constant<0>();
+        value--;
+    });
+}
