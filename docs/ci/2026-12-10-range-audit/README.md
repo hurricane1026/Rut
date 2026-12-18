@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## Tool and HIR-loader counters; fixture resource cleanup
+
+The [tool/loader report](tool-loader-counters.md) removes all 13 remaining tool/
+HIR-loader/exporter candidates. Scope cleanup repairs 13 leaked JIT owners in
+six tests. All 143 loader cases, Consumer CLI and writer fault checks pass normal
+and sanitizer/leak runs. The project retains 282 entries (274 unannotated).
+
 ## Native loader transfers and fixed framing
 
 The [native-loader report](native-loader-bounds.md) removes all 15 remaining

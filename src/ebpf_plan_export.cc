@@ -17,20 +17,21 @@ struct Writer {
     int fd;
     bool ok = true;
     void bytes(const char* data, size_t length) {
-        while (ok && length) {
-            const ssize_t kN = write(fd, data, length);
+        StrLength remaining;
+        if (!remaining.try_set(length)) {
+            ok = false;
+            return;
+        }
+        while (ok && remaining != 0) {
+            const ssize_t kN = write(fd, data, remaining.to_u64());
             if (kN < 0 && errno == EINTR) continue;
-            if (kN <= 0) {
+            range_int<1> written;
+            if (!written.try_set(kN) || written > remaining.value()) {
                 ok = false;
                 return;
             }
-            data += kN;
-            range_int<0> written;
-            if (!written.try_set(kN)) {
-                ok = false;
-                return;
-            }
-            length -= written.to_u64();
+            data += written.index();
+            remaining = (remaining - written).max(range_constant<0>());
         }
     }
     void text(const char* data) { bytes(data, strlen(data)); }

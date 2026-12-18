@@ -336,12 +336,14 @@ bool load_rut_program(const char* path,
     // ownership of cg.mod. Symbols ws_handler_<n>, dense in HIR order. Each handler checks its
     // message.len guards then returns the default verdict.
     {
-        u32 ws_n = 0;
-        for (u32 i = 0; i < ir.hir->routes.len; i++) {
-            const HirWsHandler& h = ir.hir->routes[i].ws_handler;
-            if (!ir.hir->routes[i].is_ws_terminate) continue;
+        range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> ws_n;
+        for (range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> i;
+             i < ir.hir->routes.len;
+             ++i) {
+            const HirWsHandler& h = ir.hir->routes[i.index()].ws_handler;
+            if (!ir.hir->routes[i.index()].is_ws_terminate) continue;
             const auto kEmitCallback = [&](u32 root, WsCallbackPhase phase) -> bool {
-                const HirRoute& source_route = ir.hir->routes[i];
+                const HirRoute& source_route = ir.hir->routes[i.index()];
                 if (root >= source_route.exprs.len) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
@@ -389,8 +391,11 @@ bool load_rut_program(const char* path,
                     return false;
                 }
                 err.stage = LoadStage::Codegen;
-                const bool kEmitted =
-                    jit::emit_ws_body(cg.mod, cg.ctx, callback_rir.module, ws_n, phase);
+                const bool kEmitted = jit::emit_ws_body(cg.mod,
+                                                        cg.ctx,
+                                                        callback_rir.module,
+                                                        ws_n.to<decltype(ir.hir->routes.len)>(),
+                                                        phase);
                 callback_rir.destroy();
                 if (!kEmitted) {
                     jit::dispose_module(cg.mod, cg.ctx);
@@ -442,7 +447,7 @@ bool load_rut_program(const char* path,
                                           : static_cast<u8>(h.default_verdict),
                                       guards,
                                       h.len_guards.len,
-                                      ws_n)) {
+                                      ws_n.to<decltype(ir.hir->routes.len)>())) {
                 jit::dispose_module(cg.mod, cg.ctx);
                 return false;
             }
@@ -505,17 +510,20 @@ bool load_rut_program(const char* path,
     // slot created by register_jit_routes.
     {
         constexpr i64 kWsDefaultMaxMessageSize = kWsTerminateMessageCapacity;
-        u32 ws_n = 0;
-        u32 http_route_ordinal = 0;
-        for (u32 i = 0; i < ir.hir->routes.len; i++) {
-            const auto& route = ir.hir->routes[i];
+        range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> ws_n;
+        range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> http_route_ordinal;
+        for (range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> i;
+             i < ir.hir->routes.len;
+             ++i) {
+            const auto& route = ir.hir->routes[i.index()];
             if (route.is_timer) continue;
             if (!route.is_ws_terminate) {
                 http_route_ordinal++;
                 continue;
             }
             char sym[64];
-            jit::format_ws_handler_symbol(ws_n, sym, sizeof(sym));
+            jit::format_ws_handler_symbol(
+                ws_n.to<decltype(ir.hir->routes.len)>(), sym, sizeof(sym));
             auto* addr = out.engine.lookup(sym);
             if (!addr) return false;
             auto handler = reinterpret_cast<WsMessageHandlerFn>(addr);
@@ -658,7 +666,7 @@ bool load_rut_program(const char* path,
                     return false;
             }
             if (!out.config.attach_ws_terminate_to_jit(
-                    http_route_ordinal,
+                    http_route_ordinal.to<decltype(out.config.route_count)>(),
                     path,
                     route.method,
                     static_cast<u16>(route.ws_handler.upstream_index),
@@ -673,15 +681,21 @@ bool load_rut_program(const char* path,
                     forward_text_count,
                     subprotocol))
                 return false;
-            auto& attached = out.config.routes[http_route_ordinal];
+            auto& attached = out.config.routes[http_route_ordinal.index()];
             if (route.ws_handler.open_body_expr != 0xffffffffu) {
-                jit::format_ws_callback_symbol(ws_n, WsCallbackPhase::Open, sym, sizeof(sym));
+                jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
+                                               WsCallbackPhase::Open,
+                                               sym,
+                                               sizeof(sym));
                 attached.ws_open_handler =
                     reinterpret_cast<WsMessageHandlerFn>(out.engine.lookup(sym));
                 if (!attached.ws_open_handler) return false;
             }
             if (route.ws_handler.close_body_expr != 0xffffffffu) {
-                jit::format_ws_callback_symbol(ws_n, WsCallbackPhase::Close, sym, sizeof(sym));
+                jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
+                                               WsCallbackPhase::Close,
+                                               sym,
+                                               sizeof(sym));
                 attached.ws_close_handler =
                     reinterpret_cast<WsMessageHandlerFn>(out.engine.lookup(sym));
                 if (!attached.ws_close_handler) return false;

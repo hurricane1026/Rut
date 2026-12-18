@@ -999,6 +999,22 @@ Regex span checks use stable local values so the preceding guard proves unsigned
 subtraction. Regex handle ownership and rebuilt route/cache counts publish in
 the same order as before, preserving cleanup of partially loaded programs.
 
+Consumer administration uses nonnegative typed document counters without
+narrowing the document domain. Policy bitmap slots are admitted inside the actual
+rule array, with a compile-time bound of 32 rules. HIR loader WebSocket/HTTP
+ordinals retain the complete route-vector capacity, including timer entries,
+and convert only at existing JIT/runtime ID boundaries. The eBPF output writer
+admits byte counts before I/O and positive writes within remaining room before
+pointer advancement. Short writes, EINTR and terminal failure preserve prior
+output and publication behavior.
+
+Loader test fixtures explicitly own LoadedProgram resources independently of
+C++ object storage. Scoped cleanup releases JIT modules, contexts and regex
+handles for both stack objects and unique_ptr-held programs, including assertion
+exits. Six WebSocket cases previously left 13 program instances alive; their
+regression run and the complete loader suite retain leak detection. Loader suites
+run serially because some existing fixtures use fixed /tmp paths.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

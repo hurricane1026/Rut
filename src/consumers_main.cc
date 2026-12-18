@@ -314,7 +314,7 @@ bool provision_id_valid(Str value) {
 
 bool apply(json::Document& base, json::Document& patch, json::Writer& output) {
     if (!patch.count || patch.nodes[0].kind != json::Kind::Object) return false;
-    i64 fields = 0;
+    range_int<0> fields;
     for (i64 n = patch.nodes[0].child; n != json::kNone; n = patch.nodes[n].next) ++fields;
     if (fields != 4) return false;
     output.text(lit_str("{\"version\":1,\"consumers\":"));
@@ -388,7 +388,7 @@ bool inspect(json::Document& doc, json::Writer& output) {
     }
     if (kind != json::Kind::Array) return before.raw(left).eq(after.raw(right));
     // The only metadata arrays are validated unique group sets.
-    i64 left_count = 0, right_count = 0;
+    range_int<0> left_count, right_count;
     for (i64 a = before.nodes[left].child; a != json::kNone; a = before.nodes[a].next) {
         ++left_count;
         bool found = false;
@@ -397,7 +397,7 @@ bool inspect(json::Document& doc, json::Writer& output) {
         if (!found) return false;
     }
     for (i64 b = after.nodes[right].child; b != json::kNone; b = after.nodes[b].next) ++right_count;
-    return left_count == right_count;
+    return left_count == right_count.value();
 }
 
 [[nodiscard]] bool audit_metadata_equal(json::Document& before,
@@ -1020,14 +1020,18 @@ int evaluate_deployment_policy(json::Document& registry, const char* policy_path
                             field(registry, 0, lit_str("credentials"))};
     u32 seen = 0;
     for (i64 node = policy.nodes[0].child; node != json::kNone; node = policy.nodes[node].next) {
-        u32 index = 0;
-        for (; index < sizeof(kPolicyRules) / sizeof(kPolicyRules[0]); ++index) {
-            if (field_equals(policy, policy.nodes[node].key, kPolicyRules[index].name)) break;
+        constexpr auto kRuleCount = sizeof(kPolicyRules) / sizeof(kPolicyRules[0]);
+        static_assert(kRuleCount <= 32);
+        range_int<0, kRuleCount + 1> index;
+        for (; index < kRuleCount; ++index) {
+            if (field_equals(policy, policy.nodes[node].key, kPolicyRules[index.index()].name))
+                break;
         }
-        if (index == sizeof(kPolicyRules) / sizeof(kPolicyRules[0]) || (seen & (1U << index)))
+        range_int<0, kRuleCount> slot;
+        if (!slot.try_set(index.value()) || (seen & (1U << slot.value())))
             return failure("unknown or duplicate Consumer deployment policy rule\n");
-        seen |= 1U << index;
-        const auto& rule = kPolicyRules[index];
+        seen |= 1U << slot.value();
+        const auto& rule = slot.at(kPolicyRules);
         if (rule.toggle && policy.nodes[node].kind == json::Kind::Boolean &&
             policy.raw(node).eq(lit_str("false")))
             continue;
@@ -1682,7 +1686,7 @@ int main(int argc, char** argv) {
         if (kRotateKeyVerifier) {
             if (!provision_id_valid(consumer_id) || !provision_id_valid(credential_id))
                 return failure("invalid old or new credential ID\n");
-            u32 count = 0;
+            range_int<0> count;
             for (i64 n = base.nodes[credentials].child; n != json::kNone; n = base.nodes[n].next) {
                 ++count;
                 if (field_equals(base, field(base, n, lit_str("id")), consumer_id)) source = n;
