@@ -360,6 +360,16 @@ constexpr auto bounded_remainder(u64 value) {
     return range_int<0, Divisor>(detail::kRangeProof, value % Divisor);
 }
 
+// A positive runtime divisor keeps a full-u64 remainder inside its declared
+// domain, while the result itself is always representable in signed i64.
+template <__int128_t End>
+[[nodiscard]] constexpr auto bounded_remainder(u64 value, range_int<1, End> divisor) {
+    range_int<0, End - 1> result;
+    if (!result.try_set(value % divisor.to_u64()))
+        RUT_TRAP("remainder exceeds positive divisor range");
+    return result;
+}
+
 // Division by two or more makes even the largest u64 quotient fit in i64.
 template <u64 Divisor>
     requires(Divisor >= 2)

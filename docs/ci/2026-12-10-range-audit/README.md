@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Shared event-loop bounds
+
+The [event-loop report](event-loop-bounds.md) removes all 23 remaining shared
+loop candidates. Type, network, timer-model and health-probe suites pass ordinary
+and sanitizer/leak runs. The project retains 388 entries (380 unannotated).
+
 ## Bounded counter operators and epoll arithmetic
 
 The [counter/epoll report](counter-operators-epoll.md) adds checked range_int

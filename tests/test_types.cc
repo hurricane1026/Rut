@@ -823,3 +823,24 @@ TEST(range_int, invalid_mutating_steps_trap_before_arithmetic) {
         value--;
     });
 }
+
+static_assert(bounded_remainder(UINT64_MAX, range_int<1, 9>::constant<8>()).value() == 7);
+static_assert(bounded_remainder(UINT64_MAX, range_int<1, 2>{}).value() == 0);
+static_assert(bounded_remainder(UINT64_MAX,
+                                range_int<1, __int128_t{INT64_MAX} + 1>::constant<INT64_MAX>())
+                  .value() == 1);
+static_assert(__is_same(decltype(bounded_remainder(UINT64_MAX, range_int<1, 9>{})),
+                        range_int<0, 8>));
+
+TEST(range_int, runtime_positive_modulus_preserves_full_unsigned_input) {
+    volatile u64 raw = UINT64_MAX;
+    range_int<1, 9> modulus;
+    CHECK_FALSE(modulus.try_set(0));
+    CHECK_EQ(modulus.value(), 1);
+    CHECK_EQ(bounded_remainder(raw, modulus).value(), 0);
+    REQUIRE(modulus.try_set(7));
+    CHECK_EQ(bounded_remainder(raw, modulus).value(), 1);
+    REQUIRE(modulus.try_set(8));
+    CHECK_EQ(bounded_remainder(raw, modulus).value(), 7);
+    CHECK_EQ(bounded_remainder(u64{0}, modulus).value(), 0);
+}

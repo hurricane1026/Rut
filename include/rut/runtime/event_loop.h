@@ -99,7 +99,9 @@ public:
     bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) {
         if (!live_dns_target(cfg, id)) return false;
         const auto& snapshot = live_dns_slots[id].snapshot;
-        if (!snapshot.count || monotonic_us() / 1000 >= snapshot.stale_until) return false;
+        range_int<1, UpstreamTarget::kMaxBackends + 1> address_count;
+        if (!address_count.try_set(snapshot.count) || monotonic_us() / 1000 >= snapshot.stale_until)
+            return false;
         const auto& spec = c.forward_load_balance;
         if (!forward_load_balance_valid(spec)) return false;
         if (spec.policy == LoadBalancePolicy::ConsistentHash && spec.hash_status != 1) return false;
@@ -118,15 +120,16 @@ public:
         if (spec.policy == LoadBalancePolicy::ConsistentHash) {
             static constexpr u8 kMask[] = {0x00, 0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff};
             static_assert(sizeof(kMask) > UpstreamTarget::kMaxBackends);
-            range_int<1, 9> bounded_count;
-            if (!bounded_count.try_set(snapshot.count)) return false;
+
             selected = select_consistent_hash(
-                spec, addresses, weights, snapshot.count, bounded_count.at(kMask));
+                spec, addresses, weights, snapshot.count, address_count.at(kMask));
         } else if (snapshot.count > 1) {
             auto& cursor = live_dns_cursor[static_cast<i32>(spec.site) - 1];
-            selected = cursor % snapshot.count;
-            cursor = static_cast<u16>((static_cast<i32>(selected) + 1) %
-                                      static_cast<i32>(snapshot.count));
+            const auto chosen = bounded_remainder(cursor, address_count);
+            selected = chosen.template to<decltype(selected)>();
+            const auto next =
+                bounded_remainder((chosen + range_constant<1>()).to_u64(), address_count);
+            if (!next.to(&cursor)) return false;
         }
         if (selected >= snapshot.count) return false;
         c.live_dns_address = addresses[selected];
@@ -260,10 +263,14 @@ public:
                           self().backend.upstream_send_state[0];
                           self().timer;
                       }) {
-            for (u32 i = 0; i < count; ++i) {
-                Connection& c = self().conns[i];
+            checked_index_range<UINT32_MAX> connections;
+            if (!decltype(connections)::try_make(count, &connections))
+                RUT_TRAP("connection scan count exceeds its physical domain");
+            for (const auto i : connections) {
+                Connection& c = self().conns[i.template to<decltype(count)>()];
                 if (!c.upstream_write_idle_expiry_pending) continue;
-                const auto& send = self().backend.upstream_send_state[i];
+                const auto& send =
+                    self().backend.upstream_send_state[i.template to<decltype(count)>()];
                 if (c.fd < 0 || c.upstream_fd < 0 || c.req_start_us == 0 || c.epoch_held ||
                     c.upstream_episode != c.upstream_write_idle_episode ||
                     send.fd != c.upstream_fd || send.src.data() != c.recv_buf.data() ||
@@ -273,22 +280,26 @@ public:
                     disarm_upstream_write_idle(c);
                     continue;
                 }
-                const i64 limit = range_int{c.request_config.config_ptr()
-                                                ->upstreams[c.upstream_idx]
-                                                .write_timeout_seconds}
-                                      .template to<i64>() *
-                                  1'000'000;
-                const i64 now = monotonic_us_i64();
-                const i64 progress = c.upstream_write_idle_progress_us;
-                if (now <= 0 || progress <= 0) {
+                const auto limit = range_int{c.request_config.config_ptr()
+                                                 ->upstreams[c.upstream_idx]
+                                                 .write_timeout_seconds}
+                                       .template scaled_by<1'000'000>();
+                const auto current_time = monotonic_us_i64();
+                const auto last_progress = c.upstream_write_idle_progress_us;
+                range_int<1, __int128_t{INT64_MAX} + 1> now, progress;
+                if (!now.try_set(current_time) || !progress.try_set(last_progress)) {
                     disarm_upstream_write_idle(c);
                     expire_upstream_write_idle(&self(), c);
                     continue;
                 }
-                const i64 elapsed_signed = now < progress ? 0 : now - progress;
-                if (elapsed_signed < limit) {
-                    const i64 remaining = limit - elapsed_signed;
-                    const u32 seconds = static_cast<u32>((remaining + 999'999) / 1'000'000);
+                const auto elapsed = (now - progress).max(range_constant<0>());
+                if (elapsed.value() < limit.value()) {
+                    const auto remaining = (limit - elapsed).max(range_constant<0>());
+                    const auto seconds = (remaining + range_constant<999'999>())
+                                             .template divided_by<1'000'000>()
+                                             .template to<decltype(c.request_config.config_ptr()
+                                                                       ->upstreams[c.upstream_idx]
+                                                                       .write_timeout_seconds)>();
                     c.upstream_write_idle_expiry_pending = false;
                     c.upstream_write_idle_armed = true;
                     self().timer.refresh(&c, seconds);
@@ -448,12 +459,15 @@ public:
             count = (slot + range_constant<1>()).template to<decltype(count)>();
             cancel_ready_jit_handler(*head);
         }
-        for (u32 i = 0; i < count; ++i) {
-            Connection* resolved = resolve_conn(batch[i].handle);
+        checked_index_range<kJitReadyBatchLimit> queued;
+        if (!decltype(queued)::try_make(count, &queued))
+            RUT_TRAP("JIT ready batch exceeds capacity");
+        for (const auto i : queued) {
+            Connection* resolved = resolve_conn(i.at(batch).handle);
             if (!resolved) continue;
             Connection& c = *resolved;
-            if (c.fd < 0 || c.handler_gen != batch[i].generation ||
-                c.handler_state != batch[i].state || c.state != ConnState::ExecHandler ||
+            if (c.fd < 0 || c.handler_gen != i.at(batch).generation ||
+                c.handler_state != i.at(batch).state || c.state != ConnState::ExecHandler ||
                 !c.pending_handler_fn || c.pending_yield_kind != jit::YieldKind::Send)
                 continue;
             c.resume_event_kind = jit::YieldKind::Send;
@@ -940,10 +954,13 @@ public:
                 range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
                 if (!bounded_name.try_set(len)) return false;
                 const Str requested{name, bounded_name};
-                for (u32 i = 0; i < cfg->timer_count; ++i) {
-                    if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(requested)) continue;
-                    loop.cancelled_timers[i] = true;
-                    loop.dynamic_timers.cancel_callback(i);
+                for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < cfg->timer_count; ++i) {
+                    if (!Str{cfg->timers[i.index()].name, cfg->timers[i.index()].name_len}.eq(
+                            requested))
+                        continue;
+                    loop.cancelled_timers[i.index()] = true;
+                    loop.dynamic_timers.cancel_callback(
+                        i.template to<decltype(cfg->timer_count)>());
                     return true;
                 }
                 return false;
@@ -954,7 +971,8 @@ public:
             const auto fail = [](TimerScheduleFailure reason) {
                 return timer_schedule_failure_code(reason);
             };
-            if (delay <= 0 || delay > UINT32_MAX) return fail(TimerScheduleFailure::InvalidDelay);
+            range_int<1, __int128_t{UINT32_MAX} + 1> interval;
+            if (!interval.try_set(delay)) return fail(TimerScheduleFailure::InvalidDelay);
             if (length < 0 || (length != 0 && !name))
                 return fail(TimerScheduleFailure::Unavailable);
             loop.sync_timer_control();
@@ -965,13 +983,17 @@ public:
             range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
             if (!bounded_name.try_set(length)) return fail(TimerScheduleFailure::Unavailable);
             const Str requested{name, bounded_name};
-            for (u32 i = 0; i < cfg->timer_count; ++i) {
-                if (!Str{cfg->timers[i].name, cfg->timers[i].name_len}.eq(requested)) continue;
-                if (loop.cancelled_timers[i]) return fail(TimerScheduleFailure::Cancelled);
-                if (cfg->timers[i].shard >= 0 &&
-                    static_cast<u32>(cfg->timers[i].shard) != loop.shard_id)
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < cfg->timer_count; ++i) {
+                if (!Str{cfg->timers[i.index()].name, cfg->timers[i.index()].name_len}.eq(
+                        requested))
+                    continue;
+                if (loop.cancelled_timers[i.index()]) return fail(TimerScheduleFailure::Cancelled);
+                if (cfg->timers[i.index()].shard >= 0 &&
+                    range_int{cfg->timers[i.index()].shard} != loop.shard_id)
                     return fail(TimerScheduleFailure::ShardMismatch);
-                const auto handle = loop.schedule_dynamic_timer(i, static_cast<u32>(delay));
+                const auto handle = loop.schedule_dynamic_timer(
+                    i.template to<decltype(cfg->timer_count)>(),
+                    interval.template to<RouteConfig::NativeTimerInterval>());
                 if (handle.sequence != 0) {
                     range_int<1, DynamicTimers::kSequenceLimit + 1> sequence;
                     range_int<0, 64> shard;
@@ -1044,11 +1066,15 @@ public:
                     }
                 }
                 if (timer_dispatch) {
-                    for (u32 shard = 1; shard < timer_dispatch->shard_count; ++shard) {
-                        if (entry.shard >= 0 && static_cast<u32>(entry.shard) != shard) continue;
-                        const auto admission = timer_dispatch->targets[shard].stage(message);
+                    checked_index_range<kMaxShards> targets;
+                    if (!decltype(targets)::try_make(timer_dispatch->shard_count, &targets))
+                        RUT_TRAP("timer dispatch shard count exceeds capacity");
+                    for (const auto shard : targets) {
+                        if (shard == 0) continue;
+                        if (entry.shard >= 0 && range_int{entry.shard} != shard.value()) continue;
+                        const auto admission = shard.at(timer_dispatch->targets).stage(message);
                         if (admission == BackgroundTimerDispatch::Admission::Queued)
-                            recipients |= u64{1} << shard;
+                            recipients |= u64{1} << shard.value();
                         else if (admission == BackgroundTimerDispatch::Admission::Coalesced)
                             record_background_timer(BackgroundTimerEvent::Coalesced);
                         else if (admission == BackgroundTimerDispatch::Admission::Full)
@@ -1063,9 +1089,11 @@ public:
                 background_timer_deadline_ns = timer_deadline_ns[i];
         }
         while (recipients != 0) {
-            const i32 shard = __builtin_ctzll(recipients);
-            recipients &= ~(u64{1} << shard);
-            timer_dispatch->targets[shard].flush();
+            range_int<0, kMaxShards> shard;
+            if (!shard.try_set(__builtin_ctzll(recipients)))
+                RUT_TRAP("timer recipient exceeds mask");
+            recipients &= ~(u64{1} << shard.value());
+            shard.at(timer_dispatch->targets).flush();
         }
     }
 
@@ -1132,7 +1160,10 @@ public:
             (void)cfg->timers[message.timer].fn(nullptr, &ctx, nullptr, 0, &scratch);
             scratch.destroy();
             auto& count = timer_fire_count[message.timer];
-            if (count < INT64_MAX) ++count;
+            if (count < INT64_MAX) {
+                range_int<INT64_MIN, __int128_t{INT64_MAX} + 1> current{count};
+                count = (++current).value();
+            }
         }
     }
 
@@ -1237,97 +1268,132 @@ public:
             // that complete quickly cannot consume the whole budget every tick.
             static constexpr u32 kMaxProbesPerSweep = 32;
             static constexpr u32 kProbePendingReserve = 16;
-            u32 budget = kMaxProbesPerSweep;
+            range_int<0, kMaxProbesPerSweep + 1> budget = range_constant<kMaxProbesPerSweep>();
             if constexpr (requires { self().health_probe_issue_budget(); }) {
                 const u32 available = self().health_probe_issue_budget();
-                if (available < budget) budget = available;
+                budget = range_int{available}.min(budget);
             } else {
-                const u32 ring = self().backend.kPendingCap;
-                const u32 pend = self().backend.pending_count;
-                const i64 available = range_int{ring}.template to<i64>() -
-                                      range_int{kProbePendingReserve}.template to<i64>() -
-                                      range_int{pend}.template to<i64>();
-                const u32 avail = available > 0 ? static_cast<u32>(available) : 0;
-                if (avail < budget) budget = avail;
+                const auto available = (range_int{self().backend.kPendingCap} -
+                                        range_constant<kProbePendingReserve>() -
+                                        range_int{self().backend.pending_count})
+                                           .max(range_constant<0>());
+                budget = available.min(budget);
             }
-            const u32 start = (n == 0) ? 0 : (health_probe_sweep_cursor % n);
-            const auto wrapped_sum = [](u32 left, u32 right, u32 modulus, u32* result) {
-                if (modulus == 0) return false;
-                const i64 value =
-                    (range_int{left}.template to<i64>() + range_int{right}.template to<i64>()) %
-                    range_int{modulus}.template to<i64>();
-                return range_int{value}.to(result);
+            range_int<1, RouteConfig::kMaxUpstreams + 1> active_count;
+            range_int<0, RouteConfig::kMaxUpstreams> start;
+            if (active_count.try_set(n))
+                start = bounded_remainder(health_probe_sweep_cursor, active_count);
+            const auto wrapped_sum = [](auto left, auto right, auto modulus, auto* result) {
+                if (result == nullptr) return false;
+                range_int<1, __int128_t{UINT32_MAX} + 1> positive;
+                if (!positive.try_set(range_int{modulus}.value())) return false;
+                const auto sum = range_int{left} + range_int{right};
+                const auto remainder = bounded_remainder(sum.to_u64(), positive);
+                if constexpr (requires { result->try_set(remainder.value()); })
+                    return result->try_set(remainder.value());
+                else
+                    return remainder.to(result);
             };
-            u32 next_cursor = start;
+            auto next_cursor = start;
             bool cursor_advanced = false;
-            for (u32 scanned = 0; scanned < n; scanned++) {
-                u32 u = 0;
+            checked_index_range<RouteConfig::kMaxUpstreams> upstreams;
+            if (!decltype(upstreams)::try_make(n, &upstreams))
+                RUT_TRAP("probe sweep exceeds upstream capacity");
+            for (const auto scanned : upstreams) {
+                range_int<0, RouteConfig::kMaxUpstreams> u;
                 if (!wrapped_sum(start, scanned, n, &u)) return;
-                const UpstreamTarget& up = cfg->upstreams[u];
+                const UpstreamTarget& up = u.at(cfg->upstreams);
                 if (!up.hc_enabled) continue;
                 if (up.hc_unhealthy_interval_ms != 0 || up.hc_concurrency != 0) {
-                    u32 in_flight = 0;
+                    range_int<0, 2 * UpstreamTarget::kMaxBackends + 1> in_flight;
                     if (up.hc_concurrency != 0) {
-                        for (u32 b = 0; b < UpstreamTarget::kMaxBackends; ++b)
-                            if (probe_in_flight(static_cast<u16>(u), b)) ++in_flight;
+                        for (range_int<0, UpstreamTarget::kMaxBackends + 1> b;
+                             b < UpstreamTarget::kMaxBackends;
+                             ++b)
+                            if (probe_in_flight(u.template to<u16>(),
+                                                b.template to<decltype(up.addr_count)>()))
+                                ++in_flight;
                     }
-                    const u32 count = up.addr_count;
-                    if (count == 0 || count > UpstreamTarget::kMaxBackends) continue;
-                    const u32 first = health_probe_backend_cursor[u] % count;
+                    range_int<1, UpstreamTarget::kMaxBackends + 1> count;
+                    if (!count.try_set(up.addr_count)) continue;
+                    const auto first =
+                        bounded_remainder(health_probe_backend_cursor[u.index()], count);
                     bool issued_here = false;
-                    for (u32 scanned_backend = 0; scanned_backend < count; ++scanned_backend) {
-                        u32 b = 0;
+                    checked_index_range<UpstreamTarget::kMaxBackends> backends;
+                    if (!decltype(backends)::try_make(count.value(), &backends))
+                        RUT_TRAP("probe sweep exceeds backend capacity");
+                    for (const auto scanned_backend : backends) {
+                        range_int<0, UpstreamTarget::kMaxBackends> b;
                         if (!wrapped_sum(first, scanned_backend, count, &b)) return;
-                        if (up.weights[b] == 0 || probe_in_flight(static_cast<u16>(u), b)) continue;
-                        const bool kDown = probe_backend_latched_down(static_cast<u16>(u), b);
+                        if (up.weights[b.index()] == 0 ||
+                            probe_in_flight(u.template to<u16>(),
+                                            b.template to<decltype(up.addr_count)>()))
+                            continue;
+                        const bool kDown = probe_backend_latched_down(
+                            u.template to<u16>(), b.template to<decltype(up.addr_count)>());
                         if (up.hc_interval_ms == 0 && !kDown) {
-                            health_probe_issued[u][b] = false;
+                            health_probe_issued[u.index()][b.index()] = false;
                             continue;
                         }
-                        const u32 cadence =
-                            up.hc_unhealthy_interval_ms != 0 && health_probe_issued[u][b] && kDown
-                                ? up.hc_unhealthy_interval_ms
-                                : up.hc_interval_ms;
-                        if (now < deadline_after(health_probe_last_issue_ns[u][b], cadence))
+                        const auto cadence = up.hc_unhealthy_interval_ms != 0 &&
+                                                     health_probe_issued[u.index()][b.index()] &&
+                                                     kDown
+                                                 ? up.hc_unhealthy_interval_ms
+                                                 : up.hc_interval_ms;
+                        if (now < deadline_after(health_probe_last_issue_ns[u.index()][b.index()],
+                                                 cadence))
                             continue;
                         if (up.hc_concurrency != 0 && in_flight >= up.hc_concurrency) break;
                         if (budget == 0) {
-                            health_probe_backend_cursor[u] = static_cast<u8>(b);
-                            health_probe_sweep_cursor = u;
-                            if (issued_here && !wrapped_sum(u, 1, n, &health_probe_sweep_cursor))
+                            health_probe_backend_cursor[u.index()] = b.template to<u8>();
+                            health_probe_sweep_cursor =
+                                u.template to<decltype(health_probe_sweep_cursor)>();
+                            if (issued_here &&
+                                !wrapped_sum(u, range_constant<1>(), n, &health_probe_sweep_cursor))
                                 return;
                             return;
                         }
-                        if (start_health_probe(&self(), static_cast<u16>(u), b)) {
+                        if (start_health_probe(&self(),
+                                               u.template to<u16>(),
+                                               b.template to<decltype(up.addr_count)>())) {
                             --budget;
                             ++in_flight;
                             issued_here = true;
-                            health_probe_last_issue_ns[u][b] = monotonic_ns();
-                            health_probe_issued[u][b] = true;
+                            health_probe_last_issue_ns[u.index()][b.index()] = monotonic_ns();
+                            health_probe_issued[u.index()][b.index()] = true;
                             u32 next_backend = 0;
-                            if (!wrapped_sum(b, 1, count, &next_backend) ||
-                                !range_int{next_backend}.to(&health_probe_backend_cursor[u]))
+                            if (!wrapped_sum(b, range_constant<1>(), count, &next_backend) ||
+                                !range_int{next_backend}.to(
+                                    &health_probe_backend_cursor[u.index()]))
                                 return;
                         }
                     }
-                    if (!wrapped_sum(u, 1, n, &next_cursor)) return;
+                    if (!wrapped_sum(u, range_constant<1>(), n, &next_cursor)) return;
                     cursor_advanced = true;
                     continue;
                 }
-                if (now < health_probe_deadline_ns[u]) continue;
+                if (now < health_probe_deadline_ns[u.index()]) continue;
                 if (budget == 0) {
-                    health_probe_sweep_cursor = u;  // out of budget — resume here next tick
+                    // Out of budget: resume here next tick.
+                    health_probe_sweep_cursor =
+                        u.template to<decltype(health_probe_sweep_cursor)>();
                     return;
                 }
                 bool all_issued = true;
-                for (u32 b = 0; b < up.addr_count; b++) {
-                    if (up.weights[b] == 0) continue;
-                    if (probe_in_flight(static_cast<u16>(u), b)) continue;
+                checked_index_range<UpstreamTarget::kMaxBackends> backends;
+                if (!decltype(backends)::try_make(up.addr_count, &backends)) continue;
+                for (const auto b : backends) {
+                    if (up.weights[b.index()] == 0) continue;
+                    if (probe_in_flight(u.template to<u16>(),
+                                        b.template to<decltype(up.addr_count)>()))
+                        continue;
                     if (budget == 0) {
                         all_issued = false;
                         break;
                     }
-                    if (start_health_probe(&self(), static_cast<u16>(u), b)) {
+                    if (start_health_probe(&self(),
+                                           u.template to<u16>(),
+                                           b.template to<decltype(up.addr_count)>())) {
                         budget--;
                     } else {
                         all_issued = false;
@@ -1338,16 +1404,19 @@ public:
                 // this upstream is fully covered. If budget ran out mid-upstream,
                 // leave the (past) deadline so the next tick re-probes the rest.
                 if (all_issued)
-                    health_probe_deadline_ns[u] = deadline_after(now, up.hc_interval_ms);
+                    health_probe_deadline_ns[u.index()] = deadline_after(now, up.hc_interval_ms);
                 if (all_issued) {
-                    if (!wrapped_sum(u, 1, n, &next_cursor)) return;
+                    if (!wrapped_sum(u, range_constant<1>(), n, &next_cursor)) return;
                     cursor_advanced = true;
                 } else if (budget == 0) {
-                    health_probe_sweep_cursor = u;
+                    health_probe_sweep_cursor =
+                        u.template to<decltype(health_probe_sweep_cursor)>();
                     return;
                 }
             }
-            if (cursor_advanced) health_probe_sweep_cursor = next_cursor;
+            if (cursor_advanced)
+                health_probe_sweep_cursor =
+                    next_cursor.template to<decltype(health_probe_sweep_cursor)>();
         }
     }
 };

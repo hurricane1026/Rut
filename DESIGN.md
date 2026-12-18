@@ -929,6 +929,17 @@ bias/subtract conversion to the existing signed result; timer ticks preserve
 their existing INT32_MAX saturation. Queue publication, stale-event filtering
 and completion ordering are unchanged.
 
+Shared event-loop arithmetic retains bounded intermediate values through idle-timeout
+unit conversion, detached JIT batches, timer dispatch masks and health-probe sweeps.
+Dynamic remainder requires a positive typed divisor, accepts the full unsigned
+64-bit dividend domain and returns a range bounded by the divisor type. Zero
+never reaches division, and signed minimum/-1 division is absent. Probe budgets,
+rotating indices and in-flight counts retain their capacity bounds; the latter
+reserves both the initial snapshot and every possible admission in a sweep.
+ABI counters, timer IDs and durations convert only at publication boundaries.
+These changes preserve callback order, budget exhaustion, saturation and the
+existing timeout rounding policy.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code
