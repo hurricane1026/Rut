@@ -221,6 +221,12 @@ TEST(flight_ledger, invalid_completion_preserves_count) {
     const IoEvent events[] = {
         {.conn_id = 1, .type = IoEventType::Send},
         {.conn_id = 0, .type = IoEventType::Recv, .more = 1},
+        {.conn_id = 0, .type = IoEventType::Recv, .pause_generation = 1},
+        {.conn_id = 0, .type = IoEventType::Recv, .aux = kUpstreamCloseCancelAux},
+        {.conn_id = 0,
+         .type = IoEventType::Recv,
+         .aux = kPauseCancelAux,
+         .non_upstream_generation = 1},
         {.conn_id = 0, .type = IoEventType::ResponseReadTimer},
         {.conn_id = 0, .type = IoEventType::Accept},
         {.conn_id = 0, .type = IoEventType::Timeout},
@@ -228,10 +234,67 @@ TEST(flight_ledger, invalid_completion_preserves_count) {
     for (const auto& event : events) {
         Connection conn{};
         conn.id = 0;
+        conn.recv_pause_cancel_pending = true;
         FlightLedger::record_submission(conn);
         CompletionDispatch flight(event);
         CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
         CHECK_EQ(conn.pending_ops, 1u);
+        CHECK(conn.flight_accounting_quarantined);
+    }
+}
+
+TEST(flight_ledger, recv_and_pause_claims_cannot_replay_across_dispatches) {
+    constexpr bool cases[] = {false, true};
+    for (const bool pause : cases) {
+        Connection conn{};
+        conn.recv_generation = 7;
+        conn.recv_pause_generation = 7;
+        conn.recv_armed = true;
+        conn.recv_pause_cancel_pending = true;
+        FlightLedger::record_submission(conn, 2);
+        IoEvent event{.conn_id = conn.id, .type = IoEventType::Recv};
+        if (pause) {
+            event.aux = kPauseCancelAux;
+            event.pause_generation = conn.recv_pause_generation;
+        } else {
+            event.non_upstream_generation = conn.recv_generation;
+        }
+        CompletionDispatch first(event);
+        CompletionDispatch replay(event);
+        auto proof = first.claim();
+        CHECK(FlightLedger::consume_completion(conn, proof.transfer()));
+        CHECK_FALSE(FlightLedger::consume_completion(conn, replay.claim()));
+        CHECK_EQ(conn.pending_ops, 1u);
+        CHECK_EQ(conn.recv_armed, pause);
+        CHECK_EQ(conn.recv_pause_cancel_pending, !pause);
+        CHECK(conn.flight_accounting_quarantined);
+    }
+}
+
+TEST(flight_ledger, recv_proof_preserves_identity_until_consumption) {
+    constexpr bool cases[] = {false, true};
+    for (const bool pause : cases) {
+        Connection conn{};
+        conn.recv_generation = 1;
+        conn.recv_pause_generation = 1;
+        conn.recv_armed = true;
+        conn.recv_pause_cancel_pending = true;
+        FlightLedger::record_submission(conn, 2);
+        IoEvent event{.conn_id = conn.id, .type = IoEventType::Recv};
+        if (pause) {
+            event.aux = kPauseCancelAux;
+            event.pause_generation = conn.recv_pause_generation;
+        } else {
+            event.non_upstream_generation = conn.recv_generation;
+        }
+        CompletionDispatch flight(event);
+        auto proof = flight.claim();
+        conn.recv_generation = 2;
+        conn.recv_pause_generation = 2;
+        CHECK_FALSE(FlightLedger::consume_completion(conn, proof.transfer()));
+        CHECK_EQ(conn.pending_ops, 2u);
+        CHECK(conn.recv_armed);
+        CHECK(conn.recv_pause_cancel_pending);
         CHECK(conn.flight_accounting_quarantined);
     }
 }

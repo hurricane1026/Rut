@@ -9005,7 +9005,6 @@ public:
                     // slot no longer has live pause/rearm callback state.
                     if (tagged_recv && !ev.more) {
                         if (!retire_completion(conn, flight.claim())) break;
-                        conn.recv_armed = false;
                         if (conn.fd < 0) {
                             if (conn.pending_ops == 0) reclaim_slot(conn.id);
                             break;
@@ -9079,14 +9078,7 @@ public:
                     if (ev.type == IoEventType::Recv && ev.aux == kPauseCancelAux) {
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
-                        if (ev.more || !conn.recv_pause_cancel_pending ||
-                            !FlightLedger::consume_completion(conn, flight.claim())) {
-                            conn.flight_accounting_quarantined = true;
-                            backend.fatal_error.store(EPROTO, std::memory_order_release);
-                            running_.store(false, std::memory_order_release);
-                            break;
-                        }
-                        conn.recv_pause_cancel_pending = false;
+                        if (!retire_completion(conn, flight.claim())) break;
                         if (conn.recv_pause_target_inflight) conn.recv_pause_rearm_pending = true;
                         if (conn.fd < 0) {
                             if (conn.pending_ops == 0) reclaim_slot(conn.id);

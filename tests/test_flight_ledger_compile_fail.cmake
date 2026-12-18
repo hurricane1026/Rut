@@ -185,13 +185,17 @@ void record_pause(IoUringBackend& backend, Connection& conn, bool branch) {
 struct CountedSlot {
     decltype(IoEvent::conn_id) id = 0;
     u32 pending_ops = 1;
+    IoRecvGeneration recv_generation = 0;
+    IoPauseGeneration recv_pause_generation = 0;
+    bool recv_armed = false;
+    bool recv_pause_cancel_pending = false;
     bool flight_accounting_quarantined = false;
 };
 
 void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
     CompletionDispatch flight(ev);
 #if defined(BAD_FORGE_COMPLETION)
-    CompletionProof proof{0};
+    CompletionProof proof{{}};
 #elif defined(BAD_MISSING_PROOF)
     (void)FlightLedger::consume_completion(conn);
 #elif defined(BAD_COPY_DISPATCH)
