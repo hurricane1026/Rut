@@ -72,15 +72,19 @@ struct Parser {
     // line-broken member access inside a call argument or group (e.g.
     // `choose(req\n    .header("Host"))`) must chain normally, not be cut as
     // the next arm's pattern.
-    u32 arm_body_dot_stop_depth = 0;
+    Position arm_body_dot_stop_depth;
 
     // RAII: suspends the arm-body newline-dot boundary for the extent of a
     // parenthesized/bracketed sub-expression. Restores on every scope exit,
     // including the parser's early error returns.
     struct NestedDelimiterGuard {
         Parser* parser;
-        explicit NestedDelimiterGuard(Parser* p) : parser(p) { parser->arm_body_dot_stop_depth++; }
-        ~NestedDelimiterGuard() { parser->arm_body_dot_stop_depth--; }
+        Position previous;
+        explicit NestedDelimiterGuard(Parser* p) : parser(p), previous(p->arm_body_dot_stop_depth) {
+            if (!parser->arm_body_dot_stop_depth.try_set((previous + range_constant<1>()).value()))
+                RUT_TRAP("parser delimiter depth exceeds its token budget");
+        }
+        ~NestedDelimiterGuard() { parser->arm_body_dot_stop_depth = previous; }
         NestedDelimiterGuard(const NestedDelimiterGuard&) = delete;
         NestedDelimiterGuard& operator=(const NestedDelimiterGuard&) = delete;
     };
@@ -251,9 +255,11 @@ struct Parser {
         return false;
     }
 
-    [[nodiscard]] static bool decode_hex_escape(Str raw, i64* cursor, u8* value) {
+    using BodyIndices = checked_index_range<INT64_MAX>;
+
+    [[nodiscard]] static bool decode_hex_escape(Str raw, BodyIndices::iterator* cursor, u8* value) {
         range_int<0, INT64_MAX - 2> escape;
-        if (!escape.try_set(*cursor)) return false;
+        if (!escape.try_set((**cursor).value())) return false;
         const auto first = escape + range_constant<1>();
         const auto second = escape + range_constant<2>();
         if (second >= raw.len.value()) return false;
@@ -262,7 +268,8 @@ struct Parser {
             !decode_hex_digit(raw.ptr[second.index()], &lo))
             return false;
         *value = (hi.scaled_by<16>() + lo).to<u8>();
-        *cursor = second.value();
+        ++*cursor;
+        ++*cursor;
         return true;
     }
 
@@ -393,13 +400,18 @@ struct Parser {
         u8 decoded[kMaxFailurePolicyBodyLen];
         range_int<0, kMaxFailurePolicyBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
-        for (i64 i = 0; i < raw.len.value(); i++) {
-            u8 value = byte_value(raw.ptr[i]);
+        BodyIndices raw_indices;
+        if (!BodyIndices::try_make(raw.len.value(), &raw_indices))
+            return frontend_error(FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
+        for (auto cursor = raw_indices.begin(); cursor != raw_indices.end(); ++cursor) {
+            const auto i = *cursor;
+            u8 value = byte_value(raw.ptr[i.index()]);
             if (value == '\\') {
-                if (++i >= raw.len.value())
+                ++cursor;
+                if (cursor == raw_indices.end())
                     return frontend_error(
                         FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                const u8 esc = byte_value(raw.ptr[i]);
+                const u8 esc = byte_value(raw.ptr[(*cursor).index()]);
                 switch (esc) {
                     case 'n':
                         value = '\n';
@@ -417,7 +429,7 @@ struct Parser {
                         value = '"';
                         break;
                     case 'x':
-                        if (!decode_hex_escape(raw, &i, &value))
+                        if (!decode_hex_escape(raw, &cursor, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                         break;
@@ -456,13 +468,18 @@ struct Parser {
         u8 decoded[kMaxStrictLocalResponseBodyLen];
         range_int<0, kMaxStrictLocalResponseBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
-        for (i64 i = 0; i < raw.len.value(); i++) {
-            u8 value = byte_value(raw.ptr[i]);
+        BodyIndices raw_indices;
+        if (!BodyIndices::try_make(raw.len.value(), &raw_indices))
+            return frontend_error(FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
+        for (auto cursor = raw_indices.begin(); cursor != raw_indices.end(); ++cursor) {
+            const auto i = *cursor;
+            u8 value = byte_value(raw.ptr[i.index()]);
             if (value == '\\') {
-                if (++i >= raw.len.value())
+                ++cursor;
+                if (cursor == raw_indices.end())
                     return frontend_error(
                         FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                const u8 esc = byte_value(raw.ptr[i]);
+                const u8 esc = byte_value(raw.ptr[(*cursor).index()]);
                 switch (esc) {
                     case 'n':
                         value = '\n';
@@ -480,7 +497,7 @@ struct Parser {
                         value = '"';
                         break;
                     case 'x':
-                        if (!decode_hex_escape(raw, &i, &value))
+                        if (!decode_hex_escape(raw, &cursor, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                         break;
@@ -524,13 +541,18 @@ struct Parser {
         u8 decoded[kMaxStrictLocalResponseBodyLen];
         range_int<0, kMaxStrictLocalResponseBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
-        for (i64 i = 0; i < raw.len.value(); i++) {
-            u8 value = byte_value(raw.ptr[i]);
+        BodyIndices raw_indices;
+        if (!BodyIndices::try_make(raw.len.value(), &raw_indices))
+            return frontend_error(FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
+        for (auto cursor = raw_indices.begin(); cursor != raw_indices.end(); ++cursor) {
+            const auto i = *cursor;
+            u8 value = byte_value(raw.ptr[i.index()]);
             if (value == '\\') {
-                if (++i >= raw.len.value())
+                ++cursor;
+                if (cursor == raw_indices.end())
                     return frontend_error(
                         FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                const u8 esc = byte_value(raw.ptr[i]);
+                const u8 esc = byte_value(raw.ptr[(*cursor).index()]);
                 switch (esc) {
                     case 'n':
                         value = '\n';
@@ -548,7 +570,7 @@ struct Parser {
                         value = '"';
                         break;
                     case 'x':
-                        if (!decode_hex_escape(raw, &i, &value))
+                        if (!decode_hex_escape(raw, &cursor, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                         break;
@@ -586,13 +608,18 @@ struct Parser {
         u8 decoded[kMaxRedirectBodyLen];
         range_int<0, kMaxRedirectBodyLen + 1> decoded_len{};
         const Str raw = literal.value()->text;
-        for (i64 i = 0; i < raw.len.value(); i++) {
-            u8 value = byte_value(raw.ptr[i]);
+        BodyIndices raw_indices;
+        if (!BodyIndices::try_make(raw.len.value(), &raw_indices))
+            return frontend_error(FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
+        for (auto cursor = raw_indices.begin(); cursor != raw_indices.end(); ++cursor) {
+            const auto i = *cursor;
+            u8 value = byte_value(raw.ptr[i.index()]);
             if (value == '\\') {
-                if (++i >= raw.len.value())
+                ++cursor;
+                if (cursor == raw_indices.end())
                     return frontend_error(
                         FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
-                const u8 esc = byte_value(raw.ptr[i]);
+                const u8 esc = byte_value(raw.ptr[(*cursor).index()]);
                 switch (esc) {
                     case 'n':
                         value = '\n';
@@ -610,7 +637,7 @@ struct Parser {
                         value = '"';
                         break;
                     case 'x':
-                        if (!decode_hex_escape(raw, &i, &value))
+                        if (!decode_hex_escape(raw, &cursor, &value))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*literal.value()), raw);
                         break;
@@ -7171,7 +7198,7 @@ struct Parser {
         }
 
         // Phase 2: entries (with optional entry-prefix decorators).
-        u32 emitted = 0;
+        range_int<0, AstFile::kMaxItemsCap + 1> emitted;
         while (cur().type != TokenType::RBrace && cur().type != TokenType::Eof) {
             FixedVec<AstDecorator, AstRouteDecl::kMaxDecorators> entry_decorators;
             while (cur().type == TokenType::At) {
@@ -7206,13 +7233,14 @@ struct Parser {
             }
             if (!push_file_item(entry.value()))
                 return frontend_error(FrontendError::TooManyItems, entry->span);
-            emitted++;
+            if (!emitted.try_set((emitted + range_constant<1>()).value()))
+                return frontend_error(FrontendError::TooManyItems, entry->span);
         }
         auto rbrace = expect(TokenType::RBrace);
         if (!rbrace) return core::make_unexpected(rbrace.error());
         if (emitted == 0)
             return frontend_error(FrontendError::UnexpectedToken, span_from(*rbrace.value()));
-        return emitted;
+        return emitted.to<decltype(file->items.len)>();
     }
 };
 

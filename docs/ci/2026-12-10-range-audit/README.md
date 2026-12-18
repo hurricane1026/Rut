@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Parser scope, byte cursor and item counts
+
+The [parser report](parser-counter-bounds.md) removes 11 candidates. All 1,804
+configured frontend cases / 31,583 checks pass normal and sanitizer/leak runs
+with all six compiler TUs freshly rebuilt. The project retains 426 entries.
+
 ## Main-program shard lifecycle bounds
 
 The [main report](main-shard-bounds.md) removes all 15 remaining candidates in

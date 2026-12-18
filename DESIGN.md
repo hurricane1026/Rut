@@ -900,6 +900,15 @@ spawned prefix and stops every member before joining any member, preserving
 the original cleanup order. Physical CPU and diagnostic shard IDs convert
 from typed slots only at their existing ABI boundaries.
 
+Parser delimiter depth retains its token-budget range, and each nested
+scope restores the captured prior value on all exits. Byte-literal decoding
+uses checked indices across the full nonnegative i64 source-length domain.
+Normal stepping, backslash stepping and hexadecimal skipping retain their
+bounds; the second hexadecimal byte must lie inside the source before the
+iterator advances. Route-group emitted counts retain the AST item-pool bound.
+The decoded-byte capacities, EOF/error precedence and owned body storage are
+unchanged; no grammar, source limit or artifact version changes.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code
