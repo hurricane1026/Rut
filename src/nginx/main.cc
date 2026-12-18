@@ -14,13 +14,14 @@ namespace {
 
 constexpr size_t kMaxInputBytes = size_t{1024u} * size_t{1024u};
 
-bool write_all(int fd, const char* data, size_t length) {
+[[nodiscard]] bool write_all(int fd, const char* data, size_t length) {
     size_t remaining = length;
     while (remaining != 0u) {
         const ssize_t written = write(fd, data, remaining);
         if (written > 0) {
+            const size_t step = rut::range_int{written}.max(rut::range_constant<0>()).to_u64();
             size_t next = 0u;
-            if (__builtin_sub_overflow(remaining, written, &next)) return false;
+            if (rut::sub_overflow(remaining, step, &next)) return false;
             data += written;
             remaining = next;
             continue;
@@ -47,12 +48,13 @@ void report(const char* filename, rut::Span span, rut::Str detail, const char* f
         const size_t bounded = static_cast<size_t>(length) < sizeof(coordinates)
                                    ? static_cast<size_t>(length)
                                    : sizeof(coordinates) - 1u;
-        write_all(STDERR_FILENO, coordinates, bounded);
+        if (!write_all(STDERR_FILENO, coordinates, bounded)) return;
     }
-    if (detail.ptr != nullptr && detail.len.value() != 0u)
-        write_all(STDERR_FILENO, detail.ptr, detail.len.value());
-    else
+    if (detail.ptr != nullptr && detail.len.value() != 0) {
+        if (!write_all(STDERR_FILENO, detail.ptr, detail.len.value())) return;
+    } else {
         write_cstr(STDERR_FILENO, fallback);
+    }
     write_cstr(STDERR_FILENO, "\n");
 }
 
@@ -130,7 +132,8 @@ bool read_input(const char* filename, char** output, size_t* length, const char*
         free(buffer);
         return false;
     }
-    if (after.st_size < 0 || static_cast<uintmax_t>(after.st_size) != used.to_u64()) {
+    if (after.st_size < 0 ||
+        rut::range_int{after.st_size}.max(rut::range_constant<0>()).to_u64() != used.to_u64()) {
         *error = "input changed while it was being read";
         free(buffer);
         return false;

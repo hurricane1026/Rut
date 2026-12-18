@@ -128,9 +128,7 @@ struct EbpfHandoffKernel {
         }
         int queued = 0;
         if (ioctl(fd, SIOCOUTQ, &queued) != 0 || queued < 0) return false;
-        if (add_overflow(
-                info.bytes_acked, range_int{queued}.max(range_constant<0>()).to_u64(), &out))
-            return false;
+        out = wrapping_add(info.bytes_acked, range_int{queued}.max(range_constant<0>()).to_u64());
         return true;
     }
     [[nodiscard]] int map(MapType type,

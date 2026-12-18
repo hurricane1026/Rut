@@ -99,7 +99,7 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
     while (pos.value() < len.value() && h[pos.index()] != ' ') {
         if (!pos.try_set((pos + range_constant<1>()).value())) break;
     }
-    if (pos.value() < len.value()) (void)pos.try_set((pos + range_constant<1>()).value());
+    if (pos.value() < len.value() && !pos.try_set((pos + range_constant<1>()).value())) return;
 
     // Read path
     const auto path_start = pos;

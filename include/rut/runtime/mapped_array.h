@@ -107,8 +107,7 @@ public:
         }
         constructed_ = 0;
         // init_lazy checked the byte count before creating this mapping.
-        size_t bytes = 0;
-        if (!mul_overflow(range_int{count_}.to_u64(), sizeof(T), &bytes)) munmap(ptr_, bytes);
+        munmap(ptr_, range_int{count_}.to_u64() * sizeof(T));
         ptr_ = nullptr;
         count_ = 0;
     }

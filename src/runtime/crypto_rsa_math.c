@@ -108,14 +108,14 @@ void rut_crypto_rsa_workspace_reset_internal(EVP_PKEY** key,
     *bytes = 0;
 }
 
-static uint32_t rsa_workspace_fail(EVP_PKEY** key,
-                                   const BIGNUM** modulus,
-                                   const BIGNUM** exponent,
-                                   BIGNUM** input,
-                                   BIGNUM** output,
-                                   BN_CTX** scratch,
-                                   BN_MONT_CTX** mont,
-                                   uint32_t* bytes) {
+__attribute__((warn_unused_result)) static uint32_t rsa_workspace_fail(EVP_PKEY** key,
+                                                                       const BIGNUM** modulus,
+                                                                       const BIGNUM** exponent,
+                                                                       BIGNUM** input,
+                                                                       BIGNUM** output,
+                                                                       BN_CTX** scratch,
+                                                                       BN_MONT_CTX** mont,
+                                                                       rut_crypto_size_v1* bytes) {
     rut_crypto_rsa_workspace_reset_internal(
         key, modulus, exponent, input, output, scratch, mont, bytes);
     return 0;

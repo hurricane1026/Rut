@@ -13,16 +13,15 @@
 #include <unistd.h>
 
 namespace {
-bool write_all(const void* bytes, rut::u64 size) {
+[[nodiscard]] bool write_all(const void* bytes, rut::u64 size) {
     const auto* data = static_cast<const rut::u8*>(bytes);
     while (size) {
         ssize_t n = write(STDOUT_FILENO, data, size);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
+        const rut::u64 step = rut::range_int{n}.max(rut::range_constant<0>()).to_u64();
         rut::u64 next_size = 0;
-        if (rut::sub_overflow(
-                size, rut::range_int{n}.max(rut::range_constant<0>()).to_u64(), &next_size))
-            return false;
+        if (rut::sub_overflow(size, step, &next_size)) return false;
         data += n;
         size = next_size;
     }
