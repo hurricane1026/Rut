@@ -1509,6 +1509,11 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                       owner.type_range(condition->getType()))) ||
                 equals_constant(condition, denominator, zero, !taken))
                 *nonzero = true;
+            // Excluding either member of the exceptional MIN/-1 pair is
+            // enough, even when -1 is an interior hole in the divisor range.
+            if (equals_constant(condition, denominator, negative_one, !taken) ||
+                equals_constant(condition, numerator, minimum, !taken))
+                *no_exception = true;
             const auto* logical = dyn_cast<BinaryOperator>(condition);
             if (!logical) return;
             const auto kind = logical->getOpcode();

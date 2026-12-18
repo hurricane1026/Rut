@@ -4705,6 +4705,48 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 // form: `mask | bitwise.and(_, 3)`).
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 
+[[nodiscard]] static bool fold_bitwise_literal(
+    HirExprKind kind, HirTypeKind type, __int128 a, __int128 n, __int128* out) {
+    range_int<1, 129> width;
+    if (!out || !width.try_set(integer_bits(type))) return false;
+    __uint128_t bits;
+    switch (kind) {
+        case HirExprKind::BitAnd:
+            bits = a & n;
+            break;
+        case HirExprKind::BitOr:
+            bits = a | n;
+            break;
+        case HirExprKind::BitXor:
+            bits = a ^ n;
+            break;
+        default:
+            if (n < 0 || n >= width.value()) {
+                bits = kind == HirExprKind::BitShl ? 0 : (a < 0 ? -1 : 0);
+            } else {
+                i64 native_distance = 0;
+                range_int<0, 128> distance;
+                if (!try_narrow_integer(n, &native_distance) || !distance.try_set(native_distance))
+                    return false;
+                if (kind == HirExprKind::BitShl) {
+                    bits = a;
+                    bits = wrapping_shift_left(bits, distance);
+                } else {
+                    bits = a >> distance.value();
+                }
+            }
+            break;
+    }
+    const auto shift = range_constant<128>() - width;
+    bits = wrapping_shift_left(bits, shift);
+    const __uint128_t normalized = unsigned_integer(type) ? bits >> shift.value() : bits;
+    __int128 folded{};
+    __builtin_memcpy(&folded, &normalized, sizeof(folded));
+    if (!unsigned_integer(type)) folded >>= shift.value();
+    *out = folded;
+    return true;
+}
+
 [[nodiscard]] static FrontendResult<HirExpr> analyze_bitwise_namespace_call(
     const AstExpr& expr,
     HirRoute* route,
@@ -4865,34 +4907,11 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         rollback_guard_prefix(*route, guard_begin);
     }
     if (lhs->kind == HirExprKind::IntLit && rhs_expr.kind == HirExprKind::IntLit) {
-        const auto width = integer_bits(lhs->type);
-        const auto a = integer_value(*lhs), n = integer_value(rhs_expr);
-        __uint128_t bits;
-        switch (bit_kind) {
-            case HirExprKind::BitAnd:
-                bits = a & n;
-                break;
-            case HirExprKind::BitOr:
-                bits = a | n;
-                break;
-            case HirExprKind::BitXor:
-                bits = a ^ n;
-                break;
-            case HirExprKind::BitShl:
-                bits = a;
-                bits = n < 0 || n >= width ? 0 : bits << n;
-                break;
-            default:
-                bits = n < 0 || n >= width ? (a < 0 ? -1 : 0) : a >> n;
-                break;
-        }
-        // Normalize to the source width, including sign extension.
-        const auto shift = 128 - width;
-        bits <<= shift;
-        const __uint128_t normalized = unsigned_integer(lhs->type) ? bits >> shift : bits;
         __int128 folded{};
-        __builtin_memcpy(&folded, &normalized, sizeof(folded));
-        if (!unsigned_integer(lhs->type)) folded >>= shift;
+        if (!fold_bitwise_literal(
+                bit_kind, lhs->type, integer_value(*lhs), integer_value(rhs_expr), &folded))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, expr.span, kBitwiseOperandDetail);
         HirExpr out{};
         out.kind = HirExprKind::IntLit;
         out.span = expr.span;
@@ -4931,7 +4950,7 @@ template <typename T>
         case HirExprKind::Mul:
             return !mul_overflow(a, b, out);
         case HirExprKind::Div:
-        case HirExprKind::Mod:
+        case HirExprKind::Mod: {
             if (b == 0) return false;
             if (b == -1) {
                 if (kind == HirExprKind::Div) return !sub_overflow(T{0}, a, out);
@@ -4940,6 +4959,7 @@ template <typename T>
                 *out = kind == HirExprKind::Div ? a / b : a % b;
             }
             return true;
+        }
         default:
             return false;
     }
@@ -4949,8 +4969,11 @@ template <typename T>
                                                   HirTypeKind type,
                                                   __int128 lhs,
                                                   __int128 rhs) {
-    const i64 bits = integer_bits(type);
-    const __uint128_t mask = bits == 128 ? ~__uint128_t{0} : (__uint128_t{1} << bits) - 1;
+    const auto bits = integer_bits(type);
+    const bool kWide = bits == 128;
+    range_int<1, 65> width;
+    if (!kWide && !width.try_set(bits)) RUT_TRAP("invalid wrapping integer width");
+    const __uint128_t mask = kWide ? ~__uint128_t{0} : (__uint128_t{1} << width.value()) - 1;
     __uint128_t a{};
     __uint128_t b{};
     __builtin_memcpy(&a, &lhs, sizeof(a));
@@ -4963,8 +4986,10 @@ template <typename T>
     raw &= mask;
     __int128 result{};
     __builtin_memcpy(&result, &raw, sizeof(result));
-    if (!unsigned_integer(type) && bits < 128 && (raw & (__uint128_t{1} << (bits - 1))))
-        result -= __int128{1} << bits;
+    if (!kWide && !unsigned_integer(type) && (raw & (__uint128_t{1} << (width.value() - 1)))) {
+        if (!try_subtract_from(&result, __int128{1} << width.value()))
+            RUT_TRAP("wrapping sign normalization exceeds i128");
+    }
     return result;
 }
 
@@ -5224,13 +5249,14 @@ static void checked_arith_value_range(const HirModule* mod,
         result.known = true;
         return result;
     }
-    if (bits > 64) return {};
+    range_int<1, 65> width;
+    if (!width.try_set(bits)) return {};
     if (unsigned_integer(type)) {
         result.lo = 0;
-        result.hi = (one << bits) - 1;
+        result.hi = (one << width.value()) - 1;
     } else {
-        result.lo = -(one << (bits - 1));
-        result.hi = (one << (bits - 1)) - 1;
+        result.lo = -(one << (width.value() - 1));
+        result.hi = (one << (width.value() - 1)) - 1;
     }
     result.known = true;
     return result;

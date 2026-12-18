@@ -31,9 +31,9 @@ void* find_native_helper(Str name) {
     if (!name.ptr || !name.len.value() || name.len.value() > 128) return nullptr;
     u32 count = 0;
     const auto* symbols = native_helper_symbols(count);
-    for (u32 i = 0; i < count; ++i) {
-        const auto length = range_int{kNameLengths[i]};
-        if (name.eq({symbols[i].name, length.value()})) return symbols[i].address;
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < count; ++i) {
+        const auto length = range_int{kNameLengths[i.index()]};
+        if (name.eq({symbols[i.index()].name, length.value()})) return symbols[i.index()].address;
     }
     return nullptr;
 }

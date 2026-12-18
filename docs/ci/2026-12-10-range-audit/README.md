@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## Analyzer folding widths and stable division exclusions
+
+The [analyzer shift report](analyzer-shifts.md) removes fourteen candidates with
+bounded widths/counts and stable division guards. One million comparisons per
+operation family, compile-time contracts, unchanged optimized shift bodies and
+selected frontend/type sanitizer suites pass. 164 entries remain (156 unannotated).
+
 ## Container cursors, rollback counts and static helper lengths
 
 The [container count report](container-counts.md) removes ten candidates while

@@ -1398,3 +1398,76 @@ i64 volatile_capture(range_int<0, 256> input) {
     const volatile i64 value = input.value();
     return value << 8;  // expected-warning {{integer arithmetic needs a range proof}}
 }
+
+// A stable guard may exclude either exceptional operand independently.
+i64 divisor_minus_one_excluded(i64 x, i64 y) {
+    if (!y || y == -1) return 0;
+    return x / y;
+}
+i64 divisor_interior_hole_remainder(i64 x, i64 y) {
+    if (!(y != 0 && y != -1)) return 0;
+    return x % y;
+}
+i64 numerator_minimum_excluded(i64 x, i64 y) {
+    if (!y || x == INT64_MIN) return 0;
+    return x / y;
+}
+i64 wrong_excluded_divisor(i64 x, i64 y) {
+    if (!y || y == -2) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 wrong_excluded_numerator(i64 x, i64 y) {
+    if (!y || x == INT64_MIN + 1) return 0;
+    return x % y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 mutated_excluded_numerator(i64 x, i64 y) {
+    if (!y || x == INT64_MIN) return 0;
+    x = INT64_MIN;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 partial_exclusion(i64 x, i64 y, bool flag) {
+    if (!y) return 0;
+    if (y == -1 && flag) return 0;
+    return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+i64 continue_excluded_divisor(i64 x, i64 y) {
+    for (int i = 0; i < 2; ++i) {
+        if (!y || y == -1) continue;
+        return x / y;
+    }
+    return 0;
+}
+template <typename T>
+T stable_template_division(T x, T y) {
+    if (y == 0 || y == -1) return 0;
+    return x / y;
+}
+i64 instantiate_stable_division(i64 x, i64 y) {
+    return stable_template_division(x, y);
+}
+I128 instantiate_stable_wide_division(I128 x, I128 y) {
+    return stable_template_division(x, y);
+}
+
+i64 braced_switch_division(i64 x, i64 y, i64 choice) {
+    switch (choice) {
+        case 0:
+        case 1: {
+            if (!y || y == -1) return 0;
+            return x / y;
+        }
+        default:
+            return 0;
+    }
+}
+i64 switch_label_bypasses_zero_exclusion(i64 x, i64 y, i64 choice) {
+    switch (choice) {
+        case 0:
+            if (!y) return 0;
+        case 1:
+            if (y == -1) return 0;
+            return x / y;  // expected-warning {{integer arithmetic needs a range proof}}
+        default:
+            return 0;
+    }
+}

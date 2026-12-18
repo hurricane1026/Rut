@@ -844,3 +844,43 @@ TEST(range_int, runtime_positive_modulus_preserves_full_unsigned_input) {
     CHECK_EQ(bounded_remainder(raw, modulus).value(), 7);
     CHECK_EQ(bounded_remainder(u64{0}, modulus).value(), 0);
 }
+
+template <typename T, typename Count>
+concept AcceptsDynamicWrappingShift =
+    requires(T value, Count count) { wrapping_shift_left(value, count); };
+static_assert(AcceptsDynamicWrappingShift<u8, range_int<0, 8>>);
+static_assert(!AcceptsDynamicWrappingShift<u8, range_int<-1, 8>>);
+static_assert(!AcceptsDynamicWrappingShift<u8, range_int<0, 9>>);
+static_assert(!AcceptsDynamicWrappingShift<i64, range_int<0, 64>>);
+
+template <detail::WrappingInteger T>
+[[nodiscard]] constexpr bool dynamic_shift_matches_modulo_width() {
+    constexpr auto kBits = sizeof(T) * __CHAR_BIT__;
+    const T maximum = wrapping_sub(T{0}, T{1});
+    const T values[] = {T{0}, T{1}, maximum};
+    for (range_int<0, kBits + 1> n; n < kBits; ++n) {
+        range_int<0, kBits> distance;
+        if (!distance.try_set(n.value())) return false;
+        for (const T value : values) {
+            const unsigned __int128 wide = value;
+            const unsigned __int128 mask = maximum;
+            const T expected = (wide << distance.value()) & mask;
+            if (wrapping_shift_left(value, distance) != expected) return false;
+        }
+    }
+    return true;
+}
+
+static_assert(dynamic_shift_matches_modulo_width<u8>());
+static_assert(dynamic_shift_matches_modulo_width<u16>());
+static_assert(dynamic_shift_matches_modulo_width<decltype(0u)>());
+static_assert(dynamic_shift_matches_modulo_width<u64>());
+static_assert(dynamic_shift_matches_modulo_width<unsigned __int128>());
+
+TEST(types, dynamic_wrapping_shift_enforces_count_domains_and_modulo_width) {
+    CHECK(dynamic_shift_matches_modulo_width<u8>());
+    CHECK(dynamic_shift_matches_modulo_width<u16>());
+    CHECK(dynamic_shift_matches_modulo_width<decltype(0u)>());
+    CHECK(dynamic_shift_matches_modulo_width<u64>());
+    CHECK(dynamic_shift_matches_modulo_width<unsigned __int128>());
+}

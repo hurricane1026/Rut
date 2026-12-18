@@ -406,6 +406,15 @@ original transitions and checks that exact total. Native helper lookup generates
 length bytes from the same symbol macro list, retaining the exported table ABI;
 129 marks names too long for the existing 128-byte query cap, so no new identifier
 limit or runtime string-count loop is needed.
+Analyzer constant-folding bit widths and shift distances retain bounded ranges
+through normalization. Dynamic unsigned wrapping shifts require the entire
+count interval inside the operand width at compile time; full i128 bit patterns
+remain modulo 2^128, while ordinary signed arithmetic keeps checked semantics.
+Canonical narrow types admit widths [1,65), and full-width branches retain 128.
+Division/remainder guards can independently exclude either member of the signed
+MIN/-1 exceptional pair, in addition to excluding zero. Facts require stable
+operands and dominating structured control flow: braced switch arms preserve
+local guards; a later case label must not inherit guards it can bypass.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must
