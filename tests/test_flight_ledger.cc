@@ -186,6 +186,23 @@ TEST(flight_ledger, consume_owned_op_quarantines_fail_closed_on_underflow) {
     CHECK(quarantined);
 }
 
+TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_underflow) {
+    Connection conn{};
+    FlightLedger::record_submission(conn, 0);
+    CHECK_EQ(conn.pending_ops, 0u);
+    FlightLedger::record_submission(conn);
+    FlightLedger::record_submission(conn, 2);
+    CHECK_EQ(conn.pending_ops, 3u);
+    CHECK(FlightLedger::consume_completion(conn));
+    CHECK(FlightLedger::consume_completion(conn));
+    CHECK(FlightLedger::consume_completion(conn));
+    CHECK_EQ(conn.pending_ops, 0u);
+    CHECK_FALSE(conn.flight_accounting_quarantined);
+    CHECK_FALSE(FlightLedger::consume_completion(conn));
+    CHECK(conn.flight_accounting_quarantined);
+    CHECK_EQ(conn.pending_ops, 0u);
+}
+
 TEST(flight_ledger, state_model_handles_out_of_order_cancel_and_sq_full_retry) {
     constexpr i64 kZero = 0;
     constexpr i64 kTwo = 2;
@@ -1104,6 +1121,25 @@ TEST(flight_ledger, iouring_reclaim_blocks_while_deadline_send_close_owned) {
     CHECK_EQ(range_int{loop->free_top}.value(), free_before + 1);
     CHECK(loop->conns[cid].recv_slice.data() == nullptr);
     CHECK(loop->conns[cid].send_slice.data() == nullptr);
+}
+
+TEST(flight_ledger, handler_timer_underflow_stops_dispatch_before_reuse) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->yield_armed = true;
+    conn->yield_timeout_armed = true;
+    conn->yield_timer_gen = 7;
+    const auto free_before = loop->free_top;
+    loop->dispatch({conn->id, 7, 0, 0, IoEventType::HandlerTimer, 0});
+    CHECK_EQ(loop->backend.failure_code(), EPROTO);
+    CHECK(conn->flight_accounting_quarantined);
+    CHECK(conn->yield_timeout_armed);
+    CHECK_EQ(conn->pending_ops, 0u);
+    CHECK_EQ(loop->free_top, free_before);
+    CHECK(conn->recv_slice.data() != nullptr);
 }
 
 TEST(flight_ledger, iouring_tagged_send_close_underflow_quarantines_without_reclaim) {

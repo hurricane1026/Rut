@@ -2,6 +2,41 @@
 
 namespace rut {
 
+struct ConnectionBase {
+    i64 pending_ops = 0;
+    void reset() { pending_ops = 0; }
+};
+
+void change_counter(i64&);
+void check_flight_counter(ConnectionBase& c) {
+    static_assert(requires { c.pending_ops; });
+    const auto count = c.pending_ops;
+    if ((c.pending_ops) != count) return;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    c.pending_ops++;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    --c.pending_ops;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    c.pending_ops = 0;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    c.pending_ops -= 2;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    change_counter(c.pending_ops);
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    [[maybe_unused]] auto& alias = c.pending_ops;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    [[maybe_unused]] auto ptr = &c.pending_ops;
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    [[maybe_unused]] auto member = &ConnectionBase::pending_ops;
+}
+
+template <typename T>
+void mutate_counter(T& conn) {
+    // expected-error@+1 {{connection pending_ops must be changed through FlightLedger}}
+    conn.pending_ops += 1;
+}
+template void mutate_counter(ConnectionBase&);
+
 struct SlicePool {};
 struct RouteConfig {
     i64 version = 0;

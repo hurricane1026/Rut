@@ -7911,7 +7911,74 @@ public:
         return true;
     }
 
+    // Production code may copy the count, but may not acquire a mutable
+    // alias to it. Check the resolved field, including instantiated templates,
+    // so unrelated model and debug counters remain ordinary integers.
+    void check_flight_counter(const Expr* use, const ValueDecl* decl) {
+        const auto* field = dyn_cast_or_null<FieldDecl>(decl);
+        if (!field || field->getName() != "pending_ops" ||
+            field->getParent()->getQualifiedNameAsString() != "rut::ConnectionBase")
+            return;
+        const auto& sm = context.getSourceManager();
+        const auto loc = sm.getExpansionLoc(use->getExprLoc());
+        if (loc.isInvalid()) return;
+        if (!checkout.empty()) {
+            const auto file = sm.getFileEntryRefForID(sm.getFileID(loc));
+            if (!file) return;
+            const auto production = [&](llvm::StringRef path) {
+                return path_has_prefix(path, "include/") || path_has_prefix(path, "src/");
+            };
+            if (!production(file->getName()) &&
+                !production(file->getFileEntry().tryGetRealPathName()))
+                return;
+        }
+
+        // Accept value reads and unevaluated presence checks. A reference,
+        // address, pointer-to-member or assignment retains lvalue access.
+        auto node = DynTypedNode::create(*use);
+        bool direct = true;
+        bool reset_zero = false;
+        while (true) {
+            const auto parents = context.getParents(node);
+            if (parents.size() != 1) break;
+            node = parents[0];
+            if (direct) {
+                if (node.get<ParenExpr>()) continue;
+                if (const auto* cast = node.get<ImplicitCastExpr>();
+                    cast && cast->getCastKind() == CK_LValueToRValue)
+                    return;
+                if (node.get<RequiresExpr>() || node.get<UnaryExprOrTypeTraitExpr>()) return;
+                if (const auto* op = node.get<BinaryOperator>();
+                    op && op->getOpcode() == BO_Assign) {
+                    const auto* literal =
+                        dyn_cast<IntegerLiteral>(op->getRHS()->IgnoreParenImpCasts());
+                    const auto* member = dyn_cast<MemberExpr>(use);
+                    reset_zero = member && member->isImplicitAccess() && literal &&
+                                 literal->getValue().isZero();
+                }
+                direct = false;
+            }
+            if (const auto* method = node.get<CXXMethodDecl>()) {
+                const auto name = method->getQualifiedNameAsString();
+                if (name == "rut::FlightLedger::record_submission" ||
+                    name == "rut::FlightLedger::consume_completion" ||
+                    (reset_zero && name == "rut::ConnectionBase::reset"))
+                    return;
+                break;
+            }
+            if (node.get<FunctionDecl>()) break;
+        }
+        if (!reported.insert({loc.getRawEncoding(), 1001}).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Error,
+            "connection pending_ops must be changed through FlightLedger");
+        diagnostics.Report(loc, id);
+    }
+
     bool VisitMemberExpr(const MemberExpr* member) {
+        if (member->isNonOdrUse() != NOUR_Unevaluated)
+            check_flight_counter(member, member->getMemberDecl());
         if (borrowed_fields.empty()) return true;
         const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
         if (field && field->getType()->isPointerType() &&
@@ -7957,6 +8024,7 @@ public:
     }
 
     bool VisitDeclRefExpr(const DeclRefExpr* ref) {
+        if (ref->isNonOdrUse() != NOUR_Unevaluated) check_flight_counter(ref, ref->getDecl());
         if (const auto* var = dyn_cast<VarDecl>(ref->getDecl());
             var && borrowed_closures.contains(var->getCanonicalDecl()))
             check_closure_use(ref);

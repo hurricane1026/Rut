@@ -2043,7 +2043,7 @@ public:
             conns[cid].send_slice = ss;
             conns[cid].upstream_recv_slice = us;
             conns[cid].response_header_slice = hs;
-            conns[cid].pending_ops = ops;
+            FlightLedger::record_submission(conns[cid], ops);
             append_connection_slot(pending_free.data(),
                                    &pending_free_count,
                                    capacity,
@@ -2076,7 +2076,7 @@ public:
         }
         if (backend.add_recv(c.fd, c.id)) {
             if constexpr (Backend::kAsyncIo) {
-                c.record_submitted_op();
+                FlightLedger::record_submission(c);
                 c.recv_armed = true;
             }
             return true;
@@ -2093,7 +2093,7 @@ public:
         }
         if (backend.add_send(c.fd, c.id, buf, len)) {
             if constexpr (Backend::kAsyncIo) {
-                c.record_submitted_op();
+                FlightLedger::record_submission(c);
                 c.send_armed = true;
             }
             return true;
@@ -2112,7 +2112,7 @@ public:
             }
         }();
         if (submitted) {
-            if constexpr (Backend::kAsyncIo) c.record_submitted_op();
+            if constexpr (Backend::kAsyncIo) FlightLedger::record_submission(c);
             return true;
         }
         return false;
@@ -2132,7 +2132,7 @@ public:
         }();
         if (submitted) {
             if constexpr (Backend::kAsyncIo) {
-                c.record_submitted_op();
+                FlightLedger::record_submission(c);
                 c.upstream_send_armed = true;
             }
             return true;
@@ -2164,7 +2164,7 @@ public:
         }();
         if (submitted) {
             if constexpr (Backend::kAsyncIo) {
-                c.record_submitted_op();
+                FlightLedger::record_submission(c);
                 c.upstream_recv_armed = true;
             }
             return true;
@@ -2221,7 +2221,7 @@ public:
                                               c.upstream_fd >= 0);
                     }
                 }();
-                c.pending_ops = wrap_seq<GenerationSeqTag>(c.pending_ops).next(cancelled).raw();
+                FlightLedger::record_submission(c, cancelled);
             }
         }
         if (c.fd >= 0) {
@@ -2311,7 +2311,8 @@ public:
                         // intermediate CQEs — the SQE stays armed, so the op is
                         // still in-flight and must not be counted as complete.
                         if (!ev.more) {
-                            if (conn.pending_ops > 0) conn.record_completed_op();
+                            if (conn.pending_ops > 0 && !FlightLedger::consume_completion(conn))
+                                break;
                             // Multishot recv ended — clear the armed flag using
                             // event type (not state) to distinguish client vs upstream.
                             if (ev.type == IoEventType::Recv) conn.recv_armed = false;

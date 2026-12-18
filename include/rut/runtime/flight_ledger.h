@@ -418,6 +418,19 @@ public:
 };
 
 struct FlightLedger {
+    // Successful submissions and the counts preserved across a slot reset
+    // must fit before the connection can participate in another wait.
+    template <typename Conn>
+    static constexpr void record_submission(Conn& conn, i64 count = 1) {
+        if (count < 0 || !try_add_to(&conn.pending_ops, count))
+            RUT_TRAP("invalid pending operation count");
+    }
+
+    template <typename Conn>
+    [[nodiscard]] static constexpr bool consume_completion(Conn& conn) {
+        return consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined);
+    }
+
     // Sole minter of QuiescentProof. Returns a valid (unconsumed) proof if and
     // only if every kernel-owned operation and reuse barrier is drained and the
     // slot is not under fail-closed accounting quarantine.
