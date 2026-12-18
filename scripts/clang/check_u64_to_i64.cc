@@ -6178,10 +6178,35 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         diagnostics.Report(expansion, id);
     }
 
+    // A pointer type alone cannot prove that the target honors noescape.
+    // Accept only immutable bindings initialized from a named function.
+    static const FunctionDecl* borrow_target(const CallExpr* call) {
+        if (const auto* direct = call->getDirectCallee()) return direct;
+        const Expr* target = call->getCallee();
+        llvm::SmallPtrSet<const VarDecl*, 4> seen;
+        while (target) {
+            target = target->IgnoreParenImpCasts();
+            if (const auto* op = dyn_cast<UnaryOperator>(target);
+                op && (op->getOpcode() == UO_AddrOf || op->getOpcode() == UO_Deref)) {
+                target = op->getSubExpr();
+                continue;
+            }
+            const auto* ref = dyn_cast<DeclRefExpr>(target);
+            if (!ref) return nullptr;
+            if (const auto* fn = dyn_cast<FunctionDecl>(ref->getDecl())) return fn;
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var || isa<ParmVarDecl>(var) || !var->getType().isConstQualified() ||
+                !var->getType()->isFunctionPointerType() || !seen.insert(var).second)
+                return nullptr;
+            target = var->getInit();
+        }
+        return nullptr;
+    }
+
     static bool accepts_borrow(const CallExpr* call, const Expr* argument) {
         // The visitor checks dependent overloads once the template is instantiated.
         if (call->isTypeDependent()) return true;
-        const auto* callee = call->getDirectCallee();
+        const auto* callee = borrow_target(call);
         if (!callee) return false;
         // The implicit object of *view and view-> is the guard itself.
         const auto* method = dyn_cast<CXXMethodDecl>(callee);
@@ -6283,6 +6308,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     static const VarDecl* record_base(const Expr* expr, unsigned depth = 0) {
         if (depth >= 32) return nullptr;
         expr = expr->IgnoreParenImpCasts();
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr);
+            cast && (cast->getType()->isPointerType() || cast->isGLValue()))
+            return record_base(cast->getSubExpr(), depth + 1);
         if (const auto* op = dyn_cast<UnaryOperator>(expr);
             op && (op->getOpcode() == UO_Deref || op->getOpcode() == UO_AddrOf ||
                    op->isIncrementDecrementOp()))
@@ -6305,9 +6333,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
 
     void remember_alias(const VarDecl* pointer, const Expr* rhs) {
         if (!pointer || !pointer->hasLocalStorage() || !pointer->getType()->isPointerType() ||
-            !pointer->getType()->getPointeeType()->isRecordType())
+            pointer->getType()->isFunctionPointerType())
             return;
         rhs = rhs->IgnoreParenImpCasts();
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(rhs);
+            cast && cast->getType()->isPointerType()) {
+            remember_alias(pointer, cast->getSubExpr());
+            return;
+        }
         if (const auto* choice = dyn_cast<ConditionalOperator>(rhs)) {
             remember_alias(pointer, choice->getTrueExpr());
             remember_alias(pointer, choice->getFalseExpr());
@@ -6412,15 +6445,30 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return false;
     }
 
+    static bool erases_address(const CastExpr* cast) {
+        return cast->getCastKind() == CK_PointerToIntegral ||
+               (isa<BuiltinBitCastExpr>(cast) && cast->getSubExpr()->getType()->isPointerType() &&
+                !cast->getType()->isPointerType());
+    }
+
     // Reject whole-object copies, including implicit copies in a return.
     // Individual field reads are checked by VisitMemberExpr.
     void check_record_use(const Expr* expr) {
         for (const auto& parent : context.getParents(*expr)) {
+            if (const auto* cast = parent.get<CastExpr>()) {
+                if (erases_address(cast))
+                    reject_borrow_escape(cast->getExprLoc());
+                else if (cast->isGLValue() || cast->getType()->isPointerType())
+                    check_record_use(cast);
+                continue;
+            }
             if (const auto* wrapper = parent.get<Expr>();
-                wrapper && isa<ImplicitCastExpr, ParenExpr, ArraySubscriptExpr>(wrapper)) {
+                wrapper && isa<ParenExpr, ArraySubscriptExpr>(wrapper)) {
                 check_record_use(wrapper);
                 continue;
             }
+            if (const auto* call = parent.get<CallExpr>(); call && accepts_borrow(call, expr))
+                continue;
             if (const auto* assign = parent.get<BinaryOperator>();
                 assign && assign->isAssignmentOp() && assign->getRHS() == expr &&
                 !local_destination(assign->getLHS()))
@@ -6481,6 +6529,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             }
             const auto* next = parent.get<Expr>();
             if (!next) continue;
+            // An integer can outlive the guard and be converted back later.
+            if (const auto* cast = dyn_cast<CastExpr>(next); cast && erases_address(cast)) {
+                reject_borrow_escape(cast->getExprLoc());
+                continue;
+            }
             if (const auto* op = dyn_cast<BinaryOperator>(next)) {
                 if (op->isAssignmentOp()) {
                     if (op->getRHS() != expr) continue;
@@ -6607,6 +6660,13 @@ public:
         return true;
     }
 
+    bool VisitCastExpr(const CastExpr* cast) {
+        if (!borrowed_fields.empty() && erases_address(cast) &&
+            has_borrowed_field(record_base(cast->getSubExpr())))
+            reject_borrow_escape(cast->getExprLoc());
+        return true;
+    }
+
     void finish_borrows() {
         while (!pending_bodies.empty()) {
             auto* body = pending_bodies.pop_back_val();
@@ -6649,6 +6709,15 @@ public:
     }
 
     bool VisitCallExpr(const CallExpr* call) {
+        // A temporary address such as callback(&scratch) has no local
+        // pointer declaration. Check it at the indirect call boundary too.
+        if (!borrowed_fields.empty() && !call->getDirectCallee() && !call->isTypeDependent()) {
+            for (const auto* arg : call->arguments()) {
+                if (arg->getType()->isPointerType() && has_borrowed_field(record_base(arg)) &&
+                    !accepts_borrow(call, arg))
+                    reject_borrow_escape(arg->getExprLoc());
+            }
+        }
         const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
         if (!method || !method->isOverloadedOperator()) return true;
         const auto op = method->getOverloadedOperator();
