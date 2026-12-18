@@ -101,12 +101,14 @@ struct Publication {
     const i64 token_len = checked_token.value();
     auto first = checked_token;
     auto second = checked_token;
-    for (range_int<0, kMaxEncodedTokenBytes + 1> i; i < token_len; ++i) {
-        if (token.ptr[i.index()] != '.') continue;
+    for (range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> i; i < token_len; ++i) {
+        range_int<0, kMaxEncodedTokenBytes> byte_idx;
+        if (!byte_idx.try_set(i.value())) return false;
+        if (token.ptr[byte_idx.index()] != '.') continue;
         if (first == token_len)
-            first = i;
+            first = byte_idx;
         else if (second == token_len)
-            second = i;
+            second = byte_idx;
         else
             return false;
     }

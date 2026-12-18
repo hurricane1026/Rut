@@ -107,12 +107,13 @@ bool Es256Policy::load(Str configuration) {
         return false;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     Str approved[Es256KeySet::kMaxKeys];
-    range_int<0, Es256KeySet::kMaxKeys + 1> count;
+    range_int<0, __int128_t{Es256KeySet::kMaxKeys} + 1> count;
     for (i64 n = document.nodes[kids].child; n != json::kNone; n = document.nodes[n].next) {
-        if (count == Es256KeySet::kMaxKeys) return false;
-        json::Writer id{ids[count.index()], Es256KeySet::kMaxKidBytes};
+        range_int<0, Es256KeySet::kMaxKeys> slot;
+        if (!slot.try_set(count.value())) return false;
+        json::Writer id{slot.at(ids), Es256KeySet::kMaxKidBytes};
         if (!document.string(n, id) || !id.ok || !id.len) return false;
-        approved[count.index()] = {ids[count.index()], id.len};
+        slot.at(approved) = {slot.at(ids), id.len};
         ++count;
     }
     // New-kid admission may start with no bootstrap keys; the authenticated
@@ -167,7 +168,7 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     i64 lengths[Es256KeySet::kMaxKeys];
     Str approved[Es256KeySet::kMaxKeys];
-    range_int<0, Es256KeySet::kMaxKeys + 1> count, selected;
+    range_int<0, __int128_t{Es256KeySet::kMaxKeys} + 1> count, selected;
     const auto append_approved = [&](Str id) {
         range_int<0, Es256KeySet::kMaxKeys> slot;
         if (!slot.try_set(selected.value())) return false;
@@ -183,7 +184,8 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
             {expected, static_cast<u32>(__builtin_strlen(expected))});
     };
     for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
-        if (count == Es256KeySet::kMaxKeys || document.nodes[n].kind != json::Kind::Object)
+        range_int<0, Es256KeySet::kMaxKeys> slot;
+        if (!slot.try_set(count.value()) || document.nodes[n].kind != json::Kind::Object)
             return Refresh::Invalid;
         i64 kid = json::kNone;
         i64 kty = json::kNone;
@@ -201,13 +203,13 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
                 alg = member;
         }
         if (kid == json::kNone) return Refresh::Invalid;
-        json::Writer id{ids[count.index()], sizeof(ids[count.index()])};
+        json::Writer id{slot.at(ids), sizeof(slot.at(ids))};
         if (!document.string(kid, id) || !id.ok || !id.len) return Refresh::Invalid;
-        const Str kValue{ids[count.index()], id.len};
+        const Str kValue{slot.at(ids), id.len};
         for (i64 i = 0; i < count.value(); ++i)
             if (kValue.eq({ids[i], lengths[i]})) return Refresh::Invalid;
-        const Str kId{ids[count.index()], id.len};
-        lengths[count.index()] = id.len;
+        const Str kId{slot.at(ids), id.len};
+        slot.at(lengths) = id.len;
         ++count;
         if (remote_configuration.admit_new_kids) {
             // The authenticated set defines the trusted inventory. Other
@@ -281,25 +283,38 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
 
 bool Es256Policies::activate(u32 shard) {
     if (!count) return true;
-    if (!rows || shard >= kMaxShards) return false;
+    range_int<0, __int128_t{kMaxPolicies} + 1> active_count;
+    if (!rows || shard >= kMaxShards || !active_count.try_set(count)) return false;
     auto& row = rows[shard];
     if (row.attempted) return row.ready;
     row.attempted = true;
-    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < count; ++i) {
+    const auto rollback_verifiers = [&](range_int<0, __int128_t{kMaxPolicies} + 1> limit) {
+        for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j < limit.value(); ++j) {
+            range_int<0, kMaxPolicies> reset_slot;
+            if (!reset_slot.try_set(j.value())) break;
+            reset_slot.at(row.verifiers).reset();
+        }
+    };
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < active_count.value(); ++i) {
+        range_int<0, kMaxPolicies> slot;
+        if (!slot.try_set(i.value())) {
+            rollback_verifiers(active_count);
+            return false;
+        }
         // New-kid admission may publish an empty bootstrap bank until the
         // authenticated first refresh installs keys.
-        if (policies[i.index()].keys().valid() &&
-            !row.verifiers[i.index()].init(policies[i.index()].keys())) {
-            for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j <= i.value(); ++j)
-                row.verifiers[j.index()].reset();
+        if (policies[slot.index()].keys().valid() &&
+            !slot.at(row.verifiers).init(policies[slot.index()].keys())) {
+            rollback_verifiers(slot + range_constant<1>());
             return false;
         }
     }
-    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < count; ++i) {
-        if (row.remote[i.index()] &&
-            !row.remote[i.index()]->fetch.init(policies[i.index()].remote())) {
-            for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j < count; ++j)
-                row.verifiers[j.index()].reset();
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < active_count.value(); ++i) {
+        range_int<0, kMaxPolicies> slot;
+        if (!slot.try_set(i.value()) ||
+            (slot.at(row.remote) &&
+             !slot.at(row.remote)->fetch.init(policies[slot.index()].remote()))) {
+            rollback_verifiers(active_count);
             cancel(shard);
             return false;
         }

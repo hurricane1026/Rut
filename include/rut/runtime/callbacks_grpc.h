@@ -542,8 +542,11 @@ template <size_t N>
             return false;
         if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {
             for (range_int<0, __int128_t{N} + 1> i; i < count->value();) {
-                if (!http_header_name_eq_ci(headers[i.index()].name.ptr,
-                                            headers[i.index()].name.len.value(),
+                range_int<0, N> slot;
+                if (!slot.try_set(i.value()))
+                    RUT_TRAP("gRPC header mutation slot exceeds its array");
+                if (!http_header_name_eq_ci(slot.at(headers).name.ptr,
+                                            slot.at(headers).name.len.value(),
                                             name,
                                             mutation.name_len.value())) {
                     grpc_advance_count(i);
@@ -552,8 +555,13 @@ template <size_t N>
                 range_int<1, __int128_t{N} + 1> move;
                 if (!move.try_set((i + range_constant<1>()).value()))
                     RUT_TRAP("gRPC header removal position exceeds its array");
-                for (; move < count->value(); grpc_advance_count(move))
-                    headers[(move - range_constant<1>()).index()] = headers[move.index()];
+                for (; move < count->value(); grpc_advance_count(move)) {
+                    range_int<0, N> dst, src;
+                    if (!dst.try_set((move - range_constant<1>()).value()) ||
+                        !src.try_set(move.value()))
+                        RUT_TRAP("gRPC header compaction slot exceeds its array");
+                    dst.at(headers) = src.at(headers);
+                }
                 grpc_retreat_count(*count);
             }
         }
@@ -748,8 +756,11 @@ void grpc_response_headers(
             } else
                 x->failure = 13;
             for (GrpcHeaderCount i; i < filtered_n.value();) {
-                if (!http_header_name_eq_ci(filtered[i.index()].name.ptr,
-                                            filtered[i.index()].name.len.value(),
+                range_int<0, Http2Conn::kMaxHeadersPerReq> slot;
+                if (!slot.try_set(i.value()))
+                    RUT_TRAP("gRPC response header slot exceeds its array");
+                if (!http_header_name_eq_ci(slot.at(filtered).name.ptr,
+                                            slot.at(filtered).name.len.value(),
                                             "sec-websocket-extensions",
                                             24)) {
                     grpc_advance_count(i);
@@ -758,8 +769,12 @@ void grpc_response_headers(
                 range_int<1, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> j;
                 if (!j.try_set((i + range_constant<1>()).value()))
                     RUT_TRAP("gRPC header removal position exceeds its array");
-                for (; j < filtered_n.value(); grpc_advance_count(j))
-                    filtered[(j - range_constant<1>()).index()] = filtered[j.index()];
+                for (; j < filtered_n.value(); grpc_advance_count(j)) {
+                    range_int<0, Http2Conn::kMaxHeadersPerReq> dst, src;
+                    if (!dst.try_set((j - range_constant<1>()).value()) || !src.try_set(j.value()))
+                        RUT_TRAP("gRPC response header compaction slot exceeds its array");
+                    dst.at(filtered) = src.at(filtered);
+                }
                 grpc_retreat_count(filtered_n);
             }
             if (x->ws->callback.ws_downstream_deflate.enabled) {

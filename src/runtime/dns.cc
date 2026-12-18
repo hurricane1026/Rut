@@ -39,21 +39,25 @@ void put(u8* p, u16 v) {
 // Compression pointers must move backwards. Both jumps and expanded names are bounded.
 [[nodiscard]] bool name_at(const u8* p, i64 len, i64* offset, char (&out)[254]) {
     using WirePosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using WireByteIndex = range_int<0, UINT32_MAX>;
     WirePosition at, compressed_end, wire_size;
     range_int<0, sizeof(out)> used;
     range_int<0, 18> jumps;
     auto* output = reinterpret_cast<u8*>(out);
     if (!wire_size.try_set(len) || !at.try_set(*offset) || at.value() > len) return false;
+    const auto wire_last = wire_size - range_constant<1>();
     for (i64 labels = 0; labels < 128; ++labels) {
-        if (at >= len) return false;
+        WireByteIndex wire_idx;
+        if (!wire_idx.try_set_at_most(at, wire_last)) return false;
         const auto kStart = at;
-        const u8 kN = p[at.index()];
+        const u8 kN = p[wire_idx.index()];
         if (!at.try_set((at + range_constant<1>()).value())) return false;
         if ((kN & 0xc0) == 0xc0) {
-            if (at >= len || !jumps.try_set((jumps + range_constant<1>()).value()) || jumps > 16)
+            if (!wire_idx.try_set_at_most(at, wire_last) ||
+                !jumps.try_set((jumps + range_constant<1>()).value()) || jumps > 16)
                 return false;
             const auto high = bounded_remainder<64>(kN).scaled_by<256>();
-            const auto kTarget = high + range_int{p[at.index()]};
+            const auto kTarget = high + range_int{p[wire_idx.index()]};
             if (!at.try_set((at + range_constant<1>()).value())) return false;
             if (kTarget < 12 || kTarget.value() >= kStart.value()) return false;
             if (compressed_end == 0) compressed_end = at;
@@ -76,7 +80,8 @@ void put(u8* p, u16 v) {
             if (!used.try_set((used + range_constant<1>()).value())) return false;
         }
         for (i64 i = 0; i < kN; ++i) {
-            const u8 kC = lower(p[at.index()]);
+            if (!wire_idx.try_set_at_most(at, wire_last)) return false;
+            const u8 kC = lower(p[wire_idx.index()]);
             if (!at.try_set((at + range_constant<1>()).value())) return false;
             if ((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') return false;
             output[used.index()] = kC;

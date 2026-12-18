@@ -71,8 +71,12 @@ u16 RouteTrie::find_child(u16 parent, Str segment, u32 first_child) const {
     // but without the extra array and extra branch. Bench data confirms
     // this is faster than the httprouter-style parallel index for our
     // segment-length distribution.
-    for (range_int<0, __int128_t{UINT32_MAX} + 1> i{first_child}; i < p.children.len; ++i) {
-        const u16 child_idx = p.children[i.index()];
+    range_int<0, __int128_t{TrieNode::kMaxChildren} + 1> i;
+    if (!i.try_set(first_child)) return TrieNode::kInvalidNodeIdx;
+    for (; i < p.children.len; ++i) {
+        range_int<0, TrieNode::kMaxChildren> child_slot;
+        if (!child_slot.try_set(i.value())) break;
+        const u16 child_idx = child_slot.at(p.children.data);
         if (nodes[child_idx].segment.eq(segment)) return child_idx;
     }
     return TrieNode::kInvalidNodeIdx;
@@ -134,7 +138,12 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     [[maybe_unused]] const bool kRootRecorded = visited.push(0);
     u16 cur = 0;  // root
     for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < n; ++i) {
-        u16 child = find_child(cur, segs[i.index()]);
+        range_int<0, kMaxPathSegments> seg_slot;
+        if (!seg_slot.try_set(i.value())) {
+            rollback();
+            return false;
+        }
+        u16 child = find_child(cur, segs[seg_slot.index()]);
         if (child == TrieNode::kInvalidNodeIdx) {
             // Capacity pre-flight — no mutation if either cap would
             // be exceeded. This avoids the usual "push succeeded,
@@ -145,7 +154,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 return false;
             }
             TrieNode nn{};
-            nn.segment = segs[i.index()];
+            nn.segment = segs[seg_slot.index()];
             if (!nodes.push(nn)) {
                 rollback();
                 return false;
@@ -182,32 +191,42 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     // Until here every new child was merely appended, so rollback remains
     // a simple pop and cannot corrupt an existing parameter prefix.
     for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < pushed_parents.len; ++i) {
-        auto& parent = nodes[pushed_parents[i.index()]];
+        range_int<0, kMaxPathSegments> parent_slot;
+        if (!parent_slot.try_set(i.value()))
+            RUT_TRAP("RouteTrie recorded parent index exceeds capacity");
+        auto& parent = nodes[pushed_parents[parent_slot.index()]];
         // This parent recorded a successful append before publication.
-        range_int<1, 256> child_count;
+        range_int<1, __int128_t{TrieNode::kMaxChildren} + 1> child_count;
         if (!child_count.try_set(parent.children.len))
             RUT_TRAP("RouteTrie recorded an empty child list after append");
-        const u32 kLast = (child_count - range_int<1, 2>{}).to<u32>();
-        const u16 kChild = parent.children[kLast];
+        range_int<0, TrieNode::kMaxChildren> kLast;
+        if (!kLast.try_set((child_count - range_constant<1>()).value()))
+            RUT_TRAP("RouteTrie child slot exceeds capacity");
+        const u16 kChild = kLast.at(parent.children.data);
         if (is_param_segment(nodes[kChild].segment)) {
-            auto destination = child_count - range_constant<1>();
+            range_int<0, TrieNode::kMaxChildren> destination = kLast;
             while (destination > parent.children.param_count) {
-                auto source = destination;
-                --source;
-                parent.children[destination.index()] = parent.children[source.index()];
+                range_int<0, TrieNode::kMaxChildren> source;
+                if (!source.try_set((destination - range_constant<1>()).value()))
+                    RUT_TRAP("RouteTrie child shift underflow");
+                destination.at(parent.children.data) = source.at(parent.children.data);
                 destination = source;
             }
             range_int<0, TrieNode::kMaxChildren> partition;
             if (!partition.try_set(parent.children.param_count))
                 RUT_TRAP("RouteTrie parameter partition exceeds child capacity");
-            parent.children[partition.index()] = kChild;
+            partition.at(parent.children.data) = kChild;
             parent.children.param_count =
                 (partition + range_constant<1>()).to<decltype(parent.children.param_count)>();
         }
         needs_backtracking_ |= parent.children.param_count != 0 && parent.children.len > 1;
     }
-    for (range_int<0, __int128_t{kMaxPathSegments} + 2> i; i < visited.len; ++i)
-        nodes[visited[i.index()]].children.method_mask |= method_bit;
+    for (range_int<0, __int128_t{kMaxPathSegments} + 2> i; i < visited.len; ++i) {
+        range_int<0, __int128_t{kMaxPathSegments} + 1> visited_slot;
+        if (!visited_slot.try_set(i.value()))
+            RUT_TRAP("RouteTrie visited index exceeds path capacity");
+        nodes[visited[visited_slot.index()]].children.method_mask |= method_bit;
+    }
     method_mask_ |= method_bit;
     return true;
 }
@@ -276,10 +295,16 @@ u16 RouteTrie::match_key(Str path,
             // A leaf already decides this prefix match. Never scan the suffix
             // or tokenize unrelated segments after an early mismatch.
             if (node.children.empty()) break;
-            while (position < path.len.value() && path.ptr[position.index()] == '/') ++position;
+            const auto path_last = path.len - range_constant<1>();
+            range_int<0, INT64_MAX> pos_byte;
+            while (pos_byte.try_set_at_most(position, path_last) &&
+                   path.ptr[pos_byte.index()] == '/')
+                position = pos_byte + range_constant<1>();
             if (position == path.len.value()) break;
             const auto kStart = position;
-            while (position < path.len.value() && path.ptr[position.index()] != '/') ++position;
+            while (pos_byte.try_set_at_most(position, path_last) &&
+                   path.ptr[pos_byte.index()] != '/')
+                position = pos_byte + range_constant<1>();
             // The scan starts at kStart and only advances toward path.len.
             const Str kValue = path.slice(kStart.value(), position.value());
             const u16 kChild =
@@ -346,8 +371,14 @@ u16 RouteTrie::match_key(Str path,
             // Record only node IDs for the winning path. Capture views are
             // materialized once, after the search, and only when requested.
             if (out_params && out_param_count && out_param_cap != 0 && depth != static_segments) {
-                for (range_int<1, __int128_t{kMaxPathSegments} + 2> i; i < stack.len; ++i)
-                    best_path[(i - range_constant<1>()).index()] = stack[i.index()].node;
+                for (range_int<1, __int128_t{kMaxPathSegments} + 2> i; i < stack.len; ++i) {
+                    range_int<1, __int128_t{kMaxPathSegments} + 1> src_slot;
+                    range_int<0, kMaxPathSegments> dst_slot;
+                    if (!src_slot.try_set(i.value()) ||
+                        !dst_slot.try_set((i - range_constant<1>()).value()))
+                        RUT_TRAP("RouteTrie backtracking path index exceeds capacity");
+                    dst_slot.at(best_path) = stack[src_slot.index()].node;
+                }
             }
         }
     };
@@ -399,10 +430,13 @@ u16 RouteTrie::match_key(Str path,
         }
         bool descended = false;
         while (frame.next_child <= node.children.param_count) {
-            range_int<1, 256> child_slot;
+            range_int<1, __int128_t{TrieNode::kMaxChildren} + 1> child_slot;
             if (!child_slot.try_set(frame.next_child)) return TrieNode::kInvalidRoute;
             frame.next_child = (child_slot + range_constant<1>()).to<decltype(frame.next_child)>();
-            const u16 kChild = node.children[(child_slot - range_constant<1>()).to<u8>()];
+            range_int<0, TrieNode::kMaxChildren> child_index;
+            if (!child_index.try_set((child_slot - range_constant<1>()).value()))
+                return TrieNode::kInvalidRoute;
+            const u16 kChild = child_index.at(node.children.data);
             if ((nodes[kChild].children.method_mask & kEligibleMethods) == 0) continue;
             u32 depth;
             if (!(range_int{frame.depth} + range_int<1, 2>{}).to(&depth))
@@ -420,9 +454,12 @@ u16 RouteTrie::match_key(Str path,
         range_int<0, __int128_t{kMaxRouteParams} + 1> captured;
         for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < best.depth && captured < kCap;
              ++i) {
-            const Str kName = nodes[best_path[i.index()]].segment;
+            range_int<0, kMaxPathSegments> seg_slot;
+            if (!seg_slot.try_set(i.value()))
+                RUT_TRAP("RouteTrie capture index exceeds path capacity");
+            const Str kName = nodes[seg_slot.at(best_path)].segment;
             if (!is_param_segment(kName)) continue;
-            const Str kValue = segs[i.index()];
+            const Str kValue = segs[seg_slot.index()];
             const Str name = kName.slice(1, kName.len.value());
             out_params[(captured++).index()] =
                 RouteParam{name.ptr, name.len.value(), kValue.ptr, kValue.len.value()};

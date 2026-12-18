@@ -53,15 +53,19 @@ bool resource_identifier_valid(Str resource) {
         !http_header_name_eq_ci(resource.ptr, 8, "https://", 8))
         return false;
     using ResourceCursor = range_int<8, 1027>;
+    using ResourceByteIndex = range_int<0, 1024>;
+    const auto last = length - range_constant<1>();
+    ResourceByteIndex idx;
     ResourceCursor end;
-    while (end < length.value() && resource.ptr[end.index()] != '/' &&
-           resource.ptr[end.index()] != '?')
+    while (idx.try_set_at_most(end, last) && resource.ptr[idx.index()] != '/' &&
+           resource.ptr[idx.index()] != '?')
         advance_resource_cursor(end);
     if (end == 8) return false;
     ResourceCursor port;
     if (resource.ptr[8] == '[') {
         range_int<9, 1026> close;
-        while (close < end.value() && resource.ptr[close.index()] != ']')
+        while (close < end.value() && idx.try_set_at_most(close, last) &&
+               resource.ptr[idx.index()] != ']')
             advance_resource_cursor(close);
         char address[INET6_ADDRSTRLEN];
         range_int<0, sizeof(address)> address_len;
@@ -69,7 +73,8 @@ bool resource_identifier_valid(Str resource) {
             !address_len.try_set((close - range_constant<9>()).value()))
             return false;
         for (range_int<0, sizeof(address)> i; i < address_len.value(); advance_resource_cursor(i)) {
-            const char kByte = resource.ptr[(range_constant<9>() + i).index()];
+            if (!idx.try_set_at_most(range_constant<9>() + i, last)) return false;
+            const char kByte = resource.ptr[idx.index()];
             if (!hex_byte(kByte) && kByte != ':' && kByte != '.') return false;
             i.at(address) = kByte;
         }
@@ -77,17 +82,23 @@ bool resource_identifier_valid(Str resource) {
         struct in6_addr parsed{};
         if (inet_pton(AF_INET6, address, &parsed) != 1) return false;
         port = close + range_constant<1>();
-        if (port != end.value() && resource.ptr[port.index()] != ':') return false;
+        if (port != end.value() &&
+            (!idx.try_set_at_most(port, last) || resource.ptr[idx.index()] != ':'))
+            return false;
     } else {
         ResourceCursor host_end;
-        while (host_end < end.value() && resource.ptr[host_end.index()] != ':')
+        while (host_end < end.value() && idx.try_set_at_most(host_end, last) &&
+               resource.ptr[idx.index()] != ':')
             advance_resource_cursor(host_end);
         if (host_end == 8 || (host_end - range_constant<8>()).value() > 253) return false;
         range_int<0, 65> label;
-        for (ResourceCursor i; i < host_end.value(); advance_resource_cursor(i)) {
-            const char kByte = resource.ptr[i.index()];
+        for (ResourceCursor i; i < host_end.value() && idx.try_set_at_most(i, last);
+             advance_resource_cursor(i)) {
+            const char kByte = resource.ptr[idx.index()];
             if (kByte == '.') {
-                if (label == 0 || resource.ptr[(i - range_constant<1>()).index()] == '-')
+                ResourceByteIndex prev;
+                if (label == 0 || !prev.try_set_at_most(i - range_constant<1>(), last) ||
+                    resource.ptr[prev.index()] == '-')
                     return false;
                 label = {};
             } else {
@@ -100,7 +111,9 @@ bool resource_identifier_valid(Str resource) {
                 if (label > 63) return false;
             }
         }
-        if (label == 0 || resource.ptr[(host_end - range_constant<1>()).index()] == '-')
+        ResourceByteIndex host_last;
+        if (label == 0 || !host_last.try_set_at_most(host_end - range_constant<1>(), last) ||
+            resource.ptr[host_last.index()] == '-')
             return false;
         port = host_end;
     }
@@ -108,8 +121,9 @@ bool resource_identifier_valid(Str resource) {
         advance_resource_cursor(port);
         if (port == end.value()) return false;
         range_int<0, 65536> number;
-        for (; port < end.value(); advance_resource_cursor(port)) {
-            const char kByte = resource.ptr[port.index()];
+        for (; port < end.value() && idx.try_set_at_most(port, last);
+             advance_resource_cursor(port)) {
+            const char kByte = resource.ptr[idx.index()];
             if (kByte < '0' || kByte > '9') return false;
             range_int<0, 10> digit;
             const auto code = range_int{byte_value(kByte)};
@@ -121,12 +135,13 @@ bool resource_identifier_valid(Str resource) {
     }
     // RFC 3986 pchar plus path/query separators; percent escapes are preserved,
     // not decoded. No userinfo, fragment, raw control, Unicode or backslash.
-    for (ResourceCursor i = end; i < length.value(); advance_resource_cursor(i)) {
-        const char kByte = resource.ptr[i.index()];
+    for (ResourceCursor i = end; idx.try_set_at_most(i, last); advance_resource_cursor(i)) {
+        const char kByte = resource.ptr[idx.index()];
         if (kByte == '%') {
-            if ((length - i).value() < 3 ||
-                !hex_byte(resource.ptr[(i + range_constant<1>()).index()]) ||
-                !hex_byte(resource.ptr[(i + range_constant<2>()).index()]))
+            ResourceByteIndex h1, h2;
+            if (!h1.try_set_at_most(i + range_constant<1>(), last) ||
+                !h2.try_set_at_most(i + range_constant<2>(), last) ||
+                !hex_byte(resource.ptr[h1.index()]) || !hex_byte(resource.ptr[h2.index()]))
                 return false;
             advance_resource_cursor<2>(i);
         } else {

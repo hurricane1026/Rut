@@ -311,11 +311,14 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
     // stable across allocations: we can safely capture and reuse a
     // child slot pointer through subsequent inserts.
 
+    using StrByteIndex = range_int<0, INT64_MAX>;
+    const auto p_last = p.len - range_constant<1>();
     ArtChildRef cur = root_ref_;
     ArtChildRef* cur_patch_site = &root_ref_;
     StrLength i;
-    while (i < p.len.value()) {
-        const u8 b = byte_value(p.ptr[i.index()]);
+    StrByteIndex p_byte;
+    while (p_byte.try_set_at_most(i, p_last)) {
+        const u8 b = byte_value(p.ptr[p_byte.index()]);
         const ArtChildRef child = find_child(cur, b);
         if (child == kArtInvalidChildRef) {
             // No matching child — append a leaf with the rest of the
@@ -344,12 +347,14 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         }
         // Match as many bytes of the existing edge as possible.
         const Str e = header(child).edge;
+        const auto e_last = e.len - range_constant<1>();
         StrLength k;
         auto cursor = i;
-        while (k < e.len.value() && cursor < p.len.value() &&
-               e.ptr[k.index()] == p.ptr[cursor.index()]) {
-            ++k;
-            ++cursor;
+        StrByteIndex e_byte, c_byte;
+        while (e_byte.try_set_at_most(k, e_last) && c_byte.try_set_at_most(cursor, p_last) &&
+               e.ptr[e_byte.index()] == p.ptr[c_byte.index()]) {
+            k = e_byte + range_constant<1>();
+            cursor = c_byte + range_constant<1>();
         }
         if (k == e.len.value()) {
             // Full edge match — descend. Capture the slot in cur that
@@ -519,7 +524,13 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // Re-add the tail (and possibly the new leaf below) to the
         // truncated original. add_child may upgrade the original's
         // type — propagate that to the patch site.
-        ArtChildRef new_child_ref = add_child(child, byte_value(e.ptr[k.index()]), tail_ref);
+        StrByteIndex split_byte;
+        if (!split_byte.try_set_at_most(k, e_last)) {
+            rollback();
+            return false;
+        }
+        ArtChildRef new_child_ref =
+            add_child(child, byte_value(e.ptr[split_byte.index()]), tail_ref);
         if (new_child_ref == kArtInvalidChildRef) {
             rollback();
             return false;
@@ -562,6 +573,8 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     if (want_slot == kMethodSlotInvalid) return TrieNode::kInvalidRoute;
 
     const Str p = path;
+    using StrByteIndex = range_int<0, INT64_MAX>;
+    const auto p_last = p.len - range_constant<1>();
 
     // Fast path: when the trie is 100% Node4 (the common case for
     // realistic SaaS configs — fan-out 1-3 at almost every node),
@@ -579,8 +592,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 : root.hdr.route_idx_by_method[0];
         u16 cur_idx = art_idx(root_ref_);
         StrLength i;
-        while (i < p.len.value()) {
-            const u8 b = byte_value(p.ptr[i.index()]);
+        StrByteIndex p_byte;
+        while (p_byte.try_set_at_most(i, p_last)) {
+            const u8 b = byte_value(p.ptr[p_byte.index()]);
             const ArtNode4& parent = n4_pool_[cur_idx];
             ArtChildRef child = kArtInvalidChildRef;
             const i64 child_count = range_int{parent.child_count}.value();
@@ -595,15 +609,17 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             const Str e = cn.hdr.edge;
             StrLength end;
             if (!advance_edge_end(i, e.len, p.len, &end)) return best;
-            if (!e.eq(Str{p.ptr + i.index(), e.len})) return best;
+            if (!e.eq(Str{p.ptr + p_byte.index(), e.len})) return best;
             cur_idx = art_idx(child);
             i = end;
             const u16 cand =
                 (want_slot != 0 && cn.hdr.route_idx_by_method[want_slot] != TrieNode::kInvalidRoute)
                     ? cn.hdr.route_idx_by_method[want_slot]
                     : cn.hdr.route_idx_by_method[0];
-            if (cand != TrieNode::kInvalidRoute && (match_mode_ == ArtMatchMode::BytePrefix ||
-                                                    i == p.len.value() || p.ptr[i.index()] == '/'))
+            StrByteIndex next_byte;
+            if (cand != TrieNode::kInvalidRoute &&
+                (match_mode_ == ArtMatchMode::BytePrefix || !next_byte.try_set_at_most(i, p_last) ||
+                 p.ptr[next_byte.index()] == '/'))
                 best = cand;
         }
         return best;
@@ -626,8 +642,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     // after the first iteration and runs at homogeneous-loop speed.
     // Bench data: this two-step optimization closes the saas gap
     // from -27% to within ~5% of ByteRadix.
-    while (i < p.len.value()) {
-        const u8 b = byte_value(p.ptr[i.index()]);
+    StrByteIndex p_byte;
+    while (p_byte.try_set_at_most(i, p_last)) {
+        const u8 b = byte_value(p.ptr[p_byte.index()]);
 
         ArtChildRef child = kArtInvalidChildRef;
         const u16 ci = art_idx(cur);
@@ -706,15 +723,17 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
 
         StrLength end;
         if (!advance_edge_end(i, child_edge.len, p.len, &end)) break;
-        if (!child_edge.eq(Str{p.ptr + i.index(), child_edge.len})) return best;
+        if (!child_edge.eq(Str{p.ptr + p_byte.index(), child_edge.len})) return best;
         cur = child;
         i = end;
         const u16 candidate =
             (want_slot != 0 && child_terminals[want_slot] != TrieNode::kInvalidRoute)
                 ? child_terminals[want_slot]
                 : child_terminals[0];
-        if (candidate != TrieNode::kInvalidRoute && (match_mode_ == ArtMatchMode::BytePrefix ||
-                                                     i == p.len.value() || p.ptr[i.index()] == '/'))
+        StrByteIndex next_byte;
+        if (candidate != TrieNode::kInvalidRoute &&
+            (match_mode_ == ArtMatchMode::BytePrefix || !next_byte.try_set_at_most(i, p_last) ||
+             p.ptr[next_byte.index()] == '/'))
             best = candidate;
     }
     return best;

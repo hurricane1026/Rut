@@ -43,12 +43,20 @@ bool scope_token_byte(unsigned char c) {
         return false;
     range_int<0, json::kMaxBytes + 3> start;
     for (range_int<0, json::kMaxBytes + 2> i; i <= scopes.len.value(); ++i) {
-        if (i == scopes.len.value() || scopes.ptr[i.index()] == ' ') {
+        bool boundary = (i == scopes.len.value());
+        if (!boundary) {
+            range_int<0, json::kMaxBytes> byte_idx;
+            if (!byte_idx.try_set(i.value())) return false;
+            const unsigned char c = byte_value(scopes.ptr[byte_idx.index()]);
+            if (c == ' ')
+                boundary = true;
+            else if (!scope_token_byte(c))
+                return false;
+        }
+        if (boundary) {
             if (i.value() == start.value()) return false;
             *found |= scopes.slice(start.value(), i.value()).eq(required);
             start = i + range_constant<1>();
-        } else if (!scope_token_byte(byte_value(scopes.ptr[i.index()]))) {
-            return false;
         }
     }
     return true;
@@ -168,8 +176,11 @@ bool scope_set_matches(json::Document& document,
         return false;
     // Preserve required bytes even when the caller borrowed document scratch.
     char required[kMaxRequiredBytes];
-    for (range_int<0, __int128_t{kMaxRequiredBytes} + 1> i; i < required_scopes.len.value(); ++i)
-        required[i.index()] = required_scopes.ptr[i.index()];
+    for (range_int<0, __int128_t{kMaxRequiredBytes} + 1> i; i < required_scopes.len.value(); ++i) {
+        range_int<0, kMaxRequiredBytes> byte_idx;
+        if (!byte_idx.try_set(i.value())) return false;
+        byte_idx.at(required) = required_scopes.ptr[byte_idx.index()];
+    }
     if (claims.ptr == nullptr || claims.len.value() <= 0 || !document.parse(claims) ||
         document.nodes[0].kind != json::Kind::Object)
         return false;
@@ -182,7 +193,11 @@ bool scope_set_matches(json::Document& document,
     bool any = false;
     range_int<0, __int128_t{kMaxRequiredBytes} + 3> start;
     for (range_int<0, __int128_t{kMaxRequiredBytes} + 2> i; i <= required_scopes.len.value(); ++i) {
-        if (i != required_scopes.len.value() && required[i.index()] != ' ') continue;
+        if (i != required_scopes.len.value()) {
+            range_int<0, kMaxRequiredBytes> byte_idx;
+            if (!byte_idx.try_set(i.value())) return false;
+            if (byte_idx.at(required) != ' ') continue;
+        }
         bool found = false;
         if (!scope_list_matches(
                 kGranted,
