@@ -394,7 +394,39 @@ struct IoUringBackend {
                                                 IoUpstreamEpisode upstream_episode,
                                                 u8* dst RUT_ASYNC_RETAINED,
                                                 SqeLength len);
-    bool add_relay_poll(i32 fd, u32 conn_id, IoEventType type, u32 upstream_episode);
+
+    // A one-shot relay poll or handler timeout owns exactly one completion.
+    class RUT_CONSUMABLE(unknown) WaitSubmission {
+        friend struct IoUringBackend;
+        using SqeFd = decltype(io_uring_sqe::fd);  // RUT_32BIT: ABI SQE file descriptor.
+        using WaitToken =
+            decltype(IoEvent::non_upstream_generation);  // RUT_32BIT: PROTOCOL episode or timer
+                                                         // generation.
+        TokenSlot slot;
+        WaitToken token;
+        SqeFd fd;
+        IoEventType type;
+
+        explicit WaitSubmission() : slot(0), token(0), fd(-1), type(IoEventType::Count) {}
+        WaitSubmission(TokenSlot id, WaitToken sequence, SqeFd descriptor, IoEventType operation)
+            : slot(id), token(sequence), fd(descriptor), type(operation) {}
+
+    public:
+        WaitSubmission(const WaitSubmission&) = delete;
+        [[nodiscard]] WaitSubmission& operator=(const WaitSubmission&) = delete;
+        RUT_CALLABLE_WHEN(consumed)
+        ~WaitSubmission() {
+            if (type != IoEventType::Count) RUT_TRAP("unrecorded io_uring wait");
+        }
+        RUT_TEST_TYPESTATE(unconsumed)
+        [[nodiscard]] explicit operator bool() const { return type != IoEventType::Count; }
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void record(Connection& conn);
+    };
+
+    [[nodiscard]] WaitSubmission submit_relay_poll(Connection& conn, IoEventType type);
+
     // Dedicated single submission point for the bounded explicit
     // first-response deadline.  It intentionally does not inherit the ordinary
     // recv path's idempotent/deferred-rearm semantics.
@@ -651,7 +683,7 @@ struct IoUringBackend {
     // normal expiry; the wait() path emits IoEvent{HandlerTimer, conn_id}
     // with IoEvent::result set to the connection's yield_timer_gen so
     // the dispatcher can reject stale timeout CQEs.
-    bool add_yield_timeout(u32 conn_id, Connection& conn, u32 ms);
+    [[nodiscard]] WaitSubmission submit_yield_timeout(Connection& conn, i64 ms);
 
     // Submit/cancel the generic precise response-read timer. Ownership lives
     // entirely on Connection and is intentionally not pending_ops accounting.

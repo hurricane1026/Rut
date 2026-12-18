@@ -441,6 +441,119 @@ TEST(flight_ledger, closed_recv_and_pause_drain_once_in_either_order) {
     }
 }
 
+TEST(flight_ledger, relay_wait_records_one_direction_and_preserves_episode) {
+    constexpr bool directions[] = {false, true};
+    for (const bool read : directions) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        auto& backend = loop->backend;
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 42;
+        conn->upstream_fd = 43;
+        conn->resp_body_remaining = 1;
+        auto& relay = conn->relay_owner;
+        relay.phase = read ? RelayPhase::Writing : RelayPhase::Reading;
+        relay.upstream_episode = 7;
+        relay.pipe_read = 44;
+        relay.pipe_write = 45;
+        relay.segment_len = 1;
+        const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+        const auto pending = backend.pending;
+        const auto arm = [&]() {
+            return read ? loop->arm_response_splice_read(*conn)
+                        : loop->arm_response_splice_write(*conn);
+        };
+        conn->pending_ops = UINT32_MAX;
+        CHECK_FALSE(arm());
+        CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.value);
+        conn->pending_ops = 0;
+        REQUIRE(arm());
+        CHECK_FALSE(loop->arm_response_splice_read(*conn));
+        CHECK_FALSE(loop->arm_response_splice_write(*conn));
+        CHECK_EQ(conn->pending_ops, 1u);
+        CHECK_EQ(relay.read_armed, read);
+        CHECK_EQ(relay.write_armed, !read);
+        CHECK_EQ(relay.phase, read ? RelayPhase::Reading : RelayPhase::Writing);
+        CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.advanced_by(1).value);
+        const auto& sqe = backend.sq_entries[first.slot(*backend.sq_ring_mask)];
+        CHECK_EQ(sqe.opcode, IORING_OP_POLL_ADD);
+        CHECK_EQ(sqe.fd, read ? conn->upstream_fd : conn->fd);
+        CHECK_EQ(sqe.user_data,
+                 encode_upstream_event_token(
+                     {conn->id, read ? IoEventType::RelayRead : IoEventType::RelayWrite, 7}));
+        // Discard the synthetic poll before releasing its test endpoints.
+        __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
+        backend.pending = pending;
+        conn->fd = -1;
+        conn->upstream_fd = -1;
+        conn->pending_ops = 0;
+        relay = {};
+        loop->free_conn(*conn);
+    }
+}
+
+TEST(flight_ledger, handler_wait_rejects_replacement_and_retires_once) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = 42;
+    const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    const auto pending = backend.pending;
+    REQUIRE(loop->arm_throttle_timer(*conn, 2'000'000));
+    const auto timer = conn->yield_timespec;
+    CHECK_FALSE(loop->schedule_yield_timer(*conn, 100));
+    CHECK_FALSE(loop->arm_throttle_timer(*conn, 9'000'000));
+    CHECK_EQ(conn->yield_timespec.tv_nsec, timer.tv_nsec);
+    CHECK_EQ(conn->yield_timer_gen, 1u);
+    CHECK(conn->yield_armed);
+    CHECK(conn->yield_timeout_armed);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.advanced_by(1).value);
+    CHECK_EQ(backend.sq_entries[first.slot(*backend.sq_ring_mask)].opcode, IORING_OP_TIMEOUT);
+    __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
+    backend.pending = pending;
+    loop->dispatch({conn->id, 1, 0, 0, IoEventType::HandlerTimer, 0});
+    CHECK_FALSE(conn->yield_armed);
+    CHECK_FALSE(conn->yield_timeout_armed);
+    CHECK_EQ(conn->pending_ops, 0u);
+    conn->fd = -1;
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, yield_wheel_fallback_has_no_kernel_receipt) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->recv_armed = true;
+    conn->pending_ops = 1;
+    const auto entries = backend.sq_ring_entries;
+    const auto tail = __atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE);
+    backend.disable_full_sq_flush = true;
+    backend.sq_ring_entries = 0;
+    CHECK_FALSE(loop->schedule_yield_timer(*conn, 64000));
+    CHECK_FALSE(conn->yield_armed);
+    CHECK(loop->schedule_yield_timer(*conn, 500));
+    CHECK(conn->yield_armed);
+    CHECK_FALSE(conn->yield_timeout_armed);
+    CHECK_EQ(conn->yield_timer_gen, 0u);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), tail);
+    backend.sq_ring_entries = entries;
+    backend.disable_full_sq_flush = false;
+    loop->disarm_yield_timer(*conn);
+    conn->recv_armed = false;
+    conn->pending_ops = 0;
+    loop->free_conn(*conn);
+}
+
 TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");
