@@ -872,15 +872,17 @@ bool IoUringBackend::add_first_response_recv(
     return true;
 }
 
-IoUringBackend::RecvPauseSubmission IoUringBackend::submit_recv_pause(const Connection& conn) {
+IoUringBackend::RecvPauseSubmission IoUringBackend::submit_recv_pause(Connection& conn) {
+    IoPauseGeneration generation = 0;
     if (conn.fd < 0 || conn.id >= connection_capacity || conn.recv_pause_cancel_pending ||
         conn.pending_ops == UINT32_MAX ||
+        !allocate_io_generation(conn.recv_pause_generation, generation, kRecvPauseMask) ||
         !cancel_by_user_data(encode_user_data(conn.id, IoEventType::Recv),
                              conn.id,
                              IoEventType::Recv,
-                             kPauseCancelAux))
+                             kRecvPauseBit | generation))
         return RecvPauseSubmission{-1};
-    return RecvPauseSubmission{range_int{conn.id}.value()};
+    return RecvPauseSubmission{range_int{conn.id}.value(), generation};
 }
 
 void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
@@ -888,6 +890,8 @@ void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
     bool& pending =
         upstream ? conn.upstream_recv_pause_cancel_pending : conn.recv_pause_cancel_pending;
     if (slot < 0 || slot != range_int{conn.id}.value() || pending ||
+        generation !=
+            (upstream ? conn.upstream_recv_pause_generation : conn.recv_pause_generation) ||
         (upstream && episode != conn.upstream_episode) || !try_add_to(&conn.pending_ops, 1))
         RUT_TRAP("invalid receive pause cancellation accounting");
     pending = true;
@@ -900,23 +904,24 @@ void IoUringBackend::RecvPauseSubmission::record(Connection& conn) {
 
 // Pause the multishot upstream recv by cancelling it by user_data (recv-only — it
 // never touches a concurrent upstream send, unlike a cancel-by-fd). The cancel's OWN
-// completion is tagged with the real conn_id + kPauseCancelAux, so it routes to the
+// completion is tagged with the real conn_id + a per-slot generation, so it routes to the
 // connection rather than being silently dropped: the loop counts it in pending_ops
 // (pinning the slot until it drains) and re-arms the recv only once it arrives — so
 // the in-flight cancel can never match a freshly-armed recv on the reused conn_id.
-IoUringBackend::RecvPauseSubmission IoUringBackend::submit_upstream_recv_pause(
-    const Connection& conn) {
+IoUringBackend::RecvPauseSubmission IoUringBackend::submit_upstream_recv_pause(Connection& conn) {
+    IoPauseGeneration generation = 0;
     const auto episode = conn.upstream_episode;
     if (conn.upstream_fd < 0 || conn.id >= connection_capacity ||
         !valid_upstream_episode(episode) || conn.upstream_recv_pause_cancel_pending ||
         conn.pending_ops == UINT32_MAX ||
+        !allocate_io_generation(conn.upstream_recv_pause_generation, generation, kRecvPauseMask) ||
         !cancel_by_user_data(encode_upstream_user_data(conn.id, IoEventType::UpstreamRecv, episode),
                              conn.id,
                              IoEventType::UpstreamRecv,
-                             kPauseCancelAux,
+                             kRecvPauseBit | generation,
                              episode))
         return RecvPauseSubmission{-1};
-    return RecvPauseSubmission{range_int{conn.id}.value(), episode};
+    return RecvPauseSubmission{range_int{conn.id}.value(), generation, episode};
 }
 
 bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode) {
@@ -1355,8 +1360,9 @@ bool IoUringBackend::cancel_by_user_data(
     // Encode the caller-provided conn_id/type/aux in the cancel CQE. Close-path
     // cancels use the real conn_id so dispatch can account pending_ops; mid-wait
     // timeout disarms use kCancelConnId so the cancel CQE is consumed silently.
+    // Pause cancels own the high word independently of the target episode.
     sqe->user_data =
-        io_event_uses_upstream_episode(type)
+        io_event_uses_upstream_episode(type) && (aux & kRecvPauseBit) == 0
             ? encode_upstream_user_data(conn_id, type, upstream_episode, static_cast<u8>(aux))
             : encode_user_data(conn_id, type, aux);
 
@@ -1677,7 +1683,35 @@ u32 IoUringBackend::wait(IoEvent* events,
         IoEventType type;
         u32 aux = 0;
         u32 upstream_episode = 0;
-        decode_user_data(cqe->user_data, conn_id, type, aux, upstream_episode);
+        decode_user_data(cqe->user_data, conn_id, type, aux);
+        if ((type == IoEventType::Recv || type == IoEventType::UpstreamRecv) &&
+            (aux & kRecvPauseBit) != 0) {
+            // Validate before exposing a stale cancel to batch arbitration.
+            const auto generation = aux & kRecvPauseMask;
+            if (generation == 0 || (cqe->flags & (IORING_CQE_F_BUFFER | IORING_CQE_F_MORE)) != 0 ||
+                !conns || conn_id >= max_conns) {
+                protocol_failure();
+                break;
+            }
+            const auto& conn = conns[conn_id];
+            const bool upstream = type == IoEventType::UpstreamRecv;
+            const bool owned = upstream ? conn.upstream_recv_pause_cancel_pending ||
+                                              conn.upstream_close_pause_cancel_owned
+                                        : conn.recv_pause_cancel_pending;
+            if (!owned || generation != (upstream ? conn.upstream_recv_pause_generation
+                                                  : conn.recv_pause_generation)) {
+                ++head;
+                continue;
+            }
+            if (upstream)
+                upstream_episode = conn.upstream_close_pause_cancel_owned
+                                       ? conn.upstream_close_episode
+                                       : conn.upstream_episode;
+            events[count].pause_generation = generation;
+            aux = kPauseCancelAux;
+        } else if (io_event_uses_upstream_episode(type)) {
+            decode_user_data(cqe->user_data, conn_id, type, aux, upstream_episode);
+        }
 
         // Dispatch an already completed downstream send before copying
         // or publishing a later receive for that same connection. A sequential

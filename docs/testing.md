@@ -218,8 +218,13 @@ until terminal completion. Upstream registration checks the slot and
 episode. Dispatch ignores upstream pause completions without a matching
 receive owner before generic stale-event accounting can debit the count.
 A live matching nonterminal cancel or count underflow quarantines the slot.
-These checks cannot distinguish repeated cancellations with identical
-slot, episode and tag.
+Each slot has separate 31-bit upstream and downstream pause counters.
+The cancel SQE targets the original receive token. Its own user_data
+contains a marker and the next generation in the high word. The counters
+survive connection reset and refuse to wrap. A failed submission may skip
+a number. Harvest checks ownership and generation before exposing an event
+to batch processing, then dispatch rechecks generation before accounting.
+The upstream episode is recovered from the matching live or closing owner.
 
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside

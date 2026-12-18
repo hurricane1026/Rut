@@ -96,6 +96,12 @@ struct NonUpstreamUserData {
     u32 generation = 0;
 };
 
+// Only receive cancel CQEs use this layout. Their target still carries
+// its original user_data, including the upstream episode.
+using IoPauseGeneration = u32;  // RUT_32BIT: PROTOCOL high word of io_uring user_data.
+inline constexpr IoPauseGeneration kRecvPauseBit = 0x80000000u;
+inline constexpr IoPauseGeneration kRecvPauseMask = 0x7fffffffu;
+
 inline constexpr u32 kNonUpstreamSendCancelBit = 0x80000000u;
 inline constexpr u32 kNonUpstreamSendGenerationMask = 0x7FFFFFFFu;
 inline constexpr u32 kResponseReadTimerCancelBit = 0x80000000u;
@@ -233,6 +239,7 @@ struct IoEvent {
     // consumed. A -ENOBUFS produced after a selected buffer's bytes were
     // dropped leaves this clear.
     u8 provided_ring_empty = 0;
+    IoPauseGeneration pause_generation = 0;
 };
 
 // A full positive copy must cover exactly the next interval in the buffer.
@@ -256,7 +263,8 @@ inline constexpr bool valid_response_read_timer_transport_event(const IoEvent& e
            event.more == 0 && event.aux == 0 && event.upstream_episode == 0 &&
            event.copy_witness == IoEventCopyWitness::None && event.copy_deadline_generation == 0 &&
            event.copy_deadline_profile == 0 && event.copy_deadline_method == 0xffu &&
-           event.copy_begin == 0 && event.copy_end == 0 && event.provided_ring_empty == 0;
+           event.copy_begin == 0 && event.copy_end == 0 && event.provided_ring_empty == 0 &&
+           event.pause_generation == 0;
 }
 
 inline constexpr bool io_event_is_tagged_stale(const IoEvent& event, u32 current_episode) {

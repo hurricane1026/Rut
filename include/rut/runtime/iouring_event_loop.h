@@ -8798,6 +8798,14 @@ public:
             case IoEventType::UpstreamSend:
                 if (ev.conn_id < slots_initialized) {
                     auto& conn = conns[ev.conn_id];
+                    // A previously harvested event may outlive a re-arm within
+                    // this batch. Fence it before close or live accounting.
+                    if (ev.aux == kPauseCancelAux &&
+                        ((ev.type == IoEventType::Recv &&
+                          ev.pause_generation != conn.recv_pause_generation) ||
+                         (ev.type == IoEventType::UpstreamRecv &&
+                          ev.pause_generation != conn.upstream_recv_pause_generation)))
+                        break;
                     if (dispatch_health_probe_event(conn, ev)) break;
                     if (ev.type == IoEventType::Send && consume_tagged_send_close_event(conn, ev))
                         break;
