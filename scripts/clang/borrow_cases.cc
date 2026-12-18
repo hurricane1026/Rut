@@ -452,6 +452,74 @@ void fixed_callbacks(const Entry& item RUT_NOESCAPE, void (*unknown)(const Entry
     mutable_callback(item);
 }
 
+// Both failed submissions and cancellation races must use stable storage.
+void submit_buffer(const u8* data RUT_ASYNC_RETAINED);
+void receive_buffer(u8* data RUT_ASYNC_RETAINED);
+void defer_callback(void (*callback)(void*), void* context RUT_ASYNC_RETAINED);
+void defer_entry(const Entry* value RUT_ASYNC_RETAINED) {
+    (void)value;
+}
+
+void async_storage(bool choose, u8* pool, void (*callback)(void*)) {
+    static const u8 stable[] = {1, 2};
+    u8 bytes[2]{};
+    const auto* alias = bytes + 1;
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    submit_buffer(alias);
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    submit_buffer(choose ? stable : bytes);
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    receive_buffer(&bytes[0]);
+    Entry item{};
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    defer_callback(callback, static_cast<void*>(&item));
+    const auto send = &submit_buffer;
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    send(bytes);
+    u8* selected = pool;
+    if (choose) selected = bytes;
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    receive_buffer(selected);
+    submit_buffer(stable);
+    receive_buffer(pool);
+    defer_callback(callback, pool);
+}
+
+struct AsyncQueue {
+    void send(const u8* data RUT_ASYNC_RETAINED);
+    void cancel();
+};
+
+template <typename Queue>
+void async_member(Queue& queue) {
+    struct Frame {
+        u8 data[2];
+    };
+    Frame frame{};
+    // escape-error@+1 {{asynchronous operation retains stack storage}}
+    queue.send(frame.data);
+    queue.cancel();
+}
+
+void async_loop(AsyncQueue& queue, u8* pool, i64 count) {
+    async_member(queue);
+    u8 local{};
+    while (count > 0) {
+        // escape-error@+1 {{asynchronous operation retains stack storage}}
+        queue.send(pool);
+        pool = &local;
+        --count;
+    }
+}
+
+void async_borrows(const Entries& entries RUT_NOESCAPE, Owner& owner) {
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    defer_entry(&entries[0]);
+    const auto view = owner.borrow();
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    defer_entry(&*view);
+}
+
 struct EntryRef {
     const Entry& item;
 };

@@ -3834,7 +3834,9 @@ public:
 
     // Raw client send — bytes go to the wire as-is (plaintext, or already-
     // encrypted ciphertext from the TLS layer).
-    bool submit_send_raw(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_raw(Connection& c,
+                                       const u8* buf RUT_ASYNC_RETAINED,
+                                       IoUringBackend::SqeLength len) {
         // The direct-write paths below can put bytes on the wire before submitting an SQE.
         if (!send_result_fits(len)) return false;
         const auto phase = c.response_read_deadline_post_commit_phase;
@@ -4010,7 +4012,9 @@ public:
 
     static constexpr bool supports_buffered_send_vector() { return true; }
 
-    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
+    [[nodiscard]] bool submit_send_impl(Connection& c,
+                                        const u8* buf RUT_ASYNC_RETAINED,
+                                        i64 length) {
         range_int<0, __int128_t{INT32_MAX} + 1> admitted;
         if (!admitted.try_set(length)) {
             if (c.tls_active) close_conn(c);
@@ -4087,7 +4091,9 @@ public:
         return false;
     }
 
-    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
+                                                 const u8* buf RUT_ASYNC_RETAINED,
+                                                 i64 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
             c.pending_ops++;
             c.upstream_send_armed = true;

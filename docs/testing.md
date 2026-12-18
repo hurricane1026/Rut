@@ -184,6 +184,25 @@ prove pointer bounds or model arbitrary casts, dynamic dispatch or aliases
 hidden behind external calls. External declarations still require trusted
 contracts.
 
+### Asynchronous buffer lifetime
+
+`RUT_ASYNC_RETAINED` marks a parameter whose address the operation can keep
+after the call. The event loop and backend send paths use it for payloads,
+including upstream sends. The io_uring backend also marks the direct receive
+destination and send vector. A cancellation request alone does not establish
+that the operation has stopped using the storage.
+
+The plugin rejects known stack addresses at these calls, including local
+arrays, address-taking, offsets, casts, conditional choices and local pointer
+assignments. The same contract can mark the context of a deferred callback.
+A visible function body does not override the retention annotation for a
+borrowed element. Use storage owned through completion, such as a connection
+buffer, and keep the existing completion and cancellation accounting.
+
+This check cannot establish the lifetime of an arbitrary incoming pointer,
+verify that a pool lease stays live, or infer retention through every wrapper.
+It does not prove that the correct completion retired a particular operation.
+
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.

@@ -25,6 +25,8 @@
     [[clang::param_typestate(unconsumed)]] [[clang::return_typestate(consumed)]]
 #define RUT_LIFETIMEBOUND [[clang::lifetimebound]]
 #define RUT_NOESCAPE [[clang::noescape]]
+// The operation can retain this address until terminal completion.
+#define RUT_ASYNC_RETAINED [[clang::annotate("rut.async_retained")]]
 #else
 #define RUT_CONSUMABLE(state)
 #define RUT_RETURN_TYPESTATE(state)
@@ -35,6 +37,7 @@
 #define RUT_CONSUME_PARAM
 #define RUT_LIFETIMEBOUND
 #define RUT_NOESCAPE
+#define RUT_ASYNC_RETAINED
 #endif
 
 // Clang tracks a shared capability for the lifetime of each Borrow guard.
