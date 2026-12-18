@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## JWT token cursor and base64url bounds
+
+The [JWT decoder report](jwt-cursor-bounds.md) removes all 16 remaining ES256/
+RS256 decoder candidates. All signature/group tests and 300,000 differential
+cases pass normal and sanitizer/leak runs. The project retains 310 entries.
+
 ## Metadata, policy counts and typed allocation alignment
 
 The [metadata/policy report](metadata-policy-alignment.md) removes 41 candidates

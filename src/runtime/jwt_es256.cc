@@ -13,52 +13,54 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     if (!result_length) return false;
     *result_length = 0;
     if (capacity < 0 || (capacity && !out)) return false;
-    i64 length = 0;
+    range_int<0, kMaxEncodedTokenBytes + 1> length;
     range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> input_size;
     if (!input_size.try_set(in.len.value()) || (in.len.value() != 0 && in.ptr == nullptr) ||
         in.len.value() % 4 == 1)
         return false;
     const i64 input_len = input_size.value();
-    u32 accumulator = 0;
-    u32 bits = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> accumulator;
+    range_int<0, 8> bits;
     for (i64 i = 0; i < input_len; ++i) {
         const char kC = in.ptr[i];
-        u32 value = 0;
+        range_int<0, 64> value;
         const i64 ch = range_int{kC}.value();
         range_int<'A', 'Z' + 1> upper;
         range_int<'a', 'z' + 1> lower;
         range_int<'0', '9' + 1> digit;
         if (upper.try_set(ch))
-            value = (upper - range_constant<'A'>()).to<u8>();
+            value = (upper - range_constant<'A'>());
         else if (lower.try_set(ch))
-            value = (lower - range_constant<'a'>() + range_constant<26>()).to<u8>();
+            value = (lower - range_constant<'a'>() + range_constant<26>());
         else if (digit.try_set(ch))
-            value = (digit - range_constant<'0'>() + range_constant<52>()).to<u8>();
+            value = (digit - range_constant<'0'>() + range_constant<52>());
         else if (kC == '-')
-            value = 62;
+            value = range_constant<62>();
         else if (kC == '_')
-            value = 63;
+            value = range_constant<63>();
         else
             return false;
-        accumulator = (accumulator << 6) | value;
-        if (!(range_int{bits} + range_int<6, 7>{}).to(&bits)) return false;
-        if (bits >= 8) {
-            if (!(range_int{bits} - range_int<8, 9>{}).to(&bits)) return false;
+        accumulator = bounded_remainder<(u64{1} << 32)>(accumulator.scaled_by<64>().to_u64() |
+                                                        value.to_u64());
+        const auto incoming_bits = bits + range_constant<6>();
+        bits = bounded_remainder<8>(incoming_bits.to_u64());
+        if (incoming_bits >= 8) {
             if (length == capacity) return false;
-            out[length++] = static_cast<char>((accumulator >> bits) & 255);
+            reinterpret_cast<u8*>(out)[(length++).index()] =
+                bounded_remainder<256>(accumulator.to_u64() >> bits.value()).to<u8>();
         }
     }
     if (bits == 0) {
-        *result_length = length;
+        *result_length = length.value();
         return true;
     }
     range_int<0, 8> tail_bits;
-    if (!tail_bits.try_set(bits)) return false;
+    if (!tail_bits.try_set(bits.value())) return false;
     range_int<1, 129> mask_limit;
     if (!mask_limit.try_set(1 << tail_bits.to<u32>())) return false;
     const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
-    if ((accumulator & mask) != 0) return false;
-    *result_length = length;
+    if ((accumulator.to_u64() & mask) != 0) return false;
+    *result_length = length.value();
     return true;
 }
 struct Publication {
@@ -97,10 +99,10 @@ struct Publication {
     range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> checked_token;
     if (!checked_token.try_set(token.len.value())) return false;
     const i64 token_len = checked_token.value();
-    i64 first = token_len;
-    i64 second = token_len;
-    for (i64 i = 0; i < token_len; ++i) {
-        if (token.ptr[i] != '.') continue;
+    auto first = checked_token;
+    auto second = checked_token;
+    for (range_int<0, kMaxEncodedTokenBytes + 1> i; i < token_len; ++i) {
+        if (token.ptr[i.index()] != '.') continue;
         if (first == token_len)
             first = i;
         else if (second == token_len)
@@ -108,7 +110,8 @@ struct Publication {
         else
             return false;
     }
-    if (first == 0 || first == token_len || second <= first + 1 || second >= token_len - 1)
+    if (first == 0 || first == token_len || second <= (first + range_constant<1>()).value() ||
+        second >= (checked_token - range_constant<1>()).value())
         return false;
     char header[1024];
     i64 length = 0;
@@ -157,14 +160,17 @@ struct Publication {
         candidate_id = selected.kid;
     }
     char signature[64];
-    if (!decode({token.ptr + second + 1, token_len - second - 1},
+    if (!decode(token.slice((second + range_constant<1>()).value(), checked_token.value()),
                 signature,
                 sizeof(signature),
                 &length) ||
         !verifier->verify({token.ptr, second}, {signature, length}))
         return false;
     const i64 kLimit = capacity < json::kMaxBytes ? capacity : json::kMaxBytes;
-    if (!decode({token.ptr + first + 1, second - first - 1}, payload_out, kLimit, &length) ||
+    if (!decode(token.slice((first + range_constant<1>()).value(), second.value()),
+                payload_out,
+                kLimit,
+                &length) ||
         !document.parse({payload_out, length}) || document.nodes[0].kind != json::Kind::Object)
         return false;
     *payload_len = length;

@@ -977,6 +977,16 @@ block growth, reset, SlicePool ownership and destructor responsibility are
 unchanged. Over-aligned allocations may reserve additional padding; no new heap
 allocator or block ownership path is introduced.
 
+ES256/RS256 token decoding retains the encoded-token byte budget in delimiter
+positions and decoded output counts. Signature/payload extraction uses admitted
+slices. Base64url sextets carry 0–63, pending bits carry 0–7, and accumulation
+widens before scaling by 64. An explicit modulo 2^32 preserves the existing
+rolling accumulator semantics without an overflowing intermediate. Modulo eight
+retains the next pending-bit range; emitted bytes are stored through unsigned
+byte aliases, preserving all octets on either plain-char ABI. Canonical tail
+checks, partial failure writes, signature verification and publication order are
+unchanged; no cryptographic algorithm or token-size limit changes.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code
