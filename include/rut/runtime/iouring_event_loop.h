@@ -3403,6 +3403,7 @@ private:
         input.pending_ops = range_int{c.pending_ops}.value();
         input.batch_reuse_pinned = response_read_batch_reuse_pinned(cid);
         input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
+        input.recv_close_cancel_owned = c.recv_close_cancel_owned;
         input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
@@ -3650,6 +3651,7 @@ public:
         const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
         const bool pause_cancel_pending = c.recv_pause_cancel_pending;
+        const bool recv_close_cancel_owned = c.recv_close_cancel_owned;
         const bool recv_owned = c.recv_generation != 0 && c.recv_armed;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
@@ -3700,6 +3702,7 @@ public:
         conns[cid].tls_out_slice = tout;
         FlightLedger::record_submission(conns[cid], ops);
         conns[cid].recv_pause_cancel_pending = pause_cancel_pending;
+        conns[cid].recv_close_cancel_owned = recv_close_cancel_owned;
         conns[cid].recv_armed = recv_owned;
         conns[cid].upstream_retiring_episode = retiring_episode;
         conns[cid].upstream_retirement_active = retirement_active;
@@ -9060,12 +9063,10 @@ public:
                     // cancel's tagged completion carries no bytes and must not
                     // clear/rearm the target's recv_armed state.
                     if (ev.type == IoEventType::Recv && ev.aux == kDownstreamCloseCancelAux) {
-                        if (ev.more || !FlightLedger::consume_completion(conn, flight.claim())) {
-                            conn.flight_accounting_quarantined = true;
-                            backend.fatal_error.store(EPROTO, std::memory_order_release);
-                            running_.store(false, std::memory_order_release);
+                        if (ev.non_upstream_generation != conn.recv_generation ||
+                            !conn.recv_close_cancel_owned)
                             break;
-                        }
+                        if (!retire_completion(conn, flight.claim())) break;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }

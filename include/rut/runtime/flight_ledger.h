@@ -25,6 +25,7 @@ struct FlightQuiescenceInput {
     bool batch_reuse_pinned = false;
     bool recv_pause_cancel_pending = false;
     bool recv_target_owned = false;
+    bool recv_close_cancel_owned = false;
     bool upstream_retirement_active = false;
     bool upstream_retirement_has_owned = false;
     bool upstream_close_has_owned = false;
@@ -36,7 +37,7 @@ struct FlightQuiescenceInput {
 
     [[nodiscard]] constexpr bool is_quiescent() const {
         return pending_ops == 0 && !batch_reuse_pinned && !recv_pause_cancel_pending &&
-               !recv_target_owned && !upstream_retirement_active &&
+               !recv_target_owned && !recv_close_cancel_owned && !upstream_retirement_active &&
                !upstream_retirement_has_owned && !upstream_close_has_owned &&
                !chain_direct_recv_active && !relay_has_owned && response_read_timer_neutral &&
                !deadline_send_close_has_owned && !flight_accounting_quarantined;
@@ -424,7 +425,7 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
     friend class CompletionDispatch;
     friend struct FlightLedger;
     static constexpr i64 kConsumed = -2;
-    enum class Owner : u8 { Other, RecvTarget, RecvPause };
+    enum class Owner : u8 { Other, RecvTarget, RecvPause, RecvClose };
     struct Identity {
         i64 slot = -1;
         IoRecvGeneration generation = 0;
@@ -475,7 +476,11 @@ public:
                 if (ev.non_upstream_generation != 0) return;
                 identity.owner = CompletionProof::Owner::RecvPause;
                 identity.generation = ev.pause_generation;
-            } else if (ev.aux != kDownstreamCloseCancelAux) {
+            } else if (ev.aux == kDownstreamCloseCancelAux) {
+                if (ev.pause_generation != 0 || ev.has_buf) return;
+                identity.owner = CompletionProof::Owner::RecvClose;
+                identity.generation = ev.non_upstream_generation;
+            } else {
                 return;
             }
         } else if (ev.type != IoEventType::Send && ev.type != IoEventType::HandlerTimer &&
@@ -510,11 +515,14 @@ struct FlightLedger {
         const auto id = proof.consume();
         const bool target = id.owner == CompletionProof::Owner::RecvTarget;
         const bool pause = id.owner == CompletionProof::Owner::RecvPause;
+        const bool close_cancel = id.owner == CompletionProof::Owner::RecvClose;
         // Recheck at consumption, even if a different dispatch already
         // harvested this CQE. Generation zero denotes an untagged target.
         if (id.slot < 0 || id.slot != range_int{conn.id}.value() ||
             (target &&
              (id.generation != conn.recv_generation || (id.generation != 0 && !conn.recv_armed))) ||
+            (close_cancel &&
+             (id.generation != conn.recv_generation || !conn.recv_close_cancel_owned)) ||
             (pause &&
              (id.generation != conn.recv_pause_generation || !conn.recv_pause_cancel_pending))) {
             conn.flight_accounting_quarantined = true;
@@ -523,6 +531,7 @@ struct FlightLedger {
         if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
         if (target && id.generation != 0) conn.recv_armed = false;
         if (pause) conn.recv_pause_cancel_pending = false;
+        if (close_cancel) conn.recv_close_cancel_owned = false;
         return true;
     }
 

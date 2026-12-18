@@ -806,9 +806,10 @@ IoUringBackend::RecvSubmission IoUringBackend::submit_recv(Connection& conn,
                                                            bool bounded,
                                                            SqeLength available) {
     IoRecvGeneration generation = 0;
-    if (conn.id >= connection_capacity || conn.recv_armed || conn.recv_pause_cancel_pending ||
-        conn.recv_pause_target_inflight || conn.pending_ops == UINT32_MAX ||
-        !allocate_io_generation(conn.recv_generation, generation, kRecvTargetMask) ||
+    if (conn.id >= connection_capacity || conn.recv_armed || conn.recv_close_cancel_owned ||
+        conn.recv_pause_cancel_pending || conn.recv_pause_target_inflight ||
+        conn.pending_ops == UINT32_MAX ||
+        !allocate_io_generation(conn.recv_generation, generation, kRecvGenerationMax) ||
         !queue_recv(conn.fd, conn.id, bounded, available, generation))
         return RecvSubmission{-1};
     return RecvSubmission{range_int{conn.id}.value(), generation};
@@ -1123,6 +1124,12 @@ void IoUringBackend::CancelSubmission::record(Connection& conn) {
     switch (kind) {
         case Kind::Close:
             if (episode != conn.upstream_episode) RUT_TRAP("close cancellation episode changed");
+            if (recv) {
+                if (conn.recv_close_cancel_owned || !conn.recv_armed ||
+                    recv_generation != conn.recv_generation)
+                    RUT_TRAP("invalid receive close cancellation owner");
+                conn.recv_close_cancel_owned = true;
+            }
             conn.upstream_close_cancel_owned |= mask;
             conn.response_read_deadline_send_close_cancel_owned |= send;
             break;
@@ -1191,9 +1198,10 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                       !idle_return_recv_draining;
     u8 mask = 0;
     bool send = false;
+    bool downstream = false;
     const auto count = cancel(conn.fd,
                               conn.id,
-                              conn.recv_armed,
+                              conn.recv_armed && !conn.recv_close_cancel_owned,
                               conn.send_armed,
                               conn.upstream_connect_armed,
                               recv,
@@ -1204,14 +1212,17 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                               conn.yield_timer_gen,
                               &mask,
                               &send,
-                              conn.recv_generation);
+                              conn.recv_generation,
+                              &downstream);
     if (count == 0) return CancelSubmission{};
     return CancelSubmission{range_int{conn.id}.value(),
                             conn.upstream_episode,
                             CancelSubmission::Kind::Close,
                             mask,
                             count,
-                            send};
+                            send,
+                            downstream,
+                            conn.recv_generation};
 }
 
 bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode) {
@@ -1751,7 +1762,9 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     YieldTimerGeneration yield_timer_gen,
     u8* upstream_cancel_mask,
     bool* send_cancel_owned,
-    IoRecvGeneration recv_generation) {
+    IoRecvGeneration recv_generation,
+    bool* recv_cancel_owned) {
+    if (recv_cancel_owned) *recv_cancel_owned = false;
     if (upstream_cancel_mask) *upstream_cancel_mask = 0;
     if (send_cancel_owned) *send_cancel_owned = false;
     if (connection_capacity == 0 || conn_id >= connection_capacity) return 0;
@@ -1767,12 +1780,20 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
             RUT_TRAP("cancel submission count exceeded its fixed bound");
     };
     if (recv_armed) {
+        IoRecvGeneration tag = kDownstreamCloseCancelAux;
+        if (recv_generation != 0) {
+            tag = recv_generation;
+            if (tag > kRecvGenerationMax || !try_add_to(&tag, kRecvCloseBias))
+                RUT_TRAP("invalid close cancellation generation");
+        }
         if (cancel_by_user_data(
                 encode_user_data(conn_id, IoEventType::Recv, recv_target_tag(recv_generation)),
                 conn_id,
                 IoEventType::Recv,
-                kDownstreamCloseCancelAux))
+                tag)) {
             record_submission();
+            if (recv_cancel_owned) *recv_cancel_owned = true;
+        }
     }
     if (send_armed) {
         const u32 generation = conn_id < connection_capacity ? send_state[conn_id].generation : 0;
@@ -2187,6 +2208,15 @@ u32 IoUringBackend::wait(IoEvent* events,
                 break;
             }
             aux = 0;
+        } else if (type == IoEventType::Recv && aux > kRecvCloseBias) {
+            // Both high bits are clear. Keep the generation through dispatch
+            // so an already harvested CQE cannot debit a reused slot.
+            if (!(range_int{aux} - range_int{kRecvCloseBias})
+                     .to(&events[count].non_upstream_generation)) {
+                protocol_failure();
+                break;
+            }
+            aux = kDownstreamCloseCancelAux;
         } else if (io_event_uses_upstream_episode(type)) {
             decode_user_data(cqe->user_data, conn_id, type, aux, upstream_episode);
         }

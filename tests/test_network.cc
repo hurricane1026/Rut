@@ -48102,6 +48102,7 @@ TEST(iouring_downstream_recv_barrier, close_cancel_count_is_not_payload_and_acco
         Connection& conn = *fixture.conns[0];
         const u32 conn_id = conn.id;
         const u16 buffer_tail_before = fixture.buffer_tail();
+        conn.recv_close_cancel_owned = true;
         conn.pending_ops = 2;  // recv target + close cancel SQE
         if (cancel_first) {
             fixture.append_close_cancel(conn, 1);
@@ -48140,6 +48141,7 @@ TEST(iouring_downstream_recv_barrier, frozen_duplicate_target_cannot_steal_cance
         if (!fixture.init()) SKIP("io_uring unavailable");
         Connection& conn = *fixture.conns[0];
         const u32 conn_id = conn.id;
+        conn.recv_close_cancel_owned = true;
         conn.pending_ops = 2;  // recv target + close cancel SQE; duplicate owns neither
         if (cancel_first) fixture.append_close_cancel(conn, 1);
         fixture.append_terminal(conn, -ECANCELED);
@@ -48818,7 +48820,8 @@ TEST(iouring_downstream_ring_empty, terminal_for_a_closed_connection_reclaims_th
     REQUIRE_LT(loop->conns[id].fd, 0);
     REQUIRE_EQ(loop->pending_free_count, 1u);  // recv still owned, slot deferred
     loop->backend.pending = 0;
-    loop->conns[id].pending_ops = 1;  // only the recv target remains in flight
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
+    REQUIRE_EQ(loop->conns[id].pending_ops, 1u);  // only the recv target remains in flight
     loop->conns[id].recv_armed = true;
     const u32 free_before = loop->free_top;
     f.terminal(-ENOBUFS);
@@ -51174,7 +51177,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
                 // owners after Connection: close.  Consume both terminal CQEs;
                 // the terminal-consumed matrix shape has no such ledger.
                 loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-                loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+                loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
             }
             CHECK_EQ(loop->conns[id].pending_ops, 0u);
             CHECK_FALSE(loop->conns[id].upstream_slot_held);
@@ -52113,7 +52116,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             // Consume the real logical target and cancel completions rather
             // than erasing the pending ledger in fixture cleanup.
             loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-            loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+            loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
             loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::UpstreamSend, 0, 0, episode});
             loop->dispatch({id,
                             -ENOENT,
@@ -53281,7 +53284,7 @@ TEST(http1_pipeline_generation_activation,
                     CHECK_EQ(loop->conns[id].pending_ops, terminal_downstream_recv ? 0u : 2u);
                     if (!terminal_downstream_recv) {
                         loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-                        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+                        loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
                         CHECK_EQ(loop->conns[id].pending_ops, 0u);
                     }
                 } else {
@@ -56081,7 +56084,7 @@ TEST(iouring_preconnect_failure, complete_buffered_get_socket_create_honors_expl
     CHECK_EQ(loop->pending_free_count, 1u);
     loop->dispatch(make_recv_target_event(loop->conns[id], -ECANCELED, false));
     CHECK_EQ(conn->pending_ops, 1u);
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
     close(downstream[1]);
@@ -56933,7 +56936,7 @@ TEST(iouring_preconnect_failure,
         u8 byte = 0;
         CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
         loop->dispatch(make_recv_target_event(loop->conns[id], -ECANCELED, false));
-        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
+        loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
         CHECK_EQ(loop->pending_free_count, 0u);
         CHECK_EQ(loop->free_top, free_before);
         close(fixture.peer_fd);
@@ -56969,7 +56972,7 @@ TEST(iouring_preconnect_failure, staged_submit_false_after_flush_fails_closed_wi
     u8 byte = 0;
     CHECK_EQ(recv(fixture.peer_fd, &byte, 1, 0), 0);
     loop->dispatch(make_recv_target_event(loop->conns[id], -ECANCELED, false));
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
     close(fixture.peer_fd);
@@ -57945,7 +57948,7 @@ TEST(iouring_prebuilt, invalid_preflight_and_header_error_never_claim_completion
     // its target and cancel completion each own one remaining count.
     loop->dispatch({conn.id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(conn.pending_ops, 1u);
-    loop->dispatch({conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(conn, -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
     if (fixture.peer_fd >= 0) close(fixture.peer_fd);
@@ -58200,8 +58203,10 @@ TEST(iouring_prebuilt, header_send_duplicates_and_invalid_terminals_do_not_steal
                 test.header_target_remains_live && i < 2 ? IoEventType::Send : IoEventType::Recv;
             if (type == IoEventType::Send)
                 loop->dispatch(ordinary_send_event(closed, -ECANCELED, false, i == 1));
+            else if (i == test.downstream_records - 1u)
+                loop->dispatch(make_recv_close_cancel_event(closed, -ENOENT));
             else
-                loop->dispatch({id, -ECANCELED, 0, 0, type, 0});
+                loop->dispatch(make_recv_target_event(closed, -ECANCELED));
         }
         CHECK_EQ(loop->pending_free_count, 0u);
         CHECK_EQ(loop->free_top, free_before);
@@ -58269,7 +58274,7 @@ TEST(iouring_prebuilt, close_after_header_bookkeeping_pins_retired_send_sources)
     drain_prebuilt_d2_retirement(loop, closed, kUpstreamOpSend, true);
     CHECK_EQ(closed.pending_ops, 2u);
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before);
     CHECK_EQ(loop->conns[id].recv_slice.data(), nullptr);
@@ -58510,7 +58515,7 @@ TEST(iouring_parse_failure, non_admissible_causes_and_upload_state_close_before_
                         kUpstreamCloseCancelAux,
                         fixture.episode});
         loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
         close(fixture.peer_fd);
         fixture.peer_fd = -1;
         fixture.conn = nullptr;
@@ -61102,7 +61107,7 @@ TEST(response_read_deadline, batch_expiry_revalidates_the_authoritative_bundle) 
     loop->dispatch(
         {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamCloseCancelAux, episode});
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     u8 byte = 0;
     CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
     close(fixture.peer_fd);
@@ -61248,7 +61253,7 @@ TEST(response_read_deadline, eof_or_error_beats_pending_expiry_in_both_batch_ord
             __atomic_store_n(loop->backend.sq_tail, sq_tail, __ATOMIC_RELEASE);
             loop->backend.pending = fixture.backend_pending_before;
             loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-            loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+            loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
             u8 byte = 0;
             CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
             close(fixture.peer_fd);
@@ -61331,7 +61336,7 @@ TEST(response_read_deadline, stale_owner_never_wins_and_client_close_reclaims_on
         loop->dispatch(
             {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamCloseCancelAux, episode});
         loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns);
         u8 byte = 0;
         CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
@@ -61371,7 +61376,7 @@ TEST(response_read_deadline, stale_owner_never_wins_and_client_close_reclaims_on
         loop->dispatch(
             {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamCloseCancelAux, episode});
         loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-        loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+        loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
         CHECK_EQ(loop->free_top, IoUringEventLoop::kMaxConns);
         u8 byte = 0;
         CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
@@ -62370,7 +62375,7 @@ TEST(response_read_deadline, invalid_batch_pin_blocks_same_batch_accept_reuse) {
     loop->free_top = 0;
     const IoEvent events[] = {
         {id, 0, 0, 0, IoEventType::Recv, 0},
-        {id, -ENOENT, 0, 0, IoEventType::Recv, 0},
+        make_recv_close_cancel_event(loop->conns[id], -ENOENT),
         {id, 0, 0, 0, IoEventType::UpstreamRecv, 0, 0, episode},
         {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamCloseCancelAux, episode},
         {0, accepted[0], 0, 0, IoEventType::Accept, 0},
@@ -64890,7 +64895,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
     CHECK_LE(before_drain, 0);
     if (before_drain < 0) CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     if (before_drain < 0) CHECK_EQ(recv(fixture.peer_fd, &byte, 1, MSG_DONTWAIT), 0);
     __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = fixture.backend_pending_before;
@@ -77999,7 +78004,7 @@ TEST(iouring_timeout_policy, timer_rearm_bounds_a_stuck_rendezvous) {
     loop->dispatch(ordinary_send_event(loop->conns[id], -ECANCELED));
     loop->dispatch(ordinary_send_event(loop->conns[id], -ENOENT, false, true));
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
     close(fixture.peer_fd);
@@ -79907,7 +79912,7 @@ TEST(iouring_retirement, downstream_close_during_second_retirement_reclaims_exac
     CHECK_EQ(loop->pending_free_count, 1u);
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(closed.pending_ops, 1u);
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
@@ -79915,7 +79920,7 @@ TEST(iouring_retirement, downstream_close_during_second_retirement_reclaims_exac
 
     loop->dispatch(
         {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamRetirementCancelAux, kSecond});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(loop->free_top, free_before + 1u);
     close(downstream[1]);
 }
@@ -79981,7 +79986,7 @@ TEST(iouring_retirement, latest_tombstone_composes_with_request_three_close_ledg
     CHECK_EQ(closed.upstream_close_target_owned, 0u);
     CHECK_EQ(closed.upstream_close_cancel_owned, 0u);
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
@@ -81105,7 +81110,7 @@ TEST(iouring_boundary, resumed_forward_connect_closes_and_reclaims_after_exact_s
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(closed.pending_ops, 1u);
     CHECK_EQ(loop->pending_free_count, 1u);
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+    loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
