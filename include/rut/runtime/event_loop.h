@@ -1780,24 +1780,27 @@ public:
         destroy_slot_storage();
     }
 
-    [[nodiscard]] static FlightQuiescenceInput quiescence_input_for(const Connection& c) {
+private:
+    // Build the snapshot from the same live slot that the proof identifies.
+    [[nodiscard]] QuiescentProof prove_slot_quiescent(ConnectionSlotIndex slot) const {
+        const auto cid = slot.template to<decltype(Connection::id)>();
+        const Connection& c = conns[cid];
         FlightQuiescenceInput input{};
         input.pending_ops = range_int{c.pending_ops}.value();
         input.response_read_timer_neutral = c.response_read_timer_owner_is_neutral();
         input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
                                               c.response_read_deadline_send_close_cancel_owned;
         input.flight_accounting_quarantined = c.flight_accounting_quarantined;
-        return input;
+        return FlightLedger::try_prove_quiescent(slot.value(), input);
     }
 
-    // Single reclamation sink for async-backend slots: callers must present an
-    // unforgeable QuiescentProof minted by FlightLedger::try_prove_quiescent().
-    void finalize_quiescent_slot(Connection& c,
-                                 bool gen_exhausted,
+    // Only the proof selects both the buffers to release and the slot to recycle.
+    void finalize_quiescent_slot(bool gen_exhausted,
                                  bool reset_slot,
-                                 ConnectionSlotIndex slot,
                                  RUT_CONSUME_PARAM QuiescentProof&& proof) {
         const i64 proven_slot = proof.consume();
+        const auto slot = checked_connection_slot(proven_slot, connection_capacity);
+        Connection& c = conns[slot.template to<decltype(Connection::id)>()];
         if (proven_slot != range_int{c.id}.value())
             RUT_TRAP("EventLoop::finalize_quiescent_slot proof/slot mismatch");
         c.ws_c2u_out.release(pool);
@@ -1820,6 +1823,7 @@ public:
                                               range_int{c.handler_gen});
     }
 
+public:
     // Reclaim a single slot from pending_free by conn_id. Frees slices,
     // pushes to free_stack, and removes from the pending_free array.
     // Called inline from dispatch() when a stale CQE completes reclamation,
@@ -1827,8 +1831,8 @@ public:
     void reclaim_slot(u32 cid) {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (cid >= connection_capacity) return;
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(range_int{cid}.value(),
-                                                                 quiescence_input_for(conns[cid]));
+        QuiescentProof proof =
+            prove_slot_quiescent(checked_connection_slot(cid, connection_capacity));
         if (!proof) return;
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
@@ -1850,8 +1854,7 @@ public:
             proof.dismiss();
             return;
         }
-        finalize_quiescent_slot(
-            conns[cid], conn_generations.exhausted(cid), false, pending_slot, proof.transfer());
+        finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
     }
 
     // CQE-driven reclamation: only reclaim slots whose in-flight I/O has
@@ -1867,11 +1870,9 @@ public:
         do {
             const auto slot = pending_free.data()[position.index()];
             const auto cid = slot.template to<decltype(Connection::id)>();
-            QuiescentProof proof = FlightLedger::try_prove_quiescent(
-                range_int{cid}.value(), quiescence_input_for(conns[cid]));
+            QuiescentProof proof = prove_slot_quiescent(slot);
             if (proof) {
-                finalize_quiescent_slot(
-                    conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
+                finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
             } else {
                 // At most one entry has been retained per earlier input slot.
                 const ConnectionSlotIndex destination = remaining.min(position);
@@ -2000,6 +2001,8 @@ public:
 
     void free_conn_impl(Connection& c) {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        if (c.id >= connection_capacity || &conns[c.id] != &c)
+            RUT_TRAP("connection does not belong to this event loop");
         c.json_arena.destroy();
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
@@ -2018,13 +2021,9 @@ public:
             // FlightLedger proves every ordinary op and independent kernel
             // owner has drained.
             QuiescentProof proof =
-                FlightLedger::try_prove_quiescent(range_int{cid}.value(), quiescence_input_for(c));
+                prove_slot_quiescent(checked_connection_slot(cid, connection_capacity));
             if (proof) {
-                finalize_quiescent_slot(c,
-                                        gen_exhausted,
-                                        true,
-                                        checked_connection_slot(cid, connection_capacity),
-                                        proof.transfer());
+                finalize_quiescent_slot(gen_exhausted, true, proof.transfer());
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
