@@ -37,7 +37,7 @@ def check_manifest() -> None:
         "include/rut/runtime/event_loop.h": (
             "kJitReadyBatchLimit = 64", "Ready batch[kJitReadyBatchLimit]",
             "count < kJitReadyBatchLimit", "cancel_ready_jit_handler(c)",
-            "c.handler_gen != batch[i].generation", "c.handler_state != batch[i].state",
+            "c.handler_gen != i.at(batch).generation", "c.handler_state != i.at(batch).state",
         ),
         "include/rut/runtime/callbacks_impl.h": ("loop->defer_jit_handler(conn)",),
         "tests/test_network.cc": ("ready_wait_shutdown_discard_never_invokes_handler",),

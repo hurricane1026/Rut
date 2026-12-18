@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/integer_conversion.h"
 #include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
@@ -263,14 +264,24 @@ public:
                           self().backend.upstream_send_state[0];
                           self().timer;
                       }) {
-            checked_index_range<UINT32_MAX> connections;
-            if (!decltype(connections)::try_make(count, &connections))
+            const auto admitted = checked_connection_count(count, connection_capacity_of(self()));
+            checked_index_range<kMaxConnectionCapacity> connections;
+            if (!decltype(connections)::try_make(admitted.value(), &connections))
                 RUT_TRAP("connection scan count exceeds its physical domain");
-            for (const auto i : connections) {
-                Connection& c = self().conns[i.template to<decltype(count)>()];
+            for (const ConnectionSlotIndex slot : connections) {
+                Connection& c = [&]() -> Connection& {
+                    if constexpr (requires { self().conns.data(); })
+                        return self().conns.data()[slot.index()];
+                    else
+                        return self().conns[slot.index()];
+                }();
                 if (!c.upstream_write_idle_expiry_pending) continue;
-                const auto& send =
-                    self().backend.upstream_send_state[i.template to<decltype(count)>()];
+                const auto& send = [&]() -> const auto& {
+                    if constexpr (requires { self().backend.upstream_send_state.data(); })
+                        return self().backend.upstream_send_state.data()[slot.index()];
+                    else
+                        return self().backend.upstream_send_state[slot.index()];
+                }();
                 if (c.fd < 0 || c.upstream_fd < 0 || c.req_start_us == 0 || c.epoch_held ||
                     c.upstream_episode != c.upstream_write_idle_episode ||
                     send.fd != c.upstream_fd || send.src.data() != c.recv_buf.data() ||
@@ -954,11 +965,12 @@ public:
                 range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
                 if (!bounded_name.try_set(len)) return false;
                 const Str requested{name, bounded_name};
-                for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < cfg->timer_count; ++i) {
-                    if (!Str{cfg->timers[i.index()].name, cfg->timers[i.index()].name_len}.eq(
-                            requested))
+                checked_index_range<RouteConfig::kMaxTimers> timers;
+                if (!decltype(timers)::try_make(cfg->timer_count, &timers)) return false;
+                for (const auto i : timers) {
+                    if (!Str{i.at(cfg->timers).name, i.at(cfg->timers).name_len}.eq(requested))
                         continue;
-                    loop.cancelled_timers[i.index()] = true;
+                    i.at(loop.cancelled_timers) = true;
                     loop.dynamic_timers.cancel_callback(
                         i.template to<decltype(cfg->timer_count)>());
                     return true;
@@ -983,13 +995,15 @@ public:
             range_int<1, sizeof(RouteConfig::TimerEntry::name)> bounded_name;
             if (!bounded_name.try_set(length)) return fail(TimerScheduleFailure::Unavailable);
             const Str requested{name, bounded_name};
-            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < cfg->timer_count; ++i) {
-                if (!Str{cfg->timers[i.index()].name, cfg->timers[i.index()].name_len}.eq(
-                        requested))
+            checked_index_range<RouteConfig::kMaxTimers> timers;
+            if (!decltype(timers)::try_make(cfg->timer_count, &timers))
+                return fail(TimerScheduleFailure::Unavailable);
+            for (const auto i : timers) {
+                if (!Str{i.at(cfg->timers).name, i.at(cfg->timers).name_len}.eq(requested))
                     continue;
-                if (loop.cancelled_timers[i.index()]) return fail(TimerScheduleFailure::Cancelled);
-                if (cfg->timers[i.index()].shard >= 0 &&
-                    range_int{cfg->timers[i.index()].shard} != loop.shard_id)
+                if (i.at(loop.cancelled_timers)) return fail(TimerScheduleFailure::Cancelled);
+                if (i.at(cfg->timers).shard >= 0 &&
+                    range_int{i.at(cfg->timers).shard} != loop.shard_id)
                     return fail(TimerScheduleFailure::ShardMismatch);
                 const auto handle = loop.schedule_dynamic_timer(
                     i.template to<decltype(cfg->timer_count)>(),

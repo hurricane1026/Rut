@@ -80,25 +80,32 @@ struct Controls {
     CacheDeltaSeconds min_fresh;
 };
 [[nodiscard]] bool controls(Str text, Controls& out, bool response) {
+    using StrByteIndex = range_int<0, INT64_MAX>;
+    const auto text_last = text.len - range_constant<1>();
     StrLength begin;
     while (begin < text.len.value()) {
         StrLength end = begin;
+        StrByteIndex end_byte;
         bool quoted = false;
-        for (; end < text.len.value(); ++end) {
-            if (text.ptr[end.index()] == '"') quoted = !quoted;
-            if (!quoted && text.ptr[end.index()] == ',') break;
-            if (text.ptr[end.index()] == '\\')
-                return false;  // conservative on escaped extension values
+        while (end_byte.try_set_at_most(end, text_last)) {
+            const char byte = text.ptr[end_byte.index()];
+            if (byte == '"') quoted = !quoted;
+            if (!quoted && byte == ',') break;
+            if (byte == '\\') return false;  // conservative on escaped extension values
+            end = end_byte + range_constant<1>();
         }
         if (quoted) return false;
         const Str item = trim(text.slice(begin.value(), end.value()));
         if (!item.len.value()) return false;
+        const auto item_last = item.len - range_constant<1>();
         StrLength separator;
-        while (separator < item.len.value() && item.ptr[separator.index()] != '=') ++separator;
+        StrByteIndex sep_byte;
+        while (sep_byte.try_set_at_most(separator, item_last) && item.ptr[sep_byte.index()] != '=')
+            separator = sep_byte + range_constant<1>();
         const Str name = trim({item.ptr, separator});
         if (!valid_name(name)) return false;
-        const bool valued = separator < item.len.value();
-        if (valued) ++separator;
+        const bool valued = sep_byte.try_set_at_most(separator, item_last);
+        if (valued) separator = sep_byte + range_constant<1>();
         const Str value = valued ? trim(item.slice(separator.value(), item.len.value())) : Str{};
         if (eq(name, "no-store", 8) || eq(name, "no-cache", 8) ||
             (response && eq(name, "private", 7)))
@@ -123,9 +130,8 @@ struct Controls {
             if (!valued || *seen || !decimal(value, target)) return false;
             *seen = true;
         }
-        if (end == text.len.value()) break;
-        begin = end;
-        ++begin;
+        if (!end_byte.try_set_at_most(end, text_last)) break;
+        begin = end_byte + range_constant<1>();
         if (begin == text.len.value()) return false;
     }
     return true;
@@ -140,19 +146,22 @@ bool hop_header(Str name) {
            eq(name, "trailer", 7) || eq(name, "upgrade", 7);
 }
 [[nodiscard]] bool token_list(Str text, bool vary) {
+    using StrByteIndex = range_int<0, INT64_MAX>;
+    const auto text_last = text.len - range_constant<1>();
     StrLength begin;
     while (begin < text.len.value()) {
         StrLength end = begin;
-        while (end < text.len.value() && text.ptr[end.index()] != ',') ++end;
+        StrByteIndex end_byte;
+        while (end_byte.try_set_at_most(end, text_last) && text.ptr[end_byte.index()] != ',')
+            end = end_byte + range_constant<1>();
         const Str name = trim(text.slice(begin.value(), end.value()));
         if (!valid_name(name)) return false;
         if (vary) {
             if (eq(name, "*", 1) || ignored_key_header(name) || hop_header(name)) return false;
         } else if (!eq(name, "close", 5) && !eq(name, "keep-alive", 10))
             return false;
-        if (end == text.len.value()) return true;
-        begin = end;
-        ++begin;
+        if (!end_byte.try_set_at_most(end, text_last)) return true;
+        begin = end_byte + range_constant<1>();
     }
     return false;
 }

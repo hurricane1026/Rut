@@ -84,9 +84,11 @@ public:
     i32 drain(Message* out, i32 limit) {
         consumer_.cached_peer = producer_.published.load(std::memory_order_acquire);
         range_int<0, __int128_t{Capacity} + 1> count;
-        while (count < limit && consumer_.local != consumer_.cached_peer) {
-            out[count.index()] = slots_[consumer_.local];
-            ++count;
+        range_int<0, Capacity> slot;
+        while (count < limit && consumer_.local != consumer_.cached_peer &&
+               slot.try_set(count.value())) {
+            out[slot.index()] = slots_[consumer_.local];
+            count = slot + range_constant<1>();
             consumer_.local = next(consumer_.local);
         }
         if (count != 0) consumer_.published.store(consumer_.local, std::memory_order_release);

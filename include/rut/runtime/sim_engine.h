@@ -91,21 +91,28 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
         result.upstream[kUpstreamCap - 1] = '\0';
 
     // Extract path from raw headers: skip "METHOD " → read until ' ' or '\r'
+    result.path[0] = '\0';
     const char* h = reinterpret_cast<const char*>(entry.raw_headers);
-    const auto len = range_int{entry.raw_header_len};
-    range_int<0, 65536> pos;
+    using HeaderCursor = range_int<0, __int128_t{CaptureEntry::kMaxHeaderLen} + 1>;
+    using HeaderIndex = range_int<0, CaptureEntry::kMaxHeaderLen>;
+    HeaderCursor len;
+    if (!len.try_set(entry.raw_header_len)) return;
+    const auto header_last = len - range_constant<1>();
+    HeaderCursor pos;
+    HeaderIndex byte_idx;
 
     // Skip method
-    while (pos.value() < len.value() && h[pos.index()] != ' ') {
-        if (!pos.try_set((pos + range_constant<1>()).value())) break;
-    }
-    if (pos.value() < len.value() && !pos.try_set((pos + range_constant<1>()).value())) return;
+    while (byte_idx.try_set_at_most(pos, header_last) && h[byte_idx.index()] != ' ')
+        pos = byte_idx + range_constant<1>();
+    if (!byte_idx.try_set_at_most(pos, header_last)) return;
+    pos = byte_idx + range_constant<1>();
 
     // Read path
     const auto path_start = pos;
-    while (pos.value() < len.value() && h[pos.index()] != ' ' && h[pos.index()] != '\r' &&
-           h[pos.index()] != '?') {
-        if (!pos.try_set((pos + range_constant<1>()).value())) break;
+    while (byte_idx.try_set_at_most(pos, header_last)) {
+        const char ch = h[byte_idx.index()];
+        if (ch == ' ' || ch == '\r' || ch == '?') break;
+        pos = byte_idx + range_constant<1>();
     }
     constexpr i64 kPathCap = sizeof(result.path);
     constexpr i64 kMaxPathLen = kPathCap - 1;
@@ -117,10 +124,14 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
         path_len = {};
     for (i64 i = 0; i < path_len.value(); i++) {
         range_int<0, kPathCap> idx;
-        if (!idx.try_set(i)) break;
-        result.path[idx.index()] = h[(path_start + idx).index()];
+        HeaderIndex src_idx;
+        if (!idx.try_set(i) || !src_idx.try_set_at_most(path_start + idx, header_last)) {
+            path_len = idx;
+            break;
+        }
+        idx.at(result.path) = h[src_idx.index()];
     }
-    result.path[path_len.index()] = '\0';
+    path_len.at(result.path) = '\0';
 }
 
 // Elapsed microseconds between two CLOCK_MONOTONIC timespecs.
