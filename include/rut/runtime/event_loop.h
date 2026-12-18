@@ -2149,7 +2149,9 @@ public:
                         // intermediate CQEs — the SQE stays armed, so the op is
                         // still in-flight and must not be counted as complete.
                         if (!ev.more) {
-                            if (conn.pending_ops > 0 && !FlightLedger::consume_completion(conn))
+                            CompletionDispatch flight(ev);
+                            if (conn.pending_ops > 0 &&
+                                !FlightLedger::consume_completion(conn, flight.claim()))
                                 break;
                             // Multishot recv ended — clear the armed flag using
                             // event type (not state) to distinguish client vs upstream.
