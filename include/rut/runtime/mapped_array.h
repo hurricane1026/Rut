@@ -107,8 +107,8 @@ public:
         }
         constructed_ = 0;
         // init_lazy checked the byte count before creating this mapping.
-        const size_t count = range_int{count_}.to<u32>();
-        munmap(ptr_, count * sizeof(T));
+        size_t bytes = 0;
+        if (!mul_overflow(range_int{count_}.to_u64(), sizeof(T), &bytes)) munmap(ptr_, bytes);
         ptr_ = nullptr;
         count_ = 0;
     }

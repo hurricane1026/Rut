@@ -11,8 +11,10 @@ namespace rut::platform {
     while (remaining != 0) {
         const ssize_t written = ::write(fd, data, remaining);
         if (written > 0) {
+            size_t next = 0;
+            if (__builtin_sub_overflow(remaining, written, &next)) return false;
             data += written;
-            remaining -= written;
+            remaining = next;
         } else if (written == 0 || errno != EINTR) {
             return false;
         }

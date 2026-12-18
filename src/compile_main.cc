@@ -19,8 +19,12 @@ bool write_all(const void* bytes, rut::u64 size) {
         ssize_t n = write(STDOUT_FILENO, data, size);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
+        rut::u64 next_size = 0;
+        if (rut::sub_overflow(
+                size, rut::range_int{n}.max(rut::range_constant<0>()).to_u64(), &next_size))
+            return false;
         data += n;
-        size -= static_cast<rut::u64>(n);
+        size = next_size;
     }
     return true;
 }

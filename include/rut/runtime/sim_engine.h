@@ -61,7 +61,11 @@ struct SimSummary {
     u64 requests_total;
 
     u32 latency_avg() const {
-        return succeeded > 0 ? static_cast<u32>(latency_sum / succeeded) : 0;
+        range_int<1, 0x100000000LL> count;
+        if (!count.try_set(succeeded)) return 0;
+        const u64 avg = latency_sum / count.to_u64();
+        range_int<0, 0x100000000LL> bounded;
+        return bounded.try_set(avg) ? bounded.to<u32>() : UINT32_MAX;
     }
 };
 
@@ -76,9 +80,10 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
     constexpr i64 kUpCopy = kUpstreamCap < kEntryUpstreamCap ? kUpstreamCap : kEntryUpstreamCap;
     i64 up_len = 0;
     for (i64 i = 0; i < kUpCopy; i++) {
-        if (entry.upstream_name[i] == '\0') break;
-        result.upstream[i] = entry.upstream_name[i];
-        up_len = i + 1;
+        range_int<0, kUpCopy> idx;
+        if (!idx.try_set(i) || entry.upstream_name[idx.index()] == '\0') break;
+        result.upstream[idx.index()] = entry.upstream_name[idx.index()];
+        up_len = (idx + range_constant<1>()).value();
     }
     if (up_len < kUpstreamCap)
         result.upstream[up_len] = '\0';
@@ -87,22 +92,35 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
 
     // Extract path from raw headers: skip "METHOD " → read until ' ' or '\r'
     const char* h = reinterpret_cast<const char*>(entry.raw_headers);
-    const i64 len = entry.raw_header_len;
-    i64 pos = 0;
+    const auto len = range_int{entry.raw_header_len};
+    range_int<0, 65536> pos;
 
     // Skip method
-    while (pos < len && h[pos] != ' ') pos++;
-    if (pos < len) pos++;  // skip space
+    while (pos.value() < len.value() && h[pos.index()] != ' ') {
+        if (!pos.try_set((pos + range_constant<1>()).value())) break;
+    }
+    if (pos.value() < len.value()) (void)pos.try_set((pos + range_constant<1>()).value());
 
     // Read path
-    const i64 path_start = pos;
-    while (pos < len && h[pos] != ' ' && h[pos] != '\r' && h[pos] != '?') pos++;
+    const auto path_start = pos;
+    while (pos.value() < len.value() && h[pos.index()] != ' ' && h[pos.index()] != '\r' &&
+           h[pos.index()] != '?') {
+        if (!pos.try_set((pos + range_constant<1>()).value())) break;
+    }
     constexpr i64 kPathCap = sizeof(result.path);
     constexpr i64 kMaxPathLen = kPathCap - 1;
-    i64 path_len = pos - path_start;
-    if (path_len > kMaxPathLen) path_len = kMaxPathLen;
-    for (i64 i = 0; i < path_len; i++) result.path[i] = h[path_start + i];
-    result.path[path_len] = '\0';
+    range_int<0, kPathCap> path_len;
+    const i64 raw_path_len = (pos - path_start).value();
+    if (!path_len.try_set(raw_path_len < 0             ? 0
+                          : raw_path_len > kMaxPathLen ? kMaxPathLen
+                                                       : raw_path_len))
+        path_len = {};
+    for (i64 i = 0; i < path_len.value(); i++) {
+        range_int<0, kPathCap> idx;
+        if (!idx.try_set(i)) break;
+        result.path[idx.index()] = h[(path_start + idx).index()];
+    }
+    result.path[path_len.index()] = '\0';
 }
 
 // Elapsed microseconds between two CLOCK_MONOTONIC timespecs.
@@ -199,11 +217,12 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
             close(fd);
             return result;
         }
-        p += n;
-        if (!remaining.try_set(remaining.value() - n)) {
+        range_int<1, kI64ExclusiveEnd> sent;
+        if (!sent.try_set(n) || !remaining.try_set((remaining - sent).value())) {
             close(fd);
             return result;
         }
+        p += sent.index();
     }
 
     // Recv response (retry on EINTR)

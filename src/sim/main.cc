@@ -59,7 +59,8 @@ int main(int argc, char** argv) {
     bool output_ok = true;
     while (output_ok && reader.next(entry) == 0) {
         const sim::SimulateResult kResult = sim::simulate_one(engine, entry);
-        summary.total++;
+        if (!try_add_to(&summary.total, u64{1}))
+            RUT_TRAP("simulate total count exceeds declared domain");
         sim::accumulate_summary(summary, kResult.verdict);
         const u32 kLen = sim::format_result(kResult, line, sizeof(line));
         output_ok = platform::write_all(STDOUT_FILENO, line, kLen);

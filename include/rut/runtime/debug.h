@@ -99,12 +99,15 @@ struct DebugBufferWriter {
     i64 len;
 
     void put_char(char c) {
-        if (cap > 0 && len < cap - 1) out[len] = c;
-        len++;
+        range_int<1, 0x7fffffffffffffffLL> capacity;
+        if (capacity.try_set(cap) && len >= 0 && len < (capacity - range_constant<1>()).value())
+            out[len] = c;
+        range_int<0, 0x7fffffffffffffffLL> current;
+        if (current.try_set(len)) len = (current + range_constant<1>()).value();
     }
 
     void put_cstr(const char* s) {
-        for (i64 i = 0; s[i] != '\0'; i++) put_char(s[i]);
+        for (const char* p = s; *p != '\0'; ++p) put_char(*p);
     }
 
     void put_integer(i64 value) {
@@ -114,8 +117,10 @@ struct DebugBufferWriter {
     }
 
     [[nodiscard]] i64 finish() {
-        if (cap > 0) {
-            const i64 pos = len < cap ? len : cap - 1;
+        range_int<1, 0x7fffffffffffffffLL> capacity;
+        if (capacity.try_set(cap)) {
+            const i64 last = (capacity - range_constant<1>()).value();
+            const i64 pos = len >= 0 && len < cap ? len : last;
             out[pos] = '\0';
         }
         return len;

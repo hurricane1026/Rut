@@ -131,18 +131,20 @@ struct UpstreamTarget {
 
     bool failover_valid() const {
         if (failover_mask == 0) return true;
-        if (addr_count == 0 || addr_count > kMaxBackends ||
-            (static_cast<u32>(failover_mask) >> addr_count) != 0)
+        range_int<1, kMaxBackends + 1> count;
+        if (!count.try_set(addr_count) ||
+            (range_int{failover_mask}.template to<u32>() >> count.to<u32>()) != 0)
             return false;
-        for (i64 i = 0; i < addr_count; ++i)
+        for (i64 i = 0; i < count.value(); ++i)
             for (i64 j = 0; j < i; ++j)
                 if (addrs[i].sin_addr.s_addr == addrs[j].sin_addr.s_addr &&
                     addrs[i].sin_port == addrs[j].sin_port)
                     return false;
         bool regular = false, backup = false;
-        for (i64 i = 0; i < addr_count; ++i) {
-            if (weights[i] == 0) continue;
-            if (failover_mask & (1u << i))
+        for (i64 i = 0; i < count.value(); ++i) {
+            range_int<0, kMaxBackends> slot;
+            if (!slot.try_set(i) || weights[slot.index()] == 0) continue;
+            if (failover_mask & (1u << slot.to<u32>()))
                 backup = true;
             else
                 regular = true;
@@ -385,12 +387,12 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         if (rule.max == 0 || rule.window_sec == 0) {
             if (rule.emit_interval_us != 0 || rule.tau_us != 0) return false;
         } else {
-            if (rule.burst == 0) return false;
+            range_int<1, 0x100000000LL> burst;
+            if (!burst.try_set(rule.burst)) return false;
             if (!rate_limit_params_representable(rule.max, rule.window_sec, rule.burst))
                 return false;
             const u64 emit = rate_limit_emit_interval_us(rule.max, rule.window_sec);
-            const i64 burst = rule.burst;
-            const i64 tolerance_intervals = burst - 1;
+            const i64 tolerance_intervals = (burst - range_constant<1>()).value();
             const __int128_t tolerance_wide = __int128_t{tolerance_intervals} * emit;
             u64 expected_tolerance = 0;
             if (!rate_limit_u128_to_u64(tolerance_wide, &expected_tolerance) ||
@@ -985,16 +987,14 @@ public:
     // Validate counts/mappings before indexing, then require every byte view
     // and exact path to live inside this RouteConfig.
     bool strict_local_response_table_is_valid() const {
-        const u32 exact_count = exact_strict_local_response_binding_count;
+        range_int<0, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> exact_count;
         if (strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
             strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes ||
-            exact_count > kMaxExactStrictLocalResponseBindings)
+            !exact_count.try_set(exact_strict_local_response_binding_count))
             return false;
-        const i64 exact_count_signed = range_int{exact_count}.template to<i64>();
         if (!exact_strict_local_response_binding_range_is_neutral(
-                exact_strict_local_response_bindings + exact_count_signed,
-                range_int{kMaxExactStrictLocalResponseBindings}.template to<i64>() -
-                    exact_count_signed))
+                exact_strict_local_response_bindings + exact_count.value(),
+                (range_constant<kMaxExactStrictLocalResponseBindings>() - exact_count).value()))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
         for (i64 i = 0; i < strict_local_response_policy_count; i++) {
@@ -2461,11 +2461,14 @@ private:
                 slash_idx = i;
             }
         }
-        if (slash_idx <= 0 || slash_idx + 1 >= s.len.value()) return false;
+        range_int<1, 0x7fffffffffffffffLL> slash_pos;
+        if (!slash_pos.try_set(slash_idx)) return false;
+        const auto prefix_start = slash_pos + range_constant<1>();
+        if (prefix_start.value() >= s.len.value()) return false;
         IPv4AddressBits address = 0;
-        if (!parse_ipv4_dotted({s.ptr, slash_idx}, &address)) return false;
+        if (!parse_ipv4_dotted({s.ptr, slash_pos.value()}, &address)) return false;
         range_int<0, 33> prefix;
-        for (i64 i = slash_idx + 1; i < s.len.value(); ++i) {
+        for (i64 i = prefix_start.value(); i < s.len.value(); ++i) {
             range_int<'0', '9' + 1> digit;
             if (!digit.try_set(byte_value(s.ptr[i])) ||
                 !prefix.try_set((prefix.scaled_by<10>() + digit - range_constant<'0'>()).value()))
@@ -2487,11 +2490,14 @@ private:
                 dash_idx = i;
             }
         }
-        if (dash_idx <= 0 || dash_idx + 1 >= s.len.value()) return false;
+        range_int<1, 0x7fffffffffffffffLL> dash_pos;
+        if (!dash_pos.try_set(dash_idx)) return false;
+        const auto second_start = dash_pos + range_constant<1>();
+        if (second_start.value() >= s.len.value()) return false;
         IPv4AddressBits first = 0;
         IPv4AddressBits last = 0;
-        if (!parse_ipv4_dotted({s.ptr, dash_idx}, &first) ||
-            !parse_ipv4_dotted(s.slice(dash_idx + 1, s.len.value()), &last) || first > last)
+        if (!parse_ipv4_dotted({s.ptr, dash_pos.value()}, &first) ||
+            !parse_ipv4_dotted(s.slice(second_start.value(), s.len.value()), &last) || first > last)
             return false;
         *out_start_ip = first;
         *out_end_ip = last;
