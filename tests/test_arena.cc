@@ -2060,3 +2060,70 @@ TEST(slab_pool, rejects_misaligned_and_foreign_pointers_before_freeing) {
     CHECK_EQ(pool.in_use(), 0u);
     pool.destroy();
 }
+
+namespace {
+struct alignas(64) CacheAlignedValue {
+    u64 value;
+    explicit CacheAlignedValue(u64 initial = 73) : value(initial) {}
+};
+struct alignas(256) WideAlignedValue {
+    u64 value = 91;
+};
+}  // namespace
+
+TEST(arena, typed_allocations_honor_overalignment_after_unaligned_payload) {
+    MmapArena arena;
+    REQUIRE(arena.init(4096).has_value());
+    REQUIRE(arena.alloc(8));
+    auto* value = arena.alloc_t<CacheAlignedValue>(123);
+    REQUIRE(value);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(value) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(value->value, 123u);
+    REQUIRE(arena.alloc(8));
+    auto* values = arena.alloc_array<WideAlignedValue>(3);
+    REQUIRE(values);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(values) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(values[0].value, 91u);
+    CHECK_EQ(values[2].value, 91u);
+    values[1].value = 117;
+    CHECK_EQ(values[0].value, 91u);
+    CHECK_EQ(values[1].value, 117u);
+    CHECK_EQ(values[2].value, 91u);
+    const auto allocated = arena.space_allocated();
+    CHECK(arena.alloc_array<WideAlignedValue>(kArenaMaxBytes / sizeof(WideAlignedValue)) ==
+          nullptr);
+    CHECK_EQ(arena.space_allocated(), allocated);
+    arena.destroy();
+}
+
+TEST(arena, typed_overalignment_holds_across_block_growth_and_reset) {
+    MmapArena arena;
+    REQUIRE(arena.init(4096).has_value());
+    REQUIRE(arena.alloc(4000));
+    const auto allocated = arena.space_allocated();
+    auto* value = arena.alloc_t<WideAlignedValue>();
+    REQUIRE(value);
+    CHECK(arena.space_allocated() > allocated);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(value) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(value->value, 91u);
+    arena.reset();
+    auto* again = arena.alloc_t<CacheAlignedValue>();
+    REQUIRE(again);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(again) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(again->value, 73u);
+    arena.destroy();
+}
+
+TEST_F(SliceArenaF, typed_overalignment_for_objects_and_arrays) {
+    REQUIRE(self.ok);
+    REQUIRE(self.a.alloc(8));
+    auto* object = self.a.alloc_t<CacheAlignedValue>(19);
+    REQUIRE(object);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(object) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(object->value, 19u);
+    auto* array = self.a.alloc_array<WideAlignedValue>(2);
+    REQUIRE(array);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(array) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(array[0].value, 91u);
+    CHECK_EQ(array[1].value, 91u);
+}

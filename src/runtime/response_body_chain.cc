@@ -186,14 +186,21 @@ consteval bool buffered_length_contract() {
             for (const i64 kNew : kSizes)
                 for (const i64 kReceived : kSizes)
                     for (const i64 kCompleted : kSizes) {
-                        const bool kNonnegative = kBuffered >= 0 && kHeader >= 0 && kNew >= 0 &&
-                                                  kReceived >= 0 && kCompleted >= 0;
-                        const bool kBounds = kNonnegative && kCompleted <= kReceived &&
-                                             kBuffered <= INT64_MAX - kCompleted &&
-                                             kReceived <= INT64_MAX - kNew &&
-                                             kHeader <= INT64_MAX - kReceived - kNew;
-                        const bool kMatches = kBounds && kBuffered >= kHeader &&
-                                              kBuffered - kHeader == kReceived + kNew - kCompleted;
+                        const __int128_t wideBuffered = kBuffered;
+                        const __int128_t wideHeader = kHeader;
+                        const __int128_t wideNew = kNew;
+                        const __int128_t wideReceived = kReceived;
+                        const __int128_t wideCompleted = kCompleted;
+                        const bool kNonnegative = wideBuffered >= 0 && wideHeader >= 0 &&
+                                                  wideNew >= 0 && wideReceived >= 0 &&
+                                                  wideCompleted >= 0;
+                        const bool kBounds = kNonnegative && wideCompleted <= wideReceived &&
+                                             wideBuffered <= INT64_MAX - wideCompleted &&
+                                             wideReceived <= INT64_MAX - wideNew &&
+                                             wideHeader <= INT64_MAX - wideReceived - wideNew;
+                        const bool kMatches =
+                            kBounds && wideBuffered >= wideHeader &&
+                            wideBuffered - wideHeader == wideReceived + wideNew - wideCompleted;
                         if (ResponseBodyChain::matches_buffered_length(
                                 kBuffered, kHeader, kReceived, kCompleted, kNew) != kMatches)
                             return false;

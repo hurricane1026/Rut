@@ -956,6 +956,27 @@ StrLength and the input-length check precede span construction. This retains the
 full source domain and removes per-byte checked advancement from the hot path.
 Both uniform Node4 and heterogeneous-node traversal preserve prefix boundaries.
 
+Request metadata carries its physical receive-buffer count into bounded CONNECT
+and fallback target indices. Percent escapes and port digits retain bounded
+intermediates; connection-field counting retains its existing 255 saturation.
+Response reason tables keep independent status admission domains and return a
+literal-derived bounded length. Every literal length is checked at compile time;
+writers preserve the existing public pointer API without rescanning constants.
+JWT policy key/selection/revocation slots and activation cleanup retain their
+array capacities. Publication counts still include every constructed policy
+before a failing load is cleaned up. The buffered-byte static proof keeps an
+independent widened-i128 arithmetic oracle, including i64 endpoint samples.
+
+Typed Arena allocation honors alignof(T) for both objects and arrays. The ordinary
+eight-byte path is unchanged. Over-aligned requests reserve at most alignof(T)-1
+extra bytes inside the existing per-block allocation budget, then derive bounded
+padding from the full pointer address before placement construction. Invalid or
+oversized padded requests fail before allocation/accounting changes. This covers
+64-byte NativeProgram alignment as well as custom backend payload addresses;
+block growth, reset, SlicePool ownership and destructor responsibility are
+unchanged. Over-aligned allocations may reserve additional padding; no new heap
+allocator or block ownership path is introduced.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

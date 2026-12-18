@@ -253,7 +253,9 @@ public:
     template <typename T, typename... Args>
     [[nodiscard]] T* alloc_t(Args&&... args) {
         constexpr auto kBytes = range_constant<sizeof(T)>();
-        void* p = alloc(kBytes);
+        AllocationSize bytes;
+        if (!bytes.try_set(kBytes.value())) return nullptr;
+        void* p = alloc_typed<T>(bytes);
         if (!p) return nullptr;
         return ::new (p) T(std::forward<Args>(args)...);
     }
@@ -339,10 +341,30 @@ private:
     static constexpr i64 kAllocationAlignment = 8;
     using AllocationSize = range_int<0, __int128_t{kMaxPayloadBytes} + 1>;
 
+    // Typed allocations must also honor over-aligned objects. Keep the ordinary
+    // eight-byte allocation path unchanged; reserve bounded padding otherwise.
+    template <typename T>
+    [[nodiscard]] void* alloc_typed(AllocationSize bytes) {
+        if (!current) return nullptr;
+        if constexpr (alignof(T) <= kAllocationAlignment) {
+            return alloc_aligned(bytes);
+        } else {
+            static_assert(alignof(T) <= kMaxPayloadBytes);
+            AllocationSize padded;
+            if (!padded.try_set((bytes + range_constant<alignof(T) - 1>()).value())) return nullptr;
+            auto* base = reinterpret_cast<u8*>(alloc_aligned(padded));
+            if (!base) return nullptr;
+            const auto remainder = bounded_remainder<alignof(T)>(reinterpret_cast<uintptr_t>(base));
+            const auto padding =
+                bounded_remainder<alignof(T)>((range_constant<alignof(T)>() - remainder).to_u64());
+            return base + padding.index();
+        }
+    }
+
     template <typename T>
     [[nodiscard]] T* alloc_array_aligned(AllocationSize bytes) {
         if (!current) return nullptr;
-        auto* a = reinterpret_cast<T*>(alloc_aligned(bytes));
+        auto* a = reinterpret_cast<T*>(alloc_typed<T>(bytes));
         if (!a) return nullptr;
         // Every caller supplies the exact, unaligned count * sizeof(T).
         const auto count = bytes.template divided_by<sizeof(T)>();

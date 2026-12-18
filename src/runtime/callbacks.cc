@@ -135,30 +135,37 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
     return static_cast<u8>(LogHttpMethod::Other);
 }
 
-[[nodiscard]] static bool connect_authority_target_is_valid(const u8* data, i64 start, i64 end) {
-    if (!data || start < 0 || end <= start) return false;
-    i64 host_end = start;
-    if (data[start] == '[') {
+using RequestMetadataIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+[[nodiscard]] static bool connect_authority_target_is_valid(const u8* data,
+                                                            RequestMetadataIndex start,
+                                                            RequestMetadataIndex end) {
+    if (!data || end <= start.value()) return false;
+    auto host_end = start;
+    if (data[start.index()] == '[') {
         host_end++;
-        while (host_end < end && data[host_end] != ']') host_end++;
-        if (host_end == start + 1 || host_end >= end || data[host_end] != ']') return false;
-        i64 ipv_future = start + 1;
-        if (data[ipv_future] == 'v' || data[ipv_future] == 'V') {
+        while (host_end < end.value() && data[host_end.index()] != ']') host_end++;
+        if (host_end == (start + range_constant<1>()).value() || host_end >= end.value() ||
+            data[host_end.index()] != ']')
+            return false;
+        auto ipv_future = start + range_constant<1>();
+        if (data[ipv_future.index()] == 'v' || data[ipv_future.index()] == 'V') {
             ipv_future++;
-            const i64 version_start = ipv_future;
-            while (ipv_future < host_end) {
-                const u8 c = data[ipv_future];
+            const auto version_start = ipv_future;
+            while (ipv_future < host_end.value()) {
+                const u8 c = data[ipv_future.index()];
                 const bool hex =
                     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
                 if (!hex) break;
                 ipv_future++;
             }
-            if (ipv_future == version_start || ipv_future >= host_end || data[ipv_future] != '.')
+            if (ipv_future == version_start.value() || ipv_future >= host_end.value() ||
+                data[ipv_future.index()] != '.')
                 return false;
             ipv_future++;
-            const i64 payload_start = ipv_future;
-            for (; ipv_future < host_end; ipv_future++) {
-                const u8 c = data[ipv_future];
+            const auto payload_start = ipv_future;
+            for (; ipv_future < host_end.value(); ipv_future++) {
+                const u8 c = data[ipv_future.index()];
                 const bool alpha_num =
                     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
                 const bool unreserved = alpha_num || c == '-' || c == '.' || c == '_' || c == '~';
@@ -167,23 +174,23 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
                                       c == '=';
                 if (!unreserved && !subdelim && c != ':') return false;
             }
-            if (ipv_future == payload_start) return false;
+            if (ipv_future == payload_start.value()) return false;
             host_end++;
         } else {
             range_int<0, 128> host_len;
             char host[128];
-            if (!host_len.try_set(host_end - start - 1)) return false;
-            __builtin_memcpy(host, data + start + 1, host_len.to_u64());
+            if (!host_len.try_set((host_end - start - range_constant<1>()).value())) return false;
+            __builtin_memcpy(host, data + (start + range_constant<1>()).index(), host_len.to_u64());
             host[host_len.index()] = '\0';
             in6_addr address{};
             if (inet_pton(AF_INET6, host, &address) != 1) return false;
             host_end++;
         }
     } else {
-        while (host_end < end && data[host_end] != ':') host_end++;
-        if (host_end == start) return false;
-        for (i64 i = start; i < host_end; i++) {
-            const u8 c = data[i];
+        while (host_end < end.value() && data[host_end.index()] != ':') host_end++;
+        if (host_end == start.value()) return false;
+        for (auto i = start; i < host_end.value(); i++) {
+            const u8 c = data[i.index()];
             const bool alpha_num =
                 (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
             const bool unreserved = alpha_num || c == '-' || c == '.' || c == '_' || c == '~';
@@ -191,28 +198,29 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
                                   c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
                                   c == '=';
             if (c == '%') {
-                if (i + 2 >= host_end) return false;
-                const u8 h = data[i + 1], l = data[i + 2];
+                if ((i + range_constant<2>()) >= host_end.value()) return false;
+                const u8 h = data[(i + range_constant<1>()).index()],
+                         l = data[(i + range_constant<2>()).index()];
                 const bool hex_h =
                     (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
                 const bool hex_l =
                     (l >= '0' && l <= '9') || (l >= 'a' && l <= 'f') || (l >= 'A' && l <= 'F');
                 if (!hex_h || !hex_l) return false;
-                i += 2;
+                if (!i.try_set((i + range_constant<2>()).value())) return false;
             } else if (!unreserved && !subdelim) {
                 return false;
             }
         }
     }
-    if (host_end >= end || data[host_end] != ':') return false;
+    if (host_end >= end.value() || data[host_end.index()] != ':') return false;
     host_end++;
-    if (host_end == end) return false;
+    if (host_end == end.value()) return false;
     range_int<0, 65536> port;
-    for (; host_end < end; host_end++) {
-        const u8 c = data[host_end];
+    for (; host_end < end.value(); host_end++) {
+        const u8 c = data[host_end.index()];
         if (c < '0' || c > '9') return false;
         range_int<0, 10> digit;
-        if (!digit.try_set(range_int{c}.value() - '0') ||
+        if (!digit.try_set((range_int{c} - range_constant<'0'>()).value()) ||
             !port.try_set((port.scaled_by<10>() + digit).value()))
             return false;
     }
@@ -280,19 +288,19 @@ void capture_request_metadata(Connection& conn) {
     // extension or malformed method can make HttpParser return before it
     // reaches the target, but a fragment is still invalid request-target
     // input and must never reach an any-method route or upstream.
-    const i64 header_len = range_int{kLen}.value();
-    i64 target_start = 0;
-    while (target_start < header_len && data[target_start] != ' ' && data[target_start] != '\r' &&
-           data[target_start] != '\n')
+    const auto header_len = range_int{kLen};
+    RequestMetadataIndex target_start;
+    while (target_start < header_len.value() && data[target_start.index()] != ' ' &&
+           data[target_start.index()] != '\r' && data[target_start.index()] != '\n')
         target_start++;
-    if (target_start < header_len && data[target_start] == ' ') {
+    if (target_start < header_len.value() && data[target_start.index()] == ' ') {
         target_start++;
-        i64 target_end = target_start;
+        auto target_end = target_start;
         bool target_has_slash = false;
-        while (target_end < header_len && data[target_end] != ' ' && data[target_end] != '\r' &&
-               data[target_end] != '\n') {
-            conn.req_target_has_fragment |= data[target_end] == '#';
-            target_has_slash |= data[target_end] == '/';
+        while (target_end < header_len.value() && data[target_end.index()] != ' ' &&
+               data[target_end.index()] != '\r' && data[target_end.index()] != '\n') {
+            conn.req_target_has_fragment |= data[target_end.index()] == '#';
+            target_has_slash |= data[target_end.index()] == '/';
             target_end++;
         }
         // Ordinary routing supports origin-form, plus the existing asterisk
@@ -301,9 +309,10 @@ void capture_request_metadata(Connection& conn) {
         // an extension method bypasses the strict parser. A leading "//" is
         // still origin-form path data, not an absolute URI.
         const bool connect = target_start == 8 && __builtin_memcmp(data, "CONNECT ", 8) == 0;
-        if (target_end > target_start) {
-            const bool origin = data[target_start] == '/';
-            const bool asterisk = target_end == target_start + 1 && data[target_start] == '*';
+        if (target_end > target_start.value()) {
+            const bool origin = data[target_start.index()] == '/';
+            const bool asterisk = target_end == (target_start + range_constant<1>()).value() &&
+                                  data[target_start.index()] == '*';
             const bool connect_authority_valid =
                 !connect || connect_authority_target_is_valid(data, target_start, target_end);
             conn.req_target_form_unsupported =
@@ -358,7 +367,14 @@ void capture_request_metadata(Connection& conn) {
                 http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7);
             if (http_header_name_eq_ci(
                     req.headers[i].name.ptr, req.headers[i].name.len.value(), "connection", 10)) {
-                if (conn.req_client_connection_count < 255) conn.req_client_connection_count++;
+                if (conn.req_client_connection_count < 255) {
+                    range_int<0, 255> previous;
+                    if (!previous.try_set(conn.req_client_connection_count))
+                        RUT_TRAP("request connection-header count exceeds byte domain");
+                    conn.req_client_connection_count =
+                        (previous + range_constant<1>())
+                            .to<decltype(conn.req_client_connection_count)>();
+                }
             }
         }
         if (conn.req_client_connection_count == 1) {
@@ -505,9 +521,9 @@ void capture_request_metadata(Connection& conn) {
     if (method_len.value() == 0 || kPathStart.value() >= kLength || data[method_len.index()] != ' ')
         return;
 
-    i64 path_end = kPathStart.value();
+    RequestMetadataIndex path_end = kPathStart;
     while (path_end < kLength) {
-        const u8 byte = data[path_end];
+        const u8 byte = data[path_end.index()];
         if (byte == ' ' || byte == '\r' || byte == '\n') break;
         ++path_end;
     }
@@ -527,10 +543,9 @@ void capture_request_metadata(Connection& conn) {
         return;
     }
 
-    const i64 kPathLength = path_end - kPathStart.value();
-    const auto kCopyLength = range_int{kPathLength}
-                                 .max(range_constant<0>())
-                                 .min(range_constant<sizeof(conn.req_path) - 1>());
+    const auto kPathLength = path_end - kPathStart;
+    const auto kCopyLength =
+        kPathLength.max(range_constant<0>()).min(range_constant<sizeof(conn.req_path) - 1>());
     __builtin_memmove(conn.req_path, data + kPathStart.index(), kCopyLength.to_u64());
     conn.req_path[kCopyLength.index()] = '\0';
     // The strict parser failed (no path_canon emitted), but we recovered
@@ -681,7 +696,19 @@ void capture_stage_headers(Connection& conn) {
     conn.capture_header_len = static_cast<u16>(copy_len);
 }
 
-const char* status_reason(u16 code) {
+namespace {
+struct ReasonPhrase {
+    const char* text;
+    range_int<0, 64> length;
+    template <size_t N>
+    constexpr ReasonPhrase(const char (&literal)[N])
+        : text(literal), length(range_constant<N - 1>()) {
+        static_assert(N > 0 && N <= 64);
+    }
+};
+}  // namespace
+
+[[nodiscard]] static ReasonPhrase status_reason_phrase(u16 code) {
     switch (code) {
         case 200:
             return "OK";
@@ -720,6 +747,10 @@ const char* status_reason(u16 code) {
     }
 }
 
+[[nodiscard]] const char* status_reason(u16 code) {
+    return status_reason_phrase(code).text;
+}
+
 // Envoy H1 profile: mirrors `CodeUtility::toString`
 // (source/common/http/codes.cc, Envoy v1.39.1) exactly, including every
 // numeric `Code` value Envoy's header (envoy/http/codes.h) names -- not just
@@ -740,7 +771,7 @@ const char* status_reason(u16 code) {
 // sends that phrase on the wire. This table now does the same for any code
 // outside the named set -- it always succeeds (the only failure is a null
 // `out`).
-static const char* envoy_canonical_status_reason_table(u16 code) {
+[[nodiscard]] static ReasonPhrase envoy_canonical_status_reason_table(u16 code) {
     switch (code) {
         // 1xx
         case 100:
@@ -872,10 +903,8 @@ static const char* envoy_canonical_status_reason_table(u16 code) {
 
 bool canonical_status_reason(u16 code, Str* out) {
     if (out == nullptr) return false;
-    const char* reason = envoy_canonical_status_reason_table(code);
-    i64 len = 0;
-    while (reason[len]) len++;
-    *out = {reason, len};
+    const auto reason = envoy_canonical_status_reason_table(code);
+    *out = {reason.text, reason.length};
     return true;
 }
 
@@ -962,9 +991,9 @@ static void write_response_headers(Connection& conn,
 
 void format_static_response(
     Connection& conn, u16 code, bool keep_alive, bool headers_only, HttpVersion response_version) {
-    const char* reason = status_reason(code);
-    i64 reason_len = 0;
-    while (reason[reason_len]) reason_len++;
+    const auto phrase = status_reason_phrase(code);
+    const char* reason = phrase.text;
+    const auto reason_len = phrase.length.value();
     const bool kNoBody = (code < 200 || code == 204 || code == 205 || code == 304);
     const bool kSuppressBody = kNoBody || headers_only;
     // HEAD carries the representation length in Content-Length while emitting
@@ -992,9 +1021,9 @@ void format_response_with_body(Connection& conn,
         format_static_response(conn, code, keep_alive, headers_only, response_version);
         return;
     }
-    const char* reason = status_reason(code);
-    i64 reason_len = 0;
-    while (reason[reason_len]) reason_len++;
+    const auto phrase = status_reason_phrase(code);
+    const char* reason = phrase.text;
+    const auto reason_len = phrase.length.value();
     static const char kDefaultContentType[] = "text/plain; charset=utf-8";
     write_response_headers(conn,
                            code,
@@ -1096,9 +1125,9 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            HttpVersion response_version) {
     const bool kNoBody = (code < 200 || code == 204 || code == 205 || code == 304);
     const u32 body_len_emit = kNoBody ? 0 : body_len;
-    const char* reason = status_reason(code);
-    i64 reason_len = 0;
-    while (reason[reason_len]) reason_len++;
+    const auto phrase = status_reason_phrase(code);
+    const char* reason = phrase.text;
+    const auto reason_len = phrase.length.value();
 
     // Scan user headers once: is there a user-supplied Content-Type?
     // (If so, skip the default "text/plain".) Content-Length is

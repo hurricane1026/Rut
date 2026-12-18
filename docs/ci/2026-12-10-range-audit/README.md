@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## Metadata, policy counts and typed allocation alignment
+
+The [metadata/policy report](metadata-policy-alignment.md) removes 41 candidates
+and repairs the Arena over-alignment UB found by the native-policy sanitizer
+probe. All six suites, leak checks and 500,000 authority differential cases pass.
+The project retains 326 entries (318 unannotated).
+
 ## ART source cursors
 
 The [ART report](art-source-cursors.md) removes all ten remaining ART candidates.
