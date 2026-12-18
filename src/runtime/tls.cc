@@ -111,7 +111,7 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     }
     if (ok && verify_issuer) {
         X509* issuer = nullptr;
-        int matches = 0;
+        range_int<0, __int128_t{INT_MAX} + 1> matches;
         const X509_NAME* name = X509_CRL_get_issuer(crl);
         for (int i = 0; i < sk_X509_OBJECT_num(objects); ++i) {
             X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);

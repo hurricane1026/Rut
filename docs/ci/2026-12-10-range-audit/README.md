@@ -1,5 +1,13 @@
 # CI and integer-range audit evidence
 
+## Runtime cardinalities, SPSC cursors and JWT dates
+
+The [runtime cardinality report](runtime-cardinality.md) removes 20 candidates
+while retaining native records and full timestamp/header-count domains.
+Differential queue/plan/scope/date checks and network, HTTPS, JWT, webhook,
+timer, access-log and dual-backend TLS tests pass normal and sanitizers/leaks.
+217 entries remain (209 unannotated), with zero additions.
+
 ## AST pool headroom, profile counts and configuration IDs
 
 The [pool/profile report](profile-pool-bounds.md) removes 17 candidates with

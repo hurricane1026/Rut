@@ -67,9 +67,9 @@ int base64_value(char c) {
     rut_crypto_clear_v1(digest, sizeof(digest));
     bool matches = false;
     i64 begin = 0;
-    i64 count = 0;
+    range_int<0, 18> count;
     while (valid && begin < signature.len.value()) {
-        if (++count > 16) {
+        if ((++count).value() > 16) {
             valid = false;
             break;
         }

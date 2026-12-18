@@ -175,10 +175,10 @@ void PasswordGateway::cancel_request(ConnectionId connection, u64 generation) {
     }
 }
 u32 PasswordGateway::active_requests() const {
-    u32 count = 0;
+    range_int<0, PasswordWorker::kCapacity + 1> count;
     for (const auto& entry : entries)
         if (entry.active) ++count;
-    return count;
+    return count.to<decltype(active_requests())>();
 }
 [[nodiscard]] PasswordGatewayReply PasswordGateway::verify(u32 connection,
                                                            u64 generation,

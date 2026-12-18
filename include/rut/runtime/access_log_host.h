@@ -149,7 +149,7 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
         return;
     }
 
-    u32 host_count = 0u;
+    range_int<0, __int128_t{UINT32_MAX} + 1> host_count;
     Str host{nullptr, 0u};
     bool views_valid = true;
     for (u32 i = 0; i < request.header_count; i++) {

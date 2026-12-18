@@ -361,6 +361,18 @@ network operand counts retain [1,4) through timeout predecessor lookup.
 Verified configuration copies retain typed table indices and one-based IDs,
 positive transform IDs and bounded pre-bound backend indices. Existing module
 preflight limits, destination layouts and publication/error ordering remain.
+Runtime local cardinalities retain range_int witnesses without changing public
+records: HTTP duplicate-header checks include the rejecting second event,
+webhook signatures include the seventeenth, custom headers stop at sixteen,
+and HTTP batch reservations publish each admitted arm into the existing two-slot
+record in the original order. JWT scope cursors include the terminal delimiter
+and post-delimiter position within their validated byte budgets; positive i64
+issued/expiry/current times retain typed differences without narrowing dates.
+SPSC cursors admit [0,Capacity+1) before typed successor/wrap; draining holds at
+most Capacity messages while retaining negative/zero limit behavior and cursor
+publication ordering. Host/unique-header counts retain the full u32 domain;
+TLS issuer matches retain [0,INT_MAX] from the OpenSSL object-count bound.
+Password active counts and eBPF candidates use their existing physical limits.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

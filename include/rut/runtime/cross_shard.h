@@ -34,7 +34,12 @@ class ShardSpscRing {
     Cursor consumer_;
     Message slots_[kSlots]{};
 
-    static i32 next(i32 cursor) { return cursor + 1 == kSlots ? 0 : cursor + 1; }
+    [[nodiscard]] static decltype(Cursor::local) next(decltype(Cursor::local) cursor) {
+        range_int<0, kSlots> before;
+        if (!before.try_set(cursor)) RUT_TRAP("invalid SPSC cursor");
+        const auto after = before + range_constant<1>();
+        return after == kSlots ? 0 : after.template to<decltype(cursor)>();
+    }
 
 public:
     bool stage(const Message& message) {
@@ -78,14 +83,14 @@ public:
     // The receiver copies out before giving this batch's slots back.
     i32 drain(Message* out, i32 limit) {
         consumer_.cached_peer = producer_.published.load(std::memory_order_acquire);
-        i32 count = 0;
+        range_int<0, __int128_t{Capacity} + 1> count;
         while (count < limit && consumer_.local != consumer_.cached_peer) {
-            out[count] = slots_[consumer_.local];
+            out[count.index()] = slots_[consumer_.local];
             ++count;
             consumer_.local = next(consumer_.local);
         }
         if (count != 0) consumer_.published.store(consumer_.local, std::memory_order_release);
-        return count;
+        return count.template to<decltype(limit)>();
     }
 
     bool has_stage_capacity() {

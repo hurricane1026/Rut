@@ -219,15 +219,16 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     json::Writer wire{out, cap, prefix_size};
     if (headers != json::kNone) {
         char names[16][128]{};
-        i64 sizes[16]{}, count = 0;
+        i64 sizes[16]{};
+        range_int<0, 17> count;
         for (i64 n = doc.nodes[headers].child; n != json::kNone; n = doc.nodes[n].next) {
             if (count == 16) return false;
-            json::Writer key{names[count], 128};
+            json::Writer key{names[count.index()], 128};
             if (!doc.string(doc.nodes[n].key, key)) return false;
-            sizes[count] = key.len;
-            const Str name{names[count], sizes[count]};
+            sizes[count.index()] = key.len;
+            const Str name{names[count.index()], sizes[count.index()]};
             if (!header_allowed(name)) return false;
-            for (i64 i = 0; i < count; ++i)
+            for (i64 i = 0; i < count.value(); ++i)
                 if (same(name, {names[i], sizes[i]})) return false;
             char value[2048];
             i64 size = 0;
@@ -302,8 +303,9 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
                                                                u64 race_epoch) {
     BatchReservation reservation{this, connection_id, generation, race_epoch, 0, {}};
     if (!started || !generation || !race_epoch) return {};
-    for (i64 i = 0; i < kCapacity && reservation.count < 2; ++i) {
-        auto& slot = slots[i];
+    range_int<0, 3> count;
+    for (range_int<0, kCapacity + 1> i; i < kCapacity && count.value() < 2; ++i) {
+        auto& slot = slots[i.index()];
         i64 expected = kEmpty;
         if (!__atomic_compare_exchange_n(
                 &slot.state, &expected, kReserved, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -311,10 +313,10 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
         slot.connection_id = connection_id;
         slot.generation = generation;
         slot.race_epoch = race_epoch;
-        slot.arm = reservation.count;
+        slot.arm = count.to<decltype(slot.arm)>();
         slot.batch_peer = 0xff;
-        if (!range_int{i}.to(&reservation.slots[reservation.count])) break;
-        ++reservation.count;
+        if (!i.to(&reservation.slots[count.index()])) break;
+        reservation.count = (++count).to<decltype(reservation.count)>();
     }
     if (reservation.count == 2) return reservation;
     [[maybe_unused]] const bool kReleased = release_batch(reservation);

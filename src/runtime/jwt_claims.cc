@@ -41,13 +41,13 @@ bool scope_token_byte(unsigned char c) {
     *found = false;
     if (scopes.ptr == nullptr || scopes.len.value() <= 0 || scopes.len.value() > json::kMaxBytes)
         return false;
-    i64 start = 0;
-    for (i64 i = 0; i <= scopes.len.value(); ++i) {
-        if (i == scopes.len.value() || scopes.ptr[i] == ' ') {
-            if (i == start) return false;
-            *found |= scopes.slice(start, i).eq(required);
-            start = i + 1;
-        } else if (!scope_token_byte(byte_value(scopes.ptr[i]))) {
+    range_int<0, json::kMaxBytes + 3> start;
+    for (range_int<0, json::kMaxBytes + 2> i; i <= scopes.len.value(); ++i) {
+        if (i == scopes.len.value() || scopes.ptr[i.index()] == ' ') {
+            if (i.value() == start.value()) return false;
+            *found |= scopes.slice(start.value(), i.value()).eq(required);
+            start = i + range_constant<1>();
+        } else if (!scope_token_byte(byte_value(scopes.ptr[i.index()]))) {
             return false;
         }
     }
@@ -120,9 +120,10 @@ bool jwt_claims_valid_with_lifetime(json::Document& document,
         issued_at > unix_seconds || unix_seconds >= expires || expires <= issued_at)
         return false;
 
-    // Positivity and ordering above make both subtractions representable.
-    return unix_seconds - issued_at <= max_age_seconds &&
-           expires - issued_at <= max_lifetime_seconds;
+    range_int<1> issued, expiry, now;
+    if (!issued.try_set(issued_at) || !expiry.try_set(expires) || !now.try_set(unix_seconds))
+        return false;
+    return now - issued <= max_age_seconds && expiry - issued <= max_lifetime_seconds;
 }
 
 bool jwt_scope_token_valid(Str token) {
@@ -167,7 +168,8 @@ bool scope_set_matches(json::Document& document,
         return false;
     // Preserve required bytes even when the caller borrowed document scratch.
     char required[kMaxRequiredBytes];
-    for (i64 i = 0; i < required_scopes.len.value(); ++i) required[i] = required_scopes.ptr[i];
+    for (range_int<0, kMaxRequiredBytes + 1> i; i < required_scopes.len.value(); ++i)
+        required[i.index()] = required_scopes.ptr[i.index()];
     if (claims.ptr == nullptr || claims.len.value() <= 0 || !document.parse(claims) ||
         document.nodes[0].kind != json::Kind::Object)
         return false;
@@ -178,16 +180,18 @@ bool scope_set_matches(json::Document& document,
     const Str kGranted{document.scratch, decoded.len};
     if (!jwt_scope_list_valid(kGranted)) return false;
     bool any = false;
-    i64 start = 0;
-    for (i64 i = 0; i <= required_scopes.len.value(); ++i) {
-        if (i != required_scopes.len.value() && required[i] != ' ') continue;
+    range_int<0, kMaxRequiredBytes + 3> start;
+    for (range_int<0, kMaxRequiredBytes + 2> i; i <= required_scopes.len.value(); ++i) {
+        if (i != required_scopes.len.value() && required[i.index()] != ' ') continue;
         bool found = false;
         if (!scope_list_matches(
-                kGranted, Str{required, required_scopes.len.value()}.slice(start, i), &found) ||
+                kGranted,
+                Str{required, required_scopes.len.value()}.slice(start.value(), i.value()),
+                &found) ||
             (require_all && !found))
             return false;
         any |= found;
-        start = i + 1;
+        start = i + range_constant<1>();
     }
     return require_all || any;
 }

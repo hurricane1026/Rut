@@ -144,7 +144,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
             (response.content_length > body_limit.value() &&
              !((callout_ || conditional_jwks_) && response.status_code == 304)))
             return Result::Error;
-        u32 transfer_count = 0, type_count = 0, encoding_count = 0;
+        range_int<0, 3> transfer_count, type_count, encoding_count;
         for (u32 i = 0; i < response.header_count; ++i) {
             const auto& header = response.headers[i];
             if (authorization_ && equal_ci(header.name, lit_str("Connection")) &&
@@ -152,13 +152,13 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                 !equal_ci(header.value, lit_str("keep-alive")))
                 return Result::Error;
             if (equal_ci(header.name, lit_str("Transfer-Encoding"))) {
-                if (++transfer_count != 1 || !equal_ci(header.value, lit_str("chunked")))
+                if ((++transfer_count).value() != 1 || !equal_ci(header.value, lit_str("chunked")))
                     return Result::Error;
             } else if (equal_ci(header.name, lit_str("Content-Encoding"))) {
-                if (++encoding_count != 1 || !equal_ci(header.value, lit_str("identity")))
+                if ((++encoding_count).value() != 1 || !equal_ci(header.value, lit_str("identity")))
                     return Result::Error;
             } else if (equal_ci(header.name, lit_str("Content-Type"))) {
-                if (++type_count != 1) return Result::Error;
+                if ((++type_count).value() != 1) return Result::Error;
                 i64 end = 0;
                 while (end < header.value.len.value() && header.value.ptr[end] != ';') ++end;
                 while (end) {
@@ -177,7 +177,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                     return Result::Error;
             }
         }
-        if ((kNeedsType && type_count != 1) || (transfer_count && response.has_content_length))
+        if ((kNeedsType && type_count != 1) || (transfer_count != 0 && response.has_content_length))
             return Result::Error;
         status_ = response.status_code;
         headers_ = true;
@@ -274,7 +274,7 @@ Str BoundedJsonResponse::unique_header(Str name) const {
         ParseStatus::Complete)
         return {};
     Str value{};
-    u32 count = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> count;
     for (u32 i = 0; i < response.header_count; ++i) {
         if (!equal_ci(response.headers[i].name, name)) continue;
         value = response.headers[i].value;
