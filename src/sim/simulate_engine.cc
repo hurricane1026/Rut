@@ -1,6 +1,7 @@
 #include "rut/sim/simulate_engine.h"
 
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
@@ -37,30 +38,35 @@ static void reset_module(rir::Module& module) {
     std::construct_at(&module);
 }
 
-[[nodiscard]] static i64 cstr_len(const char* s) {
-    i64 n = 0;
-    while (s[n]) n++;
-    return n;
+template <size_t N>
+[[nodiscard]] static i64 cstr_len(const char (&s)[N]) {
+    checked_index_range<N> bytes;
+    if (!decltype(bytes)::try_make(N, &bytes)) RUT_TRAP("simulate string capacity invariant");
+    for (const auto i : bytes)
+        if (s[i.index()] == '\0') return i.value();
+    return N;
 }
 
-static void copy_cstr(char* dst, i64 dst_size, const char* src) {
-    if (dst_size <= 0) return;
-    const i64 kLimit = dst_size - 1;
-    i64 i = 0;
-    while (i < kLimit && src[i]) {
-        dst[i] = src[i];
-        i++;
+template <size_t N>
+static void copy_cstr(char (&dst)[N], const char* src) {
+    range_int<0, N> position;
+    while (position < N - 1 && src[position.index()]) {
+        dst[position.index()] = src[position.index()];
+        if (!position.try_set((position + range_constant<1>()).value()))
+            RUT_TRAP("simulate string copy exceeds capacity");
     }
-    dst[i] = '\0';
+    dst[position.index()] = '\0';
 }
 
-static bool streq(const char* a, const char* b) {
-    i64 i = 0;
-    while (a[i] && b[i]) {
-        if (a[i] != b[i]) return false;
-        i++;
+template <size_t N>
+[[nodiscard]] static bool streq(const char (&a)[N], const char (&b)[N]) {
+    checked_index_range<N> bytes;
+    if (!decltype(bytes)::try_make(N, &bytes)) RUT_TRAP("simulate string capacity invariant");
+    for (const auto i : bytes) {
+        if (a[i.index()] != b[i.index()]) return false;
+        if (a[i.index()] == '\0') return true;
     }
-    return a[i] == b[i];
+    return false;
 }
 
 static bool parse_u32_token(const char* s, u32 len, u32* out) {
@@ -135,8 +141,10 @@ static u8 log_method(HttpMethod method) {
 }
 
 static const ManifestUpstream* find_upstream(const Engine& engine, u16 id) {
-    for (u32 i = 0; i < engine.upstream_count; i++) {
-        if (engine.upstreams[i].id == id) return &engine.upstreams[i];
+    checked_index_range<Engine::kMaxUpstreams> upstreams;
+    if (!decltype(upstreams)::try_make(engine.upstream_count, &upstreams)) return nullptr;
+    for (const auto i : upstreams) {
+        if (i.at(engine.upstreams).id == id) return &i.at(engine.upstreams);
     }
     return nullptr;
 }
@@ -149,13 +157,19 @@ static bool manifest_has_upstream_id(const Manifest& manifest, u16 id) {
 }
 
 static bool validate_manifest(const Manifest& manifest) {
-    for (u32 i = 0; i < manifest.upstream_count; i++) {
-        for (u32 j = i + 1; j < manifest.upstream_count; j++) {
-            if (manifest.upstreams[i].id == manifest.upstreams[j].id) return false;
+    checked_index_range<Manifest::kMaxUpstreams> upstreams;
+    checked_index_range<Manifest::kMaxRoutes> routes;
+    if (!decltype(upstreams)::try_make(manifest.upstream_count, &upstreams) ||
+        !decltype(routes)::try_make(manifest.route_count, &routes))
+        return false;
+    for (const auto i : upstreams) {
+        for (const auto j : upstreams) {
+            if (j.value() <= i.value()) continue;
+            if (i.at(manifest.upstreams).id == j.at(manifest.upstreams).id) return false;
         }
     }
-    for (u32 i = 0; i < manifest.route_count; i++) {
-        const auto& route = manifest.routes[i];
+    for (const auto i : routes) {
+        const auto& route = i.at(manifest.routes);
         if (route.action == ManifestAction::Forward &&
             !manifest_has_upstream_id(manifest, route.upstream_id))
             return false;
@@ -216,57 +230,75 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
                                         i64* out_depth = nullptr,
                                         i64* out_static_segments = nullptr,
                                         u64* out_static_mask = nullptr) {
-    i64 pi = 0;
-    i64 ri = 0;
-    const i64 pattern_len = route.pattern_len;
-    i64 param_count = 0;
-    i64 stored_param_count = 0;
-    i64 depth = 0;
-    i64 static_segments = 0;
+    using PatternPosition = range_int<0, sizeof(route.pattern) + 1>;
+    using PathPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    PatternPosition pattern_len;
+    PathPosition path_size;
+    if (!pattern_len.try_set(route.pattern_len) || !path_size.try_set(path_len)) return false;
+    PathPosition pi;
+    PatternPosition ri;
+    PatternPosition param_count;
+    PatternPosition stored_param_count;
+    PatternPosition depth;
+    PatternPosition static_segments;
+    const auto advance = []<i64 Begin, __int128_t End>(range_int<Begin, End>& position) {
+        return position.try_set((position + range_constant<1>()).value());
+    };
     u64 static_mask = 0;
-    while (ri < pattern_len) {
+    while (ri < pattern_len.value()) {
         const bool kParamSegment =
-            route.pattern[ri] == ':' && (ri == 0 || route.pattern[ri - 1] == '/');
+            route.pattern[ri.index()] == ':' &&
+            (ri == 0 ||
+             route.pattern[(ri.max(range_constant<1>()) - range_constant<1>()).index()] == '/');
         if (kParamSegment) {
-            depth++;
-            const i64 name_start = ri + 1;
-            ri = name_start;
-            while (ri < pattern_len && route.pattern[ri] != '/') ri++;
-            const i64 name_len = ri - name_start;
-            const i64 param_start = pi;
-            while (pi < path_len && path[pi] != '/' && path[pi] != '?' && path[pi] != '#') pi++;
-            if (pi == param_start) return false;
+            if (!advance(depth)) return false;
+            const auto name_start = ri + range_constant<1>();
+            if (!ri.try_set(name_start.value())) return false;
+            while (ri < pattern_len.value() && route.pattern[ri.index()] != '/')
+                if (!advance(ri)) return false;
+            const auto name_len = ri - name_start;
+            const auto param_start = pi;
+            while (pi < path_size.value() && path[pi.index()] != '/' && path[pi.index()] != '?' &&
+                   path[pi.index()] != '#')
+                if (!advance(pi)) return false;
+            if (pi.value() == param_start.value()) return false;
             if (out_params && stored_param_count < out_param_cap) {
                 decltype(RouteParam::name_len) checked_name_len = 0;
-                if (!range_int{name_len}.to(&checked_name_len)) return false;
+                if (!name_len.to(&checked_name_len)) return false;
                 decltype(RouteParam::value_len) value_len = 0;
-                if (!range_int{pi - param_start}.to(&value_len)) return false;
+                if (!(pi - param_start).to(&value_len)) return false;
                 range_int<0, kI64ExclusiveEnd> checked_name_start;
-                if (!checked_name_start.try_set(name_start)) return false;
+                if (!checked_name_start.try_set(name_start.value())) return false;
                 range_int<0, kI64ExclusiveEnd> checked_param_start;
-                if (!checked_param_start.try_set(param_start)) return false;
-                out_params[stored_param_count++] = {route.pattern + checked_name_start.index(),
-                                                    checked_name_len,
-                                                    path + checked_param_start.index(),
-                                                    value_len};
+                if (!checked_param_start.try_set(param_start.value())) return false;
+                out_params[stored_param_count.index()] = {
+                    route.pattern + checked_name_start.index(),
+                    checked_name_len,
+                    path + checked_param_start.index(),
+                    value_len};
+                if (!advance(stored_param_count)) return false;
             }
-            param_count++;
+            if (!advance(param_count)) return false;
             continue;
         }
         if (pi >= path_len) return false;
-        if (path[pi] == '?' || path[pi] == '#') return false;
-        if (route.pattern[ri] != path[pi]) return false;
-        if ((ri == 0 || route.pattern[ri - 1] == '/') && route.pattern[ri] != '/') {
-            depth++;
-            static_segments++;
-            if (depth < 64) static_mask |= 1ull << (63 - depth);
+        if (path[pi.index()] == '?' || path[pi.index()] == '#') return false;
+        if (route.pattern[ri.index()] != path[pi.index()]) return false;
+        if ((ri == 0 ||
+             route.pattern[(ri.max(range_constant<1>()) - range_constant<1>()).index()] == '/') &&
+            route.pattern[ri.index()] != '/') {
+            if (!advance(depth)) return false;
+            if (!advance(static_segments)) return false;
+            range_int<1, 64> mask_depth;
+            if (mask_depth.try_set(depth.value()))
+                static_mask |= u64{1} << (range_constant<63>() - mask_depth).value();
         }
-        ri++;
-        pi++;
+        if (!advance(ri) || !advance(pi)) return false;
     }
-    if (out_param_count) *out_param_count = out_params ? stored_param_count : param_count;
-    if (out_depth) *out_depth = depth;
-    if (out_static_segments) *out_static_segments = static_segments;
+    if (out_param_count)
+        *out_param_count = out_params ? stored_param_count.value() : param_count.value();
+    if (out_depth) *out_depth = depth.value();
+    if (out_static_segments) *out_static_segments = static_segments.value();
     if (out_static_mask) *out_static_mask = static_mask;
     return true;
 }
@@ -450,19 +482,27 @@ static const char* action_str(jit::HandlerAction action) {
     return "status";
 }
 
-static void put_str(char* buf, i64 buf_size, i64* pos, const char* s) {
-    const i64 kLimit = buf_size > 0 ? buf_size - 1 : 0;
-    while (*s && *pos < kLimit) buf[(*pos)++] = *s++;
+using FormatPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+static void put_str(char* buf, i64 buf_size, FormatPosition* pos, const char* s) {
+    range_int<1, __int128_t{UINT32_MAX} + 1> size;
+    if (!size.try_set(buf_size)) return;
+    const auto limit = size - range_constant<1>();
+    while (*s && *pos < limit.value()) {
+        buf[pos->index()] = *s++;
+        if (!pos->try_set((*pos + range_constant<1>()).value()))
+            RUT_TRAP("simulate output position exceeds capacity");
+    }
 }
 
-static void put_u64(char* buf, i64 buf_size, i64* pos, u64 value) {
+static void put_u64(char* buf, i64 buf_size, FormatPosition* pos, u64 value) {
     if (buf_size <= 0) return;
     char scratch[kFormatIntegerBufferSize];
     const Str digits = format_unsigned_integer(value, scratch);
     range_int<1, kFormatIntegerBufferSize + 1> length;
     if (!length.try_set(digits.len.value())) return;
-    range_int<0, kI64ExclusiveEnd> position;
-    if (!position.try_set(*pos)) return;
+    FormatPosition position;
+    if (!position.try_set(pos->value())) return;
     range_int<1, kI64ExclusiveEnd> size;
     if (!size.try_set(buf_size)) return;
     const auto limit_wide = size - range_constant<1>();
@@ -479,12 +519,7 @@ static void put_u64(char* buf, i64 buf_size, i64* pos, u64 value) {
         if (next_digit.value() == length.value()) break;
         if (!digit_index.try_set(next_digit.value())) return;
     }
-    *pos = position.value();
-}
-
-static void put_name(char* buf, i64 buf_size, i64* pos, const char* s) {
-    const i64 kLimit = buf_size > 0 ? buf_size - 1 : 0;
-    for (i64 i = 0; s[i] && *pos < kLimit; i++) buf[(*pos)++] = s[i];
+    *pos = position;
 }
 
 }  // namespace
@@ -549,17 +584,23 @@ bool load_manifest(const char* path, Manifest& out) {
 
     const char* data = static_cast<const char*>(map);
     const i64 kSize = map_size.value();
-    i64 pos = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+    const auto advance_position = [&] {
+        if (!pos.try_set((pos + range_constant<1>()).value()))
+            RUT_TRAP("simulate manifest cursor exceeds mapped input");
+    };
 
     while (pos < kSize) {
-        while (pos < kSize && (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\r')) pos++;
+        while (pos < kSize &&
+               (data[pos.index()] == ' ' || data[pos.index()] == '\t' || data[pos.index()] == '\r'))
+            advance_position();
         if (pos >= kSize) break;
-        if (data[pos] == '\n') {
-            pos++;
+        if (data[pos.index()] == '\n') {
+            advance_position();
             continue;
         }
-        if (data[pos] == '#') {
-            while (pos < kSize && data[pos] != '\n') pos++;
+        if (data[pos.index()] == '#') {
+            while (pos < kSize && data[pos.index()] != '\n') advance_position();
             continue;
         }
 
@@ -568,29 +609,32 @@ bool load_manifest(const char* path, Manifest& out) {
             u32 len = 0;
         };
         Token tokens[5]{};
-        u32 tok_count = 0;
-        while (pos < kSize && data[pos] != '\n') {
-            while (pos < kSize && (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\r'))
-                pos++;
-            if (pos >= kSize || data[pos] == '\n' || data[pos] == '#') break;
+        range_int<0, 6> tok_count;
+        while (pos < kSize && data[pos.index()] != '\n') {
+            while (pos < kSize && (data[pos.index()] == ' ' || data[pos.index()] == '\t' ||
+                                   data[pos.index()] == '\r'))
+                advance_position();
+            if (pos >= kSize || data[pos.index()] == '\n' || data[pos.index()] == '#') break;
             if (tok_count >= 5) {
                 munmap(map, static_cast<u64>(st.st_size));
                 return false;
             }
             const auto token_start = pos;
-            tokens[tok_count].ptr = data + pos;
-            while (pos < kSize && data[pos] != '\n' && data[pos] != ' ' && data[pos] != '\t' &&
-                   data[pos] != '\r')
-                pos++;
+            tokens[tok_count.index()].ptr = data + pos.index();
+            while (pos < kSize && data[pos.index()] != '\n' && data[pos.index()] != ' ' &&
+                   data[pos.index()] != '\t' && data[pos.index()] != '\r')
+                advance_position();
             range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
-            if (!token_len.try_set(pos - token_start) || !token_len.to(&tokens[tok_count].len)) {
+            if (!token_len.try_set((pos - token_start).value()) ||
+                !token_len.to(&tokens[tok_count.index()].len)) {
                 munmap(map, map_size.to_u64());
                 return false;
             }
-            tok_count++;
+            if (!tok_count.try_set((tok_count + range_constant<1>()).value()))
+                RUT_TRAP("simulate manifest token count exceeds capacity");
         }
-        while (pos < kSize && data[pos] != '\n') pos++;
-        if (pos < kSize && data[pos] == '\n') pos++;
+        while (pos < kSize && data[pos.index()] != '\n') advance_position();
+        if (pos < kSize && data[pos.index()] == '\n') advance_position();
         if (tok_count == 0) continue;
 
         if (tokens[0].len == 8 && __builtin_memcmp(tokens[0].ptr, "upstream", 8) == 0) {
@@ -608,7 +652,11 @@ bool load_manifest(const char* path, Manifest& out) {
                 munmap(map, static_cast<u64>(st.st_size));
                 return false;
             }
-            parsed.upstream_count++;
+            if (!(range_int{parsed.upstream_count} + range_constant<1>())
+                     .to(&parsed.upstream_count)) {
+                munmap(map, map_size.to_u64());
+                return false;
+            }
             up.id = static_cast<u16>(id);
             const i64 copy_len = tokens[2].len;
             for (i64 i = 0; i < copy_len; i++) up.name[i] = tokens[2].ptr[i];
@@ -627,7 +675,12 @@ bool load_manifest(const char* path, Manifest& out) {
                 munmap(map, static_cast<u64>(st.st_size));
                 return false;
             }
-            auto& route = parsed.routes[parsed.route_count++];
+            const auto route_slot = range_int{parsed.route_count};
+            if (!(route_slot + range_constant<1>()).to(&parsed.route_count)) {
+                munmap(map, map_size.to_u64());
+                return false;
+            }
+            auto& route = parsed.routes[route_slot.index()];
             route.method = kMethod;
             if (tokens[2].len >= sizeof(route.pattern)) {
                 munmap(map, static_cast<u64>(st.st_size));
@@ -750,7 +803,7 @@ static SimulateResult finalize_handler_result(const Engine& engine,
             result.verdict = Verdict::Failed;
             return result;
         }
-        copy_cstr(result.actual_upstream, sizeof(result.actual_upstream), upstream->name);
+        copy_cstr(result.actual_upstream, upstream->name);
         result.verdict = streq(result.actual_upstream, result.expected_upstream)
                              ? Verdict::Match
                              : Verdict::Mismatch;
@@ -777,8 +830,9 @@ static SimulateResult drive_handler_to_completion(const Engine& engine,
 
 template <u32 N>
 static void copy_char_array(char (&dst)[N], const char (&src)[N]) {
-    constexpr i64 kLen = N;
-    for (i64 i = 0; i < kLen; i++) dst[i] = src[i];
+    checked_index_range<N> bytes;
+    if (!decltype(bytes)::try_make(N, &bytes)) RUT_TRAP("simulate array capacity invariant");
+    for (const auto i : bytes) i.at(dst) = i.at(src);
 }
 
 [[nodiscard]] static Str copy_req_path_canon(const Connection& src, Connection& dst) {
@@ -912,7 +966,10 @@ static SimulateResult drive_handler_to_completion(const Engine& engine,
             return result;
         }
         if (unpacked.action != jit::HandlerAction::Yield) break;
-        result.yield_count++;
+        if (!(range_int{result.yield_count} + range_constant<1>()).to(&result.yield_count)) {
+            result.verdict = Verdict::Failed;
+            return result;
+        }
 
         if (unpacked.yield_kind == jit::YieldKind::Any && unpacked.yield_payload_u32() != 0u) {
             Connection recv_conn;
@@ -1039,7 +1096,7 @@ void Engine::shutdown() {
 SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     SimulateResult result{};
     result.expected_status = entry.resp_status;
-    copy_cstr(result.expected_upstream, sizeof(result.expected_upstream), entry.upstream_name);
+    copy_cstr(result.expected_upstream, entry.upstream_name);
 
     HttpParser parser;
     ParsedRequest req;
@@ -1145,7 +1202,8 @@ SimulateSummary simulate_file(Engine& engine, ReplayReader& reader) {
     SimulateSummary summary{};
     CaptureEntry entry{};
     while (reader.next(entry) == 0) {
-        summary.total++;
+        if (!try_add_to(&summary.total, u64{1}))
+            RUT_TRAP("simulate capture count exceeds declared domain");
         const SimulateResult kSimResult = simulate_one(engine, entry);
         accumulate_summary(summary, kSimResult.verdict);
     }
@@ -1156,32 +1214,46 @@ SimulateSummary simulate_file(Engine& engine, ReplayReader& reader) {
 void accumulate_summary(SimulateSummary& summary, Verdict verdict) {
     switch (verdict) {
         case Verdict::Match:
-            summary.matched++;
+            if (!try_add_to(&summary.matched, u64{1}))
+                RUT_TRAP("simulate classification count exceeds declared domain");
             break;
         case Verdict::Mismatch:
-            summary.mismatched++;
+            if (!try_add_to(&summary.mismatched, u64{1}))
+                RUT_TRAP("simulate classification count exceeds declared domain");
             break;
         case Verdict::Failed:
-            summary.failed++;
+            if (!try_add_to(&summary.failed, u64{1}))
+                RUT_TRAP("simulate classification count exceeds declared domain");
             break;
         case Verdict::Unsupported:
-            summary.unsupported++;
+            if (!try_add_to(&summary.unsupported, u64{1}))
+                RUT_TRAP("simulate classification count exceeds declared domain");
             break;
     }
 }
 
-void finalize_summary(SimulateSummary& summary, const ReplayReader& reader) {
+[[nodiscard]] static bool try_finalize_summary(SimulateSummary& summary,
+                                               const ReplayReader& reader) {
     const u64 kExpectedTotal = reader.entry_count();
     if (summary.total < kExpectedTotal) {
-        const u64 kMissing = kExpectedTotal - summary.total;
-        summary.failed += kMissing;
-        summary.total += kMissing;
+        u64 missing = 0;
+        if (sub_overflow(kExpectedTotal, summary.total, &missing)) return false;
+        auto next = summary;
+        if (!try_add_to(&next.failed, missing)) return false;
+        next.total = kExpectedTotal;
+        summary = next;
     }
+    return true;
+}
+
+void finalize_summary(SimulateSummary& summary, const ReplayReader& reader) {
+    if (!try_finalize_summary(summary, reader))
+        RUT_TRAP("simulate summary exceeds declared count domain");
 }
 
 u32 format_result(const SimulateResult& result, char* buf, u32 buf_size) {
     const i64 kBufSize = buf_size;
-    i64 pos = 0;
+    FormatPosition pos;
     put_str(buf, kBufSize, &pos, verdict_str(result.verdict));
     put_str(buf, kBufSize, &pos, " ");
 
@@ -1196,9 +1268,9 @@ u32 format_result(const SimulateResult& result, char* buf, u32 buf_size) {
     put_str(buf, kBufSize, &pos, " ");
 
     if (result.action == jit::HandlerAction::Forward) {
-        put_name(buf, kBufSize, &pos, result.expected_upstream[0] ? result.expected_upstream : "-");
+        put_str(buf, kBufSize, &pos, result.expected_upstream[0] ? result.expected_upstream : "-");
         put_str(buf, kBufSize, &pos, " -> ");
-        put_name(buf, kBufSize, &pos, result.actual_upstream[0] ? result.actual_upstream : "-");
+        put_str(buf, kBufSize, &pos, result.actual_upstream[0] ? result.actual_upstream : "-");
     } else if (result.action == jit::HandlerAction::Yield) {
         put_str(buf, kBufSize, &pos, "- -> -");
     } else if (result.verdict == Verdict::Failed || result.verdict == Verdict::Unsupported) {
@@ -1210,16 +1282,20 @@ u32 format_result(const SimulateResult& result, char* buf, u32 buf_size) {
         put_u64(buf, kBufSize, &pos, result.actual_status);
     }
 
-    if (pos + 1 < kBufSize) buf[pos++] = '\n';
-    if (pos < kBufSize) buf[pos] = '\0';
+    const auto next = pos + range_constant<1>();
+    if (next < kBufSize) {
+        buf[pos.index()] = '\n';
+        if (!pos.try_set(next.value())) RUT_TRAP("simulate output newline exceeds capacity");
+    }
+    if (pos < kBufSize) buf[pos.index()] = '\0';
     decltype(buf_size) out_pos = 0;
-    if (!range_int{pos}.to(&out_pos)) return 0;
+    if (!pos.to(&out_pos)) return 0;
     return out_pos;
 }
 
 u32 format_summary(const SimulateSummary& summary, char* buf, u32 buf_size) {
     const i64 kBufSize = buf_size;
-    i64 pos = 0;
+    FormatPosition pos;
     put_str(buf, kBufSize, &pos, "--- Simulate Summary ---\n");
     put_str(buf, kBufSize, &pos, "Total: ");
     put_u64(buf, kBufSize, &pos, summary.total);
@@ -1231,10 +1307,14 @@ u32 format_summary(const SimulateSummary& summary, char* buf, u32 buf_size) {
     put_u64(buf, kBufSize, &pos, summary.failed);
     put_str(buf, kBufSize, &pos, "\nUnsupported: ");
     put_u64(buf, kBufSize, &pos, summary.unsupported);
-    if (pos + 1 < kBufSize) buf[pos++] = '\n';
-    if (pos < kBufSize) buf[pos] = '\0';
+    const auto next = pos + range_constant<1>();
+    if (next < kBufSize) {
+        buf[pos.index()] = '\n';
+        if (!pos.try_set(next.value())) RUT_TRAP("simulate output newline exceeds capacity");
+    }
+    if (pos < kBufSize) buf[pos.index()] = '\0';
     decltype(buf_size) out_pos = 0;
-    if (!range_int{pos}.to(&out_pos)) return 0;
+    if (!pos.to(&out_pos)) return 0;
     return out_pos;
 }
 

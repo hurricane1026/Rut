@@ -18,9 +18,11 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -2320,6 +2322,59 @@ TEST(simulate_engine, cli_fails_on_truncated_capture) {
     }
 
     unlink(manifest_path);
+}
+
+TEST(simulate_engine, summary_overflow_traps_before_wrapping) {
+    checked_index_range<2> scenarios;
+    REQUIRE(decltype(scenarios)::try_make(2, &scenarios));
+    for (const auto scenario : scenarios) {
+        const auto child = fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            const rlimit no_core{0, 0};
+            if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
+            SimulateSummary summary{};
+            summary.failed = UINT64_MAX;
+            if (scenario == 0) {
+                accumulate_summary(summary, Verdict::Failed);
+            } else {
+                ReplayReader reader{};
+                reader.header.entry_count = 1;
+                finalize_summary(summary, reader);
+            }
+            _exit(0);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        CHECK(WIFSIGNALED(status));
+        if (WIFSIGNALED(status)) CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+    }
+}
+
+TEST(simulate_engine, summary_accumulation_preserves_full_u64_domain) {
+    SimulateSummary summary{};
+    summary.matched = UINT64_MAX - 1;
+    summary.mismatched = UINT64_MAX - 1;
+    summary.failed = UINT64_MAX - 1;
+    summary.unsupported = UINT64_MAX - 1;
+    accumulate_summary(summary, Verdict::Match);
+    accumulate_summary(summary, Verdict::Mismatch);
+    accumulate_summary(summary, Verdict::Failed);
+    accumulate_summary(summary, Verdict::Unsupported);
+    CHECK_EQ(summary.matched, UINT64_MAX);
+    CHECK_EQ(summary.mismatched, UINT64_MAX);
+    CHECK_EQ(summary.failed, UINT64_MAX);
+    CHECK_EQ(summary.unsupported, UINT64_MAX);
+
+    ReplayReader reader{};
+    reader.header.entry_count = UINT64_MAX;
+    summary.total = UINT64_MAX - 5;
+    summary.failed = UINT64_MAX - 9;
+    finalize_summary(summary, reader);
+    CHECK_EQ(summary.total, UINT64_MAX);
+    CHECK_EQ(summary.failed, UINT64_MAX - 4);
+    finalize_summary(summary, reader);
+    CHECK_EQ(summary.failed, UINT64_MAX - 4);
 }
 
 TEST(simulate_engine, format_summary_supports_u64_counters) {

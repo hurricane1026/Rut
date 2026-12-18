@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Simulation engine bounds
+
+The [simulator report](sim-bounds.md) records 39 removals, full-width checked
+summary accounting and 75 passing tests in normal and sanitizer/leak runs.
+The project inventory retains 762 entries.
+
 ## nginx source positions and spans
 
 The [position report](nginx-positions.md) records all 19 remaining parser.cc

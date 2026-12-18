@@ -409,6 +409,16 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+The simulation engine carries manifest-file positions and output cursors in
+the full unsigned 32-bit range, with terminal positions included. Fixed route
+patterns, segment depths and parameter counts retain their array bounds through
+matching, including predecessor access and static-precedence mask construction.
+Manifest token and record counts are admitted before compact publication, and
+fixed strings use bounded scans. Formatting reserves its terminator and admits
+newline successors before advancing. Capture summaries retain the full unsigned
+64-bit domain using the existing checked arithmetic helpers; impossible count
+rollover traps, and missing-entry reconciliation publishes its failed/total
+update together. It follows the replay reader's existing failure convention.
 The nginx lexer retains source positions in `[0,UINT32_MAX)`; public parse
 entry points reject source lengths at or above UINT32_MAX, so the range also
 contains the final cursor. Each byte advance checks its successor. Canonical
