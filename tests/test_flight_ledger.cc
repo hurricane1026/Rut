@@ -104,6 +104,11 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
     }
     {
         FlightQuiescenceInput in = clean;
+        in.recv_close_cancel_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
         in.recv_target_owned = true;
         expect_blocked(in);
     }
@@ -483,6 +488,99 @@ TEST(flight_ledger, recv_generation_rejects_stale_bytes_and_terminals_across_reu
     loop->free_conn(*reused);
     loop->dispatch(events[0]);
     CHECK_EQ(loop->pending_free_count, 0u);
+}
+
+TEST(flight_ledger, recv_close_cancel_tracks_target_across_reset_replay_and_reuse) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    IoEvent old_cancel{};
+    constexpr bool orders[] = {true, false};
+    for (const bool cancel_first : orders) {
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 42;
+        if (!cancel_first) {
+            REQUIRE_EQ(conn->id, old_cancel.conn_id);
+            REQUIRE_EQ(conn->recv_generation, 1u);
+            conn->recv_generation = kRecvGenerationMax - 1u;
+        }
+        const IoUringPosition target_tail{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+        REQUIRE(loop->submit_recv_impl(*conn));
+        const auto token = backend.sq_entries[target_tail.slot(*backend.sq_ring_mask)].user_data;
+        const IoUringPosition cancel_tail{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+        // cancel() flushes immediately. Keep the synthetic fd out of the kernel.
+        const auto ring_fd = backend.ring_fd;
+        backend.ring_fd = -1;
+        auto submission = backend.submit_close_cancels(*conn, false);
+        backend.ring_fd = ring_fd;
+        backend.fatal_error.store(0, std::memory_order_release);
+        if (!submission) {
+            FAIL("close cancellation was not queued");
+            return;
+        }
+        submission.record(*conn);
+        const auto& sqe = backend.sq_entries[cancel_tail.slot(*backend.sq_ring_mask)];
+        CHECK_EQ(sqe.addr, token);
+        CHECK_NE(sqe.user_data, token);
+        const auto cancel_token = sqe.user_data;
+        __atomic_store_n(backend.sq_tail, target_tail.value, __ATOMIC_RELEASE);
+        const auto generation = conn->recv_generation;
+        CHECK_EQ(generation, cancel_first ? 1u : kRecvGenerationMax);
+        backend.pending = 0;
+        conn->fd = -1;
+        loop->free_conn(*conn);
+        REQUIRE(conn->recv_close_cancel_owned);
+        REQUIRE(conn->recv_armed);
+        REQUIRE_EQ(conn->pending_ops, 2u);
+        if (!cancel_first) {
+            loop->dispatch(old_cancel);
+            CHECK_EQ(conn->pending_ops, 2u);
+            CHECK(conn->recv_close_cancel_owned);
+        }
+        const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+        auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+        cqe.user_data = cancel_token;
+        cqe.res = cancel_first ? 1 : -ENOENT;
+        cqe.flags = 0;
+        __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+        IoEvent cancel{};
+        REQUIRE_EQ(backend.wait(&cancel, 1, loop->conns, loop->slots_initialized, false), 1u);
+        CHECK_EQ(cancel.aux, kDownstreamCloseCancelAux);
+        CHECK_EQ(cancel.non_upstream_generation, generation);
+        IoEvent target{conn->id, -ECANCELED, 0, 0, IoEventType::Recv, 0};
+        target.non_upstream_generation = generation;
+        loop->dispatch(cancel_first ? cancel : target);
+        loop->dispatch(cancel_first ? cancel : target);
+        CHECK_EQ(conn->pending_ops, 1u);
+        CHECK_EQ(conn->recv_armed, cancel_first);
+        CHECK_EQ(conn->recv_close_cancel_owned, !cancel_first);
+        CHECK_EQ(loop->pending_free_count, 1u);
+        loop->dispatch(cancel_first ? target : cancel);
+        CHECK_EQ(loop->pending_free_count, 0u);
+        CHECK_FALSE(conn->flight_accounting_quarantined);
+        old_cancel = cancel;
+    }
+}
+
+TEST(flight_ledger, recv_close_cancel_proof_requires_current_owner) {
+    constexpr bool cases[] = {true, false};
+    for (const bool stale : cases) {
+        Connection conn{};
+        conn.recv_generation = 2;
+        conn.recv_close_cancel_owned = stale;
+        conn.recv_armed = true;
+        FlightLedger::record_submission(conn);
+        IoEvent cancel{conn.id, 1, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux};
+        cancel.non_upstream_generation = stale ? 1 : 2;
+        CompletionDispatch flight(cancel);
+        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+        CHECK_EQ(conn.pending_ops, 1u);
+        CHECK(conn.recv_armed);
+        CHECK_EQ(conn.recv_close_cancel_owned, stale);
+        CHECK(conn.flight_accounting_quarantined);
+    }
 }
 
 TEST(flight_ledger, closed_recv_and_pause_drain_once_in_either_order) {
@@ -880,11 +978,11 @@ TEST(flight_ledger, recv_generation_exhaustion_does_not_publish_or_arm) {
     auto* loop = guard.loop;
     auto* conn = loop->alloc_conn();
     REQUIRE(conn != nullptr);
-    conn->recv_generation = kRecvTargetMask;
+    conn->recv_generation = kRecvGenerationMax;
     const auto tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     CHECK_FALSE(loop->submit_recv_impl(*conn));
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail);
-    CHECK_EQ(conn->recv_generation, kRecvTargetMask);
+    CHECK_EQ(conn->recv_generation, kRecvGenerationMax);
     CHECK_FALSE(conn->recv_armed);
     CHECK_EQ(conn->pending_ops, 0u);
     loop->free_conn(*conn);

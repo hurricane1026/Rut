@@ -103,10 +103,14 @@ inline constexpr IoPauseGeneration kRecvPauseBit = 0x80000000u;
 inline constexpr IoPauseGeneration kRecvPauseMask = 0x7fffffffu;
 
 // The high word of a downstream receive distinguishes a target (01)
-// from a pause cancellation (1x) and legacy/control records (00).
+// from a pause cancellation (1x) and close/control records (00).
 using IoRecvGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring receive target.
 inline constexpr IoRecvGeneration kRecvTargetBit = 0x40000000u;
 inline constexpr IoRecvGeneration kRecvTargetMask = 0x3fffffffu;
+// Reserve the one-byte control tags. A close cancel uses the target's
+// generation plus this bias, so it never aliases the target or a pause.
+inline constexpr IoRecvGeneration kRecvCloseBias = 0xffu;
+inline constexpr IoRecvGeneration kRecvGenerationMax = kRecvTargetMask - kRecvCloseBias;
 
 [[nodiscard]] inline constexpr IoRecvGeneration recv_target_tag(IoRecvGeneration generation) {
     return generation == 0 ? 0 : kRecvTargetBit | generation;

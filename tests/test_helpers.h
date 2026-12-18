@@ -518,6 +518,12 @@ inline IoEvent make_recv_target_event(const Connection& conn, i64 result, bool m
     return event;
 }
 
+inline IoEvent make_recv_close_cancel_event(const Connection& conn, i64 result) {
+    auto event = make_recv_target_event(conn, result);
+    event.aux = kDownstreamCloseCancelAux;
+    return event;
+}
+
 inline IoEvent make_pause_event(const Connection& conn,
                                 IoEventType type,
                                 decltype(IoEvent::result) result) {

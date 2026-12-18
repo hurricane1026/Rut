@@ -226,16 +226,23 @@ the field, including in instantiated templates. Connection reset can
 initialize the count to zero. Test fixtures can inject inconsistent
 states to exercise quarantine.
 
-For tagged downstream receives and downstream pause cancellations,
-the proof carries the operation kind and generation captured at dispatch.
-The ledger checks the generation and outstanding owner again when it
-consumes the proof. Only a successful decrement clears that owner.
-This prevents a repeated completion from spending the other operation's
-count, even when both generations have the same numeric value.
+For downstream receive targets, pause cancellations and close
+cancellations, the proof carries the operation kind and generation
+captured at dispatch. The ledger rechecks the generation and outstanding
+owner before decrementing. Only a successful decrement clears that owner.
+An outstanding close cancellation blocks slot reuse even when the count
+is zero. Test fixtures use `make_recv_close_cancel_event` to distinguish
+a close cancellation from a second receive completion.
+
+The io_uring close cancellation uses the target generation plus 255 in
+the high word of `user_data`. This reserves the one-byte control tags
+and keeps the two high bits clear. Receive generation allocation stops
+at `kRecvGenerationMax` without wrapping. Generation zero keeps the
+legacy control tag and cannot distinguish successive untagged lifetimes.
 
 Clang cannot require a handler to claim an event or prove that a given
 CQE owns a count. Keep stale-event filters in dispatch. Untagged receive
-targets, close cancellations and other operation types still rely on
+targets and other operation types still rely on
 their own dispatch checks for operation identity.
 
 The io_uring event loop uses a linear `RecvSubmission` for downstream

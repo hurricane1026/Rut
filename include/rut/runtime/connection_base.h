@@ -1921,6 +1921,8 @@ struct ConnectionBase {
     bool upstream_send_armed;
     bool recv_paused_for_send;
     bool recv_pause_cancel_pending;
+    // The close cancel and its receive target drain independently.
+    bool recv_close_cancel_owned;
     // Independent ownership for the recv target while its pause cancel drains.
     // The cancel CQE and the target terminal may arrive in either order.
     bool recv_pause_target_inflight;
@@ -2542,6 +2544,7 @@ struct ConnectionBase {
         upstream_send_armed = false;
         recv_paused_for_send = false;
         recv_pause_cancel_pending = false;
+        recv_close_cancel_owned = false;
         recv_pause_target_inflight = false;
         recv_pause_rearm_pending = false;
         upstream_recv_paused_for_send = false;

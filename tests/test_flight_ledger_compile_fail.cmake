@@ -189,6 +189,7 @@ struct CountedSlot {
     IoPauseGeneration recv_pause_generation = 0;
     bool recv_armed = false;
     bool recv_pause_cancel_pending = false;
+    bool recv_close_cancel_owned = false;
     bool flight_accounting_quarantined = false;
 };
 

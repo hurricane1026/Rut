@@ -476,6 +476,8 @@ struct IoUringBackend {
         Kind kind;
         u8 mask;
         bool send;
+        bool recv = false;
+        IoRecvGeneration recv_generation = 0;
 
         explicit CancelSubmission()
             : slot(-1), episode(0), count(0), kind(Kind::Close), mask(0), send(false) {}
@@ -484,13 +486,17 @@ struct IoUringBackend {
                          Kind owner,
                          u8 ops = 0,
                          CancelCount queued = 1,
-                         bool send_cancel = false)
+                         bool send_cancel = false,
+                         bool recv_cancel = false,
+                         IoRecvGeneration target = 0)
             : slot(id),
               episode(sequence),
               count(queued),
               kind(owner),
               mask(ops),
-              send(send_cancel) {}
+              send(send_cancel),
+              recv(recv_cancel),
+              recv_generation(target) {}
 
     public:
         CancelSubmission(const CancelSubmission&) = delete;
@@ -697,7 +703,8 @@ struct IoUringBackend {
                                      YieldTimerGeneration yield_timer_gen = 0,
                                      u8* upstream_cancel_mask = nullptr,
                                      bool* send_cancel_owned = nullptr,
-                                     IoRecvGeneration recv_generation = 0);
+                                     IoRecvGeneration recv_generation = 0,
+                                     bool* recv_cancel_owned = nullptr);
 
     bool cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen);
 
