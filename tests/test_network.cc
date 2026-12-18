@@ -463,11 +463,15 @@ TEST(listener_context, loop_allocators_copy_reset_and_preserve_context) {
     auto* legacy_conn = legacy->alloc_conn();
     REQUIRE(legacy_conn != nullptr);
     CHECK(legacy_conn->listener_context.equivalent(expected));
-    legacy_conn->reset();
-    CHECK(!legacy_conn->listener_context.valid());
+    Connection detached{};
+    detached.listener_context = expected;
+    detached.reset();
+    CHECK(!detached.listener_context.valid());
+    const auto legacy_slot = legacy_conn->id;
     legacy->free_conn(*legacy_conn);
     auto* legacy_reused = legacy->alloc_conn();
     REQUIRE(legacy_reused != nullptr);
+    CHECK_EQ(legacy_reused->id, legacy_slot);
     CHECK(legacy_reused->listener_context.equivalent(expected));
     legacy->free_conn(*legacy_reused);
     legacy->shutdown();
