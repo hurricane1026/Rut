@@ -20,6 +20,8 @@ struct FlightLedger;
 struct FlightQuiescenceInput {
     i64 pending_ops = 0;
     bool batch_reuse_pinned = false;
+    bool recv_pause_cancel_pending = false;
+    bool recv_target_owned = false;
     bool upstream_retirement_active = false;
     bool upstream_retirement_has_owned = false;
     bool upstream_close_has_owned = false;
@@ -30,7 +32,8 @@ struct FlightQuiescenceInput {
     bool flight_accounting_quarantined = false;
 
     [[nodiscard]] constexpr bool is_quiescent() const {
-        return pending_ops == 0 && !batch_reuse_pinned && !upstream_retirement_active &&
+        return pending_ops == 0 && !batch_reuse_pinned && !recv_pause_cancel_pending &&
+               !recv_target_owned && !upstream_retirement_active &&
                !upstream_retirement_has_owned && !upstream_close_has_owned &&
                !chain_direct_recv_active && !relay_has_owned && response_read_timer_neutral &&
                !deadline_send_close_has_owned && !flight_accounting_quarantined;

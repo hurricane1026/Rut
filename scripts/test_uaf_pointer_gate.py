@@ -127,6 +127,32 @@ def test_kqueue_uaf_gate(plugin, clang):
             raise RuntimeError('kqueue UAF baseline failed:\n' +
                                baseline.stdout + baseline.stderr)
 
+        # Native coverage also requires the test translation unit. Its absence
+        # must fail even when both platform headers already appeared in callbacks.
+        coverage = root / 'coverage.json'
+        strict = [*driver, '--strict-uaf-pointers', '--strict-uaf-allocators',
+                  '--strict-uaf-heap', '--strict-uaf-cfg', '--uaf-coverage', str(coverage)]
+        backend_h.write_text(backend_h_baseline.replace('    void* legacy_ctx = nullptr;', ''))
+        missing = run(strict, cwd=root)
+        if (missing.returncode != 1 or
+                json.loads(coverage.read_text())['missing'] != ['tests/test_kqueue.cc']):
+            raise RuntimeError('missing kqueue test was not reported\n' + missing.stdout + missing.stderr)
+        test_cc = root / 'tests' / 'test_kqueue.cc'
+        test_cc.parent.mkdir()
+        test_cc.write_text('#include "rut/runtime/kqueue_event_loop.h"\n')
+        test_command = dict(directory=str(root), file=str(test_cc),
+                            arguments=[clang, '-std=c++23', '-Iinclude', '-c', str(test_cc),
+                                       '-o', 'build/test.o'])
+        database = root / 'build' / 'compile_commands.json'
+        database.write_text(json.dumps([*commands, test_command]))
+        complete = run(strict, cwd=root)
+        data = json.loads(coverage.read_text())
+        if (complete.returncode or data['missing'] or len(data['seen']) != 4 or
+                data['other_files'] != ['tests/test_kqueue.cc']):
+            raise RuntimeError('kqueue coverage mismatch\n' + complete.stdout + complete.stderr)
+        database.write_text(json.dumps(commands))
+        backend_h.write_text(backend_h_baseline)
+
         # Adding a new Connection* field in KqueueEventLoop must fail.
         loop_h.write_text(
             loop_h_baseline.replace('};\n}  // namespace rut',
@@ -673,6 +699,59 @@ def main():
                 baseline_rows[0]['rejected'] is not False):
             raise RuntimeError('legacy UAF pointer baseline did not pass as expected:\n' +
                                baseline.stdout + baseline.stderr)
+
+        # Keep the C descriptor available to synchronous callers. The driver
+        # must reject each persistent use even when the data field is unchanged.
+        crypto_include = '#include "rut/runtime/hardened.h"\n#include "rut/runtime/crypto_c.h"\n'
+        runtime_src.write_text(crypto_include + (
+            'void consume(const rut_crypto_span_v1*);\n'
+            'void sync_call(const unsigned char* bytes) {\n'
+            '    const rut_crypto_span_v1 parts[] = {{bytes, 1}};\n'
+            '    consume(parts);\n'
+            '}\n'
+        ))
+        strict = [*driver, '--strict-uaf-pointers']
+        local = run(strict, cwd=root)
+        if local.returncode or inventory.read_text().strip():
+            raise RuntimeError('synchronous crypto spans rejected:\n' + local.stdout + local.stderr)
+
+        runtime_src.write_text(crypto_include + (
+            'using Alias = rut_crypto_span_v1;\n'
+            'struct Saved {\n'
+            '    rut_crypto_span_v1 value;\n'
+            '    const Alias* address;\n'
+            '    Alias batch[2];\n'
+            '    const Alias& reference;\n'
+            '};\n'
+            'struct Derived : Alias {};\n'
+            'rut_crypto_span_v1 global;\n'
+            'void retain() { static Alias cached; }\n'
+            'template <class T> struct Wrapper { T item; };\n'
+            'struct Wrapped { Wrapper<Alias> saved; };\n'
+        ))
+        saved = run(strict, cwd=root)
+        rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        rejected = {row['line'] for row in rows
+                    if row['path'] == 'src/runtime/probe.cc' and row['rejected']
+                    and row['message'].startswith('persistent runtime storage retains rut_crypto_span_v1')}
+        if saved.returncode != 1 or not {5, 6, 7, 8, 10, 11, 12, 14}.issubset(rejected):
+            raise RuntimeError('persistent crypto spans missed:\n' + saved.stdout + saved.stderr)
+
+        # A second byte pointer in the same record must still fail strict mode.
+        crypto_header = root / 'include' / 'rut' / 'runtime' / 'crypto_c.h'
+        original = crypto_header.read_text()
+        crypto_header.unlink()
+        crypto_header.write_text(original.replace('} rut_crypto_span_v1;',
+                                                  '    const uint8_t* extra;\n} rut_crypto_span_v1;'))
+        runtime_src.write_text(crypto_include)
+        extra = run(strict, cwd=root)
+        rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if extra.returncode != 1 or not any(
+                row['path'] == 'include/rut/runtime/crypto_c.h' and row['rejected']
+                and row['message'] == SLICE_MESSAGE for row in rows):
+            raise RuntimeError('extra crypto pointer allowed:\n' + extra.stdout + extra.stderr)
+        crypto_header.unlink()
+        crypto_header.symlink_to(ROOT / 'include' / 'rut' / 'runtime' / 'crypto_c.h')
 
         # Changing ONLY the direct type alias used by an unchanged runtime field must fail.
         runtime_src.write_text(

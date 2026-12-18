@@ -205,25 +205,17 @@ struct WsInspector {
     // client leg, but masking is a wire-format property and direction is a routing one —
     // conflating them would break the day they diverge. The caller sets it at arm time.
     bool from_client = false;
-    // Independently negotiated receive and destination legs. The session owns
-    // these codecs; reset never discards their negotiated dictionary history.
-    WsDeflateCodec* decoder = nullptr;
-    WsDeflateCodec* encoder = nullptr;
     bool compressed_message = false;
-    // Immutable route-owned default and branch texts. The pinned route
+    // Immutable route-owned default text. The pinned route
     // configuration must remain alive until this connection retires.
     WsHandlerOutput* dynamic_output = nullptr;
     WsTextRewrite forward_text{};
-    const WsTextRewrite* forward_texts = nullptr;
-    u32 forward_text_count = 0;
     u64 mask_rng = 0;          // Reserved for compatibility; masking keys use RAND_bytes.
     u64 max_message_size = 0;  // 0 = unbounded
     // Handler policy is input; echo metadata is output for the sender's reply.
     // A peer Close preserves its exact status/reason, with 1005 for no status.
     // A handler Close uses the selected policy for both legs.
     Str close_reason{};  // immutable route-owned UTF-8, at most 123 bytes
-    const WsClosePolicy* close_policies = nullptr;
-    u32 close_policy_count = 0;
     char echo_close_storage[kWsMaxCloseReasonBytes]{};
     u32 echo_close_reason_len = 0;
     Str echo_close_reason() const { return {echo_close_storage, echo_close_reason_len}; }
@@ -278,6 +270,8 @@ struct WsInspector {
 // PRECONDITION: `msg_buf` (capacity `msg_cap` >= max_message_size) must be the SAME
 // stable buffer on every call for this `st` — a fragmented message accumulates into it
 // across calls, so a per-read scratch buffer would lose earlier fragments.
+// Branch tables and negotiated codecs are borrowed only for this call.
+// Supply the same session resources on every fragment and after backpressure.
 [[nodiscard]] WsInspectStatus ws_inspect(WsInspector& st,
                                          const u8* in,
                                          i64 in_len,
@@ -288,7 +282,13 @@ struct WsInspector {
                                          WsMessageHandlerFn handler,
                                          void* ctx,
                                          i64* consumed,
-                                         i64* produced);
+                                         i64* produced,
+                                         const WsTextRewrite* forward_texts = nullptr,
+                                         i64 forward_text_count = 0,
+                                         const WsClosePolicy* close_policies = nullptr,
+                                         i64 close_policy_count = 0,
+                                         WsDeflateCodec* decoder = nullptr,
+                                         WsDeflateCodec* encoder = nullptr);
 
 // Serialize a Close frame carrying RFC 6455 status `code` into out for the terminate close
 // handshake. `masked` true for the gateway→backend (client-role) leg, false for
@@ -302,8 +302,13 @@ struct WsInspector {
 // Close stores owned echo metadata and received_close in the inspector. Bytes
 // following the first Close are left unconsumed for the caller to discard.
 enum class WsClosingRead : u8 { NeedMore, Ping, Close, Error };
-[[nodiscard]] WsClosingRead ws_read_closing(
-    WsInspector& st, const u8* in, i64 in_len, u8* ping_payload, i64* ping_len, i64* consumed);
+[[nodiscard]] WsClosingRead ws_read_closing(WsInspector& st,
+                                            const u8* in,
+                                            i64 in_len,
+                                            u8* ping_payload,
+                                            i64* ping_len,
+                                            i64* consumed,
+                                            bool allow_compressed = false);
 [[nodiscard]] i64 ws_emit_pong_frame(
     u8* out, i64 out_cap, bool masked, const u64& mask_rng, const u8* payload, i64 len);
 

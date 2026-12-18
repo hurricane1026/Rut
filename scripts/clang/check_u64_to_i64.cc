@@ -15,6 +15,8 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/MD5.h"
@@ -3232,6 +3234,32 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         return false;
     }
 
+    // The v1 C ABI carries a caller-owned byte range for one synchronous call.
+    // Audit storage of the whole descriptor, including by value. Only its exact
+    // ABI member is allowed to hold the address, never the surrounding header.
+    static constexpr const char* kStoredCryptoSpan =
+        "persistent runtime storage retains rut_crypto_span_v1; keep borrowed spans local to the "
+        "call";
+
+    static bool is_crypto_span(const CXXRecordDecl* record) {
+        return record && record->getIdentifier() && record->getName() == "rut_crypto_span_v1" &&
+               record->getDeclContext()->getRedeclContext()->isTranslationUnit();
+    }
+
+    bool is_crypto_span_data(const DeclaratorDecl& member, const CXXRecordDecl& owner) const {
+        if (!isa<FieldDecl>(member) || !member.getIdentifier() || member.getName() != "data" ||
+            !is_crypto_span(&owner) ||
+            !context.hasSameType(member.getType(),
+                                 context.getPointerType(context.UnsignedCharTy.withConst())))
+            return false;
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(member.getLocation());
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file || checkout.empty()) return false;
+        const auto header = checkout + "/include/rut/runtime/crypto_c.h";
+        return file->getName() == header || file->getFileEntry().tryGetRealPathName() == header;
+    }
+
     const char* classify_forbidden_pointer(QualType type,
                                            TypeLoc type_loc,
                                            OriginInfo& origins,
@@ -3283,6 +3311,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
                 continue;
             }
 
+            if (is_crypto_span(type->getAsCXXRecordDecl())) return kStoredCryptoSpan;
             if (!seen_pointer) return nullptr;
 
             collect_type_loc_macros(type_loc, origins.macro_locs);
@@ -3480,7 +3509,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         if (!owner || member.isImplicit() || record_in_tcb_or_local(owner)) return;
         const auto& source = context.getSourceManager();
         const auto loc = source.getExpansionLoc(member.getLocation());
-        if (!is_runtime_location(loc)) return;
+        if (!is_runtime_location(loc) || is_crypto_span_data(member, *owner)) return;
         OriginInfo origins;
         TemplateFrames frames;
         bool substituted = false;
@@ -3510,6 +3539,15 @@ public:
         const auto& source = context.getSourceManager();
         if (!is_runtime_location(source.getExpansionLoc(record->getLocation()))) return true;
         for (const auto& base : record->bases()) {
+            if (!base.getType()->isDependentType() &&
+                is_crypto_span(base.getType()->getAsCXXRecordDecl())) {
+                report_field(source.getExpansionLoc(base.getBeginLoc()),
+                             base.getSourceRange(),
+                             source.getSpellingLoc(base.getBeginLoc()),
+                             kStoredCryptoSpan,
+                             OriginInfo{});
+                continue;
+            }
             const TypeLoc base_tl =
                 base.getTypeSourceInfo() ? base.getTypeSourceInfo()->getTypeLoc() : TypeLoc{};
             TemplateFrames frames;
@@ -4043,7 +4081,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* record = type->getAsCXXRecordDecl();
         if (!record) return false;
         const std::string name = record->getQualifiedNameAsString();
-        return name == "rut::SliceLease" || name == "rut::SliceSlot" || name == "rut::SlabLease" ||
+        return name == "rut::SliceLease" || name == "rut::SliceSlot" ||
+               name == "rut::SliceSlot::Link" || name == "rut::SlabLease" ||
                name == "rut::SlabSlot" || name == "rut::EpochLease" ||
                name == "rut::PinnedConfigSlot";
     }
@@ -4099,7 +4138,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (!record) return false;
         const std::string rname = record->getQualifiedNameAsString();
         if (rname == "rut::BasicBuffer" || rname == "rut::SliceBuffer" || rname == "rut::Buffer") {
-            return mname == "data" || mname == "write_ptr" || mname == "read_ptr";
+            return mname == "data" || mname == "mutable_data" || mname == "write_ptr" ||
+                   mname == "read_ptr";
         }
         if (rname == "rut::ResponseBodyChain") {
             return mname == "data" || mname == "write_ptr";
@@ -4154,8 +4194,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                name == "release_after_overwrite" || name == "release_ownership" ||
                name == "release_ownership_as" || name == "release_handle" || name == "detach_raw" ||
                name == "take" || name == "transfer" || name == "store" ||
-               name == "store_into_empty" || name == "reset" || name == "unpin" ||
-               name == "set_borrowed";
+               name == "store_into_empty" || name == "reset" || name == "unmap" ||
+               name == "unpin" || name == "set_borrowed";
     }
 
     static bool is_conn_destroy_method(llvm::StringRef name) {
@@ -5236,12 +5276,187 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return expr;
     }
 
-    void invalidate_consumed_lease_args(const FunctionDecl* callee,
-                                        llvm::ArrayRef<const Expr*> args,
-                                        unsigned arg_offset,
-                                        CfgState& state,
-                                        const Stmt* origin) {
+    // Parameter positions survive redeclarations. A null flag denotes an
+    // unconditional effect (true) or a statically unreachable arm (false).
+    struct ForwardGuard {
+        const ParmVarDecl* flag = nullptr;
+        bool value = true;
+        bool possible() const { return flag || value; }
+    };
+    struct ForwardedEffect {
+        unsigned index;
+        // Each effect describes one path. All of its guards must hold.
+        llvm::SmallVector<std::pair<unsigned, bool>, 2> guards;
+
+        bool require(ForwardGuard guard) {
+            if (!guard.flag) return guard.value;
+            const unsigned position = guard.flag->getFunctionScopeIndex();
+            for (auto [i, value] : guards)
+                if (i == position) return value == guard.value;
+            guards.emplace_back(position, guard.value);
+            return true;
+        }
+
+        bool operator==(const ForwardedEffect& other) const {
+            return index == other.index && guards == other.guards;
+        }
+    };
+    using ForwardedEffects = llvm::SmallVector<ForwardedEffect, 2>;
+    llvm::DenseMap<const FunctionDecl*, ForwardedEffects> forwarded_effects;
+
+    static unsigned call_arg_offset(const CallExpr* call, const FunctionDecl* callee) {
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(callee);
+        return isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction()
+                   ? 1
+                   : 0;
+    }
+
+    // Preserve a bool parameter through reordered calls and negation. An
+    // unknown condition keeps both arms possible, as at a CFG join.
+    ForwardGuard forward_guard(const Expr* expr, bool value, const FunctionDecl* definition) {
+        expr = strip_wrappers(expr);
+        if (const auto* def = dyn_cast_or_null<CXXDefaultArgExpr>(expr))
+            expr = strip_wrappers(def->getExpr());
+        while (const auto* op = dyn_cast_or_null<UnaryOperator>(expr)) {
+            if (op->getOpcode() != UO_LNot) break;
+            expr = strip_wrappers(op->getSubExpr());
+            value = !value;
+        }
+        if (!expr || expr->isValueDependent() || expr->isTypeDependent()) return {};
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* param = dyn_cast<ParmVarDecl>(ref->getDecl());
+            if (param && param->getDeclContext() == definition && param->getType()->isBooleanType())
+                return {param, value};
+        }
+        bool known = false;
+        if (expr->EvaluateAsBooleanCondition(known, context)) return {nullptr, known == value};
+        return {};
+    }
+
+    bool map_guards(const ForwardedEffect& effect,
+                    llvm::ArrayRef<const Expr*> args,
+                    unsigned offset,
+                    const FunctionDecl* definition,
+                    ForwardedEffect& mapped) {
+        for (auto [i, value] : effect.guards) {
+            if (i + offset >= args.size()) continue;
+            if (!mapped.require(forward_guard(args[i + offset], value, definition))) return false;
+        }
+        return true;
+    }
+
+    static const Stmt* single_forward_stmt(const Stmt* stmt) {
+        if (const auto* block = dyn_cast_or_null<CompoundStmt>(stmt)) {
+            if (block->size() != 1) return nullptr;
+            return block->body_front();
+        }
+        return stmt;
+    }
+
+    ForwardedEffects forwarding_effects(const FunctionDecl* fn) {
+        const auto* key = fn->getCanonicalDecl();
+        if (auto it = forwarded_effects.find(key); it != forwarded_effects.end()) return it->second;
+        // Break recursive forwarding cycles before following the next call.
+        forwarded_effects.try_emplace(key);
+        const auto* method = dyn_cast<CXXMethodDecl>(fn);
+        if (method && method->isVirtual()) return {};
+        const FunctionDecl* definition = nullptr;
+        const auto* body = dyn_cast_or_null<CompoundStmt>(fn->getBody(definition));
+        if (!body || body->body_empty() || body->size() > 2) return {};
+        ForwardedEffects effects;
+        const auto* branch = dyn_cast<IfStmt>(body->body_front());
+        if (!branch) {
+            if (body->size() == 1)
+                collect_forwarded_call(definition, body->body_front(), {}, effects);
+        } else if (!branch->getInit() && !branch->getConditionVariable() &&
+                   !branch->isConsteval()) {
+            const auto* yes = single_forward_stmt(branch->getThen());
+            const auto* no = single_forward_stmt(branch->getElse());
+            // A trailing call belongs to the false arm only after an early return.
+            if (body->size() == 2) {
+                if (branch->getElse() || !isa_and_nonnull<ReturnStmt>(yes)) return {};
+                no = body->body_back();
+            }
+            collect_forwarded_call(
+                definition, yes, forward_guard(branch->getCond(), true, definition), effects);
+            collect_forwarded_call(
+                definition, no, forward_guard(branch->getCond(), false, definition), effects);
+        }
+        forwarded_effects[key] = effects;
+        return effects;
+    }
+
+    void collect_forwarded_call(const FunctionDecl* definition,
+                                const Stmt* stmt,
+                                ForwardGuard guard,
+                                ForwardedEffects& effects) {
+        if (!stmt || !guard.possible()) return;
+        const auto* ret = dyn_cast<ReturnStmt>(stmt);
+        const auto* expr = ret ? ret->getRetValue() : dyn_cast<Expr>(stmt);
+        const auto* call = dyn_cast_or_null<CallExpr>(strip_wrappers(expr));
+        if (!call) return;
+        const auto* target = call->getDirectCallee();
+        if (!target) return;
+
+        const unsigned offset = call_arg_offset(call, target);
+        const llvm::ArrayRef<const Expr*> args(call->getArgs(), call->getNumArgs());
+        auto record = [&](const Expr* arg, const ForwardedEffect* inner = nullptr) {
+            const auto* param = dyn_cast_or_null<ParmVarDecl>(extract_direct_var(arg));
+            if (!param || param->getDeclContext() != definition) return;
+            QualType type = param->getType();
+            if (!type->isReferenceType() && !type->isPointerType()) return;
+            if (!is_tracked_owner_type(type) && !is_tracked_conn_type(type)) return;
+            ForwardedEffect effect{param->getFunctionScopeIndex(), {}};
+            if (!effect.require(guard)) return;
+            if (inner && !map_guards(*inner, args, offset, definition, effect)) return;
+            if (!llvm::is_contained(effects, effect)) effects.push_back(std::move(effect));
+        };
+        auto record_receiver = [&](const Expr* expr) {
+            const auto* member = dyn_cast_or_null<CXXMemberCallExpr>(strip_wrappers(expr));
+            if (!member || !is_consuming_method(member->getMethodDecl())) return;
+            const auto* obj = member->getImplicitObjectArgument();
+            if (obj && is_tracked_owner_type(obj->getType())) record(obj);
+        };
+        record_receiver(call);
+        const bool closes = target->getIdentifier() && is_conn_destroy_method(target->getName());
+        bool forwarded = false;
+        for (unsigned i = 0; i < target->getNumParams() && i + offset < call->getNumArgs(); ++i) {
+            const auto* arg = call->getArg(i + offset);
+            // The input can itself be a consuming call, e.g. sink(lease.transfer()).
+            record_receiver(arg);
+            if (closes && is_tracked_conn_type(arg->getType())) {
+                record(arg);
+                break;
+            }
+            if (is_consuming_lease_param(target->getParamDecl(i)))
+                record(unwrap_consuming_arg(arg));
+            if (is_tracked_conn_type(arg->getType()) || is_tracked_owner_type(arg->getType()))
+                forwarded = true;
+        }
+        if (!closes && forwarded) {
+            for (const auto& effect : forwarding_effects(target))
+                if (effect.index + offset < args.size())
+                    record(args[effect.index + offset], &effect);
+        }
+    }
+
+    void invalidate_consumed_args(const FunctionDecl* callee,
+                                  llvm::ArrayRef<const Expr*> args,
+                                  unsigned arg_offset,
+                                  CfgState& state,
+                                  const Stmt* origin) {
         if (!callee) return;
+        for (const auto& effect : forwarding_effects(callee)) {
+            ForwardedEffect mapped{};
+            if (effect.index + arg_offset >= args.size() ||
+                !map_guards(effect, args, arg_offset, nullptr, mapped))
+                continue;
+            const auto* arg = args[effect.index + arg_offset];
+            if (is_tracked_conn_type(arg->getType()))
+                invalidate_conns_from_expr(arg, state);
+            else if (is_tracked_owner_type(arg->getType()))
+                invalidate_owners(extract_owner_keys(arg, state), state, origin);
+        }
         const unsigned num_params = callee->getNumParams();
         for (unsigned i = 0; i < num_params && (i + arg_offset) < args.size(); ++i) {
             if (!is_consuming_lease_param(callee->getParamDecl(i))) continue;
@@ -5770,7 +5985,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 } else {
                     invalidate_conn_destroy_call(method, args, state);
                 }
-                invalidate_consumed_lease_args(method, args, 0, state, mcall);
+                invalidate_consumed_args(method, args, 0, state, mcall);
             }
             return;
         }
@@ -5780,12 +5995,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             for (const Expr* arg : call->arguments())
                 eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
             const FunctionDecl* callee = call->getDirectCallee();
-            unsigned arg_offset = 0;
+            const unsigned arg_offset = call_arg_offset(call, callee);
             if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(call)) {
-                if (const auto* method = dyn_cast_or_null<CXXMethodDecl>(callee);
-                    method && !method->isStatic()) {
-                    arg_offset = 1;
-                }
                 if (ocall->getOperator() == OO_Equal && ocall->getNumArgs() >= 1 &&
                     is_tracked_owner_type(ocall->getArg(0)->getType())) {
                     invalidate_owners(extract_owner_keys(ocall->getArg(0), state), state, ocall);
@@ -5793,7 +6004,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             }
             if (callee) {
                 const llvm::ArrayRef<const Expr*> args(call->getArgs(), call->getNumArgs());
-                invalidate_consumed_lease_args(callee, args, arg_offset, state, call);
+                invalidate_consumed_args(callee, args, arg_offset, state, call);
                 invalidate_conn_destroy_call(callee, args, state);
             }
             return;
@@ -5803,7 +6014,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             for (const Expr* arg : ctor_expr->arguments())
                 eval_expr(arg, state, report_diagnostics, cfg_stmts, unevaluated_stmts);
             if (const CXXConstructorDecl* ctor = ctor_expr->getConstructor()) {
-                invalidate_consumed_lease_args(
+                invalidate_consumed_args(
                     ctor,
                     llvm::ArrayRef<const Expr*>(ctor_expr->getArgs(), ctor_expr->getNumArgs()),
                     0,
@@ -5949,11 +6160,650 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
     }
 
+    // Borrow guards only count live guards. Enforce the storage boundary in
+    // every translation unit, including JIT, loaders and test code, independently
+    // of the runtime-only lease CFG analysis.
+    static bool is_borrow_guard(const CXXRecordDecl* record) {
+        return record && record->getIdentifier() && record->getName() == "Borrow" &&
+               record->getQualifiedNameAsString() == "rut::Borrow";
+    }
+
+    void reject_borrow_escape(SourceLocation loc) {
+        const auto expansion = context.getSourceManager().getExpansionLoc(loc);
+        if (!reported.insert({expansion.getRawEncoding(), 0}).second) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(
+            DiagnosticsEngine::Error,
+            "rut::Borrow view escapes through storage or capture; copy the value instead");
+        diagnostics.Report(expansion, id);
+    }
+
+    // A pointer type alone cannot prove that the target honors noescape.
+    // Accept only immutable bindings initialized from a named function.
+    static const FunctionDecl* borrow_target(const CallExpr* call) {
+        if (const auto* direct = call->getDirectCallee()) return direct;
+        const Expr* target = call->getCallee();
+        llvm::SmallPtrSet<const VarDecl*, 4> seen;
+        while (target) {
+            target = target->IgnoreParenImpCasts();
+            if (const auto* op = dyn_cast<UnaryOperator>(target);
+                op && (op->getOpcode() == UO_AddrOf || op->getOpcode() == UO_Deref)) {
+                target = op->getSubExpr();
+                continue;
+            }
+            const auto* ref = dyn_cast<DeclRefExpr>(target);
+            if (!ref) return nullptr;
+            if (const auto* fn = dyn_cast<FunctionDecl>(ref->getDecl())) return fn;
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (!var || isa<ParmVarDecl>(var) || !var->getType().isConstQualified() ||
+                !var->getType()->isFunctionPointerType() || !seen.insert(var).second)
+                return nullptr;
+            target = var->getInit();
+        }
+        return nullptr;
+    }
+
+    static bool retained_async(const ParmVarDecl* parameter) {
+        for (const auto* attr : parameter->specific_attrs<AnnotateAttr>())
+            if (attr->getAnnotation() == "rut.async_retained") return true;
+        return false;
+    }
+
+    // Follow storage, not merely the local variable holding a pointer.
+    // In particular, &p is stack-backed even when p points into a pool.
+    llvm::DenseSet<const VarDecl*> stack_pointers;
+
+    bool stack_address(const Expr* expr, bool address = false, unsigned depth = 0) const {
+        if (!expr || depth >= 32) return false;
+        expr = expr->IgnoreParens();
+        if (const auto* cast = dyn_cast<CastExpr>(expr))
+            return stack_address(cast->getSubExpr(),
+                                 address || cast->getCastKind() == CK_ArrayToPointerDecay,
+                                 depth + 1);
+        if (const auto* op = dyn_cast<UnaryOperator>(expr)) {
+            if (op->getOpcode() == UO_AddrOf)
+                return stack_address(op->getSubExpr(), true, depth + 1);
+            if (op->getOpcode() == UO_Deref || op->isIncrementDecrementOp())
+                return stack_address(op->getSubExpr(), false, depth + 1);
+        }
+        if (const auto* op = dyn_cast<BinaryOperator>(expr)) {
+            if (op->getOpcode() == BO_Comma || op->getOpcode() == BO_Assign)
+                return stack_address(op->getRHS(), address, depth + 1);
+            if (op->isAdditiveOp() && op->getType()->isPointerType())
+                return stack_address(
+                    op->getLHS()->getType()->isPointerType() ? op->getLHS() : op->getRHS(),
+                    false,
+                    depth + 1);
+        }
+        if (const auto* choice = dyn_cast<ConditionalOperator>(expr))
+            return stack_address(choice->getTrueExpr(), address, depth + 1) ||
+                   stack_address(choice->getFalseExpr(), address, depth + 1);
+        if (const auto* index = dyn_cast<ArraySubscriptExpr>(expr))
+            return address && stack_address(index->getBase(), false, depth + 1);
+        if (const auto* member = dyn_cast<MemberExpr>(expr))
+            return address && stack_address(member->getBase(), !member->isArrow(), depth + 1);
+        if (isa<MaterializeTemporaryExpr>(expr)) return address;
+        const auto* ref = dyn_cast<DeclRefExpr>(expr);
+        const auto* var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!var) return false;
+        if (var->getType()->isReferenceType())
+            return stack_address(var->getInit(), address, depth + 1);
+        if (address) return var->hasLocalStorage();
+        return stack_pointers.contains(var->getCanonicalDecl()) ||
+               (var->getType()->isPointerType() && stack_address(var->getInit(), false, depth + 1));
+    }
+
+    void check_async_arguments(const CallExpr* call) {
+        const auto* target = borrow_target(call);
+        if (!target || call->isTypeDependent()) return;
+        const auto* method = dyn_cast<CXXMethodDecl>(target);
+        const unsigned offset =
+            isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
+        for (unsigned i = offset; i < call->getNumArgs() && i - offset < target->getNumParams();
+             ++i) {
+            if (!retained_async(target->getParamDecl(i - offset))) continue;
+            const auto* arg = call->getArg(i);
+            if (!stack_address(arg)) continue;
+            const auto loc = context.getSourceManager().getExpansionLoc(arg->getExprLoc());
+            if (!reported.insert({loc.getRawEncoding(), 0}).second) continue;
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Error,
+                "asynchronous operation retains stack storage; use storage valid until completion");
+            diagnostics.Report(loc, id);
+        }
+    }
+
+    static bool accepts_borrow(const CallExpr* call, const Expr* argument) {
+        // The visitor checks dependent overloads once the template is instantiated.
+        if (call->isTypeDependent()) return true;
+        const auto* callee = borrow_target(call);
+        if (!callee) return false;
+        // The implicit object of *view and view-> is the guard itself.
+        const auto* method = dyn_cast<CXXMethodDecl>(callee);
+        const unsigned offset =
+            isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
+        if (offset && call->getArg(0) == argument)
+            return is_borrow_guard(method->getParent()) ||
+                   method->getOverloadedOperator() == OO_Call ||
+                   (method->getOverloadedOperator() == OO_Subscript &&
+                    method->getParent()->getQualifiedNameAsString() == "rut::FixedVec");
+        for (unsigned i = offset; i < call->getNumArgs(); ++i) {
+            if (call->getArg(i) != argument) continue;
+            const unsigned param = i - offset;
+            return param < callee->getNumParams() && !retained_async(callee->getParamDecl(param)) &&
+                   callee->getParamDecl(param)->hasAttr<NoEscapeAttr>();
+        }
+        return false;
+    }
+
+    enum class BorrowSource { Guard, Parameter, Element, OverloadedIndex, Receiver };
+    llvm::DenseMap<const VarDecl*, BorrowSource> borrowed_elements;
+
+    // A definition can precede its caller. Revisit the body once per newly
+    // borrowed parameter, including recursive and mutually recursive calls.
+    llvm::SmallVector<Stmt*, 16> pending_bodies;
+
+    llvm::DenseSet<const Stmt*> receiver_bodies;
+    bool checking_receiver = false;
+
+    // Check side effects inside a visible accessor once. The result is
+    // followed at every call site, including calls to opaque accessors.
+    void check_accessor(const CallExpr* call, BorrowSource source) {
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
+        if (method && method->isImplicitObjectMemberFunction()) {
+            if (const auto* definition = method->getDefinition()) {
+                auto* body = definition->getBody();
+                if (body && receiver_bodies.insert(body).second) pending_bodies.push_back(body);
+            }
+        }
+        if (call->isGLValue() || call->getType()->isPointerType()) check_borrow_use(call, source);
+    }
+
+    bool follow_index_argument(const CallExpr* call, const Expr* argument) {
+        const auto* callee = call->getDirectCallee();
+        const auto* definition = callee ? callee->getDefinition() : nullptr;
+        if (!definition || !definition->getBody()) return false;
+        const auto* method = dyn_cast<CXXMethodDecl>(callee);
+        if (method && method->isTrivial() &&
+            (method->isCopyAssignmentOperator() || method->isMoveAssignmentOperator()))
+            return true;
+        const unsigned offset =
+            isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
+        for (unsigned i = offset; i < call->getNumArgs(); ++i) {
+            if (call->getArg(i) != argument) continue;
+            if (i - offset >= definition->getNumParams()) return false;
+            const auto* param = definition->getParamDecl(i - offset);
+            if (retained_async(callee->getParamDecl(i - offset)) || retained_async(param))
+                return false;
+            if (!param->getType()->isPointerType() && !param->getType()->isReferenceType())
+                return true;
+            if (borrowed_elements
+                    .try_emplace(param->getCanonicalDecl(), BorrowSource::OverloadedIndex)
+                    .second)
+                pending_bodies.push_back(definition->getBody());
+            return true;
+        }
+        return false;
+    }
+
+    llvm::DenseMap<const VarDecl*, llvm::SmallPtrSet<const FieldDecl*, 2>> borrowed_fields;
+
+    // MIR lowering stores element pointers in frame-local scratch objects.
+    // Recognize only concrete local destinations, never output parameters.
+    static const VarDecl* local_destination(const Expr* expr, unsigned depth = 0) {
+        if (depth >= 32) return nullptr;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* member = dyn_cast<MemberExpr>(expr))
+            return member->isArrow() ? nullptr : local_destination(member->getBase(), depth + 1);
+        if (const auto* index = dyn_cast<ArraySubscriptExpr>(expr)) {
+            const auto* base = index->getBase()->IgnoreParenImpCasts();
+            return base->getType()->isArrayType() ? local_destination(base, depth + 1) : nullptr;
+        }
+        const auto* ref = dyn_cast<DeclRefExpr>(expr);
+        const auto* var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!var || !var->hasLocalStorage() || isa<ParmVarDecl>(var)) return nullptr;
+        if (var->getType()->isReferenceType())
+            return var->hasInit() ? local_destination(var->getInit(), depth + 1) : nullptr;
+        return var;
+    }
+
+    // Keep possible pointees per local pointer. A pointer may be created
+    // before the object receives a borrowed field, or reassigned in a loop.
+    llvm::DenseMap<const VarDecl*, llvm::SmallPtrSet<const VarDecl*, 2>> record_aliases;
+    size_t field_count = 0;
+    size_t alias_count = 0;
+
+    void remember_field(const VarDecl* var, const FieldDecl* field) {
+        if (borrowed_fields[var->getCanonicalDecl()].insert(field).second) ++field_count;
+    }
+
+    static const VarDecl* record_base(const Expr* expr, unsigned depth = 0) {
+        if (depth >= 32) return nullptr;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr);
+            cast && (cast->getType()->isPointerType() || cast->isGLValue()))
+            return record_base(cast->getSubExpr(), depth + 1);
+        if (const auto* op = dyn_cast<UnaryOperator>(expr);
+            op && (op->getOpcode() == UO_Deref || op->getOpcode() == UO_AddrOf ||
+                   op->isIncrementDecrementOp()))
+            return record_base(op->getSubExpr(), depth + 1);
+        if (const auto* index = dyn_cast<ArraySubscriptExpr>(expr))
+            return record_base(index->getBase(), depth + 1);
+        // Ignore the offset, including in integer + pointer. Pointer
+        // subtraction yielding an integer is a value, never an alias.
+        if (const auto* op = dyn_cast<BinaryOperator>(expr);
+            op && op->isAdditiveOp() && op->getType()->isPointerType())
+            return record_base(
+                op->getLHS()->getType()->isPointerType() ? op->getLHS() : op->getRHS(), depth + 1);
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (var && var->getType()->isReferenceType() && var->hasInit())
+                return record_base(var->getInit(), depth + 1);
+        }
+        return local_destination(expr);
+    }
+
+    void remember_alias(const VarDecl* pointer, const Expr* rhs) {
+        if (!pointer || !pointer->hasLocalStorage() || !pointer->getType()->isPointerType() ||
+            pointer->getType()->isFunctionPointerType())
+            return;
+        rhs = rhs->IgnoreParenImpCasts();
+        if (const auto* cast = dyn_cast<ExplicitCastExpr>(rhs);
+            cast && cast->getType()->isPointerType()) {
+            remember_alias(pointer, cast->getSubExpr());
+            return;
+        }
+        if (const auto* choice = dyn_cast<ConditionalOperator>(rhs)) {
+            remember_alias(pointer, choice->getTrueExpr());
+            remember_alias(pointer, choice->getFalseExpr());
+            return;
+        }
+        const auto* base = record_base(rhs);
+        if (!base || base == pointer) return;
+        if (record_aliases[pointer->getCanonicalDecl()].insert(base->getCanonicalDecl()).second)
+            ++alias_count;
+    }
+
+    bool has_borrowed_field(const VarDecl* var, const FieldDecl* field = nullptr) const {
+        if (!var || borrowed_fields.empty()) return false;
+        llvm::SmallVector<const VarDecl*, 4> todo{var->getCanonicalDecl()};
+        llvm::SmallPtrSet<const VarDecl*, 4> seen;
+        while (!todo.empty()) {
+            const auto* current = todo.pop_back_val();
+            if (!seen.insert(current).second) continue;
+            const auto fields = borrowed_fields.find(current);
+            if (fields != borrowed_fields.end() && (!field || fields->second.contains(field)))
+                return true;
+            const auto aliases = record_aliases.find(current);
+            if (aliases != record_aliases.end())
+                todo.append(aliases->second.begin(), aliases->second.end());
+        }
+        return false;
+    }
+
+    // Loop transfers only add facts. Stabilize the outermost loop before
+    // walking its successors, including when a helper body is revisited.
+    Stmt* active_loop = nullptr;
+    size_t loop_start = 0;
+    bool replaying_loop = false;
+
+    size_t fact_count() const {
+        return stack_pointers.size() + field_count + alias_count + borrowed_elements.size() +
+               borrowed_closures.size();
+    }
+
+    bool checked_borrow(const ValueDecl* decl) const {
+        if (const auto* var = dyn_cast<VarDecl>(decl);
+            var && borrowed_elements.contains(var->getCanonicalDecl()))
+            return true;
+        const auto* param = dyn_cast<ParmVarDecl>(decl);
+        if (!param || !param->hasAttr<NoEscapeAttr>()) return false;
+        const auto& source = context.getSourceManager();
+        const auto loc = source.getExpansionLoc(param->getLocation());
+        if (source.isInSystemHeader(loc)) return false;
+        if (checkout.empty()) return true;
+        const auto file = source.getFileEntryRefForID(source.getFileID(loc));
+        if (!file) return false;
+        auto project = [&](llvm::StringRef path) {
+            return path_has_prefix(path, "") && !path_has_prefix(path, "third_party/");
+        };
+        return project(file->getName()) || project(file->getFileEntry().tryGetRealPathName());
+    }
+
+    // A closure capturing a noescape parameter can run synchronously. Keep
+    // named local closures confined to invocation within the current frame.
+    llvm::DenseSet<const VarDecl*> borrowed_closures;
+
+    void check_closure_use(const Expr* expr) {
+        for (const auto& parent : context.getParents(*expr)) {
+            if (const auto* var = parent.get<VarDecl>(); var && var->hasLocalStorage()) {
+                borrowed_closures.insert(var->getCanonicalDecl());
+                continue;
+            }
+            if (const auto* call = parent.get<CallExpr>(); call && accepts_borrow(call, expr))
+                continue;
+            const auto* wrapper = parent.get<Expr>();
+            if (wrapper && isa<ParenExpr,
+                               ImplicitCastExpr,
+                               MaterializeTemporaryExpr,
+                               ExprWithCleanups,
+                               CXXBindTemporaryExpr>(wrapper)) {
+                check_closure_use(wrapper);
+                continue;
+            }
+            reject_borrow_escape(expr->getExprLoc());
+        }
+    }
+
+    bool remember_local_initializer(const InitListExpr* init, const Expr* expr) {
+        const auto* form = init->isSemanticForm() ? init : init->getSemanticForm();
+        if (!form || form->getType().isNull()) return false;
+        const auto* record = form->getType()->getAsCXXRecordDecl();
+        if (!record || record->getNumBases() || record->isUnion()) return false;
+        for (const auto& parent : context.getParents(*form)) {
+            const auto* var = parent.get<VarDecl>();
+            if (!var || !var->hasLocalStorage()) continue;
+            unsigned index = 0;
+            for (const auto* field : record->fields()) {
+                if (field->isUnnamedBitField()) continue;
+                if (index >= form->getNumInits()) break;
+                const auto* value = form->getInit(index++);
+                if (field->getType()->isPointerType() && value &&
+                    value->IgnoreParenImpCasts() == expr->IgnoreParenImpCasts()) {
+                    remember_field(var, field);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static bool erases_address(const CastExpr* cast) {
+        return cast->getCastKind() == CK_PointerToIntegral ||
+               (isa<BuiltinBitCastExpr>(cast) && cast->getSubExpr()->getType()->isPointerType() &&
+                !cast->getType()->isPointerType());
+    }
+
+    // Reject whole-object copies, including implicit copies in a return.
+    // Individual field reads are checked by VisitMemberExpr.
+    void check_record_use(const Expr* expr) {
+        for (const auto& parent : context.getParents(*expr)) {
+            if (const auto* cast = parent.get<CastExpr>()) {
+                if (erases_address(cast))
+                    reject_borrow_escape(cast->getExprLoc());
+                else if (cast->isGLValue() || cast->getType()->isPointerType())
+                    check_record_use(cast);
+                continue;
+            }
+            if (const auto* wrapper = parent.get<Expr>();
+                wrapper && isa<ParenExpr, ArraySubscriptExpr>(wrapper)) {
+                check_record_use(wrapper);
+                continue;
+            }
+            if (const auto* call = parent.get<CallExpr>(); call && accepts_borrow(call, expr))
+                continue;
+            if (const auto* assign = parent.get<BinaryOperator>();
+                assign && assign->isAssignmentOp() && assign->getRHS() == expr &&
+                !local_destination(assign->getLHS()))
+                reject_borrow_escape(expr->getExprLoc());
+            if (parent.get<ReturnStmt>() || parent.get<CXXConstructExpr>() ||
+                parent.get<InitListExpr>() || parent.get<CallExpr>())
+                reject_borrow_escape(expr->getExprLoc());
+        }
+    }
+
+    // Follow only expressions preserving an address or designating a subobject.
+    // Value loads stop the walk. Propagate through pointer/reference results
+    // of calls too, since they may forward the borrowed address.
+    void check_borrow_use(const Expr* expr, BorrowSource source = BorrowSource::Guard) {
+        const bool indexed = source == BorrowSource::OverloadedIndex;
+        const bool receiver = source == BorrowSource::Receiver;
+        const bool element = source == BorrowSource::Element || indexed || receiver;
+        const bool parameter = source != BorrowSource::Guard;
+        const auto parents = context.getParents(*expr);
+        for (const auto& parent : parents) {
+            if (const auto* var = parent.get<VarDecl>()) {
+                if (element && var->hasLocalStorage() &&
+                    (var->getType()->isReferenceType() ||
+                     ((indexed || receiver) && var->getType()->isPointerType()))) {
+                    borrowed_elements[var->getCanonicalDecl()] = source;
+                    continue;
+                }
+                if (var->getType()->isReferenceType() || var->getType()->isPointerType())
+                    reject_borrow_escape(expr->getExprLoc());
+                continue;
+            }
+            if (receiver && checking_receiver && parent.get<ReturnStmt>()) continue;
+            // Direct captures of a parameter are checked at the closure's use.
+            if (parameter && parent.get<LambdaExpr>() && isa<DeclRefExpr>(expr)) continue;
+            if (const auto* init = parent.get<InitListExpr>();
+                indexed && init && expr->getType()->isPointerType() &&
+                remember_local_initializer(init, expr))
+                continue;
+            // Clang exposes the original initializer as well as the converted
+            // value. Only a pointer or reference slot can retain this address.
+            if (const auto* init = parent.get<InitListExpr>();
+                element && init && !expr->getType()->isPointerType()) {
+                const auto* form = init->isSemanticForm() ? init : init->getSemanticForm();
+                if (form && !form->getType().isNull()) {
+                    if (form->getType()->isArrayType()) continue;
+                    const auto* record = form->getType()->getAsCXXRecordDecl();
+                    if (record && !record->getNumBases() &&
+                        llvm::none_of(record->fields(), [](const FieldDecl* field) {
+                            return field->getType()->isReferenceType();
+                        }))
+                        continue;
+                }
+            }
+            if (parent.get<ReturnStmt>() || parent.get<InitListExpr>() ||
+                parent.get<LambdaExpr>() || parent.get<CXXCtorInitializer>()) {
+                reject_borrow_escape(expr->getExprLoc());
+                continue;
+            }
+            const auto* next = parent.get<Expr>();
+            if (!next) continue;
+            // An integer can outlive the guard and be converted back later.
+            if (const auto* cast = dyn_cast<CastExpr>(next); cast && erases_address(cast)) {
+                reject_borrow_escape(cast->getExprLoc());
+                continue;
+            }
+            if (const auto* op = dyn_cast<BinaryOperator>(next)) {
+                if (op->isAssignmentOp()) {
+                    if (op->getRHS() != expr) continue;
+                    if (indexed) {
+                        const auto* lhs =
+                            dyn_cast<DeclRefExpr>(op->getLHS()->IgnoreParenImpCasts());
+                        const auto* param = lhs ? dyn_cast<ParmVarDecl>(lhs->getDecl()) : nullptr;
+                        if (param && param->getType()->isPointerType() &&
+                            borrowed_elements.contains(param))
+                            continue;
+                        if (const auto* local = local_destination(op->getLHS())) {
+                            if (const auto* member =
+                                    dyn_cast<MemberExpr>(op->getLHS()->IgnoreParenImpCasts())) {
+                                if (const auto* field =
+                                        dyn_cast<FieldDecl>(member->getMemberDecl()))
+                                    remember_field(local, field);
+                            } else if (local->getType()->isPointerType())
+                                borrowed_elements[local->getCanonicalDecl()] = source;
+                            continue;
+                        }
+                    }
+                    reject_borrow_escape(expr->getExprLoc());
+                    continue;
+                }
+                if (op->getOpcode() == BO_Comma && op->getLHS() == expr) continue;
+            }
+            // Bound member functions are prvalues. Visit the method even
+            // when only its side effects could retain the receiver.
+            if (const auto* member = dyn_cast<MemberExpr>(next);
+                member && isa<CXXMethodDecl>(member->getMemberDecl())) {
+                for (const auto& use : context.getParents(*member)) {
+                    const auto* call = use.get<CXXMemberCallExpr>();
+                    if (call)
+                        check_accessor(
+                            call,
+                            source == BorrowSource::Parameter ? BorrowSource::Element : source);
+                }
+                continue;
+            }
+            if (const auto* call = dyn_cast<CallExpr>(next)) {
+                if (const auto* op = dyn_cast<CXXOperatorCallExpr>(call);
+                    parameter && op && op->getOperator() == OO_Subscript && op->getArg(0) == expr) {
+                    check_accessor(
+                        call,
+                        source == BorrowSource::Parameter ? BorrowSource::OverloadedIndex : source);
+                    continue;
+                }
+                if (!accepts_borrow(call, expr) &&
+                    !(indexed && follow_index_argument(call, expr))) {
+                    reject_borrow_escape(expr->getExprLoc());
+                    continue;
+                }
+            }
+            if (const auto* ctor = dyn_cast<CXXConstructExpr>(next)) {
+                if (!ctor->getConstructor()->isCopyOrMoveConstructor())
+                    reject_borrow_escape(expr->getExprLoc());
+                continue;
+            }
+            if (next->isGLValue() || next->getType()->isPointerType()) {
+                check_borrow_use(next,
+                                 source == BorrowSource::Parameter && isa<ArraySubscriptExpr>(next)
+                                     ? BorrowSource::Element
+                                     : source);
+            }
+        }
+    }
+
 public:
     UafCfgGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
 
     bool shouldVisitTemplateInstantiations() const { return true; }
+
+    bool dataTraverseStmtPre(Stmt* stmt) {
+        if (!active_loop && isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(stmt)) {
+            active_loop = stmt;
+            loop_start = fact_count();
+        }
+        return true;
+    }
+
+    bool dataTraverseStmtPost(Stmt* stmt) {
+        if (stmt != active_loop || replaying_loop) return true;
+        while (loop_start != fact_count()) {
+            loop_start = fact_count();
+            // The recursive traversal cannot schedule the same loop again.
+            replaying_loop = true;
+            if (!TraverseStmt(stmt)) return false;
+            replaying_loop = false;
+        }
+        active_loop = nullptr;
+        return true;
+    }
+
+    bool VisitVarDecl(const VarDecl* var) {
+        if (var->hasInit()) remember_alias(var, var->getInit());
+        return true;
+    }
+
+    bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->isAdditiveOp() && op->getType()->isPointerType() && !borrowed_fields.empty() &&
+            has_borrowed_field(record_base(op)))
+            check_record_use(op);
+        if (op->getOpcode() == BO_Assign && op->getLHS()->getType()->isPointerType()) {
+            const auto* lhs = dyn_cast<DeclRefExpr>(op->getLHS()->IgnoreParenImpCasts());
+            if (const auto* var = lhs ? dyn_cast<VarDecl>(lhs->getDecl()) : nullptr) {
+                remember_alias(var, op->getRHS());
+                if (var->hasLocalStorage() && stack_address(op->getRHS()))
+                    stack_pointers.insert(var->getCanonicalDecl());
+            }
+        }
+        return true;
+    }
+
+    bool VisitMemberExpr(const MemberExpr* member) {
+        if (borrowed_fields.empty()) return true;
+        const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
+        if (field && field->getType()->isPointerType() &&
+            has_borrowed_field(record_base(member->getBase()), field))
+            check_borrow_use(member, BorrowSource::OverloadedIndex);
+        return true;
+    }
+
+    bool VisitUnaryOperator(const UnaryOperator* op) {
+        if (!borrowed_fields.empty() && op->getOpcode() == UO_Deref &&
+            op->getType()->isRecordType() && has_borrowed_field(record_base(op)))
+            check_record_use(op);
+        return true;
+    }
+
+    bool VisitCastExpr(const CastExpr* cast) {
+        if (!borrowed_fields.empty() && erases_address(cast) &&
+            has_borrowed_field(record_base(cast->getSubExpr())))
+            reject_borrow_escape(cast->getExprLoc());
+        return true;
+    }
+
+    void finish_borrows() {
+        while (!pending_bodies.empty()) {
+            auto* body = pending_bodies.pop_back_val();
+            checking_receiver = receiver_bodies.contains(body);
+            TraverseStmt(body);
+        }
+        checking_receiver = false;
+    }
+
+    bool VisitCXXThisExpr(const CXXThisExpr* self) {
+        if (checking_receiver) check_borrow_use(self, BorrowSource::Receiver);
+        return true;
+    }
+
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* call) {
+        if (borrowed_fields.empty()) return true;
+        const auto* object = call->getImplicitObjectArgument();
+        if (object && has_borrowed_field(record_base(object)))
+            check_accessor(call, BorrowSource::OverloadedIndex);
+        return true;
+    }
+
+    bool VisitDeclRefExpr(const DeclRefExpr* ref) {
+        if (const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            var && borrowed_closures.contains(var->getCanonicalDecl()))
+            check_closure_use(ref);
+        else if (checked_borrow(ref->getDecl()))
+            check_borrow_use(ref,
+                             borrowed_elements.contains(var->getCanonicalDecl())
+                                 ? borrowed_elements.lookup(var->getCanonicalDecl())
+                                 : BorrowSource::Parameter);
+        else if (is_borrow_guard(ref->getType()->getAsCXXRecordDecl()))
+            check_borrow_use(ref);
+        else if (var && !borrowed_fields.empty() &&
+                 (var->getType()->isRecordType() || var->getType()->isArrayType() ||
+                  var->getType()->isReferenceType() || var->getType()->isPointerType()) &&
+                 has_borrowed_field(record_base(ref)))
+            check_record_use(ref);
+        return true;
+    }
+
+    bool VisitCallExpr(const CallExpr* call) {
+        check_async_arguments(call);
+        // A temporary address such as callback(&scratch) has no local
+        // pointer declaration. Check it at the indirect call boundary too.
+        if (!borrowed_fields.empty() && !call->getDirectCallee() && !call->isTypeDependent()) {
+            for (const auto* arg : call->arguments()) {
+                if (arg->getType()->isPointerType() && has_borrowed_field(record_base(arg)) &&
+                    !accepts_borrow(call, arg))
+                    reject_borrow_escape(arg->getExprLoc());
+            }
+        }
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
+        if (!method || !method->isOverloadedOperator()) return true;
+        const auto op = method->getOverloadedOperator();
+        if ((op == OO_Star || op == OO_Arrow) && is_borrow_guard(method->getParent()))
+            check_borrow_use(call);
+        return true;
+    }
 
     bool VisitFunctionDecl(const FunctionDecl* fn) {
         analyze_function(fn);
@@ -5962,6 +6812,21 @@ public:
 
     bool VisitLambdaExpr(const LambdaExpr* lambda) {
         if (!lambda) return true;
+        for (const auto& capture : lambda->captures()) {
+            if (checking_receiver && capture.capturesThis()) check_closure_use(lambda);
+            if (!capture.capturesVariable()) continue;
+            if (const auto* var = dyn_cast<VarDecl>(capture.getCapturedVar());
+                var && has_borrowed_field(var))
+                check_closure_use(lambda);
+            if (checked_borrow(capture.getCapturedVar()) &&
+                (capture.getCaptureKind() == LCK_ByRef ||
+                 capture.getCapturedVar()->getType()->isPointerType()))
+                check_closure_use(lambda);
+            if (capture.getCaptureKind() != LCK_ByRef) continue;
+            const auto type = capture.getCapturedVar()->getType().getNonReferenceType();
+            if (is_borrow_guard(type->getAsCXXRecordDecl()))
+                reject_borrow_escape(capture.getLocation());
+        }
         if (const CXXMethodDecl* call_op = lambda->getCallOperator()) {
             analyze_function(call_op);
             if (const FunctionTemplateDecl* ftd = call_op->getDescribedFunctionTemplate()) {
@@ -5979,7 +6844,9 @@ public:
     explicit UafCfgGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
 
     void HandleTranslationUnit(ASTContext& context) override {
-        UafCfgGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
+        UafCfgGateVisitor visitor(context, checkout);
+        visitor.TraverseDecl(context.getTranslationUnitDecl());
+        visitor.finish_borrows();
     }
 };
 

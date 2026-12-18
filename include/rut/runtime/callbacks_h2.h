@@ -101,13 +101,13 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
     if (header_end_wide == 0 || !header_end.try_set(header_end_wide)) return false;
 
-    const SliceSlot saved_slice = conn.recv_slice;
-    const u32 saved_slice_capacity = conn.recv_slice_capacity;
     SliceBuffer saved_buf = conn.recv_buf.take();
     const u32 saved_header_end = conn.req_header_end;
     const i64 saved_initial_send_len = conn.req_initial_send_len;
     const RequestTransferEncoding saved_transfer_encoding = conn.req_client_transfer_encoding;
-    conn.bind_request_receive_buffer(out, capacity.to<decltype(conn.recv_slice_capacity)>());
+    // Only the synchronous rewrite borrows out. The connection keeps its receive lease.
+    conn.clear_raw_request_target_witness();
+    conn.recv_buf.bind(out, capacity.value());
     conn.recv_buf.commit(synth_len);
     conn.req_header_end = header_end.to<u32>();
     conn.req_initial_send_len = synth_len;
@@ -128,8 +128,6 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     }
     if (ok) *out_len = conn.recv_buf.len();
     conn.recv_buf.take_from(saved_buf);
-    conn.recv_slice = saved_slice;
-    conn.recv_slice_capacity = saved_slice_capacity;
     conn.req_header_end = saved_header_end;
     conn.req_initial_send_len = saved_initial_send_len;
     conn.req_client_transfer_encoding = saved_transfer_encoding;
@@ -218,7 +216,7 @@ struct H2Dispatch {
     [[nodiscard]] i64 resp_cap() const { return resp_buf.capacity(); }
 };
 
-[[nodiscard]] inline GrpcExchange* grpc_find(Http2Conn&, Http2WireStreamId);
+[[nodiscard]] inline GrpcExchange* grpc_find(SlicePool&, Http2Conn&, Http2WireStreamId);
 template <typename Loop>
 [[nodiscard]] bool grpc_start(Loop*,
                               Connection&,
@@ -1556,9 +1554,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                                                         synth,
                                                         bounded_synth.value(),
                                                         /*arena=*/nullptr,
-                                                        passwords,
-                                                        stream_id,
-                                                        h2);
+                                                        d.loop,
+                                                        stream_id);
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {
             if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
@@ -2386,7 +2383,7 @@ void h2_on_data_cb(void* ctx,
                       d->loop->grpc_upstreams;
                       d->loop->pool.alloc_bulk_lease();
                   }) {
-        if (auto* x = grpc_find(c, stream_id)) {
+        if (GrpcExchange* x = grpc_find(d->loop->pool, c, stream_id)) {
             if (Connection* conn = d->conn())
                 grpc_request_data(d->loop, *conn, *x, data, len, end_stream);
             return;
@@ -2449,7 +2446,8 @@ void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_i
                       d->loop->grpc_upstreams;
                       d->loop->pool.alloc_bulk_lease();
                   }) {
-        if (auto* x = grpc_find(c, stream_id)) grpc_release(d->loop, x, true);
+        if (GrpcExchange* x = grpc_find(d->loop->pool, c, stream_id))
+            grpc_release(d->loop, x, true);
     }
     const bool kOutboundOwner = c.outbound_stream == stream_id;
     if (d->close_after_process) return;
@@ -2902,9 +2900,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                                         h2->pending_synth,
                                                         h2->async_synth_len,
                                                         /*arena=*/nullptr,
-                                                        request_password_gateway(loop),
-                                                        kStreamId,
-                                                        h2);
+                                                        loop,
+                                                        kStreamId);
 
     const RouteConfig* const async_cfg = h2->async_cfg.config_ptr();
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {

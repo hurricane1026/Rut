@@ -66,18 +66,215 @@ run both the runtime model and Clang 22 ASan/UBSan tests.
 The native Clang job runs the AST checks and their self-tests. Models cover
 their specified transitions and sanitizers cover the exercised code paths.
 
-The [Linux UAF baseline](../scripts/clang/uaf-baseline.json) supplies file
-exceptions for Clang and counts findings by category and path. Counts are
-diagnostics, not confirmed bugs. Linux Clang Debug is the reference build.
-When removing findings, reduce the corresponding count in the same PR.
-Remove the path when it reaches zero. CI rejects increases relative to the
-PR target, including transfers to another file. Counts do not distinguish
-replacements within one file. Keep the changed-line checks enabled.
+The [Linux UAF baseline](../scripts/clang/uaf-baseline.json) requires empty
+pointer, lease escape, heap and CFG inventories. CI rejects file exceptions
+and checks that all four reports are present and empty on Linux Clang Debug.
+A clean report covers the patterns recognized by the checks. It does not
+prove that every runtime path is free of lifetime errors.
+
+### UAF compile coverage
+
+The [Clang driver](../scripts/check_u64_to_i64.py) accepts
+`--uaf-coverage FILE` with all four strict gates enabled and no file
+exceptions. Linux writes `uaf-coverage.json`. The native macOS job writes
+`kqueue-uaf-coverage.json` for the backend source, its two headers and
+`tests/test_kqueue.cc`. Every pull request runs both platform checks,
+including changes to shared headers.
+
+The input list comes from Git and includes project C/C++ sources, headers
+and include fragments outside `third_party/`. Linux syntax-checks the Clang tools
+with `--llvm-config` from the plugin build, verifies the borrow fixture and
+parses the musl probes against the build headers on the Linux host. This
+does not execute the probes on musl. Linux uses the JIT and GeoIP
+build, SIMD profiles, eBPF planner, standalone headers, benchmark fallbacks,
+examples and the simdjson probe. Linux also syntax-checks the kqueue test
+and both headers. Only `src/runtime/kqueue_backend.cc` needs the native
+macOS SDK. Each translation unit needs a compile
+command. Clang include traces supply header coverage, including the
+generated header for `include/rut/native_build_id.h.in`. A new input missing
+from the platform build fails the job.
+
+The report lists `seen` and `missing` files and separates `runtime_files`
+from `other_files`. All listed compilations load the four plugins and C++
+commands enforce Clang's consumed, thread-safety and return-stack-address
+diagnostics. The plugins still apply their own location and type filters.
+For example, the CFG policy checks runtime definitions, including those
+instantiated by tests. A test source in `seen` does not imply its local
+functions are eligible for that policy. File counts also cannot measure
+inactive preprocessor branches or uninstantiated templates.
+
+### Pinned RE2 fork
+
+The Linux and macOS JIT jobs run a separate audit of the unsanitized
+`re2` and `rut_re2_runtime` targets. CMake writes their source paths to
+`re2-sources.txt`, including the two generated libc++ copies on macOS.
+The driver replays their compile commands with the four plugins and makes
+Clang's dangling and borrow diagnostics fatal. The runtime-specific plugin
+filters still apply. The report covers the library that Rut builds, excluding
+the fork's own applications, benchmarks, tests and optional PCRE adapter.
+
+`re2-uaf-coverage.json` lists compiled, missing and failed sources and
+the headers observed under the fork, including nested dependencies.
+Missing source commands or missing traces for core `re2/*.h`, `util/utf.h`
+and `util/strutil.h` fail the audit. To run it after building the Clang
+plugin in a JIT build with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, use
+
+```bash
+python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
+  --clang clang-22 --audit-re2 re2-uaf-coverage.json
+```
+
+### Ownership rules
+
+The CFG plugin also checks `rut::Borrow<T>` in every translation unit in
+the coverage job. Keep the guard local and copy scalar values before
+capturing them. The plugin rejects binding a separate pointer or reference
+to the borrowed object or its members, returning that view, and capturing
+the guard by reference. This conservative rule includes local aliases and
+immediately invoked lambdas. It follows pointer and reference results of
+calls. Passing a pointer or reference derived from the guard requires a
+known target with a corresponding `RUT_NOESCAPE` parameter. This expands to
+`[[clang::noescape]]` on Clang. The target can be a named function or a
+chain of const function pointers initialized from that function. A mutable
+pointer, callback parameter or cast of a function pointer does not establish
+the contract. A scalar copy can still be passed by value.
+
+The check follows explicit pointer and reference casts of local records
+including erasure to `void*` and conversion back. It rejects conversion of
+tracked addresses to integers and non-pointer bit copies of those addresses.
+Indirect calls also check temporary record addresses like `callback(&local)`
+when a field contains a borrowed pointer.
+
+The plugin checks project definitions of annotated parameters for direct
+storage, returns and forwarding to unannotated parameters. A local lambda
+may capture the parameter for synchronous invocation. Returning that
+closure or passing it to an unchecked callback fails the gate.
+
+For annotated parameters the plugin follows built-in subscripts and
+pointer or reference results of member calls such as `at()` and `data()`.
+It tracks local element references through further aliases. For example,
+`const auto& entry = table.at(i)` permits synchronous reads, while
+`return &entry` and escaping reference captures fail the gate.
+
+For overloaded subscripts on annotated parameters the plugin also tracks
+local pointer aliases. It maps arguments to pointer and reference parameters
+of visible direct callees, revisiting each newly borrowed parameter even
+when a helper precedes the caller or recurses. Opaque calls still require a
+noescape contract. The analysis tracks pointer fields assigned on local
+objects or initialized in simple aggregates. It rejects whole-object copies
+and checks reads of those fields for returns, stores and escaping captures.
+
+The plugin follows local record pointers through address-taking, pointer
+copies, conditional choices and reassignment. It checks field reads through
+`p->field` and `(*p).field`, copies of the pointed-to record and escaping
+closures. It revisits an outer loop including its nested loops until no new
+aliases or borrowed fields are found, then checks subsequent statements.
+
+For local record arrays the plugin follows built-in subscripts and pointer
+offsets in either addition order, including subtraction of an offset.
+Subtracting two pointers yields a plain distance. A visible member accessor
+on a borrowed receiver is checked for direct stores and forwarding of
+`this` or its fields, even when it returns a scalar. Pointer and reference
+results are checked at the call site so synchronous reads remain valid.
+
+This conservative AST check merges possible pointees across branches and
+iterations. Reassigning a pointer does not clear an earlier borrow. Array
+elements of a local scratch buffer can also be merged. The check does not
+prove pointer bounds or model arbitrary casts, dynamic dispatch or aliases
+hidden behind external calls. External declarations still require trusted
+contracts.
+
+### Asynchronous buffer lifetime
+
+`RUT_ASYNC_RETAINED` marks a parameter whose address the operation can keep
+after the call. The event loop and backend send paths use it for payloads,
+including upstream sends. The io_uring backend also marks the direct receive
+destination and send vector. A cancellation request alone does not establish
+that the operation has stopped using the storage.
+
+The plugin rejects known stack addresses at these calls, including local
+arrays, address-taking, offsets, casts, conditional choices and local pointer
+assignments. The same contract can mark the context of a deferred callback.
+A visible function body does not override the retention annotation for a
+borrowed element. Use storage owned through completion, such as a connection
+buffer, and keep the existing completion and cancellation accounting.
+
+This check cannot establish the lifetime of an arbitrary incoming pointer,
+verify that a pool lease stays live, or infer retention through every wrapper.
+It does not prove that the correct completion retired a particular operation.
+
+For asynchronous slot reclamation, both EventLoop and IoUringEventLoop
+keep the live snapshot and finalizer private. The finalizer consumes a
+`QuiescentProof` and uses its slot for both buffer release and free-list
+insertion. The loop checks connection identity at close time. Clang checks
+the proof's linear use, while the actual completion counts, cancellation
+state and slot identity remain runtime checks.
+
+The io_uring event loop uses a linear `RecvSubmission` for downstream
+multishot and bounded one-shot receives. Check the submission and record
+it once. Each slot keeps a 30-bit receive generation across resets. The
+backend checks it before copying selected bytes and returns stale buffers
+to the ring. Dispatch checks it again before accounting. Only the terminal
+event retires the target, and pause and close cancels target its exact
+token. Generation exhaustion refuses a new receive. The low-level
+`add_recv` and `add_recv_once` interfaces retain generation zero for
+standalone backend use.
+
+Downstream io_uring sends use a linear `SendSubmission` for memory,
+direct-write completions, TLS ciphertext and asynchronous file sends.
+Synchronous file sends queue no SQE and produce no receipt. Ordinary sends
+share the per-slot generation counter with TLS and deadline sends. The
+backend preserves the token on partial writes. Dispatch checks the armed
+target before accounting, and close tracks the target and its cancellation
+separately. Standalone backend calls can still use generation zero.
+
+On Linux, io_uring downstream and upstream receive pauses return a linear
+`RecvPauseSubmission`. Check the result and call `record(conn)` exactly
+once on success. The cancel owns a separate count from the receive target.
+The loop preserves that ownership through close and blocks reclamation
+until terminal completion. Upstream registration checks the slot and
+episode. Dispatch ignores upstream pause completions without a matching
+receive owner before generic stale-event accounting can debit the count.
+A live matching nonterminal cancel or count underflow quarantines the slot.
+Each slot has separate 31-bit upstream and downstream pause counters.
+The cancel SQE targets the original receive token. Its own user_data
+contains a marker and the next generation in the high word. The counters
+survive connection reset and refuse to wrap. A failed submission may skip
+a number. Harvest checks ownership and generation before exposing an event
+to batch processing, then dispatch rechecks generation before accounting.
+The upstream episode is recovered from the matching live or closing owner.
+
+The coverage job verifies the `escape-error` cases in
+[borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
+Clang's built-in borrow diagnostics.
+
+The CFG gate follows direct calls through visible forwarding helpers. It
+maps pointer and reference parameters back to the caller, including reordered
+arguments and nested forwarders. It recognizes a single call, a returned call,
+an `if` with an optional `else` and one call per arm, and an early return
+followed by a call.
+
+For example, if a helper runs `if (done) slot.release(pool);`, passing
+`false` preserves aliases to the slot. Passing `true` or a value that the
+checker cannot resolve makes subsequent use of those aliases a diagnostic.
+Boolean parameters and their negations are tracked across direct calls.
+A constant argument can rule out a path even when another argument is
+unknown. The gate does not infer general branch correlations at the caller
+or summarize arbitrary multi-statement bodies, indirect calls, virtual
+dispatch or definitions in other translation units.
+
+The C++ runtime check treats
+`rut_crypto_span_v1` as a synchronous borrow. The C ABI keeps its
+`const uint8_t* data` member in [crypto_c.h](../include/rut/runtime/crypto_c.h).
+Use the descriptor in call parameters or automatic local variables. The gate
+rejects persistent fields, static storage and globals that retain the descriptor
+by value, pointer or reference. This check covers declared storage types.
+It cannot prove the lifetime of bytes passed through arbitrary callbacks.
 
 To compare a downloaded `runtime-arithmetic-Debug` artifact with the baseline,
 extract the four JSONL reports into one directory and run
-`python3 scripts/check_uaf_inventory.py --base origin/main --reports DIRECTORY`.
-Review mismatches before editing the baseline. Release and macOS results
+`python3 scripts/check_uaf_inventory.py --reports DIRECTORY`.
+Investigate any reported findings. Release and macOS results
 are checked separately and do not set these counts.
 
 ## Performance measurements

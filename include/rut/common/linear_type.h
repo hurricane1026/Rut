@@ -24,6 +24,9 @@
 #define RUT_CONSUME_PARAM \
     [[clang::param_typestate(unconsumed)]] [[clang::return_typestate(consumed)]]
 #define RUT_LIFETIMEBOUND [[clang::lifetimebound]]
+#define RUT_NOESCAPE [[clang::noescape]]
+// The operation can retain this address until terminal completion.
+#define RUT_ASYNC_RETAINED [[clang::annotate("rut.async_retained")]]
 #else
 #define RUT_CONSUMABLE(state)
 #define RUT_RETURN_TYPESTATE(state)
@@ -33,4 +36,35 @@
 #define RUT_CALLABLE_WHEN(...)
 #define RUT_CONSUME_PARAM
 #define RUT_LIFETIMEBOUND
+#define RUT_NOESCAPE
+#define RUT_ASYNC_RETAINED
 #endif
+
+// Clang tracks a shared capability for the lifetime of each Borrow guard.
+// Reentrancy permits nested readers of one owner. These annotations do not
+// introduce locks or change the single-shard ownership contract.
+#if defined(__clang__) && __has_attribute(reentrant_capability)
+#define RUT_BORROW_OWNER __attribute__((capability("borrow"), reentrant_capability))
+#define RUT_BORROW_GUARD __attribute__((scoped_lockable))
+#define RUT_BORROW_BEGIN(owner) __attribute__((acquire_shared_capability(owner)))
+#define RUT_BORROW_END __attribute__((release_capability()))
+#define RUT_UNBORROWED(...) __attribute__((locks_excluded(__VA_ARGS__)))
+#else
+#define RUT_BORROW_OWNER
+#define RUT_BORROW_GUARD
+#define RUT_BORROW_BEGIN(owner)
+#define RUT_BORROW_END
+#define RUT_UNBORROWED(...)
+#endif
+
+namespace rut {
+// Older GCC versions used by the standalone model build expose only the
+// legacy spelling of the trivial destructor query.
+template <typename T>
+inline constexpr bool kTriviallyDestructible =
+#if __has_builtin(__is_trivially_destructible)
+    __is_trivially_destructible(T);
+#else
+    __has_trivial_destructor(T);
+#endif
+}  // namespace rut

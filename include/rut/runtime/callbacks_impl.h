@@ -1482,7 +1482,7 @@ bool pipeline_stash(Connection& conn);
 // Recover bytes stashed for a successor request. WebSocket post-upgrade bytes
 // use the same storage recovery but are not an HTTP/1 pipeline transition.
 PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transition = true);
-void capture_stage_headers(Connection& conn);
+void capture_stage_headers(Connection& conn, CaptureSlice* slice);
 const char* status_reason(u16 code);
 // Envoy H1 profile: full `CodeUtility::toString` phrase table
 // (source/common/http/codes.cc, Envoy v1.39.1), independent of the much
@@ -2503,7 +2503,10 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
 }
 
 template <typename Loop>
-[[nodiscard]] bool client_send(Loop* loop, Connection& conn, const u8* buf, i64 len) {
+[[nodiscard]] bool client_send(Loop* loop,
+                               Connection& conn,
+                               const u8* buf RUT_ASYNC_RETAINED,
+                               i64 len) {
     range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
     if (!admitted.try_set(len)) return false;
     throttle_advance(conn, admitted);
@@ -3186,7 +3189,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
     conn.clear_access_log_target_snapshot();
     clear_access_log_downstream_host_snapshot(conn.access_log_downstream_host_snapshot);
 
-    if (loop->capture_ring && conn.capture_buf && conn.capture_header_len > 0) {
+    if (loop->capture_ring && conn.capture_header_len > 0) {
+        const auto* slice = loop->capture_slice(conn);
+        if (!slice || range_int{conn.capture_header_len}.value() > CaptureSlice::kSize) return;
         CaptureEntry* cap_entry = nullptr;
         u32 expected_wp = 0;
         if (!loop->capture_ring->begin_push(&cap_entry, &expected_wp)) {
@@ -3215,7 +3220,7 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
             cap->upstream_name[i] = conn.upstream_name[i];
             if (conn.upstream_name[i] == '\0') break;
         }
-        __builtin_memcpy(cap->raw_headers, conn.capture_buf->data, conn.capture_header_len);
+        __builtin_memcpy(cap->raw_headers, slice->data, conn.capture_header_len);
         loop->capture_ring->commit_push(expected_wp);
     }
 }
@@ -3518,7 +3523,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.retry_req_snapshot_replayable = true;
     conn.response_mutations_snapshotted = false;
     conn.req_body_streamed = false;
-    if (loop->capture_ring) capture_stage_headers(conn);
+    if (loop->capture_ring) capture_stage_headers(conn, loop->capture_slice(conn));
 
     const bool kKeepAlive = !loop->is_draining();
     conn.keep_alive = kKeepAlive;
@@ -3919,11 +3924,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.ws_max_message_size = ws_term ? route->ws_max_message_size : 0;
     conn.ws_close_code = ws_term ? route->ws_close_code : 1000;
     conn.ws_close_reason = ws_term ? route->ws_close_reason : Str{};
-    conn.ws_close_policies = ws_term ? route->ws_close_policies : nullptr;
-    conn.ws_close_policy_count = ws_term ? route->ws_close_policy_count : 0;
+    conn.ws_policy_route_index =
+        ws_term && (route->ws_forward_text_count || route->ws_close_policy_count)
+            ? cache_route.value()
+            : -1;
     conn.ws_forward_text = ws_term ? route->ws_forward_text : WsTextRewrite{};
-    conn.ws_forward_texts = ws_term ? route->ws_forward_texts : nullptr;
-    conn.ws_forward_text_count = ws_term ? route->ws_forward_text_count : 0;
 #endif
 
     if (route && route->action == RouteAction::Proxy) {
@@ -4112,12 +4117,12 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                 ? conn.req_header_end
                 : conn.recv_buf.len();
         auto outcome = invoke_jit_handler(route->fn,
-                                          static_cast<void*>(&conn),
+                                          &conn,
                                           *ctx,
                                           conn.recv_buf.data(),
                                           jit_request_len,
                                           /*arena=*/nullptr,
-                                          request_password_gateway(loop));
+                                          loop);
         handle_jit_outcome<Loop>(loop, conn, outcome, route->fn, kKeepAlive, route);
     } else {
         conn.resp_status = kStatusOK;
@@ -4231,12 +4236,12 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
     conn.send_buf.reset();
     auto outcome = invoke_jit_handler(route->fn,
-                                      static_cast<void*>(&conn),
+                                      &conn,
                                       *ctx,
                                       conn.recv_buf.data(),
                                       conn.recv_buf.len(),
                                       /*arena=*/nullptr,
-                                      request_password_gateway(loop));
+                                      loop);
     handle_jit_outcome<Loop>(loop, conn, outcome, route->fn, conn.keep_alive);
 }
 
@@ -6578,12 +6583,12 @@ void resume_jit_handler(Loop* loop, Connection& conn) {
     ctx->resume_event_kind = static_cast<u32>(conn.resume_event_kind);
     ctx->resume_event_result = conn.resume_event_result;
     auto outcome = invoke_jit_handler(fn,
-                                      static_cast<void*>(&conn),
+                                      &conn,
                                       *ctx,
                                       conn.recv_buf.data(),
                                       conn.recv_buf.len(),
                                       /*arena=*/nullptr,
-                                      request_password_gateway(loop));
+                                      loop);
     handle_jit_outcome<Loop>(loop, conn, outcome, fn, conn.keep_alive);
 }
 
@@ -7705,7 +7710,7 @@ void resume_request_body_tls_overflow(Loop* loop, Connection& conn) {
 inline bool rewrite_request_line_path(Connection& conn) {
     if (!conn.req_path_overridden) return true;
     if (!forward_target_valid(conn.req_path_override)) return false;
-    u8* buf = conn.recv_slice.data();
+    u8* buf = conn.recv_buf.mutable_data();
     const i64 total = range_int{conn.recv_buf.len()}.value();
     range_int<0> bounded_initial;
     if (buf == nullptr || total == 0 || !bounded_initial.try_set(conn.req_initial_send_len) ||
@@ -7780,7 +7785,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
     if (conn.req_header_override_overflow) return false;
-    u8* buf = conn.recv_slice.data();
+    u8* buf = conn.recv_buf.mutable_data();
     if (buf == nullptr) return false;
 
     // Validate every resulting extent before moving any bytes. The buffer may
@@ -11604,7 +11609,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
     }();
     if (study_gather && !conn.tls_active && conn.response_body_tail.head &&
         conn.response_body_tail.head->next && conn.upstream_recv_buf.len() == 0) {
-        const auto* next = conn.response_body_tail.head->next;
+        const auto* next = conn.response_body_tail.head->next.get();
         const i64 next_len =
             range_int{next->len}.template to<i64>() - range_int{next->offset}.template to<i64>();
         constexpr i64 kGatherNodeMin = 32768;
@@ -12795,32 +12800,20 @@ bool ws_arm_terminate(Loop* loop, Connection& conn) {
         conn.ws_c2u.reset();
         conn.ws_c2u.masked = true;       // client->upstream is client-role on both ends → masked
         conn.ws_c2u.from_client = true;  // this leg is the client→upstream direction
-        conn.ws_c2u.decoder = conn.ws_downstream_codec;
-        conn.ws_c2u.encoder = conn.ws_upstream_codec;
         conn.ws_c2u.max_message_size = kCap;
         conn.ws_c2u.dynamic_output = &conn.ws_handler_output;
         conn.ws_c2u.forward_text = conn.ws_forward_text;
-        conn.ws_c2u.forward_texts = conn.ws_forward_texts;
-        conn.ws_c2u.forward_text_count = conn.ws_forward_text_count;
         conn.ws_c2u.close_code = conn.ws_close_code;  // message.close(code) status for this route
         conn.ws_c2u.close_reason = conn.ws_close_reason;
-        conn.ws_c2u.close_policies = conn.ws_close_policies;
-        conn.ws_c2u.close_policy_count = conn.ws_close_policy_count;
         conn.ws_c2u.reject_fragmented = false;
         conn.ws_u2c.reset();
         conn.ws_u2c.masked = false;       // upstream->client is server-role on both ends → unmasked
         conn.ws_u2c.from_client = false;  // this leg is the upstream→client direction
-        conn.ws_u2c.decoder = conn.ws_upstream_codec;
-        conn.ws_u2c.encoder = conn.ws_downstream_codec;
         conn.ws_u2c.max_message_size = kCap;
         conn.ws_u2c.dynamic_output = &conn.ws_handler_output;
         conn.ws_u2c.forward_text = conn.ws_forward_text;
-        conn.ws_u2c.forward_texts = conn.ws_forward_texts;
-        conn.ws_u2c.forward_text_count = conn.ws_forward_text_count;
         conn.ws_u2c.close_code = conn.ws_close_code;
         conn.ws_u2c.close_reason = conn.ws_close_reason;
-        conn.ws_u2c.close_policies = conn.ws_close_policies;
-        conn.ws_u2c.close_policy_count = conn.ws_close_policy_count;
         conn.ws_u2c.reject_fragmented = false;
         conn.is_ws_terminate = true;
         return true;
@@ -12978,8 +12971,13 @@ bool ws_receive_closing(Loop* loop, Connection& conn) {
     if (!received && input.len() != 0) {
         u8 ping[kWsMaxControlPayload];
         i64 ping_len = 0, consumed = 0;
-        const WsClosingRead kStatus =
-            ws_read_closing(inspector, input.data(), input.len(), ping, &ping_len, &consumed);
+        const WsClosingRead kStatus = ws_read_closing(inspector,
+                                                      input.data(),
+                                                      input.len(),
+                                                      ping,
+                                                      &ping_len,
+                                                      &consumed,
+                                                      conn.ws_receive_compressed(FromClient));
         if (kStatus == WsClosingRead::Error) return false;
         consume(consumed);
         if (kStatus == WsClosingRead::Close && !conn.ws_record_peer_close(FromClient, inspector))
@@ -13158,17 +13156,14 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = ws_inspect(conn.ws_c2u,
-                                              conn.recv_buf.data(),
-                                              conn.recv_buf.len(),
-                                              conn.ws_c2u_out.data(),
-                                              conn.ws_buffer_capacity(),
-                                              conn.ws_c2u_msg.data(),
-                                              message_cap.value(),
-                                              conn.ws_handler,
-                                              &conn,
-                                              &consumed,
-                                              &produced);
+        const WsInspectStatus st = conn.ws_inspect_direction(true,
+                                                             conn.recv_buf.data(),
+                                                             conn.recv_buf.len(),
+                                                             conn.ws_buffer_capacity(),
+                                                             message_cap.value(),
+                                                             &conn,
+                                                             &consumed,
+                                                             &produced);
         if (conn.ws_c2u.received_close && !conn.ws_record_peer_close(true, conn.ws_c2u))
             return false;
         if (st == WsInspectStatus::Error) return false;  // caller closes
@@ -13252,17 +13247,14 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = ws_inspect(conn.ws_u2c,
-                                              conn.upstream_recv_buf.data(),
-                                              conn.upstream_recv_buf.len(),
-                                              conn.ws_u2c_out.data(),
-                                              conn.ws_buffer_capacity(),
-                                              conn.ws_u2c_msg.data(),
-                                              message_cap.value(),
-                                              conn.ws_handler,
-                                              &conn,
-                                              &consumed,
-                                              &produced);
+        const WsInspectStatus st = conn.ws_inspect_direction(false,
+                                                             conn.upstream_recv_buf.data(),
+                                                             conn.upstream_recv_buf.len(),
+                                                             conn.ws_buffer_capacity(),
+                                                             message_cap.value(),
+                                                             &conn,
+                                                             &consumed,
+                                                             &produced);
         if (conn.ws_u2c.received_close && !conn.ws_record_peer_close(false, conn.ws_u2c))
             return false;
         if (st == WsInspectStatus::Error) return false;

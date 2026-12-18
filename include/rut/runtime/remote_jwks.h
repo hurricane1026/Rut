@@ -114,7 +114,7 @@ private:
     State state_ = State::Idle;
     enum class DnsStep : u8 { None, Connect, TlsHandshake, Write, ReadLength, ReadBody };
     TlsClientContext dns_tls_context_{};
-    SSL* dns_ssl_ = nullptr;
+    TlsSessionOwner dns_ssl_;
     i32 dns_fd_ = -1;
     DnsStep dns_step_ = DnsStep::None;
     u8 query_[272]{};

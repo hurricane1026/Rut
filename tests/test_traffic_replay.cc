@@ -633,7 +633,7 @@ TEST(replay_e2e, capture_then_replay) {
 
     SmallLoop capture_loop;
     capture_loop.setup();
-    capture_loop.set_capture(ring);
+    REQUIRE(capture_loop.set_capture(ring));
 
     // Send 3 requests through the capture loop
     capture_loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));

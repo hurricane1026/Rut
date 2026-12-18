@@ -50,7 +50,8 @@ using ResponseTimerResult = decltype(IoEvent::result);
            method,
            begin,
            end,
-           ring_empty] = event;
+           ring_empty,
+           pause_generation] = event;
     conn_id = kIoUserDataMaxConnId;
     result = completion_result;
     generation = tagged_generation;
@@ -74,7 +75,7 @@ using ResponseTimerResult = decltype(IoEvent::result);
            rejects_field(witness, IoEventCopyWitness::Invalid) &&
            rejects_field(deadline_generation, 1) && rejects_field(profile, 1) &&
            rejects_field(method, 0) && rejects_field(begin, 1) && rejects_field(end, 1) &&
-           rejects_field(ring_empty, 1);
+           rejects_field(ring_empty, 1) && rejects_field(pause_generation, 1);
 }
 
 static_assert(timer_result_domain_matches(), "Response timer result domain mismatch");

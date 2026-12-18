@@ -185,22 +185,6 @@ public:
     static constexpr u32 kCaptureSliceSize = 8192;
     MappedArray<CaptureSlice> capture_region_;
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(kMaxConns)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < kMaxConns; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
-        }
-        return true;
-    }
-
     ShardMetrics* metrics = nullptr;
     // Registry of every shard's metrics, for the built-in /metrics endpoint to
     // aggregate across shards. Null → endpoint disabled (the default).
@@ -368,11 +352,8 @@ public:
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void epoch_enter() {
@@ -509,8 +490,7 @@ public:
     // until the CQE drains, so this method is kqueue-only (reached via requires-guard).
     void discard_upstream_send(Connection& c) {
         if (c.id < KqueueBackend::kMaxFdMap)
-            backend.upstream_send_state[c.id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+            backend.upstream_send_state[c.id] = {.type = IoEventType::UpstreamSend};
     }
 
     // Remove the upstream read filter after EOF, preserving any pending write.
@@ -583,10 +563,9 @@ public:
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.transfer());
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
@@ -630,7 +609,7 @@ public:
         return backend.add_recv(c.fd, c.id);
     }
 
-    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf RUT_ASYNC_RETAINED, i64 len) {
         if (c.tls_active) {
             return backend.add_send_tls(c, buf, len);
         }
@@ -642,7 +621,9 @@ public:
         return backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode);
     }
 
-    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
+                                                 const u8* buf RUT_ASYNC_RETAINED,
+                                                 i64 len) {
         return backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode);
     }
 
@@ -704,7 +685,7 @@ public:
             c.fd = -1;
         }
         if (c.tls_active && c.tls) {
-            destroy_tls_server_ssl(c.tls);
+            destroy_tls_session(c.tls);
             c.tls = nullptr;
             c.tls_active = false;
             c.tls_handshake_complete = false;

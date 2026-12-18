@@ -26,7 +26,6 @@
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -306,52 +305,47 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     return true;
 }
 
-core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* cert_path,
-                                                                   const char* key_path,
-                                                                   bool offer_h2,
-                                                                   const char* client_ca_path,
-                                                                   const char* client_crl_path,
-                                                                   bool verify_crl_issuer) {
+void TlsServerContext::free_method(BIO_METHOD* method) noexcept {
+    BIO_meth_free(method);
+}
+
+void TlsServerContext::free_context(SSL_CTX* context) noexcept {
+    SSL_CTX_free(context);
+}
+
+[[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context(
+    const char* cert_path,
+    const char* key_path,
+    bool offer_h2,
+    const char* client_ca_path,
+    const char* client_crl_path,
+    bool verify_crl_issuer) {
     if ((client_crl_path && !client_ca_path) || (verify_crl_issuer && !client_crl_path))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     if (OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
 
-    BIO_METHOD* socket_bio_method = make_nosigpipe_socket_method();
-    if (socket_bio_method == nullptr)
+    auto ctx = make_mapped<TlsServerContext>();
+    if (!ctx) return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
+    ctx->socket_bio_method = TlsServerContext::Method::adopt(make_nosigpipe_socket_method());
+    if (!ctx->socket_bio_method)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
-    BIO_METHOD* bridge_bio_method = make_tls_engine_bridge_method();
-    if (bridge_bio_method == nullptr) {
-        BIO_meth_free(socket_bio_method);
+    ctx->bridge_bio_method = TlsServerContext::Method::adopt(make_tls_engine_bridge_method());
+    if (!ctx->bridge_bio_method)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
-    }
-
-    SSL_CTX* ssl_ctx = SSL_CTX_new(TLS_server_method());
-    if (!ssl_ctx) {
-        BIO_meth_free(bridge_bio_method);
-        BIO_meth_free(socket_bio_method);
-        return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
-    }
-
+    ctx->ssl_ctx = TlsServerContext::Context::adopt(SSL_CTX_new(TLS_server_method()));
+    if (!ctx->ssl_ctx) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    auto* ssl_ctx = ctx->ssl_ctx.get();
     SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION);
     SSL_CTX_set_mode(ssl_ctx, SSL_MODE_RELEASE_BUFFERS);
 
     if (SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_path) != 1) {
-        SSL_CTX_free(ssl_ctx);
-        BIO_meth_free(bridge_bio_method);
-        BIO_meth_free(socket_bio_method);
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
     if (SSL_CTX_use_PrivateKey_file(ssl_ctx, key_path, SSL_FILETYPE_PEM) != 1) {
-        SSL_CTX_free(ssl_ctx);
-        BIO_meth_free(bridge_bio_method);
-        BIO_meth_free(socket_bio_method);
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
     if (SSL_CTX_check_private_key(ssl_ctx) != 1) {
-        SSL_CTX_free(ssl_ctx);
-        BIO_meth_free(bridge_bio_method);
-        BIO_meth_free(socket_bio_method);
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
 
@@ -360,9 +354,6 @@ core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* c
         if (client_ca_path[0] == '\0' ||
             SSL_CTX_load_verify_locations(ssl_ctx, client_ca_path, nullptr) != 1 ||
             (client_crl_path && !load_client_crl(ssl_ctx, client_crl_path, verify_crl_issuer))) {
-            SSL_CTX_free(ssl_ctx);
-            BIO_meth_free(bridge_bio_method);
-            BIO_meth_free(socket_bio_method);
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
         }
         SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
@@ -371,46 +362,24 @@ core::Expected<TlsServerContext*, Error> create_tls_server_context(const char* c
         SSL_CTX_set_session_cache_mode(ssl_ctx, SSL_SESS_CACHE_OFF);
         SSL_CTX_set_options(ssl_ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
         if (SSL_CTX_set_num_tickets(ssl_ctx, 0) != 1) {
-            SSL_CTX_free(ssl_ctx);
-            BIO_meth_free(bridge_bio_method);
-            BIO_meth_free(socket_bio_method);
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
         }
     }
 
-    auto* ctx = static_cast<TlsServerContext*>(malloc(sizeof(TlsServerContext)));
-    if (!ctx) {
-        SSL_CTX_free(ssl_ctx);
-        BIO_meth_free(bridge_bio_method);
-        BIO_meth_free(socket_bio_method);
-        return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
-    }
-    ctx->ssl_ctx = ssl_ctx;
-    ctx->socket_bio_method = socket_bio_method;
-    ctx->bridge_bio_method = bridge_bio_method;
     ctx->offer_h2 = offer_h2;
     ctx->require_client_certificate = kRequireClientCertificate;
     // Register ALPN negotiation. arg = ctx so the callback can read offer_h2.
-    // ctx outlives ssl_ctx (freed together in destroy_tls_server_context).
-    SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_cb, ctx);
+    SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_cb, ctx.get());
     return ctx;
-}
-
-void destroy_tls_server_context(TlsServerContext* ctx) {
-    if (!ctx) return;
-    if (ctx->ssl_ctx) SSL_CTX_free(ctx->ssl_ctx);
-    if (ctx->bridge_bio_method) BIO_meth_free(ctx->bridge_bio_method);
-    if (ctx->socket_bio_method) BIO_meth_free(ctx->socket_bio_method);
-    free(ctx);
 }
 
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd) {
     if (!ctx || !ctx->ssl_ctx)
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    SSL* ssl = SSL_new(ctx->ssl_ctx);
+    SSL* ssl = SSL_new(ctx->ssl_ctx.get());
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
 
-    BIO* bio = new_nosigpipe_socket_bio(ctx->socket_bio_method, fd);
+    BIO* bio = new_nosigpipe_socket_bio(ctx->socket_bio_method.get(), fd);
     if (!bio) {
         SSL_free(ssl);
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
@@ -423,7 +392,7 @@ core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd)
     return ssl;
 }
 
-void destroy_tls_server_ssl(SSL* ssl) {
+void destroy_tls_session(SSL* ssl) noexcept {
     if (ssl) SSL_free(ssl);
 }
 

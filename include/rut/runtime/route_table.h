@@ -8,6 +8,7 @@
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/range_int.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/response_policy.h"
@@ -32,7 +33,6 @@
 #include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // WsMessageHandlerFn (terminate-mode routes)
-#include <new>  // Existing std::nothrow allocations during configuration staging.
 
 #include <netinet/in.h>
 #include <string.h>
@@ -1286,16 +1286,9 @@ private:
             }
             return target.strict_local_response_table_is_valid();
         };
-        RouteConfig* probe = new (std::nothrow) RouteConfig();
-        if (probe == nullptr) return false;
-        const bool staged = replay(*probe);
-        if (!staged) {
-            delete probe;
-            return false;
-        }
-        const bool committed = copy_validated_strict_local_response_table_from_owned(*probe);
-        delete probe;
-        return committed;
+        auto probe = make_mapped<RouteConfig>();
+        if (!probe || !replay(*probe)) return false;
+        return copy_validated_strict_local_response_table_from_owned(*probe);
     }
 
 public:
@@ -1378,17 +1371,9 @@ public:
             }
             return target.strict_local_response_table_is_valid();
         };
-        RouteConfig* probe = new (std::nothrow) RouteConfig();
-        if (probe == nullptr) return false;
-        const bool staged = replay(*probe);
-        if (!staged) {
-            delete probe;
-            return false;
-        }
-
-        const bool committed = copy_validated_strict_local_response_table_from_owned(*probe);
-        delete probe;
-        return committed;
+        auto probe = make_mapped<RouteConfig>();
+        if (!probe || !replay(*probe)) return false;
+        return copy_validated_strict_local_response_table_from_owned(*probe);
     }
 
     bool install_strict_local_response_table_for_internal_propagation(

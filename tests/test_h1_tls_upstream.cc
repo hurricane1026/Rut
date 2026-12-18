@@ -15,7 +15,6 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -215,25 +214,6 @@ bool finish_memory_tls_handshake(TlsEngine& engine, SSL* client) {
     return client_done && engine.handshake_done;
 }
 
-template <typename T>
-struct Mapped {
-    T* value = nullptr;
-    Mapped() {
-        void* region =
-            mmap(nullptr, sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (region != MAP_FAILED) {
-            value = static_cast<T*>(region);
-            ::new (value) T{};
-        }
-    }
-    ~Mapped() {
-        if (value) {
-            value->~T();
-            munmap(value, sizeof(T));
-        }
-    }
-};
-
 u16 socket_port(i32 fd) {
     sockaddr_in addr{};
     socklen_t n = sizeof(addr);
@@ -261,21 +241,21 @@ void exercise(rut::test::TestCase* _tc,
     if (hold_after_response) origin.body_size = 16384;
     if (slow_client) origin.body_size = 2 * 1024 * 1024;
     REQUIRE(origin.start());
-    Mapped<Shard<Loop>> shard;
-    Mapped<RouteConfig> cfg;
-    REQUIRE(shard.value && cfg.value);
+    auto shard = make_mapped<Shard<Loop>>();
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(shard && cfg);
     const i32 listener = create_listen_socket(0).value_or(-1);
     REQUIRE(listener >= 0);
     if (slow_client) {
         int send_buffer = 4096;
         setsockopt(listener, SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer));
     }
-    if (!shard.value->init(0, listener).has_value()) {
+    if (!shard->init(0, listener).has_value()) {
         close(listener);
         SKIP("backend unavailable");
     }
-    REQUIRE(cfg.value->add_upstream("origin", 0x7f000001, origin.port).has_value());
-    auto& spec = cfg.value->upstreams[0].tls;
+    REQUIRE(cfg->add_upstream("origin", 0x7f000001, origin.port).has_value());
+    auto& spec = cfg->upstreams[0].tls;
     spec.enabled = true;
     snprintf(
         spec.ca,
@@ -288,18 +268,18 @@ void exercise(rut::test::TestCase* _tc,
         snprintf(spec.cert, sizeof(spec.cert), "%s", RUT_TLS_FIXTURES "/localhost_cert.pem");
         snprintf(spec.key, sizeof(spec.key), "%s", RUT_TLS_FIXTURES "/localhost_key.pem");
     }
-    REQUIRE(cfg.value->add_proxy("/", upload ? 'P' : 'G', 0));
-    shard.value->route_config = PinnedConfigSlot::borrowed(cfg.value);
-    if (response_timeout) shard.value->loop->upstream_timeout = 1;
-    TlsServerContext* inbound = nullptr;
+    REQUIRE(cfg->add_proxy("/", upload ? 'P' : 'G', 0));
+    shard->route_config = PinnedConfigSlot::borrowed(cfg.get());
+    if (response_timeout) shard->loop->upstream_timeout = 1;
+    TlsServerOwner inbound;
     if (downstream_tls) {
         auto context = create_tls_server_context(RUT_TLS_FIXTURES "/localhost_cert.pem",
                                                  RUT_TLS_FIXTURES "/localhost_key.pem");
         REQUIRE(context.has_value());
-        inbound = context.value();
-        shard.value->loop->tls_server = inbound;
+        inbound = context.value().take();
+        shard->loop->tls_server = inbound.get();
     }
-    REQUIRE(shard.value->spawn(-1).has_value());
+    REQUIRE(shard->spawn(-1).has_value());
     const i32 client = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (slow_client && client >= 0) {
         int receive_buffer = 4096;
@@ -430,11 +410,11 @@ void exercise(rut::test::TestCase* _tc,
     if (ssl) SSL_free(ssl);
     if (client_context) SSL_CTX_free(client_context);
     if (client >= 0) close(client);
-    shard.value->stop();
-    shard.value->join();
-    shard.value->loop->force_close_all();
-    if constexpr (requires { shard.value->loop->backend.failure_code(); }) {
-        auto& loop = *shard.value->loop;
+    shard->stop();
+    shard->join();
+    shard->loop->force_close_all();
+    if constexpr (requires { shard->loop->backend.failure_code(); }) {
+        auto& loop = *shard->loop;
         IoEvent events[64];
         for (u32 attempt = 0; attempt < 100 && loop.free_top < loop.connection_capacity;
              ++attempt) {
@@ -454,10 +434,10 @@ void exercise(rut::test::TestCase* _tc,
                         loop.conns[i].upstream_fd);
     }
     // Both the accepted client and dedicated TLS transport must be retired.
-    CHECK_EQ(shard.value->loop->free_top, shard.value->loop->connection_capacity);
+    CHECK_EQ(shard->loop->free_top, shard->loop->connection_capacity);
     if (inbound) {
-        shard.value->loop->tls_server = nullptr;
-        destroy_tls_server_context(inbound);
+        shard->loop->tls_server = nullptr;
+        inbound.reset();
     }
 }
 
@@ -520,9 +500,9 @@ TEST(h1_tls_upstream, minimal_loop_without_handle_methods_fails_closed) {
 }
 
 TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
-    Mapped<EpollEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    EpollEventLoop& loop = *mapped.value;
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped != nullptr);
+    EpollEventLoop& loop = *mapped;
     REQUIRE(loop.init(0, -1, 4, 8).has_value());
 
     Connection* owner = loop.alloc_conn();
@@ -561,9 +541,9 @@ TEST(h1_tls_upstream, close_preserves_tls_response_before_send_failure) {
 }
 
 TEST(h1_tls_upstream, local_setup_failure_is_forwarded_as_local_event) {
-    Mapped<EpollEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    EpollEventLoop& loop = *mapped.value;
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped != nullptr);
+    EpollEventLoop& loop = *mapped;
     REQUIRE(loop.init(0, -1, 4, 8).has_value());
     Connection* owner = loop.alloc_conn();
     Connection* transport = loop.alloc_conn();
@@ -612,9 +592,9 @@ void reentrant_self_close_callback(void* lp, Connection& c) {
 }
 
 TEST(h1_tls_upstream, reentrant_owner_close_during_recv_does_not_uaf_state) {
-    Mapped<EpollEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    EpollEventLoop& loop = *mapped.value;
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped != nullptr);
+    EpollEventLoop& loop = *mapped;
     REQUIRE(loop.init(0, -1, 8, 8).has_value());
 
     Connection* owner = loop.alloc_conn();
@@ -658,9 +638,9 @@ TEST(h1_tls_upstream, reentrant_owner_close_during_recv_does_not_uaf_state) {
 }
 
 TEST(h1_tls_upstream, stale_handles_rejected_after_slot_reallocation) {
-    Mapped<EpollEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    EpollEventLoop& loop = *mapped.value;
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped != nullptr);
+    EpollEventLoop& loop = *mapped;
     REQUIRE(loop.init(0, -1, 8, 8).has_value());
 
     Connection* owner = loop.alloc_conn();
@@ -695,9 +675,9 @@ TEST(h1_tls_upstream, stale_handles_rejected_after_slot_reallocation) {
 }
 
 TEST(h1_tls_upstream, reentrant_close_conn_in_on_close_does_not_double_free) {
-    Mapped<EpollEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    EpollEventLoop& loop = *mapped.value;
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped != nullptr);
+    EpollEventLoop& loop = *mapped;
     REQUIRE(loop.init(0, -1, 4, 8).has_value());
 
     Connection* conn = loop.alloc_conn();
@@ -729,18 +709,18 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     auto context_result = create_tls_server_context(RUT_TLS_FIXTURES "/localhost_cert.pem",
                                                     RUT_TLS_FIXTURES "/localhost_key.pem");
     REQUIRE(context_result.has_value());
-    TlsServerContext* server_context = context_result.value();
-    REQUIRE_EQ(SSL_CTX_set_min_proto_version(server_context->ssl_ctx, TLS1_2_VERSION), 1);
-    REQUIRE_EQ(SSL_CTX_set_max_proto_version(server_context->ssl_ctx, TLS1_2_VERSION), 1);
+    auto& server_context = context_result.value();
+    REQUIRE_EQ(SSL_CTX_set_min_proto_version(server_context->ssl_ctx.get(), TLS1_2_VERSION), 1);
+    REQUIRE_EQ(SSL_CTX_set_max_proto_version(server_context->ssl_ctx.get(), TLS1_2_VERSION), 1);
 
-    Mapped<IoUringEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    IoUringEventLoop& loop = *mapped.value;
+    auto mapped = make_mapped<IoUringEventLoop>();
+    REQUIRE(mapped != nullptr);
+    IoUringEventLoop& loop = *mapped;
     REQUIRE(loop.init_slot_storage(2).has_value());
     test_initialize_slots(loop, 2);
     REQUIRE(loop.pool.init(12).has_value());
     loop.timer.init();
-    loop.tls_server = server_context;
+    loop.tls_server = server_context.get();
     Connection* owner = loop.alloc_conn();
     Connection* transport = loop.alloc_conn();
     REQUIRE(owner && transport);
@@ -834,7 +814,6 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     loop.destroy_slot_storage();
     SSL_free(client);
     SSL_CTX_free(client_context);
-    destroy_tls_server_context(server_context);
 }
 TEST(h1_tls_upstream, epoll_slow_client_drains_large_response_after_upstream_fin) {
     exercise<EpollEventLoop>(_tc, false, false, false, false, 0, false, false, false, true);

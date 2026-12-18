@@ -653,22 +653,6 @@ public:
         conns.destroy();
     }
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(connection_capacity)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < slots_initialized; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
-        }
-        return true;
-    }
-
     ShardMetrics* metrics = nullptr;
     // Registry of every shard's metrics, for the built-in /metrics endpoint to
     // aggregate across shards. Null → endpoint disabled (the default).
@@ -916,11 +900,8 @@ public:
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void epoch_enter() {
@@ -2020,8 +2001,7 @@ public:
         u8* dst = c.response_body_tail.write_ptr(pool);
         if (!backend.add_recv_upstream_direct(c.upstream_fd, c.id, c.upstream_episode, dst, len))
             return false;
-        c.chain_direct_recv_owner = {
-            c.response_body_tail.tail, View::Borrowed::from(dst, len), c.upstream_episode, true};
+        c.chain_direct_recv_owner = {View::Borrowed::from(dst, len), c.upstream_episode, true};
         c.upstream_recv_direct_armed = true;
         c.upstream_recv_pause_rearm_pending = false;
         return true;
@@ -2572,10 +2552,16 @@ public:
     bool consume_response_read_deadline_send_event(Connection& c, const IoEvent& ev) {
         if (ev.type != IoEventType::Send) return false;
         if (!c.response_read_deadline_send_owner_active) {
-            // A nonzero token is owned by this dedicated Send namespace.  Once
-            // tombstoned it remains consumable across retirement/request-2;
-            // generic generation-zero sends are unaffected.
-            return ev.non_upstream_generation != 0;
+            // Ordinary sends share the slot sequence with deadline and TLS
+            // targets. Only the current armed target can enter generic dispatch.
+            const auto generation = backend.send_state[c.id].generation;
+            if (generation == 0)
+                return ev.non_upstream_generation != 0 ||
+                       c.response_read_deadline_send_generation != 0;
+            return !c.send_armed || c.fd < 0 || ev.non_upstream_generation != generation ||
+                   generation != c.response_read_deadline_send_generation ||
+                   ((ev.more || ev.aux != 0) &&
+                    c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None);
         }
         const u32 owner = c.response_read_deadline_send_owner_generation;
         if (owner == 0 || ev.non_upstream_generation != owner) return true;
@@ -3207,28 +3193,17 @@ public:
             if (!tls_engine_init_client(c.tls_engine, *client, server_name)) return false;
         } else if (!tls_engine_init(c.tls_engine, tls_server))
             return false;
-        void* in_region = mmap(
-            nullptr, kTlsInputSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (in_region == MAP_FAILED) {
+        if (!c.tls_in_slice.map_anonymous(kTlsInputSize)) {
             tls_engine_free(c.tls_engine);
             return false;
         }
-        u8* in = static_cast<u8*>(in_region);
-        // Owned ciphertext output buffer (kTlsOutBufCap, mmap like tls_in) — see
-        // docs/iouring-tls-output-buffer.md. tls_out_slice holds the mmap base
-        // for teardown; tls_out_buf is the Buffer view used for staging+draining.
-        void* out_region = mmap(
-            nullptr, kTlsOutBufCap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (out_region == MAP_FAILED) {
-            munmap(in, kTlsInputSize);
+        if (!c.tls_out_slice.map_anonymous(kTlsOutBufCap)) {
+            c.tls_in_slice.unmap();
             tls_engine_free(c.tls_engine);
             return false;
         }
-        u8* out = static_cast<u8*>(out_region);
-        c.tls_in_slice = SliceSlot::from_raw(in, kTlsInputSize);
-        c.tls_in_buf.bind(in, kTlsInputSize);
-        c.tls_out_slice = SliceSlot::from_raw(out, kTlsOutBufCap);
-        c.tls_out_buf.bind(out, kTlsOutBufCap);
+        c.tls_in_buf.bind(c.tls_in_slice.data(), c.tls_in_slice.capacity());
+        c.tls_out_buf.bind(c.tls_out_slice.data(), c.tls_out_slice.capacity());
         c.tls_active = true;
         c.tls_handshake_complete = false;
         c.tls_pending_on_recv = &on_header_received<Self>;
@@ -3245,8 +3220,7 @@ public:
         if (!region) return false;
         const auto n = c.tls_in_buf.len();
         __builtin_memcpy(region.data(), c.tls_in_buf.data(), n);
-        munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
-        c.tls_in_slice = {};
+        c.tls_in_slice.unmap();
         c.tls_in_slice.store_into_empty(region.transfer());
         c.tls_in_buf.bind(c.tls_in_slice.data(), SlicePool::kBulkSliceSize);
         c.tls_in_buf.commit(n);
@@ -3255,19 +3229,13 @@ public:
 
     void free_tls_in_buf(ConnectionBase& c) {
         if (c.tls_in_slice.empty()) return;
-        if (pool.is_bulk(c.tls_in_slice.data())) {
-            c.tls_in_slice.release(pool);
-        } else {
-            munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
-            c.tls_in_slice = {};
-        }
+        c.tls_in_slice.release(pool);
         c.tls_in_buf.bind(nullptr, 0);
     }
 
     void free_tls_out_buf(ConnectionBase& c) {
         if (c.tls_out_slice.empty()) return;  // tls_out_slice is the mmap base (see tls_setup)
-        munmap(c.tls_out_slice.data(), kTlsOutBufCap);
-        c.tls_out_slice = {};
+        c.tls_out_slice.unmap();
         c.tls_out_buf.bind(nullptr, 0);
     }
 
@@ -3292,11 +3260,16 @@ public:
         }
     }
 
-    [[nodiscard]] static FlightQuiescenceInput quiescence_input_for(const Connection& c,
-                                                                    bool batch_reuse_pinned) {
+private:
+    // Build the snapshot from the same live slot that the proof identifies.
+    [[nodiscard]] QuiescentProof prove_slot_quiescent(ConnectionSlotIndex slot) const {
+        const auto cid = slot.template to<decltype(Connection::id)>();
+        const Connection& c = conns[cid];
         FlightQuiescenceInput input{};
         input.pending_ops = range_int{c.pending_ops}.value();
-        input.batch_reuse_pinned = batch_reuse_pinned;
+        input.batch_reuse_pinned = response_read_batch_reuse_pinned(cid);
+        input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
+        input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
                                               c.upstream_retirement_cancel_owned != 0 ||
@@ -3314,18 +3287,16 @@ public:
         input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
                                               c.response_read_deadline_send_close_cancel_owned;
         input.flight_accounting_quarantined = c.flight_accounting_quarantined;
-        return input;
+        return FlightLedger::try_prove_quiescent(slot.value(), input);
     }
 
-    // Single reclamation sink for io_uring connection slots: kernel-referenced
-    // slices and free_stack slot reuse are reachable ONLY by presenting a
-    // compile-time unforgeable QuiescentProof minted by FlightLedger.
-    void finalize_quiescent_slot(Connection& c,
-                                 bool gen_exhausted,
+    // Only the proof selects both the buffers to release and the slot to recycle.
+    void finalize_quiescent_slot(bool gen_exhausted,
                                  bool reset_slot,
-                                 ConnectionSlotIndex slot,
                                  RUT_CONSUME_PARAM QuiescentProof&& proof) {
         const i64 proven_slot = proof.consume();
+        const auto slot = checked_connection_slot(proven_slot, slots_initialized);
+        Connection& c = conns[slot.template to<decltype(Connection::id)>()];
         if (proven_slot != range_int{c.id}.value())
             RUT_TRAP("IoUringEventLoop::finalize_quiescent_slot proof/slot mismatch");
         if (c.is_health_probe || c.health_probe_guard_inherited) release_health_probe_guard(c);
@@ -3349,17 +3320,15 @@ public:
             free_stack[free_top++] = slot;
     }
 
+public:
     void reclaim_slot(u32 cid) {
         if (cid >= slots_initialized) return;
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(
-            range_int{cid}.value(),
-            quiescence_input_for(conns[cid], response_read_batch_reuse_pinned(cid)));
+        QuiescentProof proof =
+            prove_slot_quiescent(checked_connection_slot(cid, slots_initialized));
         if (!proof) return;
         bool was_pending = false;
-        ConnectionSlotIndex pending_slot;
         for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
-                pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
                 was_pending = true;
                 break;
@@ -3371,8 +3340,7 @@ public:
             proof.dismiss();
             return;
         }
-        finalize_quiescent_slot(
-            conns[cid], conn_generations.exhausted(cid), false, pending_slot, proof.transfer());
+        finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
     }
 
     void reclaim_pending() {
@@ -3380,12 +3348,9 @@ public:
         for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             const auto slot = pending_free[i];
             const auto cid = slot.template to<decltype(Connection::id)>();
-            QuiescentProof proof = FlightLedger::try_prove_quiescent(
-                range_int{cid}.value(),
-                quiescence_input_for(conns[cid], response_read_batch_reuse_pinned(cid)));
+            QuiescentProof proof = prove_slot_quiescent(slot);
             if (proof) {
-                finalize_quiescent_slot(
-                    conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
+                finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
             } else {
                 pending_free[remaining++] = slot;
             }
@@ -3448,10 +3413,9 @@ public:
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.transfer());
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
@@ -3464,6 +3428,8 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        if (c.id >= slots_initialized || &conns[c.id] != &c)
+            RUT_TRAP("connection does not belong to this event loop");
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         c.ws_handshake_slice.release(pool);
@@ -3488,17 +3454,21 @@ public:
         c.free_ws_codecs(pool);
         c.ws_c2u_msg.release(pool);
         c.ws_u2c_msg.release(pool);
+        // Direct free can also bypass close_conn_impl. Preserve the exact pause
+        // owner across reset even when the aggregate count is already zero.
+        if (c.upstream_recv_pause_cancel_pending && !c.upstream_close_pause_cancel_owned) {
+            if (c.upstream_close_episode != 0 && c.upstream_close_episode != c.upstream_episode)
+                RUT_TRAP("conflicting upstream pause and close episodes");
+            c.upstream_close_episode = c.upstream_episode;
+            c.upstream_close_pause_cancel_owned = true;
+        }
         // Reclaim immediately only when FlightLedger proves every ordinary op,
         // independent kernel owner, deadline send close ledger, and batch reuse
         // pin have drained and accounting is not quarantined.
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(
-            range_int{cid}.value(), quiescence_input_for(c, response_read_batch_reuse_pinned(cid)));
+        QuiescentProof proof =
+            prove_slot_quiescent(checked_connection_slot(cid, slots_initialized));
         if (proof) {
-            finalize_quiescent_slot(c,
-                                    gen_exhausted,
-                                    true,
-                                    checked_connection_slot(cid, connection_capacity),
-                                    proof.transfer());
+            finalize_quiescent_slot(gen_exhausted, true, proof.transfer());
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
@@ -3506,7 +3476,7 @@ public:
         const SliceSlot ws_u2c_out = c.ws_u2c_out;
         const SliceSlot rs = c.recv_slice;
         const SliceSlot ss = c.send_slice;
-        auto response_body_tail = c.response_body_tail;
+        auto response_body_tail = c.response_body_tail.transfer();
         const auto chain_direct_recv_owner = c.chain_direct_recv_owner;
         const auto relay_owner = c.relay_owner;
         const bool upstream_recv_direct_armed = c.upstream_recv_direct_armed;
@@ -3517,6 +3487,8 @@ public:
         const i64 tin_capacity = c.tls_in_buf.capacity();
         const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
+        const bool pause_cancel_pending = c.recv_pause_cancel_pending;
+        const bool recv_owned = c.recv_generation != 0 && c.recv_armed;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
         const bool retirement_active = c.upstream_retirement_active;
@@ -3554,7 +3526,7 @@ public:
         conns[cid].recv_slice = rs;
         conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
         conns[cid].send_slice = ss;
-        conns[cid].response_body_tail = response_body_tail;
+        conns[cid].response_body_tail = response_body_tail.transfer();
         conns[cid].chain_direct_recv_owner = chain_direct_recv_owner;
         conns[cid].relay_owner = relay_owner;
         conns[cid].upstream_recv_direct_armed = upstream_recv_direct_armed;
@@ -3565,6 +3537,8 @@ public:
         if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
         conns[cid].tls_out_slice = tout;
         conns[cid].pending_ops = ops;
+        conns[cid].recv_pause_cancel_pending = pause_cancel_pending;
+        conns[cid].recv_armed = recv_owned;
         conns[cid].upstream_retiring_episode = retiring_episode;
         conns[cid].upstream_retirement_active = retirement_active;
         conns[cid].upstream_retirement_target_owned = retirement_target_owned;
@@ -3697,15 +3671,10 @@ public:
                                     c.ws_downstream_codec || c.ws_upstream_codec));
         const u32 kAvailable = c.tls_active ? c.tls_in_buf.write_avail() : c.recv_buf.write_avail();
         if (c.h1_tls_transport && kAvailable == 0) return true;
-        const bool kSubmitted = kBoundedWs ? backend.add_recv_once(c.fd, c.id, kAvailable)
-                                           : backend.add_recv(c.fd, c.id);
-        if (kSubmitted) {
-            c.pending_ops++;
-            c.recv_armed = true;
-            c.recv_pause_rearm_pending = false;
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_recv(c, kBoundedWs, kAvailable);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
     // A request-boundary continuation may install the next HTTP callback after
@@ -3857,25 +3826,28 @@ public:
             return false;
         u32 generation = 0;
         if (!c.next_non_upstream_send_generation(generation)) return false;
-        if (!backend.add_send(
-                c.fd, c.id, src, len, generation, c.tls_ciphertext_send_has_follow_up(len)))
-            return false;
+        auto submission =
+            backend.submit_send(c, src, len, generation, c.tls_ciphertext_send_has_follow_up(len));
+        if (!submission) return false;
+        submission.record(c);
         c.tls_out_inflight = true;
         c.tls_out_inflight_len = len;
         c.tls_out_inflight_generation = generation;
         c.tls_out_inflight_fd = c.fd;
         c.tls_out_inflight_src = View::Borrowed::from(src, len);
-        c.pending_ops++;
-        c.send_armed = true;
         c.on_send = &tls_on_out_drain<Self>;
         return true;
     }
 
     // Raw client send — bytes go to the wire as-is (plaintext, or already-
     // encrypted ciphertext from the TLS layer).
-    bool submit_send_raw(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_raw(Connection& c,
+                                       const u8* buf RUT_ASYNC_RETAINED,
+                                       IoUringBackend::SqeLength len) {
         // The direct-write paths below can put bytes on the wire before submitting an SQE.
-        if (!send_result_fits(len)) return false;
+        if (!send_result_fits(len) || c.send_armed || c.id >= connection_capacity ||
+            c.pending_ops == UINT32_MAX)
+            return false;
         const auto phase = c.response_read_deadline_post_commit_phase;
         const bool deadline_send = phase == ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                    phase == ResponseReadDeadlinePostCommitPhase::BodySend ||
@@ -3916,7 +3888,8 @@ public:
             c.response_read_deadline_send_fd = c.fd;
             c.response_read_deadline_send_kind = kind;
             c.response_read_deadline_send_owner_active = true;
-        }
+        } else if (!c.next_non_upstream_send_generation(generation))
+            return false;
         // The completion SQE is reserved first: once written, the bytes and
         // FIN cannot be withdrawn, so the send must stay accountable.
         if (!deadline_send && final_local_response_send(c, buf, len) && backend.sq_has_room()) {
@@ -3927,14 +3900,12 @@ public:
             if (n > 0) {
                 const u32 written = static_cast<u32>(n);
                 if (written == len) (void)::shutdown(c.fd, SHUT_WR);
-                if (backend.add_send_after_direct_write(
-                        c.fd, c.id, buf, len, written, generation)) {
-                    c.pending_ops++;
-                    c.send_armed = true;
-                    c.direct_write_completion_pending = true;
-                    return true;
-                }
-                return false;
+                auto submission =
+                    backend.submit_send(c, buf, len, generation, false, nullptr, written);
+                if (!submission) return false;
+                submission.record(c);
+                c.direct_write_completion_pending = true;
+                return true;
             }
         }
         BufferedSendVector* vector = nullptr;
@@ -3948,7 +3919,7 @@ public:
                 if (deadline_send) c.clear_response_read_deadline_send_owner();
                 return false;
             }
-            const auto* next = c.response_body_tail.head->next;
+            const auto* next = c.response_body_tail.head->next.get();
             const i64 first = c.buffered_response_front_size();
             if (!c.response_send_vector.bind(
                     buf,
@@ -3974,29 +3945,21 @@ public:
             if (n > 0) {
                 ++study_direct_body_progress;
                 if (static_cast<u32>(n) == len) ++study_direct_body_full;
-                if (backend.add_send_after_direct_write(c.fd,
-                                                        c.id,
-                                                        buf,
-                                                        len,
-                                                        static_cast<u32>(n),
-                                                        generation,
-                                                        vector,
-                                                        extra_flags)) {
-                    c.pending_ops++;
-                    c.send_armed = true;
-                    return true;
-                }
-                return false;
+                auto submission =
+                    backend.submit_send(c, buf, len, generation, extra_flags != 0, vector, n);
+                if (!submission) return false;
+                submission.record(c);
+                return true;
             }
         }
-        if (backend.add_send(
-                c.fd, c.id, buf, len, generation, c.plaintext_send_has_follow_up(len), vector)) {
-            c.pending_ops++;
-            c.send_armed = true;
-            return true;
+        auto submission = backend.submit_send(
+            c, buf, len, generation, c.plaintext_send_has_follow_up(len), vector);
+        if (!submission) {
+            if (deadline_send) c.clear_response_read_deadline_send_owner();
+            return false;
         }
-        if (deadline_send) c.clear_response_read_deadline_send_owner();
-        return false;
+        submission.record(c);
+        return true;
     }
 
     // Plaintext local-body chunk from a sealed memfd (see add_send_file).
@@ -4018,20 +3981,12 @@ public:
         // has to infer it (and can't disagree with this check) from
         // nop_inject_result or anything else.
         const bool kAllowSyncCompletion = !in_sync_send_completion;
-        bool wrote_all = false;
-        if (!backend.add_send_file(
-                c.fd, c.id, file_fd, file_off, len, 0, kFinal, &wrote_all, kAllowSyncCompletion))
-            return SendFileOutcome::Failed;
-        if (!kFinal && wrote_all && kAllowSyncCompletion) {
-            // add_send_file queued no SQE for this: the caller completes it
-            // synchronously (see the comment on SendFileOutcome).
-            return SendFileOutcome::CompletedSync;
-        }
-        c.pending_ops++;
-        c.send_armed = true;
-        // Bytes and FIN are on the wire: a client that read them and reset
-        // must not pre-empt the completion that accounts the request.
-        if (kFinal && wrote_all) c.direct_write_completion_pending = true;
+        bool completed_sync = false;
+        auto submission = backend.submit_file(
+            c, file_fd, file_off, len, kFinal, kAllowSyncCompletion, &completed_sync);
+        if (!submission)
+            return completed_sync ? SendFileOutcome::CompletedSync : SendFileOutcome::Failed;
+        submission.record(c);
         return SendFileOutcome::Armed;
     }
 
@@ -4049,7 +4004,9 @@ public:
 
     static constexpr bool supports_buffered_send_vector() { return true; }
 
-    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
+    [[nodiscard]] bool submit_send_impl(Connection& c,
+                                        const u8* buf RUT_ASYNC_RETAINED,
+                                        i64 length) {
         range_int<0, __int128_t{INT32_MAX} + 1> admitted;
         if (!admitted.try_set(length)) {
             if (c.tls_active) close_conn(c);
@@ -4126,7 +4083,9 @@ public:
         return false;
     }
 
-    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
+                                                 const u8* buf RUT_ASYNC_RETAINED,
+                                                 i64 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
             c.pending_ops++;
             c.upstream_send_armed = true;
@@ -7152,6 +7111,7 @@ public:
                     response_read_deadline_expiry_pending = true;
                 } else if (!rearm_precise_response_read_timer(c, now_ns)) {
                     if (c.fd >= 0) close_conn(c);
+                    continue;
                 } else {
                     c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
                 }
@@ -7711,17 +7671,15 @@ public:
         // re-arms the recv (see try_deferred_upstream_rearm): the recv is re-armed only
         // after the cancel drains, so the in-flight cancel can never match a freshly-
         // armed recv on the reused conn_id, and the slot can't be reclaimed until then.
-        if (!backend.pause_upstream_recv(c.upstream_fd, c.id, c.upstream_episode)) return false;
-        c.upstream_recv_pause_cancel_pending = true;
-        // The armed recv will now produce a terminal CQE (-ECANCELED, or a normal
-        // completion that beat the cancel). Track it independently of upstream_recv_armed
-        // so the re-arm waits for it even after proxy_stream_complete clears armed.
-        c.upstream_recv_cancel_inflight = true;
+        auto submission = backend.submit_upstream_recv_pause(c);
+        if (!submission) return false;
+        // A terminal receive can race the cancel even after proxy_stream_complete
+        // clears armed. Record both owners before returning to dispatch.
+        submission.record(c);
         // Capture whether the body was already complete: if so, the cancelled recv's
         // terminal is stale post-body data to suppress. Captured now because
         // proxy_stream_complete clears resp_fully_buffered before that terminal drains.
         c.upstream_recv_terminal_stale = c.upstream_recv_terminal_stale || c.resp_fully_buffered;
-        c.pending_ops++;
         return true;
     }
 
@@ -7749,12 +7707,12 @@ public:
             c.idle_return_fd = -1;
             // The pin is consumed with the fd: left set, the connection would look
             // non-neutral to every later request (successor-neutrality predicates).
-            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
-            c.idle_return_config = {};
             // A reload landed while the cancel drained: the pinned config no longer
             // matches the live one, so poll_command's pool drain already ran and this
             // fd's (uid, bidx) may now map to a different backend — close, don't pool.
-            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
+            const bool kConfigStale =
+                !config_ptr || config_ptr->config_ptr() != c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             // Stale bytes the backend wrote after the framed response were copied into
             // upstream_recv_buf while the cancel drained (on_upstream_recv was cleared,
             // so they were silently consumed off the socket). take_idle's MSG_PEEK can't
@@ -7816,12 +7774,10 @@ public:
             return true;
         }
         if (!c.recv_armed) return true;
-        if (!backend.pause_recv(c.fd, c.id)) return false;
-        c.recv_pause_cancel_pending = true;
-        c.recv_pause_target_inflight = true;
-        // Keep the cancel SQE as an independent lifetime owner. Its CQE may
-        // arrive before or after the target recv terminal.
-        c.pending_ops++;
+        auto submission = backend.submit_recv_pause(c);
+        if (!submission) return false;
+        // The cancel and its target can complete in either order.
+        submission.record(c);
         return true;
     }
 
@@ -7851,7 +7807,8 @@ public:
             c.local_body_base.valid() && c.local_body_cursor.data() >= c.local_body_base.data() &&
             body_offset.try_set(c.local_body_cursor.data() - c.local_body_base.data()) &&
             range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
-        return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
+        return send.type == IoEventType::Send && send.fd == c.fd &&
+               send.generation == c.response_read_deadline_send_generation &&
                (memory_send || file_send) && send.offset <= remaining &&
                send.remaining == wrapping_sub(range_int{remaining}.template to<u32>(),
                                               range_int{send.offset}.template to<u32>());
@@ -7936,6 +7893,11 @@ public:
             c.response_read_deadline_send_tombstone_generation =
                 c.response_read_deadline_send_owner_generation;
             c.clear_response_read_deadline_send_owner();
+        } else if (c.send_armed && c.id < connection_capacity &&
+                   backend.send_state[c.id].generation != 0) {
+            c.response_read_deadline_send_close_generation = backend.send_state[c.id].generation;
+            c.response_read_deadline_send_close_target_owned = true;
+            c.response_read_deadline_send_close_cancel_owned = false;
         }
         c.tls_pending_on_send = nullptr;
         c.tls_pending_on_recv = nullptr;
@@ -8049,7 +8011,8 @@ public:
                                                  c.yield_timeout_armed,
                                                  c.yield_timer_gen,
                                                  &close_cancel_mask,
-                                                 &close_send_cancel_owned);
+                                                 &close_send_cancel_owned,
+                                                 c.recv_generation);
             c.upstream_close_cancel_owned |= close_cancel_mask;
             c.response_read_deadline_send_close_cancel_owned |= close_send_cancel_owned;
             if (!try_add_to(&c.pending_ops, submitted))
@@ -8101,12 +8064,12 @@ public:
             const i32 completed = c.idle_return_completed_requests;
             c.idle_return_completed_requests = 0;
             c.idle_return_fd = -1;
-            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
-            c.idle_return_config = {};
             // Same refusals as the deferred drain in try_deferred_upstream_rearm: a
             // config swap (poll_command drained the pool) or surplus bytes copied into
             // upstream_recv_buf both desync reuse — close rather than pool.
-            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
+            const bool kConfigStale =
+                !config_ptr || config_ptr->config_ptr() != c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             const bool kStaleBytes =
                 c.buffered_response_len() != 0 || c.upstream_recv_idle_stale_bytes;
             const bool kDraining = is_draining();
@@ -8830,6 +8793,35 @@ public:
             case IoEventType::UpstreamSend:
                 if (ev.conn_id < slots_initialized) {
                     auto& conn = conns[ev.conn_id];
+                    const bool tagged_recv =
+                        ev.type == IoEventType::Recv && ev.aux == 0 && conn.recv_generation != 0;
+                    if (ev.type == IoEventType::Recv && ev.aux == 0 &&
+                        (ev.non_upstream_generation != conn.recv_generation ||
+                         (tagged_recv && !conn.recv_armed)))
+                        break;
+                    // Retire one target across all terminal paths. A closed
+                    // slot no longer has live pause/rearm callback state.
+                    if (tagged_recv && !ev.more) {
+                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
+                                                            &conn.flight_accounting_quarantined)) {
+                            backend.fatal_error.store(EPROTO, std::memory_order_release);
+                            running_.store(false, std::memory_order_release);
+                            break;
+                        }
+                        conn.recv_armed = false;
+                        if (conn.fd < 0) {
+                            if (conn.pending_ops == 0) reclaim_slot(conn.id);
+                            break;
+                        }
+                    }
+                    // A previously harvested event may outlive a re-arm within
+                    // this batch. Fence it before close or live accounting.
+                    if (ev.aux == kPauseCancelAux &&
+                        ((ev.type == IoEventType::Recv &&
+                          ev.pause_generation != conn.recv_pause_generation) ||
+                         (ev.type == IoEventType::UpstreamRecv &&
+                          ev.pause_generation != conn.upstream_recv_pause_generation)))
+                        break;
                     if (dispatch_health_probe_event(conn, ev)) break;
                     if (ev.type == IoEventType::Send && consume_tagged_send_close_event(conn, ev))
                         break;
@@ -8838,6 +8830,20 @@ public:
                     if (consume_strict_upstream_retirement_event(conn, ev)) break;
                     if (consume_response_read_deadline_send_event(conn, ev)) break;
                     if (consume_prebuilt_http1_header_send_event(conn, ev)) break;
+                    // Close and retirement owners have already been routed. A
+                    // pause from another episode must never debit a live target.
+                    if (ev.aux == kPauseCancelAux && io_event_is_upstream(ev.type)) {
+                        if (ev.type == IoEventType::UpstreamRecv) {
+                            if (!valid_upstream_episode(ev.upstream_episode) ||
+                                ev.upstream_episode != conn.upstream_episode ||
+                                !conn.upstream_recv_pause_cancel_pending)
+                                break;
+                        } else if (conn.upstream_recv_pause_cancel_pending) {
+                            // A different operation cannot retire the pause. Without
+                            // a pause owner, retain ordinary connect/send validation.
+                            break;
+                        }
+                    }
                     const bool stale_tagged_upstream =
                         io_event_is_tagged_stale(ev, conn.upstream_episode);
                     if (stale_tagged_upstream) {
@@ -8874,8 +8880,10 @@ public:
                     if (ev.type == IoEventType::Recv && ev.aux == kPauseCancelAux) {
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
-                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
+                        if (ev.more || !conn.recv_pause_cancel_pending ||
+                            !FlightLedger::consume_owned_op(&conn.pending_ops,
                                                             &conn.flight_accounting_quarantined)) {
+                            conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
                             break;
@@ -8900,7 +8908,7 @@ public:
                         ev.result == -ENOBUFS) {
                         // F_MORE means the multishot recv is still live.
                         if (ev.more) break;
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
                         conn.recv_armed = false;
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
@@ -8926,22 +8934,18 @@ public:
                         (conn.http1_boundary_deferred ||
                          conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None)) {
                         if (!ev.more) {
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight)
                                 conn.recv_pause_target_inflight = false;
                         }
                         if (ev.result <= 0) {
-                            // EOF/error terminates the parked boundary. Clear the
-                            // rendezvous before teardown and again after deferred
-                            // free bookkeeping so no late retirement CQE can publish it.
+                            // Cancel the boundary before callbacks run. Teardown
+                            // may reclaim the slot before close_conn returns.
                             conn.http1_boundary_deferred = false;
                             conn.http1_boundary_ready = false;
                             conn.http1_boundary_successor_episode = 0;
                             this->close_conn(conn);
-                            conn.http1_boundary_deferred = false;
-                            conn.http1_boundary_ready = false;
-                            conn.http1_boundary_successor_episode = 0;
                             break;
                         }
                         if (!ev.more) {
@@ -8981,7 +8985,7 @@ public:
                         // last owner is the only one allowed to re-arm.
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
-                            if (conn.pending_ops > 0) conn.pending_ops--;
+                            if (!tagged_recv && conn.pending_ops > 0) conn.pending_ops--;
                         }
                         conn.recv_pause_rearm_pending = true;
                         conn.recv_armed = false;
@@ -9002,7 +9006,14 @@ public:
                     // armed recv on this conn_id can no longer be matched by it — re-arm
                     // now if the recv side has also drained. Carries no data.
                     if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (ev.more ||
+                            !FlightLedger::consume_owned_op(&conn.pending_ops,
+                                                            &conn.flight_accounting_quarantined)) {
+                            conn.flight_accounting_quarantined = true;
+                            backend.fatal_error.store(EPROTO, std::memory_order_release);
+                            running_.store(false, std::memory_order_release);
+                            break;
+                        }
                         conn.upstream_recv_pause_cancel_pending = false;
                         if (conn.fd < 0) {
                             // Connection already closed — this is a stale/close-path cancel
@@ -9030,7 +9041,10 @@ public:
                                 defer_response_read_deadline_body_pump(conn);
                             break;
                         }
-                        if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                        if (!this->try_deferred_upstream_rearm(conn)) {
+                            this->close_conn(conn);
+                            break;
+                        }
                         if (conn.fd >= 0 &&
                             conn.response_read_deadline_post_commit_terminal_pending &&
                             !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
@@ -9093,7 +9107,10 @@ public:
                                 defer_response_read_deadline_body_pump(conn);
                             break;
                         }
-                        if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                        if (!this->try_deferred_upstream_rearm(conn)) {
+                            this->close_conn(conn);
+                            break;
+                        }
                         if (conn.fd >= 0 &&
                             conn.response_read_deadline_post_commit_terminal_pending &&
                             !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
@@ -9179,7 +9196,10 @@ public:
                                     defer_response_read_deadline_body_pump(conn);
                                 break;
                             }
-                            if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                            if (!this->try_deferred_upstream_rearm(conn)) {
+                                this->close_conn(conn);
+                                break;
+                            }
                             if (conn.fd >= 0 &&
                                 conn.response_read_deadline_post_commit_terminal_pending &&
                                 !conn.upstream_recv_pause_cancel_pending && !conn.send_armed &&
@@ -9191,7 +9211,15 @@ public:
                     }
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (ev.type == IoEventType::Send && ev.non_upstream_generation != 0) {
+                            if (!FlightLedger::consume_owned_op(
+                                    &conn.pending_ops, &conn.flight_accounting_quarantined)) {
+                                backend.fatal_error.store(EPROTO, std::memory_order_release);
+                                running_.store(false, std::memory_order_release);
+                                break;
+                            }
+                        } else if (!tagged_recv && conn.pending_ops > 0)
+                            conn.pending_ops--;
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight) {

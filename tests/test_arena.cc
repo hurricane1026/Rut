@@ -3,6 +3,7 @@
 // SliceArena: SlicePool-backed, fixed 16KB blocks (runtime hot path).
 #include "fault_injection.h"
 #include "rut/runtime/arena.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/response_body_chain.h"
 #include "rut/runtime/slab_pool.h"
 #include "rut/runtime/slice_pool.h"
@@ -378,6 +379,26 @@ TEST(block, three_block_chain) {
 // ============================================================
 // Basic allocation (from clapdb ArenaTest.AllocateTest)
 // ============================================================
+
+TEST(arena, mapped_array_growth_preserves_constructed_prefix) {
+    MappedArray<i64> entries;
+    REQUIRE(entries.init_lazy(2));
+    entries.construct_to(1);
+    entries[0] = 17;
+    {
+        ScopedMemoryFault fault(1);
+        CHECK(!entries.reserve_trivial(4));
+    }
+    CHECK_EQ(entries.size(), 2u);
+    CHECK_EQ(entries[0], 17);
+
+    REQUIRE(entries.reserve_trivial(4));
+    CHECK_EQ(entries.size(), 4u);
+    CHECK_EQ(entries.constructed(), 1u);
+    CHECK_EQ(entries[0], 17);
+    entries.construct_to(3);
+    CHECK_EQ(entries[2], 0);
+}
 
 TEST(arena, init_succeeds) {
     MmapArena a;
@@ -963,24 +984,31 @@ struct PoolCtx {
     void destroy() { pool.destroy(); }
 };
 
-TEST(arena, slice_backend_rejects_negative_sizes_without_freeing) {
+TEST(arena, slice_backend_rejects_invalid_sizes_and_returns_linear_leases) {
     PoolCtx pc;
     REQUIRE(pc.init());
     SlicePoolBackend backend;
     REQUIRE(backend.init(&pc.pool).has_value());
-    const u32 before = pc.pool.available();
-    i64 reported = 42;
-    CHECK_EQ(backend.acquire(i64{-1}, &reported), nullptr);
-    CHECK_EQ(backend.acquire(-INT64_MAX - 1, &reported), nullptr);
-    CHECK_EQ(backend.acquire(UINT64_MAX, &reported), nullptr);
-    CHECK_EQ(reported, 42);
+    const auto before = pc.pool.available();
+    auto rejected = [&](auto needed) {
+        SliceLease lease = backend.acquire(needed);
+        if (!lease) return true;
+        lease.release(pc.pool);
+        return false;
+    };
+    CHECK(rejected(i64{-1}));
+    CHECK(rejected(-INT64_MAX - 1));
+    CHECK(rejected(UINT64_MAX));
+    CHECK(rejected(SlicePool::kBulkSliceSize));
     CHECK_EQ(pc.pool.available(), before);
-    auto* memory = backend.acquire(i64{1}, &reported);
-    REQUIRE(memory != nullptr);
-    CHECK_EQ(pc.pool.available(), before - 1);
-    backend.release(memory, -1);
-    CHECK_EQ(pc.pool.available(), before - 1);
-    backend.release(memory, reported);
+    SliceLease memory = backend.acquire(i64{1});
+    if (memory) {
+        CHECK_EQ(memory.capacity(), SlicePool::kSliceSize);
+        CHECK_EQ(pc.pool.in_use(), 1u);
+        memory.release(pc.pool);
+    } else {
+        CHECK(false);
+    }
     CHECK_EQ(pc.pool.available(), before);
     pc.destroy();
 }
@@ -1289,7 +1317,7 @@ TEST(response_body_chain, bulk_overwrite_keeps_committed_payload_exact) {
     CHECK_EQ(chain.write_avail(pool), pool.bulk_buffer_size() - ResponseBodyChain::header_size());
     u8* bytes = chain.write_ptr(pool);
     __builtin_memset(bytes, 0x5A, 200u * 1024u);
-    REQUIRE(chain.record_direct_write(chain.tail, bytes, 200u * 1024u, pool));
+    REQUIRE(chain.record_direct_write(bytes, 200u * 1024u, pool));
     REQUIRE(chain.commit(4096));
     CHECK_FALSE(chain.commit(-1));
     CHECK_FALSE(chain.commit(pool.bulk_buffer_size()));
@@ -1367,6 +1395,35 @@ TEST(response_body_chain, private_dirty_prefix_preserves_public_zero) {
     pool.destroy();
 }
 
+static_assert(!__is_constructible(ResponseBodyChain::Link, const ResponseBodyChain::Link&));
+static_assert(!__is_assignable(ResponseBodyChain&, const ResponseBodyChain&));
+
+TEST(response_body_chain, transfer_moves_active_and_recycled_slices_together) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 4, SlicePool::kMaxCachedSlices, 1).has_value());
+    ResponseBodyChain chain;
+    REQUIRE(chain.reserve_tail(pool, 0));
+    chain.consume(0, false, true);
+    REQUIRE(chain.recycled != nullptr);
+    const auto available = pool.available();
+    const u8 byte = 42;
+    REQUIRE(chain.append(pool, &byte, 1));
+    auto moved = chain.transfer();
+    CHECK_EQ(chain.owner, nullptr);
+    CHECK_EQ(chain.tail, nullptr);
+    CHECK_EQ(chain.head, nullptr);
+    CHECK_EQ(chain.recycled, nullptr);
+    CHECK_EQ(chain.size, 0);
+    chain.release();
+    CHECK_EQ(pool.bulk_available(), 0u);
+    REQUIRE(moved.data() != nullptr);
+    CHECK_EQ(*moved.data(), byte);
+    moved.release();
+    CHECK_EQ(pool.available(), available);
+    CHECK_EQ(pool.bulk_available(), 1u);
+    pool.destroy();
+}
+
 TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) {
     SlicePool pool;
     REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
@@ -1380,14 +1437,14 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     chain.consume(kOld, false, true);
     CHECK_EQ(chain.size, 0u);
     CHECK_EQ(chain.head, nullptr);
-    CHECK_EQ(reinterpret_cast<u8*>(chain.recycled), raw);
+    CHECK_EQ(reinterpret_cast<u8*>(chain.recycled.get()), raw);
     CHECK_EQ(pool.bulk_available(), 0u);
     REQUIRE(chain.reserve_tail(pool, 0));
     CHECK_EQ(reinterpret_cast<u8*>(chain.tail), raw);
     CHECK_EQ(chain.front_size(), 0u);
     CHECK_EQ(chain.recycled, nullptr);
     __builtin_memset(chain.write_ptr(pool), 0x3c, 4096);
-    REQUIRE(chain.record_direct_write(chain.tail, chain.write_ptr(pool), 4096, pool));
+    REQUIRE(chain.record_direct_write(chain.write_ptr(pool), 4096, pool));
     REQUIRE(chain.commit(128));
     chain.release();
     CHECK_EQ(pool.bulk_available(), 1u);
@@ -1440,7 +1497,7 @@ TEST(response_body_chain, pinned_tail_is_not_recycled_before_recv_settles) {
     CHECK_EQ(chain.recycled, nullptr);
     CHECK_EQ(chain.front_size(), 0u);
     __builtin_memset(chain.write_ptr(pool), 0x3c, 16);
-    REQUIRE(chain.record_direct_write(node, chain.write_ptr(pool), 16, pool));
+    REQUIRE(chain.record_direct_write(chain.write_ptr(pool), 16, pool));
     REQUIRE(chain.commit(16));
     chain.consume(16, false, true);
     CHECK_EQ(chain.recycled, node);
@@ -1479,7 +1536,7 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     CHECK_EQ(next.front_size(), 7u);
     for (u32 i = 0; i < next.front_size(); ++i) CHECK_EQ(next.data()[i], 0x3c);
     __builtin_memset(next.write_ptr(pool), 0x19, 11);
-    REQUIRE(next.record_direct_write(next.tail, next.write_ptr(pool), 11, pool));
+    REQUIRE(next.record_direct_write(next.write_ptr(pool), 11, pool));
     next.release();
 
     u8* const ordinary = pool.alloc_bulk();
@@ -1667,7 +1724,7 @@ TEST(response_body_chain, direct_dirty_extent_is_zeroed_without_logical_commit) 
     u8* dst = chain.write_ptr(pool);
     constexpr u32 kDirty = 113;
     __builtin_memset(dst, 0xD3, kDirty);
-    REQUIRE(chain.record_direct_write(node, dst, kDirty, pool));
+    REQUIRE(chain.record_direct_write(dst, kDirty, pool));
     CHECK_EQ(chain.size, sizeof(prefix));
     CHECK_EQ(chain.tail->len, 0u);
     CHECK_EQ(chain.tail_dirty_end, kDirty);
@@ -1751,15 +1808,14 @@ TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_e
     ResponseBodyChain chain;
     REQUIRE(chain.reserve_tail(pool));
     const u32 kRoom = chain.write_avail(pool);
-    auto* first = chain.tail;
     u8* first_bytes = chain.write_ptr(pool);
     REQUIRE(chain.commit(kRoom));
     REQUIRE(chain.reserve_tail(pool));
     u8* dst = chain.write_ptr(pool);
     const u32 kCapacity = chain.write_avail(pool);
-    REQUIRE(chain.record_direct_write(chain.tail, dst + kCapacity - 2, 1, pool));
-    CHECK(!chain.record_direct_write(first, first_bytes, 1, pool));
-    CHECK(!chain.record_direct_write(chain.tail, dst + kCapacity - 1, 2, pool));
+    REQUIRE(chain.record_direct_write(dst + kCapacity - 2, 1, pool));
+    CHECK(!chain.record_direct_write(first_bytes, 1, pool));
+    CHECK(!chain.record_direct_write(dst + kCapacity - 1, 2, pool));
     CHECK_EQ(chain.tail_dirty_end, kCapacity - 1);
     CHECK_EQ(chain.tail->dirty_end, kCapacity - 1);
     CHECK_EQ(chain.size, kRoom);
@@ -1777,7 +1833,7 @@ TEST(response_body_chain, direct_dirty_extent_resets_when_tail_changes) {
     REQUIRE(chain.reserve_tail(pool));
     u8* dst = chain.write_ptr(pool);
     __builtin_memset(dst, 0xE7, 1);
-    REQUIRE(chain.record_direct_write(chain.tail, dst, 1, pool));
+    REQUIRE(chain.record_direct_write(dst, 1, pool));
     REQUIRE(chain.commit(1));
     REQUIRE(chain.append(pool, prefix, sizeof(prefix) - 1u));
     REQUIRE(chain.append(pool, prefix, 1));
@@ -1799,7 +1855,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     // The first receive fits one slice: it takes an ordinary slice.
     u32 stored = ResponseBodyChain::kPayload;
     REQUIRE(chain.append(pool, body, stored));
-    CHECK_FALSE(pool.is_bulk(reinterpret_cast<const u8*>(chain.head)));
+    CHECK_FALSE(pool.is_bulk(reinterpret_cast<const u8*>(chain.head.get())));
     CHECK_EQ(chain.front_size(), ResponseBodyChain::kPayload);
     // Once the body outgrew a slice, new nodes are bulk buffers.
     while (stored < sizeof(body)) {
@@ -1810,7 +1866,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     }
     CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
     REQUIRE(chain.head->next != nullptr);
-    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(chain.head->next)));
+    CHECK(pool.is_bulk(reinterpret_cast<const u8*>(chain.head->next.get())));
     CHECK_LT(pool.bulk_available(), kTestBulk);
     CHECK(!chain.append(pool, body, 1));  // the body bound is unchanged
     u32 offset = 0;

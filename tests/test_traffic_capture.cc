@@ -1,6 +1,7 @@
 // Tests for traffic capture: CaptureEntry, CaptureRing, file I/O, and
 // integration with the mock event loop (capture through callback pipeline).
 #include "fault_injection.h"
+#include "rut/common/mapped_unique.h"
 #ifdef __linux__
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
@@ -46,6 +47,35 @@ void verify_capture_interface() {
 }
 }  // namespace
 
+TEST(capture_stage, slice_requires_live_connection_in_owning_loop) {
+    SmallLoop loop;
+    loop.setup();
+    auto ring = make_mapped<CaptureRing>();
+    REQUIRE(ring != nullptr);
+    ring->init();
+    REQUIRE(loop.set_capture(ring.get()));
+    auto* live = loop.alloc_conn();
+    REQUIRE(live != nullptr);
+    REQUIRE(loop.capture_slice(*live) != nullptr);
+    Connection snapshot;
+    snapshot.reset();
+    snapshot.id = live->id;
+    CHECK(loop.capture_slice(snapshot) == nullptr);
+    snapshot.id = SmallLoop::kMaxConns;
+    CHECK(loop.capture_slice(snapshot) == nullptr);
+    live->capture_header_len = 3;
+    const auto handle = loop.conn_handle_of(*live);
+    loop.free_conn(*live);
+    CHECK(loop.resolve_conn(handle) == nullptr);
+    CHECK(loop.capture_slice(*live) == nullptr);
+    auto* reused = loop.alloc_conn();
+    REQUIRE(reused == live);
+    CHECK(loop.resolve_conn(handle) == nullptr);
+    REQUIRE(loop.capture_slice(*reused) != nullptr);
+    CHECK_EQ(reused->capture_header_len, 0);
+    loop.free_conn(*reused);
+}
+
 // === CaptureEntry layout ===
 
 TEST(capture_entry, size) {
@@ -65,9 +95,8 @@ TEST(capture_entry, metadata_offset) {
 TEST(capture_stage, null_capture_buf) {
     Connection conn;
     conn.reset();
-    // capture_buf is nullptr after reset
-    CHECK(conn.capture_buf == nullptr);
-    capture_stage_headers(conn);
+    conn.capture_header_len = 1;
+    capture_stage_headers(conn, nullptr);
     CHECK_EQ(conn.capture_header_len, 0);
 }
 
@@ -75,10 +104,9 @@ TEST(capture_stage, null_recv_data) {
     Connection conn;
     conn.reset();
     CaptureSlice buf{};
-    conn.capture_buf = &buf;
     // recv_buf has nullptr data (not bound)
     CHECK(conn.recv_buf.data() == nullptr);
-    capture_stage_headers(conn);
+    capture_stage_headers(conn, &buf);
     CHECK_EQ(conn.capture_header_len, 0);  // early return, no crash
 }
 
@@ -87,12 +115,11 @@ TEST(capture_stage, zero_length_recv) {
     conn.reset();
     CaptureSlice capture_buf{};
     u8 recv_storage[128];
-    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(recv_storage, 128);
     // recv_buf is bound but empty (len=0), header_end=0
     conn.req_header_end = 0;
     CHECK_EQ(conn.recv_buf.len(), 0u);
-    capture_stage_headers(conn);
+    capture_stage_headers(conn, &capture_buf);
     CHECK_EQ(conn.capture_header_len, 0);  // nothing to copy
 }
 
@@ -101,14 +128,13 @@ TEST(capture_stage, normal_copy) {
     conn.reset();
     CaptureSlice capture_buf{};
     u8 recv_storage[256];
-    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(recv_storage, 256);
 
     const char req[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     conn.recv_buf.write(reinterpret_cast<const u8*>(req), sizeof(req) - 1);
     conn.req_header_end = sizeof(req) - 1;
 
-    capture_stage_headers(conn);
+    capture_stage_headers(conn, &capture_buf);
     CHECK_EQ(conn.capture_header_len, static_cast<u16>(sizeof(req) - 1));
     CHECK_EQ(capture_buf.data[0], u8{'G'});
     CHECK_EQ(capture_buf.data[1], u8{'E'});
@@ -120,14 +146,13 @@ TEST(capture_stage, header_end_zero_falls_back_to_recv_len) {
     conn.reset();
     CaptureSlice capture_buf{};
     u8 recv_storage[256];
-    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(recv_storage, 256);
 
     const char data[] = "partial data";
     conn.recv_buf.write(reinterpret_cast<const u8*>(data), sizeof(data) - 1);
     conn.req_header_end = 0;  // parser didn't set it
 
-    capture_stage_headers(conn);
+    capture_stage_headers(conn, &capture_buf);
     // Falls back to recv_buf.len()
     CHECK_EQ(conn.capture_header_len, static_cast<u16>(sizeof(data) - 1));
 }
@@ -516,14 +541,13 @@ TEST(capture_integration, basic_request_captured) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     // Accept connection
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    // capture_buf should be wired
-    CHECK(conn->capture_buf != nullptr);
+    CHECK(loop.capture_slice(*conn) != nullptr);
 
     // Inject a valid HTTP request into recv_buf
     conn->recv_buf.reset();
@@ -541,7 +565,7 @@ TEST(capture_integration, basic_request_captured) {
     u32 n = loop.backend.wait(events, 8);
     for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
 
-    // After on_header_received, capture_buf should have the headers staged
+    // After on_header_received, the loop should have staged the headers
     CHECK_GT(conn->capture_header_len, 0);
 
     // Complete the send — triggers on_response_sent → on_request_complete → capture write
@@ -573,7 +597,7 @@ TEST(capture_integration, no_capture_when_disabled) {
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    CHECK(conn->capture_buf == nullptr);
+    CHECK(loop.capture_slice(*conn) == nullptr);
 
     static constexpr char kRequest[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1u),
@@ -596,7 +620,7 @@ TEST(capture_integration, keepalive_captures_both) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -688,15 +712,12 @@ TEST(capture_control, enable_captures_disable_stops) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     // Accept + request with capture on
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-
-    // Manually set capture_buf (SmallLoop wires it from capture_storage)
-    // Already wired by alloc_conn_impl since capture_ring is set
 
     conn->recv_buf.reset();
     const char req[] = "GET /on HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -712,7 +733,7 @@ TEST(capture_control, enable_captures_disable_stops) {
     CHECK_EQ(ring->available(), 1u);
 
     // Disable capture
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
 
     // Second request — should NOT be captured
     conn->recv_buf.reset();
@@ -731,7 +752,7 @@ TEST(capture_control, enable_captures_disable_stops) {
     munmap(ring, sizeof(CaptureRing));
 }
 
-TEST(capture_control, conn_before_enable_gets_backfilled) {
+TEST(capture_control, existing_connection_resolves_slice_on_enable) {
     void* ring_mem = mmap(
         nullptr, sizeof(CaptureRing), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(ring_mem != MAP_FAILED);
@@ -750,15 +771,14 @@ TEST(capture_control, conn_before_enable_gets_backfilled) {
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    CHECK(conn->capture_buf == nullptr);  // no capture yet
+    CHECK(loop.capture_slice(*conn) == nullptr);  // no capture yet
 
     // Enable capture via control block
     ctrl.pending_capture.store(ring, std::memory_order_release);
     loop.poll_command();
     CHECK_EQ(loop.capture_ring, ring);
 
-    // Backfill should have set capture_buf on the existing connection
-    CHECK(conn->capture_buf != nullptr);
+    CHECK(loop.capture_slice(*conn) != nullptr);
 
     // Now send a request — it should be captured
     conn->recv_buf.reset();
@@ -823,13 +843,14 @@ TEST(capture_transition, production_capture_persisted_tail_zero) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    REQUIRE(conn->capture_buf != nullptr);
-    for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) conn->capture_buf->data[i] = 0xA5;
+    auto* slice = loop.capture_slice(*conn);
+    REQUIRE(slice != nullptr);
+    for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) slice->data[i] = 0xA5;
 
     send_request(loop, *conn, "GET /tail-zero HTTP/1.1\r\nHost: x\r\n\r\n");
 
@@ -867,16 +888,16 @@ TEST(capture_transition, on_accept_off_request) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
-    // Accept while capture is on — capture_buf is wired
+    // Accept while capture is on
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    CHECK(conn->capture_buf != nullptr);
+    CHECK(loop.capture_slice(*conn) != nullptr);
 
     // Disable capture
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
 
     // Request should NOT be captured (capture_ring is null at completion)
     send_request(loop, *conn, "GET /after-disable HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -885,8 +906,8 @@ TEST(capture_transition, on_accept_off_request) {
     munmap(ring, sizeof(CaptureRing));
 }
 
-// 3. on → accept → off → on → request: re-enable backfills, request captured
-TEST(capture_transition, on_off_on_reenable_backfill) {
+// 3. on → accept → off → on → request: capture resumes for both connections
+TEST(capture_transition, on_off_on_reenable) {
     void* ring_mem = mmap(
         nullptr, sizeof(CaptureRing), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(ring_mem != MAP_FAILED);
@@ -906,7 +927,7 @@ TEST(capture_transition, on_off_on_reenable_backfill) {
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    CHECK(conn->capture_buf != nullptr);
+    CHECK(loop.capture_slice(*conn) != nullptr);
 
     ctrl.pending_capture.store(kCaptureDisable, std::memory_order_release);
     loop.poll_command();
@@ -916,14 +937,16 @@ TEST(capture_transition, on_off_on_reenable_backfill) {
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 43));
     auto* conn2 = loop.find_fd(43);
     REQUIRE(conn2 != nullptr);
-    CHECK(conn2->capture_buf == nullptr);  // no capture during off
+    // Disabled capture preserves storage but does not stage bytes.
+    CHECK(loop.capture_slice(*conn2) != nullptr);
+    CHECK_EQ(conn2->capture_header_len, 0);
 
-    // Re-enable — both connections should get backfilled
+    // Re-enable — both live connections can use their own slots
     ctrl.pending_capture.store(ring, std::memory_order_release);
     loop.poll_command();
     CHECK_EQ(loop.capture_ring, ring);
-    CHECK(conn->capture_buf != nullptr);
-    CHECK(conn2->capture_buf != nullptr);  // backfilled
+    CHECK(loop.capture_slice(*conn) != nullptr);
+    CHECK(loop.capture_slice(*conn2) != nullptr);
 
     // Requests on both should be captured
     send_request(loop, *conn, "GET /re1 HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -944,7 +967,7 @@ TEST(capture_transition, disable_mid_request) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -964,7 +987,7 @@ TEST(capture_transition, disable_mid_request) {
     CHECK_GT(conn->capture_header_len, 0);
 
     // Disable capture BETWEEN header recv and send completion
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
 
     // Complete the send — on_request_complete sees capture_ring == nullptr
     loop.inject_and_dispatch(
@@ -979,7 +1002,7 @@ TEST(capture_transition, disable_mid_request) {
 }
 
 // 5. Mixed: conn1 accepted while off, conn2 accepted while on.
-//    set_capture() backfills conn1, so BOTH should be captured.
+//    both connections should be captured.
 TEST(capture_transition, mixed_conns_both_captured_after_enable) {
     void* ring_mem = mmap(
         nullptr, sizeof(CaptureRing), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -995,17 +1018,17 @@ TEST(capture_transition, mixed_conns_both_captured_after_enable) {
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn1 = loop.find_fd(42);
     REQUIRE(conn1 != nullptr);
-    CHECK(conn1->capture_buf == nullptr);
+    CHECK(loop.capture_slice(*conn1) == nullptr);
 
-    // Enable capture — backfills conn1
-    loop.set_capture(ring);
-    CHECK(conn1->capture_buf != nullptr);  // backfilled
+    // Enable capture
+    REQUIRE(loop.set_capture(ring));
+    CHECK(loop.capture_slice(*conn1) != nullptr);
 
     // Accept conn2 while capture on
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 43));
     auto* conn2 = loop.find_fd(43);
     REQUIRE(conn2 != nullptr);
-    CHECK(conn2->capture_buf != nullptr);
+    CHECK(loop.capture_slice(*conn2) != nullptr);
 
     // Both requests captured
     send_request(loop, *conn1, "GET /c1 HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1027,7 +1050,7 @@ TEST(capture_transition, close_after_disable) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1035,7 +1058,7 @@ TEST(capture_transition, close_after_disable) {
     u32 cid = conn->id;
 
     // Disable capture, then close — should not crash
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     loop.inject_and_dispatch(make_ev(cid, IoEventType::Recv, 0));  // EOF → close
     CHECK_EQ(loop.conns[cid].fd, -1);
 
@@ -1053,7 +1076,7 @@ TEST(capture_transition, keepalive_off_then_on_no_stale) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1064,12 +1087,12 @@ TEST(capture_transition, keepalive_off_then_on_no_stale) {
     CHECK_EQ(ring->available(), 1u);
 
     // Disable capture, send request 2
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *conn, "GET /req2-off HTTP/1.1\r\nHost: b\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);  // still 1
 
     // Re-enable capture, send request 3
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
     send_request(loop, *conn, "GET /req3 HTTP/1.1\r\nHost: c\r\n\r\n");
     CHECK_EQ(ring->available(), 2u);  // 1 from req1 + 1 from req3
 
@@ -1105,7 +1128,7 @@ TEST(capture_transition, stale_header_len_across_disable_reenable) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1125,13 +1148,13 @@ TEST(capture_transition, stale_header_len_across_disable_reenable) {
     u16 stale_len = conn->capture_header_len;
 
     // Disable capture, complete the send
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     loop.inject_and_dispatch(
         make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
     CHECK_EQ(ring->available(), 0u);  // not captured (disabled at completion)
 
     // Re-enable capture
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     // Request 2: shorter headers. capture_header_len must reflect req2, not req1.
     send_request(loop, *conn, "GET /s HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1225,7 +1248,7 @@ TEST(capture_cross, keepalive_off_off_on) {
     CHECK_EQ(ring->available(), 0u);
 
     // Enable, req3: on
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
     send_request(loop, *conn, "GET /r3 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);
 
@@ -1265,12 +1288,12 @@ TEST(capture_cross, keepalive_off_on_off) {
     CHECK_EQ(ring->available(), 0u);
 
     // Enable, req2: on
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
     send_request(loop, *conn, "GET /r2 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);
 
     // Disable, req3: off
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *conn, "GET /r3 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);  // still 1
 
@@ -1287,7 +1310,7 @@ TEST(capture_cross, keepalive_on_on_off) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1299,7 +1322,7 @@ TEST(capture_cross, keepalive_on_on_off) {
     send_request(loop, *conn, "GET /r2 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 2u);
 
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *conn, "GET /r3 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 2u);  // still 2
 
@@ -1316,7 +1339,7 @@ TEST(capture_cross, keepalive_on_off_off) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1325,7 +1348,7 @@ TEST(capture_cross, keepalive_on_off_off) {
     send_request(loop, *conn, "GET /r1 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);
 
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *conn, "GET /r2 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);
 
@@ -1345,7 +1368,7 @@ TEST(capture_cross, keepalive_double_toggle) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1354,15 +1377,15 @@ TEST(capture_cross, keepalive_double_toggle) {
     send_request(loop, *conn, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);  // on
 
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *conn, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);  // off
 
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
     send_request(loop, *conn, "GET /c HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 2u);  // on
 
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *conn, "GET /d HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 2u);  // off
 
@@ -1414,8 +1437,8 @@ TEST(capture_cross, enable_between_header_and_complete) {
     CHECK_EQ(conn->capture_header_len, 0);  // not staged
 
     // Enable capture BETWEEN header recv and send completion
-    loop.set_capture(ring);
-    CHECK(conn->capture_buf != nullptr);  // backfilled
+    REQUIRE(loop.set_capture(ring));
+    CHECK(loop.capture_slice(*conn) != nullptr);
 
     // Complete the send
     loop.inject_and_dispatch(
@@ -1442,7 +1465,7 @@ TEST(capture_cross, two_conns_alternating_capture) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 43));
@@ -1456,12 +1479,12 @@ TEST(capture_cross, two_conns_alternating_capture) {
     CHECK_EQ(ring->available(), 1u);
 
     // Disable, req on c2 (off) — not captured
-    loop.set_capture(nullptr);
+    REQUIRE(loop.set_capture(nullptr));
     send_request(loop, *c2, "GET /c2r1 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 1u);
 
     // Re-enable, req on c2 (on) — captured
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
     send_request(loop, *c2, "GET /c2r2 HTTP/1.1\r\nHost: x\r\n\r\n");
     CHECK_EQ(ring->available(), 2u);
 
@@ -1483,7 +1506,7 @@ TEST(capture_cross, capture_during_drain) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1516,7 +1539,7 @@ TEST(capture_cross, close_with_staged_headers) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1556,7 +1579,7 @@ TEST(capture_cross, proxy_cycle_captured) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     // Accept + recv request
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
@@ -1621,7 +1644,7 @@ TEST(capture_cross, proxy_502_captured) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1664,7 +1687,7 @@ TEST(capture_cross, ring_overflow_live) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1703,7 +1726,7 @@ TEST(capture_e2e, pipeline_to_file) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1835,7 +1858,7 @@ TEST(capture_e2e, truncated_entry_read_fails) {
     unlink(path);
 }
 
-// H4. set_capture idempotent — calling twice with same ring doesn't double-backfill
+// H4. set_capture idempotent — calling twice with same ring reuses the mapping
 TEST(capture_e2e, set_capture_idempotent) {
     void* ring_mem = mmap(
         nullptr, sizeof(CaptureRing), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1849,16 +1872,15 @@ TEST(capture_e2e, set_capture_idempotent) {
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    CHECK(conn->capture_buf == nullptr);
+    CHECK(loop.capture_slice(*conn) == nullptr);
 
-    // First set_capture — backfills
-    loop.set_capture(ring);
-    CHECK(conn->capture_buf != nullptr);
-    CaptureSlice* buf1 = conn->capture_buf;
+    REQUIRE(loop.set_capture(ring));
+    CHECK(loop.capture_slice(*conn) != nullptr);
+    CaptureSlice* buf1 = loop.capture_slice(*conn);
 
-    // Second set_capture with same ring — should not change capture_buf
-    loop.set_capture(ring);
-    CHECK_EQ(conn->capture_buf, buf1);  // same pointer, not double-assigned
+    // Second set_capture with same ring — should reuse the same storage
+    REQUIRE(loop.set_capture(ring));
+    CHECK_EQ(loop.capture_slice(*conn), buf1);
 
     // Request works correctly
     send_request(loop, *conn, "GET /idem HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1880,7 +1902,7 @@ TEST(capture_e2e, switch_ring) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring1);
+    REQUIRE(loop.set_capture(ring1));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -1892,7 +1914,7 @@ TEST(capture_e2e, switch_ring) {
     CHECK_EQ(ring2->available(), 0u);
 
     // Switch to ring2
-    loop.set_capture(ring2);
+    REQUIRE(loop.set_capture(ring2));
 
     // Request to ring2
     send_request(loop, *conn, "GET /r2 HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1913,7 +1935,7 @@ TEST(capture_e2e, large_header_near_limit) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -2118,10 +2140,7 @@ TEST(capture_stress, rapid_toggle) {
     u32 total_captured = 0;
     for (u32 i = 0; i < 200; i++) {
         if (i % 3 == 0) {
-            if (loop.capture_ring)
-                loop.set_capture(nullptr);
-            else
-                loop.set_capture(ring);
+            REQUIRE(loop.set_capture(loop.capture_ring ? nullptr : ring));
         }
 
         bool was_on = (loop.capture_ring != nullptr);
@@ -2161,7 +2180,6 @@ TEST(capture_gap, truncation_flag_set) {
         mmap(nullptr, big_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(big_recv != MAP_FAILED);
 
-    conn.capture_buf = &capture_buf;
     conn.recv_buf.bind(big_recv, big_size);
 
     // Fill with data larger than 8KB
@@ -2169,7 +2187,7 @@ TEST(capture_gap, truncation_flag_set) {
     conn.recv_buf.commit(big_size);
     conn.req_header_end = big_size;  // pretend headers are huge
 
-    capture_stage_headers(conn);
+    capture_stage_headers(conn, &capture_buf);
     CHECK_EQ(conn.capture_header_len, static_cast<u16>(CaptureEntry::kMaxHeaderLen));
 
     // Now simulate on_request_complete writing the entry
@@ -2179,7 +2197,7 @@ TEST(capture_gap, truncation_flag_set) {
     cap.raw_header_len = conn.capture_header_len;
     cap.flags =
         (conn.capture_header_len == CaptureEntry::kMaxHeaderLen) ? kCaptureFlagTruncated : 0;
-    __builtin_memcpy(cap.raw_headers, conn.capture_buf->data, conn.capture_header_len);
+    __builtin_memcpy(cap.raw_headers, capture_buf.data, conn.capture_header_len);
     ring.push(cap);
 
     CaptureEntry out{};
@@ -2203,7 +2221,7 @@ TEST(capture_gap, upstream_name_copied) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -2275,7 +2293,7 @@ TEST(capture_gap, metadata_fields) {
     SmallLoop loop;
     loop.setup();
     loop.shard_id = 7;
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
@@ -2327,8 +2345,8 @@ TEST(capture_gap, file_header_wrong_magic_middle) {
     CHECK(!capture_file_header_valid(&hdr));
 }
 
-// G6. set_capture(nullptr) leaves capture_buf intact on connections
-TEST(capture_gap, disable_preserves_capture_buf) {
+// G6. set_capture(nullptr) retains the shard mapping
+TEST(capture_gap, disable_preserves_capture_storage) {
     void* ring_mem = mmap(
         nullptr, sizeof(CaptureRing), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(ring_mem != MAP_FAILED);
@@ -2337,22 +2355,23 @@ TEST(capture_gap, disable_preserves_capture_buf) {
 
     SmallLoop loop;
     loop.setup();
-    loop.set_capture(ring);
+    REQUIRE(loop.set_capture(ring));
 
     loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
     auto* conn = loop.find_fd(42);
     REQUIRE(conn != nullptr);
-    CHECK(conn->capture_buf != nullptr);
-    CaptureSlice* saved_buf = conn->capture_buf;
+    CHECK(loop.capture_slice(*conn) != nullptr);
+    CaptureSlice* saved_buf = loop.capture_slice(*conn);
 
-    // Disable — capture_buf should remain (region not freed)
-    loop.set_capture(nullptr);
-    CHECK_EQ(conn->capture_buf, saved_buf);
+    REQUIRE(loop.set_capture(nullptr));
+    CHECK_EQ(loop.capture_slice(*conn), saved_buf);
 
-    // New connection after disable — should still get capture_buf
-    // (because capture_region_ is never freed, and alloc_conn checks it)
-    // Note: SmallLoop uses static storage, so this is always true.
-    // The real EventLoop path checks capture_region_ in alloc_conn.
+    loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 43));
+    auto* second = loop.find_fd(43);
+    REQUIRE(second != nullptr);
+    REQUIRE(loop.capture_slice(*second) != nullptr);
+    CHECK_NE(loop.capture_slice(*second), saved_buf);
+    CHECK(loop.capture_ring == nullptr);
 
     munmap(ring, sizeof(CaptureRing));
 }

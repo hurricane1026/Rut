@@ -3,6 +3,7 @@
 #include "fixtures/integer_literals.h"
 #include "fixtures/ip_parse.h"
 #include "fixtures/jwt_lifetime.h"
+#include "fixtures/password_loop.h"
 #include "fixtures/query_all.h"
 #include "fixtures/signed_request.h"
 #include "fixtures/string_find.h"
@@ -31,6 +32,7 @@
 #include "fixtures/ws_scalar_helpers.h"
 #include "framing_selection_preflight_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/jit/native_helper_symbols.h"
 #include "rut/jit/runtime_helpers.h"
@@ -41,11 +43,11 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/slice_pool.h"
 #include "test.h"
 #include <filesystem>
-#include <memory>
 #include <string>
 
 #include <errno.h>
@@ -516,7 +518,8 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
     REQUIRE(owner.p->config.requires_password_gateway());
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
-    ConnectionBase conn{};
+    rut::test::PasswordLoop password_loop;
+    auto& conn = password_loop.connection;
     conn.reset();
     conn.fd = 42;
     conn.id = 1;
@@ -527,7 +530,7 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
     const u64 deadline = monotonic_us() + 10000000;
     bool suspended = false;
     for (;;) {
-        PasswordHandlerScope binding(&gateway, &conn);
+        PasswordHandlerScope binding(&gateway, password_loop, conn);
         const auto result = jit::HandlerResult::unpack(owner.p->config.routes[0].fn(
             &conn, &ctx, reinterpret_cast<const u8*>(request), sizeof(request) - 1, nullptr));
         if (result.action != jit::HandlerAction::Yield) {
@@ -825,12 +828,13 @@ TEST(native_program, regex_and_independent_program_lifetimes) {
     REQUIRE(first.p && second.p);
     REQUIRE(load(source, *first.p, 0));
     REQUIRE(load(source, *second.p, 3));
-    CHECK_EQ(first.p->regex_count, 1u);
+    CHECK_EQ(first.p->regex_handles.size(), 1u);
     const auto* route = first.p->config.match_canonical(lit_str("regex"), kRouteMethodGet);
     REQUIRE(route);
     CHECK_EQ(invoke(*route, "GET /regex HTTP/1.1\r\n\r\n").status_code, 201u);
     CHECK_EQ(invoke(*route, "GET /other HTTP/1.1\r\n\r\n").status_code, 403u);
     first.p->destroy();
+    CHECK(!first.p->regex_handles.initialized());
     route = second.p->config.match_canonical(lit_str("regex"), kRouteMethodGet);
     REQUIRE(route);
     CHECK_EQ(invoke(*route, "GET /regex HTTP/1.1\r\n\r\n").status_code, 201u);
@@ -1035,8 +1039,6 @@ route GET "/root" { return websocket(backend) { message in
     memcpy(input + 2, json_payload, sizeof(json_payload) - 1);
     WsInspector st;
     st.forward_text = route.ws_forward_text;
-    st.forward_texts = route.ws_forward_texts;
-    st.forward_text_count = route.ws_forward_text_count;
     st.max_message_size = route.ws_max_message_size;
     i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
@@ -1049,7 +1051,9 @@ route GET "/root" { return websocket(backend) { message in
                        route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       route.ws_forward_texts,
+                       route.ws_forward_text_count) == WsInspectStatus::Ok);
     const Str expected{"<x\0\xe2\x82\xac>", 7};
     REQUIRE_EQ(produced, expected.len.value() + 2);
     CHECK_EQ(output[0], 0x81u);
@@ -1115,8 +1119,6 @@ route GET "/root-number" { return websocket(backend) { message in
     memcpy(input + 2, payload, sizeof(payload) - 1);
     WsInspector st;
     st.forward_text = route.ws_forward_text;
-    st.forward_texts = route.ws_forward_texts;
-    st.forward_text_count = route.ws_forward_text_count;
     st.max_message_size = route.ws_max_message_size;
     i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
@@ -1129,7 +1131,9 @@ route GET "/root-number" { return websocket(backend) { message in
                        route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       route.ws_forward_texts,
+                       route.ws_forward_text_count) == WsInspectStatus::Ok);
     const char expected[] = "<1.2300e+999>";
     REQUIRE_EQ(produced, sizeof(expected) - 1 + 2);
     CHECK_EQ(output[0], 0x81u);
@@ -1151,7 +1155,9 @@ route GET "/root-number" { return websocket(backend) { message in
                        route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       route.ws_forward_texts,
+                       route.ws_forward_text_count) == WsInspectStatus::Ok);
     const char branch_expected[] = "[2]";
     REQUIRE_EQ(produced, sizeof(branch_expected) - 1 + 2);
     CHECK_EQ(output[0], 0x81u);
@@ -1168,8 +1174,6 @@ route GET "/root-number" { return websocket(backend) { message in
     memcpy(root_input + 2, root_payload, sizeof(root_payload) - 1);
     WsInspector root_inspector;
     root_inspector.forward_text = root_route.ws_forward_text;
-    root_inspector.forward_texts = root_route.ws_forward_texts;
-    root_inspector.forward_text_count = root_route.ws_forward_text_count;
     root_inspector.max_message_size = root_route.ws_max_message_size;
     used = 0;
     produced = 0;
@@ -1183,7 +1187,9 @@ route GET "/root-number" { return websocket(backend) { message in
                        root_route.ws_frame_handler,
                        nullptr,
                        &used,
-                       &produced) == WsInspectStatus::Ok);
+                       &produced,
+                       root_route.ws_forward_texts,
+                       root_route.ws_forward_text_count) == WsInspectStatus::Ok);
     const char root_expected[] = "(1.2300e+999)";
     REQUIRE_EQ(produced, sizeof(root_expected) - 1 + 2);
     CHECK_EQ(root_output[0], 0x81u);
@@ -1388,8 +1394,6 @@ route GET "/nested-string" { return websocket(backend) { message in
         memcpy(input + 2, payload, payload_len);
         WsInspector inspector;
         inspector.forward_text = route.ws_forward_text;
-        inspector.forward_texts = route.ws_forward_texts;
-        inspector.forward_text_count = route.ws_forward_text_count;
         inspector.max_message_size = route.ws_max_message_size;
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(inspector,
@@ -1402,7 +1406,9 @@ route GET "/nested-string" { return websocket(backend) { message in
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, payload_len + 2);
         CHECK_EQ(output[0], 0x81u);
         CHECK_EQ(output[1], strlen(expected));
@@ -1661,8 +1667,6 @@ route GET "/ws" { return websocket(backend) { message in
     for (u32 i = 0; i < 5; ++i) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[32], msg[32];
@@ -1677,7 +1681,9 @@ route GET "/ws" { return websocket(backend) { message in
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
         REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], i == 1 ? 0x81u : 0x82u);
@@ -1711,8 +1717,6 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
     for (u32 i = 0; i < 5; i++) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
@@ -1727,7 +1731,9 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         REQUIRE_EQ(produced, 2u + expected[i].len.value());
         CHECK_EQ(out[0], 0x81u);
         CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
@@ -1840,8 +1846,6 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
         WsInspector st;
         st.close_code = route.ws_close_code;
         st.close_reason = route.ws_close_reason;
-        st.close_policies = route.ws_close_policies;
-        st.close_policy_count = route.ws_close_policy_count;
         const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
@@ -1855,7 +1859,11 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Close);
+                           &produced,
+                           nullptr,
+                           0,
+                           route.ws_close_policies,
+                           route.ws_close_policy_count) == WsInspectStatus::Close);
         CHECK_EQ(st.echo_close_code, codes[i]);
         CHECK(st.echo_close_reason().eq(reasons[i]));
         CHECK_EQ(produced, 4u + reasons[i].len.value());
@@ -3400,8 +3408,6 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
     for (u32 i = 0; i < 5; i++) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
-        st.forward_texts = route.ws_forward_texts;
-        st.forward_text_count = route.ws_forward_text_count;
         st.max_message_size = route.ws_max_message_size;
         const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
         u8 out[128], msg[32];
@@ -3416,7 +3422,9 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
                            route.ws_frame_handler,
                            nullptr,
                            &used,
-                           &produced) == WsInspectStatus::Ok);
+                           &produced,
+                           route.ws_forward_texts,
+                           route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
         REQUIRE_EQ(produced, 2u + texts[i].len.value());
         CHECK_EQ(out[0], 0x81u);
@@ -4181,7 +4189,7 @@ TEST(native_program, string_slice_returns_checked_borrowed_text_without_arena_st
         const auto handler = program.p->config.routes[0].fn;
         jit::HandlerCtx ctx{};
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_slice::kCases) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Start: " + std::to_string(item.start) +
@@ -4289,7 +4297,7 @@ TEST(native_program, string_find_returns_absolute_optional_offsets_without_arena
         const auto handler = program.p->config.routes[0].fn;
         jit::HandlerCtx ctx{};
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_find::kCases) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
@@ -4425,7 +4433,7 @@ TEST(native_program, string_core_executes_owned_and_borrowed_results_without_sou
         REQUIRE(pool.init(16));
         SliceArena arena;
         REQUIRE(arena.init(&pool));
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_ops::kCases) {
             arena.reset();
             std::string request = "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " +
@@ -4504,7 +4512,7 @@ TEST(native_program, integer_literals_execute_at_both_optimization_levels) {
         auto handler = program.p->config.routes[0].fn;
         REQUIRE(handler);
         jit::HandlerCtx ctx{};
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::integer_literals::kCases) {
             std::string request =
                 std::string("GET / HTTP/1.1\r\nHost: local\r\nX-Value: ") + item.value + "\r\n\r\n";
@@ -4593,12 +4601,16 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
 }
 
 TEST(native_program, raw_string_slots_reject_negative_before_copy) {
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     const u64 metadata_len = native::metadata_size(*config);
-    auto route_bytes = std::make_unique<u8[]>(sizeof(RouteEntry));
-    auto metadata_bytes = std::make_unique<u8[]>(metadata_len);
-    __builtin_memset(route_bytes.get(), 0, sizeof(RouteEntry));
-    __builtin_memset(metadata_bytes.get(), 0, metadata_len);
+    rut::MappedArray<u8> route_bytes;
+    REQUIRE(route_bytes.init(sizeof(RouteEntry)));
+    rut::MappedArray<u8> metadata_bytes;
+    range_int<1, __int128_t{UINT32_MAX} + 1> checked_size;
+    REQUIRE(checked_size.try_set(metadata_len));
+    REQUIRE(metadata_bytes.init(checked_size.to<decltype(metadata_bytes.size())>()));
+    __builtin_memset(route_bytes.data(), 0, sizeof(RouteEntry));
+    __builtin_memset(metadata_bytes.data(), 0, metadata_len);
     auto* metadata_dest = reinterpret_cast<u8*>(config.get()) + native::metadata_offset(*config);
 
     auto check_region = [&](void* destination, u64 size, u8* source, auto enumerate, u32 expected) {
@@ -4634,13 +4646,13 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
     check_region(
         &config->routes[0],
         sizeof(RouteEntry),
-        route_bytes.get(),
+        route_bytes.data(),
         [&](auto visit) { return native::visit_all_route_string_slots(config->routes[0], visit); },
         21);
     check_region(
         metadata_dest,
         metadata_len,
-        metadata_bytes.get(),
+        metadata_bytes.data(),
         [&](auto visit) { return native::visit_all_metadata_string_slots(*config, visit); },
         416);
 }

@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <sys/event.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>

@@ -20,7 +20,94 @@ set(src_file "${test_dir}/cases.cc")
 file(WRITE "${src_file}" [=[
 #include "rut/runtime/flight_ledger.h"
 
+#ifdef __linux__
+#include "rut/runtime/io_uring_backend.h"
+#endif
+
 using namespace rut;
+
+#ifdef __linux__
+void record_upstream_pause(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_DROP_UPSTREAM_PAUSE)
+    (void)backend.submit_upstream_recv_pause(conn);
+#else
+    auto submission = backend.submit_upstream_recv_pause(conn);
+#if !defined(BAD_UNCHECKED_UPSTREAM_PAUSE)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_UPSTREAM_PAUSE_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_UPSTREAM_PAUSE)
+    submission.record(conn);
+#endif
+#endif
+}
+
+void record_send(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_FORGE_SEND)
+    IoUringBackend::SendSubmission forged{0};
+    if (forged) forged.record(conn);
+#elif defined(BAD_DROP_SEND)
+    (void)backend.submit_send(conn, nullptr, 64, 1, branch);
+#else
+    auto submission = backend.submit_send(conn, nullptr, 64, 1, branch);
+#if !defined(BAD_UNCHECKED_SEND)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_SEND_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_SEND)
+    submission.record(conn);
+#endif
+#endif
+}
+
+void record_recv(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_FORGE_RECV)
+    IoUringBackend::RecvSubmission forged{0};
+    if (forged) forged.record(conn);
+#elif defined(BAD_DROP_RECV)
+    (void)backend.submit_recv(conn, branch, 64);
+#else
+    auto submission = backend.submit_recv(conn, branch, 64);
+#if !defined(BAD_UNCHECKED_RECV)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_RECV_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_RECV)
+    submission.record(conn);
+#endif
+#endif
+}
+
+void record_pause(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_FORGE_PAUSE)
+    IoUringBackend::RecvPauseSubmission forged{0};
+    if (forged) forged.record(conn);
+#elif defined(BAD_DROP_PAUSE)
+    (void)backend.submit_recv_pause(conn);
+#else
+    auto submission = backend.submit_recv_pause(conn);
+#if !defined(BAD_UNCHECKED_PAUSE)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_PAUSE_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_PAUSE)
+    submission.record(conn);
+#endif
+#endif
+}
+#endif
 
 static i64 sink(RUT_CONSUME_PARAM QuiescentProof&& proof) {
     return proof.consume();
@@ -99,6 +186,15 @@ set(negative_cases
     BAD_DEFAULT_PROOF_INTO_SINK
 )
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND negative_cases BAD_FORGE_SEND BAD_DROP_SEND BAD_UNCHECKED_SEND
+         BAD_LEAK_SEND_BRANCH BAD_DOUBLE_SEND BAD_FORGE_RECV BAD_DROP_RECV BAD_UNCHECKED_RECV
+         BAD_LEAK_RECV_BRANCH BAD_DOUBLE_RECV BAD_FORGE_PAUSE BAD_DROP_PAUSE BAD_UNCHECKED_PAUSE
+         BAD_LEAK_PAUSE_BRANCH BAD_DOUBLE_PAUSE
+         BAD_DROP_UPSTREAM_PAUSE BAD_UNCHECKED_UPSTREAM_PAUSE
+         BAD_LEAK_UPSTREAM_PAUSE_BRANCH BAD_DOUBLE_UPSTREAM_PAUSE)
+endif()
+
 foreach(case_macro IN LISTS negative_cases)
     execute_process(
         COMMAND "${CXX_COMPILER}" ${common_flags} "-D${case_macro}"
@@ -109,6 +205,13 @@ foreach(case_macro IN LISTS negative_cases)
     if(case_rc EQUAL 0)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
+    endif()
+    if(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND)$")
+        if(NOT case_err MATCHES "private constructor")
+            message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
+        endif()
+    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND)" AND NOT case_err MATCHES "-Wconsumed")
+        message(FATAL_ERROR "Expected a linear ownership diagnostic for ${case_macro}: ${case_err}")
     endif()
 endforeach()
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -31,6 +32,28 @@ struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
 inline constexpr u32 kMaxConstantTimeEqualBytes = 16 * 1024;
+// Self-contained serialized regex bytes for native artifacts. The owning
+// buffer can outlive the compiled database and releases itself on teardown.
+class SerializedRegex {
+public:
+    SerializedRegex() = default;
+    SerializedRegex(const SerializedRegex&) = delete;
+    [[nodiscard]] SerializedRegex& operator=(const SerializedRegex&) = delete;
+    ~SerializedRegex();
+
+    [[nodiscard]] bool encode(void* database);
+    [[nodiscard]] const char* data() const& noexcept RUT_LIFETIMEBOUND { return bytes_; }
+    [[nodiscard]] const char* data() const&& = delete;
+    [[nodiscard]] u64 size() const noexcept { return length_; }
+
+private:
+    void reset() noexcept;
+
+    char* bytes_ = nullptr;
+    u64 length_ = 0;
+    bool mapped_ = false;
+};
+
 }  // namespace rut
 
 // Runtime helper functions callable from JIT'd code.
@@ -692,9 +715,8 @@ const char* rut_helper_regex_last_compile_error();
 void rut_helper_regex_free(void* db);
 
 // Startup artifact support. adopt takes ownership of an hs_database_t even
-// on failure; serialized bytes use Vectorscan's existing miscellaneous allocator.
+// on failure.
 void* rut_helper_regex_adopt(void* database);
-bool rut_helper_regex_serialize(void* db, char** bytes, rut::u64* length);
 void* rut_helper_regex_deserialize(const char* bytes, rut::u64 length);
 
 // Full regular-expression match using a precompiled database.
@@ -714,7 +736,6 @@ rut::u8 rut_helper_regex_backend_available();
                                                rut::u32 group,
                                                const char** output,
                                                rut::i64* output_length);
-void rut_helper_regex_serialized_free(void* database, char* bytes, rut::u64 length);
 
 // Byte-exact suffix predicate; empty needle matches any valid String.
 [[nodiscard]] rut::u8 rut_helper_str_has_suffix(const char* text,

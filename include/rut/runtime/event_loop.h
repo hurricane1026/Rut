@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_conversion.h"
+#include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
@@ -395,6 +396,34 @@ public:
         }
     }
 
+    // Capture storage belongs to the shard. Keep the mapping across toggles
+    // so enabling capture never has to visit existing connections.
+    [[nodiscard]] bool set_capture(CaptureRing* ring) {
+        auto& region = self().capture_region_;
+        if (ring && !region.initialized()) {
+            const auto capacity = [&] {
+                if constexpr (requires { self().connection_capacity; })
+                    return self().connection_capacity;
+                else
+                    return Derived::kMaxConns;
+            }();
+            if (!region.init_lazy(capacity)) {
+                self().capture_ring = nullptr;
+                return false;
+            }
+        }
+        self().capture_ring = ring;
+        return true;
+    }
+
+    // Only borrow a slice for a live connection in this loop. In particular,
+    // a snapshot or another shard can carry the same numeric slot.
+    [[nodiscard]] CaptureSlice* capture_slice(const Connection& c) {
+        auto& region = self().capture_region_;
+        if (c.id >= region.size() || resolve_conn(conn_handle_of(c)) != &c) return nullptr;
+        return &region[c.id];
+    }
+
     [[nodiscard]] H2Handle h2_handle_of(const Connection& c) const { return c.h2.handle(); }
 
     [[nodiscard]] Http2Conn* resolve_h2([[maybe_unused]] H2Handle handle) {
@@ -446,7 +475,7 @@ public:
     }
 
     bool submit_recv(Connection& c) { return self().submit_recv_impl(c); }
-    [[nodiscard]] bool submit_send(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send(Connection& c, const u8* buf RUT_ASYNC_RETAINED, i64 len) {
         if (len < 0) return false;
         return self().submit_send_impl(c, buf, len);
     }
@@ -535,7 +564,9 @@ public:
     }
 
     // Upstream I/O: send/recv on upstream_fd instead of fd.
-    [[nodiscard]] bool submit_send_upstream(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream(Connection& c,
+                                            const u8* buf RUT_ASYNC_RETAINED,
+                                            i64 len) {
         if (len < 0) return false;
         if (c.h1_tls_upstream) return h1_tls_send(&self(), c, buf, len);
         const bool submitted = self().submit_send_upstream_impl(c, buf, len);
@@ -1460,22 +1491,6 @@ public:
         conns.destroy();
     }
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(connection_capacity)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < connection_capacity; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
-        }
-        return true;
-    }
-
     // Per-shard metrics. Set by Shard before run(). Null = no metrics.
     ShardMetrics* metrics = nullptr;
 
@@ -1612,11 +1627,8 @@ public:
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
 
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     // RCU monotonic epoch. Both enter and leave increment, so the control
@@ -1643,24 +1655,27 @@ public:
         destroy_slot_storage();
     }
 
-    [[nodiscard]] static FlightQuiescenceInput quiescence_input_for(const Connection& c) {
+private:
+    // Build the snapshot from the same live slot that the proof identifies.
+    [[nodiscard]] QuiescentProof prove_slot_quiescent(ConnectionSlotIndex slot) const {
+        const auto cid = slot.template to<decltype(Connection::id)>();
+        const Connection& c = conns[cid];
         FlightQuiescenceInput input{};
         input.pending_ops = range_int{c.pending_ops}.value();
         input.response_read_timer_neutral = c.response_read_timer_owner_is_neutral();
         input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
                                               c.response_read_deadline_send_close_cancel_owned;
         input.flight_accounting_quarantined = c.flight_accounting_quarantined;
-        return input;
+        return FlightLedger::try_prove_quiescent(slot.value(), input);
     }
 
-    // Single reclamation sink for async-backend slots: callers must present an
-    // unforgeable QuiescentProof minted by FlightLedger::try_prove_quiescent().
-    void finalize_quiescent_slot(Connection& c,
-                                 bool gen_exhausted,
+    // Only the proof selects both the buffers to release and the slot to recycle.
+    void finalize_quiescent_slot(bool gen_exhausted,
                                  bool reset_slot,
-                                 ConnectionSlotIndex slot,
                                  RUT_CONSUME_PARAM QuiescentProof&& proof) {
         const i64 proven_slot = proof.consume();
+        const auto slot = checked_connection_slot(proven_slot, connection_capacity);
+        Connection& c = conns[slot.template to<decltype(Connection::id)>()];
         if (proven_slot != range_int{c.id}.value())
             RUT_TRAP("EventLoop::finalize_quiescent_slot proof/slot mismatch");
         c.ws_c2u_out.release(pool);
@@ -1676,20 +1691,19 @@ public:
         if (!c.flight_accounting_quarantined && !gen_exhausted) free_stack[free_top++] = slot;
     }
 
+public:
     // Reclaim a single slot from pending_free by conn_id. Frees slices,
     // pushes to free_stack, and removes from the pending_free array.
     // Called inline from dispatch() when a stale CQE completes reclamation,
     // so a later Accept in the same batch can reuse the slot immediately.
     void reclaim_slot(u32 cid) {
         if (cid >= connection_capacity) return;
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(range_int{cid}.value(),
-                                                                 quiescence_input_for(conns[cid]));
+        QuiescentProof proof =
+            prove_slot_quiescent(checked_connection_slot(cid, connection_capacity));
         if (!proof) return;
         bool was_pending = false;
-        ConnectionSlotIndex pending_slot;
         for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
-                pending_slot = pending_free[i];
                 pending_free[i] = pending_free[--pending_free_count];
                 was_pending = true;
                 break;
@@ -1699,8 +1713,7 @@ public:
             proof.dismiss();
             return;
         }
-        finalize_quiescent_slot(
-            conns[cid], conn_generations.exhausted(cid), false, pending_slot, proof.transfer());
+        finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
     }
 
     // CQE-driven reclamation: only reclaim slots whose in-flight I/O has
@@ -1711,11 +1724,9 @@ public:
         for (decltype(pending_free_count) i = 0; i < pending_free_count; i++) {
             const auto slot = pending_free[i];
             const auto cid = slot.template to<decltype(Connection::id)>();
-            QuiescentProof proof = FlightLedger::try_prove_quiescent(
-                range_int{cid}.value(), quiescence_input_for(conns[cid]));
+            QuiescentProof proof = prove_slot_quiescent(slot);
             if (proof) {
-                finalize_quiescent_slot(
-                    conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
+                finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
             } else {
                 pending_free[remaining++] = slot;
             }
@@ -1828,15 +1839,16 @@ public:
         conns[id].id = id;
         conns[id].shard_id = static_cast<u8>(shard_id);
         conns[id].listener_context = this->listener_context;
-        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.transfer());
         conns[id].json_arena.backend.pool = &pool;
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
         return &conns[id];
     }
 
     void free_conn_impl(Connection& c) {
+        if (c.id >= connection_capacity || &conns[c.id] != &c)
+            RUT_TRAP("connection does not belong to this event loop");
         c.json_arena.destroy();
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
@@ -1855,13 +1867,9 @@ public:
             // FlightLedger proves every ordinary op and independent kernel
             // owner has drained.
             QuiescentProof proof =
-                FlightLedger::try_prove_quiescent(range_int{cid}.value(), quiescence_input_for(c));
+                prove_slot_quiescent(checked_connection_slot(cid, connection_capacity));
             if (proof) {
-                finalize_quiescent_slot(c,
-                                        gen_exhausted,
-                                        true,
-                                        checked_connection_slot(cid, connection_capacity),
-                                        proof.transfer());
+                finalize_quiescent_slot(gen_exhausted, true, proof.transfer());
                 return;
             }
             // Kernel ownership remains: defer until its CQEs drain.
@@ -1913,7 +1921,7 @@ public:
         }
         return false;
     }
-    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf RUT_ASYNC_RETAINED, i64 len) {
         if constexpr (requires(Backend& be, Connection& conn, const u8* ptr, u32 n) {
                           be.add_send_tls(conn, ptr, n);
                       }) {
@@ -1947,7 +1955,9 @@ public:
         }
         return false;
     }
-    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
+                                                 const u8* buf RUT_ASYNC_RETAINED,
+                                                 i64 len) {
         const bool submitted = [&] {
             if constexpr (requires {
                               backend.add_send_upstream(
@@ -2058,7 +2068,7 @@ public:
             c.fd = -1;
         }
         if (c.tls_active && c.tls) {
-            destroy_tls_server_ssl(c.tls);
+            destroy_tls_session(c.tls);
             c.tls = nullptr;
             c.tls_active = false;
             c.tls_handshake_complete = false;

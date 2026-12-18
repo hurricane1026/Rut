@@ -141,6 +141,27 @@ TEST(linear_lease, slice_slot_in_flight_ownership_prevents_premature_free) {
     pool.destroy();
 }
 
+TEST(linear_lease, mapped_slot_keeps_extent_and_releases_without_pool_accounting) {
+    SlicePool pool;
+    REQUIRE(pool.init(2).has_value());
+    SliceSlot slot{};
+    CHECK_FALSE(slot.map_anonymous(0));
+    CHECK_FALSE(slot.map_anonymous(-1));
+    REQUIRE(slot.map_anonymous(17408));
+    auto* base = slot.data();
+    CHECK(slot.mapped());
+    CHECK_EQ(slot.capacity(), 17408);
+    CHECK_FALSE(slot.map_anonymous(4096));
+    CHECK_EQ(slot.data(), base);
+    slot.release(pool);
+    CHECK(slot.empty());
+    CHECK_FALSE(slot.mapped());
+    CHECK_EQ(slot.capacity(), 0);
+    slot.release(pool);
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
 TEST(linear_lease, slice_slot_store_replaces_prior_buffer_without_leak) {
     SlicePool pool;
     REQUIRE(pool.init(4, 2, 2, 0).has_value());

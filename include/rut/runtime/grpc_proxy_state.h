@@ -4,6 +4,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/pool_handle.h"
+#include "rut/runtime/slice_pool.h"
 #include "rut/runtime/tls.h"
 
 namespace rut {
@@ -35,7 +36,9 @@ struct GrpcExchange {
     bool observed;
     bool websocket;  // opaque Extended CONNECT exchange, with HTTP (not gRPC) errors
     bool ws_accepted;
-    WsH2Session* ws;
+    SlicePool::BulkHandle handle;
+    SliceSlot ws_storage;
+    [[nodiscard]] WsH2Session* ws() const RUT_LIFETIMEBOUND { return ws_storage.as<WsH2Session>(); }
     u32 ws_offers_len;
     u64 deadline_us;
     u64 request_bytes;
@@ -82,7 +85,8 @@ struct GrpcExchange {
         observed = false;
         websocket = false;
         ws_accepted = false;
-        ws = nullptr;
+        handle = {};
+        ws_storage = {};
         ws_offers_len = 0;
         deadline_us = request_bytes = 0;
         expected_request_bytes = 0;
@@ -125,7 +129,7 @@ struct GrpcProxyState {
 
     TlsClientContext client_tls;
     bool tls_verified;
-    GrpcExchange* streams[kStreamSlots];
+    SlicePool::BulkHandle streams[kStreamSlots];
     ConnHandle pool_next;
     u32 active;
 
@@ -156,7 +160,7 @@ public:
     void init() {
         client_tls = {};
         tls_verified = false;
-        for (auto& stream : streams) stream = nullptr;
+        for (auto& stream : streams) stream = {};
         pool_next = ConnHandle::invalid();
         active = pending_cancel_count = 0;
         control_len = 0;

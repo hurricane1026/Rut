@@ -18,7 +18,7 @@ template <typename Pool>
     if (!storage) return false;
     if (used) __builtin_memcpy(storage.data(), conn.recv_buf.data(), used);
     conn.recv_slice.release(pool);
-    conn.bind_request_receive_buffer(storage.release_ownership(), SlicePool::kBulkSliceSize);
+    conn.bind_request_receive_buffer(storage.transfer());
     conn.recv_buf.commit(used);
     return true;
 }

@@ -1,6 +1,7 @@
 name: macOS development
 
 on:
+  pull_request:
   push:
     branches: [main]
   schedule:
@@ -11,7 +12,7 @@ jobs:
   kqueue:
     runs-on: macos-latest
     # This job builds and tests both the JIT and no-JIT configurations from scratch.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -49,13 +50,18 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-cfg-gate -Xclang -verify \
             scripts/clang/uaf_cfg_gate_cases.cc
-      - name: Build and test native developer environment
-        env:
-          CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
-        run: ./dev.sh test
+      - name: Configure native audit and prepare pinned OpenSSL
+        run: |
+          llvm_prefix="$(brew --prefix llvm@20)"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          cmake -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
+            -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm"
+          cmake --build build --target rut_openssl
       - name: Audit native kqueue parameter, field, and pointer types
         env:
-          EVENT_BASE: ${{ github.event.before }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
           UAF_POINTER_MIGRATION_BASE: 21de791ca085283365ba8354a13e14856f3cc65c
         run: |
@@ -81,18 +87,16 @@ jobs:
             --32bit-field-base "$field_base" --32bit-field-inventory kqueue-fields.jsonl \
             --uaf-pointer-base "$uaf_base" --uaf-pointer-inventory kqueue-uaf-pointers.jsonl \
             --uaf-allocator-inventory kqueue-uaf-allocators.jsonl \
-            --strict-uaf-allocators \
-            --allow-uaf-escape-in include/rut/runtime/callbacks_grpc.h \
-            --allow-uaf-escape-in include/rut/runtime/connection_base.h \
-            --allow-uaf-escape-in include/rut/runtime/event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/kqueue_event_loop.h \
-            --allow-uaf-escape-in include/rut/runtime/receive_headroom.h \
-            --allow-uaf-escape-in include/rut/runtime/response_body_chain.h \
+            --strict-uaf-pointers --strict-uaf-allocators \
             --uaf-heap-inventory kqueue-uaf-heap.jsonl \
             --strict-uaf-heap \
-            --allow-uaf-heap-in include/rut/runtime/route_table.h \
             --uaf-cfg-inventory kqueue-uaf-cfg.jsonl \
-            --strict-uaf-cfg
+            --strict-uaf-cfg --uaf-coverage kqueue-uaf-coverage.json
+      - name: Check native RE2 compile coverage
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          python3 scripts/check_u64_to_i64.py build build-policy/check_u64_to_i64.so \
+            --clang "$(brew --prefix llvm@20)/bin/clang" --audit-re2 re2-uaf-coverage.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -104,7 +108,13 @@ jobs:
             kqueue-uaf-allocators.jsonl
             kqueue-uaf-heap.jsonl
             kqueue-uaf-cfg.jsonl
+            kqueue-uaf-coverage.json
+            re2-uaf-coverage.json
           if-no-files-found: ignore
+      - name: Build and test native developer environment
+        env:
+          CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
+        run: ./dev.sh test
       - name: Build and test without JIT
         run: |
           cmake -B build-nojit -G Ninja \

@@ -1,5 +1,6 @@
 #include "rut/sim/simulate_engine.h"
 
+#include "core/placement_new.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
@@ -18,7 +19,6 @@
 #include "rut/runtime/sim_engine.h"
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/traffic_replay.h"
-#include <memory>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -30,8 +30,8 @@ namespace rut::sim {
 namespace {
 
 static void reset_module(rir::Module& module) {
-    std::destroy_at(&module);
-    std::construct_at(&module);
+    module.~Module();
+    ::new (&module) rir::Module();
 }
 
 [[nodiscard]] static i64 cstr_len(const char* s) {
@@ -853,8 +853,8 @@ static void copy_sim_connection_state(Connection& dst, const Connection& src) {
     dst.upstream_us = src.upstream_us;
     copy_char_array(dst.upstream_name, src.upstream_name);
     dst.upstream_start_us = src.upstream_start_us;
-    dst.capture_buf = src.capture_buf;
-    dst.capture_header_len = src.capture_header_len;
+    // The source loop owns the staged header bytes.
+    dst.capture_header_len = 0;
     dst.req_start_us = src.req_start_us;
     dst.pending_ops = src.pending_ops;
 }

@@ -660,9 +660,9 @@ static_assert(sizeof(kResponse200) - 1 == kResponse200Len, "kResponse200Len must
 static_assert(sizeof(kResponse200Close) - 1 == kResponse200CloseLen,
               "kResponse200CloseLen must match payload");
 
-void capture_stage_headers(Connection& conn) {
+void capture_stage_headers(Connection& conn, CaptureSlice* slice) {
     conn.capture_header_len = 0;
-    if (!conn.capture_buf) return;
+    if (!slice) return;
     const u8* data = conn.recv_buf.data();
     if (!data) return;
     u32 len = conn.req_header_end;
@@ -670,7 +670,7 @@ void capture_stage_headers(Connection& conn) {
     if (len == 0) return;
     u32 copy_len = len;
     if (copy_len > CaptureEntry::kMaxHeaderLen) copy_len = CaptureEntry::kMaxHeaderLen;
-    __builtin_memcpy(conn.capture_buf->data, data, copy_len);
+    __builtin_memcpy(slice->data, data, copy_len);
     conn.capture_header_len = static_cast<u16>(copy_len);
 }
 
