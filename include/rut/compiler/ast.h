@@ -971,30 +971,35 @@ struct AstFile {
     }
 
     bool add_failure_policy_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxFailurePolicyBodyLen ||
-            failure_policy_body_pool.len > kFailurePolicyBodyPoolBytes ||
-            len > kFailurePolicyBodyPoolBytes - failure_policy_body_pool.len)
+        range_int<0, __int128_t{kFailurePolicyBodyPoolBytes} + 1> start;
+        range_int<0, __int128_t{kMaxFailurePolicyBodyLen} + 1> byte_len;
+        if ((bytes == nullptr && len != 0) || !byte_len.try_set(len) ||
+            !start.try_set(failure_policy_body_pool.len) ||
+            byte_len.value() > (range_constant<kFailurePolicyBodyPoolBytes>() - start).value())
             return false;
-        const i64 start = failure_policy_body_pool.len;
-        const i64 byte_len = range_int{len}.value();
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!failure_policy_body_pool.push(bytes[i])) return false;
+        for (range_int<0, __int128_t{kMaxFailurePolicyBodyLen} + 1> i; i.value() < byte_len.value();
+             ++i) {
+            if (!failure_policy_body_pool.push(bytes[i.index()])) return false;
         }
-        out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start]), len};
+        out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start.index()]), len};
         return true;
     }
 
     bool add_strict_local_response_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen ||
-            strict_local_response_body_pool.len > kStrictLocalResponseBodyPoolBytes ||
-            len > kStrictLocalResponseBodyPoolBytes - strict_local_response_body_pool.len)
+        range_int<0, __int128_t{kStrictLocalResponseBodyPoolBytes} + 1> start;
+        range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> byte_len;
+        if ((bytes == nullptr && len != 0) || !byte_len.try_set(len) ||
+            !start.try_set(strict_local_response_body_pool.len) ||
+            byte_len.value() >
+                (range_constant<kStrictLocalResponseBodyPoolBytes>() - start).value())
             return false;
-        const i64 start = strict_local_response_body_pool.len;
-        const i64 byte_len = range_int{len}.value();
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!strict_local_response_body_pool.push(bytes[i])) return false;
+        for (range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> i;
+             i.value() < byte_len.value();
+             ++i) {
+            if (!strict_local_response_body_pool.push(bytes[i.index()])) return false;
         }
-        out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start]), len};
+        out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start.index()]),
+               len};
         return true;
     }
 
@@ -1087,18 +1092,19 @@ public:
     }
 
     bool add_redirect_policy_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxRedirectBodyLen ||
-            redirect_policy_body_pool.len > kRedirectPolicyBodyPoolBytes ||
-            len > kRedirectPolicyBodyPoolBytes - redirect_policy_body_pool.len)
+        range_int<0, __int128_t{kRedirectPolicyBodyPoolBytes} + 1> start;
+        range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> byte_len;
+        if ((bytes == nullptr && len != 0) || !byte_len.try_set(len) ||
+            !start.try_set(redirect_policy_body_pool.len) ||
+            byte_len.value() > (range_constant<kRedirectPolicyBodyPoolBytes>() - start).value())
             return false;
-        const i64 start = redirect_policy_body_pool.len;
-        const i64 byte_len = range_int{len}.value();
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!redirect_policy_body_pool.push(bytes[i])) return false;
+        for (range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> i; i.value() < byte_len.value();
+             ++i) {
+            if (!redirect_policy_body_pool.push(bytes[i.index()])) return false;
         }
         // An empty literal still receives a non-null pointer into the owned
         // pool, preserving the explicit-body distinction across AstFile moves.
-        out = {reinterpret_cast<const char*>(&redirect_policy_body_pool.data[start]), len};
+        out = {reinterpret_cast<const char*>(&redirect_policy_body_pool.data[start.index()]), len};
         return true;
     }
 

@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## AST pool headroom, profile counts and configuration IDs
+
+The [pool/profile report](profile-pool-bounds.md) removes 17 candidates with
+typed capacity subtraction, rejecting-event counts and one-based IDs. All
+1,804 frontend cases pass; 94 relevant cases and 30,000 differential pool
+cases pass sanitizers/leak checks. 237 entries remain (229 unannotated).
+
 ## Native intermediate bounds and guarded division
 
 The [native inference report](native-inference.md) removes 12 candidates with

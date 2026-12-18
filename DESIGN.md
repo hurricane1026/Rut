@@ -353,6 +353,14 @@ magnitude, an unsigned low word widened to i128 and an optional MIN128 offset.
 integer_fits admits non-128 widths in [1,65) before shifting; 128-bit input
 retains its full domain. Interval division also excludes MIN128/-1 adjacent
 to each native division, independently of its interval-level early guard.
+AST failure/strict-local/redirect body pools admit their native counts and
+body lengths before typed remaining-capacity subtraction and indexed copying.
+Retain the non-null owned empty-body view and unchanged partial writes on failure.
+RIR password/profile counters include the rejecting second/seventeenth event;
+network operand counts retain [1,4) through timeout predecessor lookup.
+Verified configuration copies retain typed table indices and one-based IDs,
+positive transform IDs and bounded pre-bound backend indices. Existing module
+preflight limits, destination layouts and publication/error ordering remain.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

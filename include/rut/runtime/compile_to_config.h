@@ -129,11 +129,14 @@ inline bool rir_function_buffers_h2_forward_body(const rir::Function& fn, const 
                 inst.imm.i32_val == 1)
                 return true;
             if (inst.op == rir::Opcode::ReqSetBody) return true;
-            if (inst.op == rir::Opcode::ReqSetTargetTransform && inst.imm.i32_val > 0 &&
-                static_cast<u32>(inst.imm.i32_val) <= mod.target_transform_count &&
-                mod.target_transforms[inst.imm.i32_val - 1].mode !=
-                    ForwardTargetTransformMode::CleanPrefix)
-                return true;
+            if (inst.op == rir::Opcode::ReqSetTargetTransform && inst.imm.i32_val > 0) {
+                range_int<1, __int128_t{INT32_MAX} + 1> transform_id;
+                if (!transform_id.try_set(inst.imm.i32_val)) return false;
+                if (transform_id <= mod.target_transform_count &&
+                    mod.target_transforms[(transform_id - range_constant<1>()).index()].mode !=
+                        ForwardTargetTransformMode::CleanPrefix)
+                    return true;
+            }
         }
     }
     return false;
@@ -743,15 +746,22 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             }
             if (up.failover_mask != 0) {
                 auto target = cfg.upstreams[i];
-                if (target.addr_count != up.extra_count + 1) return false;
-                for (u32 j = 0; j < target.addr_count; ++j) {
-                    const u32 ip = j == 0 ? up.ip : up.extra_ips[j - 1];
-                    const u16 port = j == 0 ? up.port : up.extra_ports[j - 1];
-                    if (target.addrs[j].sin_family != AF_INET ||
-                        target.addrs[j].sin_addr.s_addr != htonl(ip) ||
-                        target.addrs[j].sin_port != htons(port))
+                range_int<0, UpstreamTarget::kMaxBackends> extras;
+                if (!extras.try_set(up.extra_count) ||
+                    (extras + range_constant<1>()) != target.addr_count)
+                    return false;
+                for (range_int<0, UpstreamTarget::kMaxBackends + 1> j; j < target.addr_count; ++j) {
+                    range_int<0, UpstreamTarget::kMaxBackends> extra_slot;
+                    if (j.value() != 0 && !extra_slot.try_set((j - range_constant<1>()).value()))
                         return false;
-                    if (up.weight_count != 0) target.weights[j] = up.backend_weights[j];
+                    const auto ip = j.value() == 0 ? up.ip : up.extra_ips[extra_slot.index()];
+                    const auto port = j.value() == 0 ? up.port : up.extra_ports[extra_slot.index()];
+                    if (target.addrs[j.index()].sin_family != AF_INET ||
+                        target.addrs[j.index()].sin_addr.s_addr != htonl(ip) ||
+                        target.addrs[j.index()].sin_port != htons(port))
+                        return false;
+                    if (up.weight_count != 0)
+                        target.weights[j.index()] = up.backend_weights[j.index()];
                 }
                 target.failover_mask = up.failover_mask;
                 if (!target.failover_valid()) return false;
@@ -812,8 +822,10 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // Response bodies (1-based index preserved). Empty bodies don't
     // appear in the module table (lower_rir skips them), so we can
     // feed the bytes straight through.
-    for (u32 i = 0; i < mod.response_body_count; i++) {
-        const auto& body = mod.response_bodies[i];
+    for (range_int<0, __int128_t{rir::Module::kMaxResponseBodies} + 1> i;
+         i < mod.response_body_count;
+         ++i) {
+        const auto& body = mod.response_bodies[i.index()];
         u16 idx = retain_response_body_views
                       ? cfg.add_response_body_view(body.ptr, body.len.value())
                       : cfg.add_response_body(body.ptr, body.len.value());
@@ -822,13 +834,14 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         // callers that packed body_idx at compile time still resolve
         // correctly. add_response_body assigns sequentially, so this
         // invariant holds iff we start from an empty cfg.
-        if (idx != i + 1) return false;
+        if ((i + range_constant<1>()) != idx) return false;
     }
 
     // Response header sets (1-based index preserved). Materialise the
     // (key, value) pointer tables add_response_header_set expects.
-    for (u32 i = 0; i < mod.header_set_count; i++) {
-        const auto& ref = mod.header_sets[i];
+    for (range_int<0, __int128_t{rir::Module::kMaxHeaderSets} + 1> i; i < mod.header_set_count;
+         ++i) {
+        const auto& ref = mod.header_sets[i.index()];
         const char* keys[RouteConfig::kMaxHeadersPerSet];
         u32 key_lens[RouteConfig::kMaxHeadersPerSet];
         const char* vals[RouteConfig::kMaxHeadersPerSet];
@@ -849,27 +862,30 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         }
         u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         if (idx == 0) return false;
-        if (idx != i + 1) return false;
+        if ((i + range_constant<1>()) != idx) return false;
     }
 
     // Response policies (1-based IDs preserved). RouteConfig copies every
     // string into its own pool before the RIR/compiler arena can be released.
-    for (u32 i = 0; i < mod.response_policy_count; i++) {
-        u16 idx = cfg.add_response_policy(mod.response_policies[i]);
-        if (idx == 0 || idx != i + 1) return false;
+    for (range_int<0, __int128_t{kMaxResponsePolicies} + 1> i; i < mod.response_policy_count; ++i) {
+        u16 idx = cfg.add_response_policy(mod.response_policies[i.index()]);
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
-    for (u32 i = 0; i < mod.failure_policy_count; i++) {
-        u16 idx = cfg.add_failure_policy(mod.failure_policies[i]);
-        if (idx == 0 || idx != i + 1) return false;
+    for (range_int<0, __int128_t{kMaxForwardFailurePolicies} + 1> i; i < mod.failure_policy_count;
+         ++i) {
+        u16 idx = cfg.add_failure_policy(mod.failure_policies[i.index()]);
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
-    for (u32 i = 0; i < mod.policy_bundle_count; i++) {
-        const auto& bundle = mod.policy_bundles[i];
+    for (range_int<0, __int128_t{RouteConfig::kMaxForwardPolicyBundles} + 1> i;
+         i < mod.policy_bundle_count;
+         ++i) {
+        const auto& bundle = mod.policy_bundles[i.index()];
         u16 idx = cfg.add_policy_bundle(bundle.response_policy_id,
                                         bundle.failure_policy_id,
                                         bundle.timeout_failure_policy_id,
                                         bundle.response_read_timeout_seconds,
                                         bundle.response_buffering);
-        if (idx == 0 || idx != i + 1) return false;
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     // Cache instance descriptors — declaration order defines the instance
     // index compiled into CacheGet/CacheSet, so the copy must be exact and
@@ -885,9 +901,11 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // Target-transform metadata is copied last.  Every operation above can
     // still fail; keeping this final means a failed population never leaves
     // partially published transform metadata in the destination config.
-    for (u32 i = 0; i < mod.target_transform_count; i++) {
-        u16 idx = cfg.add_target_transform(mod.target_transforms[i]);
-        if (idx == 0 || idx != i + 1) return false;
+    for (range_int<0, __int128_t{kMaxForwardTargetTransforms} + 1> i;
+         i < mod.target_transform_count;
+         ++i) {
+        u16 idx = cfg.add_target_transform(mod.target_transforms[i.index()]);
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     if (!cfg.add_redirect_policy_table(mod.redirect_policies, mod.redirect_policy_count))
         return false;
