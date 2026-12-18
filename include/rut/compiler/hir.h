@@ -6,6 +6,7 @@
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/listener_address.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/request_policy.h"
 #include "rut/common/response_policy.h"
@@ -699,8 +700,9 @@ struct HirExpr {
         value.kind == HirExprKind::CollectBytes || value.kind == HirExprKind::CollectedCount ||
         value.kind == HirExprKind::CollectedGet)
         return true;
-    if (value.kind == HirExprKind::JsonOp && (value.int_value == u8(json::Op::BytesConcat) ||
-                                              value.int_value == u8(json::Op::FormatInt)))
+    if (value.kind == HirExprKind::JsonOp &&
+        (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
+         value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
@@ -720,10 +722,10 @@ struct HirExpr {
     if (value.kind == HirExprKind::RespondGuardThen) return true;
     if (value.lhs && hir_contains_respond_guard_then(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_contains_respond_guard_then(*value.rhs, depth + 1)) return true;
-    for (i64 i = 0; i < value.args.len; ++i)
+    for (i64 i = 0; i < range_int{value.args.len}.value(); ++i)
         if (value.args[i] && hir_contains_respond_guard_then(*value.args[i], depth + 1))
             return true;
-    for (i64 i = 0; i < value.field_inits.len; ++i)
+    for (i64 i = 0; i < range_int{value.field_inits.len}.value(); ++i)
         if (value.field_inits[i].value &&
             hir_contains_respond_guard_then(*value.field_inits[i].value, depth + 1))
             return true;
@@ -1883,7 +1885,8 @@ private:
     void rebase_match_arm(HirMatchArm& arm, const HirRoute& other) {
         rebase_expr(arm.pattern, other);
         rebase_expr(arm.arm_guard, other);
-        for (i64 gi = 0; gi < arm.guards.len; ++gi) rebase_guard(arm.guards[gi], other);
+        for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); ++gi)
+            rebase_guard(arm.guards[gi], other);
         rebase_expr(arm.cond, other);
     }
 
@@ -1893,7 +1896,7 @@ private:
         for (u32 i = 0; i < guards.len; i++) {
             rebase_guard(guards[i], other);
         }
-        for (i64 i = 0; i < assigns.len; i++) {
+        for (i64 i = 0; i < range_int{assigns.len}.value(); i++) {
             rebase_expr(assigns[i].value, other);
         }
         // For-loops: iter_expr and the body's guard conds all point into
@@ -1902,7 +1905,7 @@ private:
             rebase_expr(for_loops[i].range_start, other);
             rebase_expr(for_loops[i].range_end, other);
             rebase_expr(for_loops[i].iter_expr, other);
-            for (i64 ai = 0; ai < for_loops[i].body.assigns.len; ai++) {
+            for (i64 ai = 0; ai < range_int{for_loops[i].body.assigns.len}.value(); ai++) {
                 rebase_expr(for_loops[i].body.assigns[ai].value, other);
             }
             for (u32 li = 0; li < for_loops[i].body.locals.len; li++) {
@@ -1934,9 +1937,9 @@ private:
         for (u32 i = 0; i < control.match_arms.len; i++) {
             rebase_match_arm(control.match_arms[i], other);
         }
-        for (i64 di = 0; di < terminal_decisions.len; ++di) {
+        for (i64 di = 0; di < range_int{terminal_decisions.len}.value(); ++di) {
             rebase_expr(terminal_decisions[di].subject, other);
-            for (i64 ai = 0; ai < terminal_decisions[di].arms.len; ++ai)
+            for (i64 ai = 0; ai < range_int{terminal_decisions[di].arms.len}.value(); ++ai)
                 rebase_match_arm(terminal_decisions[di].arms[ai], other);
         }
     }

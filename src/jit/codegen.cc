@@ -5317,7 +5317,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     LLVMBasicBlockRef* exits =
         fn.block_cap <= 64 ? small_exits : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
     if (!c.value_map || !c.arithmetic_error_map || !c.block_map || !exits) return false;
-    for (i64 index = 0; index < fn.value_cap; ++index) c.arithmetic_error_map[index] = nullptr;
+    for (i64 index = 0; index < range_int{fn.value_cap}.value(); ++index)
+        c.arithmetic_error_map[index] = nullptr;
 
     // Create all basic blocks upfront (forward references from Br/Jmp).
     for (u32 i = 0; i < fn.block_count; i++) {
@@ -6229,8 +6230,8 @@ bool emit_ws_handler(LLVMModuleRef mod,
                 if (kAction == 3 || kAction > 11) return false;
             } else if (ws_control_is_after(kTargetValue)) {
                 const u32 kBoundary = ws_control_value(kTargetValue);
-                if (kBoundary <= i || kBoundary > guard_count) return false;
-            } else if (kTargetValue <= i || kTargetValue >= guard_count ||
+                if (range_int{kBoundary}.value() <= i || kBoundary > guard_count) return false;
+            } else if (range_int{kTargetValue}.value() <= i || kTargetValue >= guard_count ||
                        guards[kTargetValue].is_operand) {
                 return false;
             }

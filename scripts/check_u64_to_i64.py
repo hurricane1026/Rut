@@ -700,6 +700,8 @@ def main():
                         help='reject mixed signed/unsigned integer comparisons changed since this commit')
     parser.add_argument('--mixed-sign-compare-inventory', type=Path,
                         help='write existing mixed signed/unsigned integer comparison diagnostics')
+    parser.add_argument('--strict-mixed-sign-compare', action='store_true',
+                        help='reject all mixed signed/unsigned integer comparisons in production code')
     parser.add_argument('--uaf-pointer-base',
                         help='reject UAF-prone raw pointer fields in runtime structs changed since this commit')
     parser.add_argument('--uaf-pointer-inventory', type=Path,
@@ -1260,13 +1262,16 @@ def main():
     for site in mixed_sign_compares:
         path, line, _, span, _ = site
         first, last = (span[0], span[2]) if span else (line, line)
-        if args.mixed_sign_compare_base and any(
-            interval and interval.start <= last and first < interval.stop
-            for interval in mixed_sign_compare_changed.get(path, ())
+        if args.strict_mixed_sign_compare or (
+            args.mixed_sign_compare_base and any(
+                interval and interval.start <= last and first < interval.stop
+                for interval in mixed_sign_compare_changed.get(path, ())
+            )
         ):
             failures.append(site)
     enforced = sum(site[-1] == MIXED_SIGN_COMPARE_MESSAGE for site in failures)
-    print(f'{enforced} changed mixed signed/unsigned comparisons '
+    label = 'rejected' if args.strict_mixed_sign_compare else 'changed'
+    print(f'{enforced} {label} mixed signed/unsigned comparisons '
           f'({len(mixed_sign_compares)} in production)')
     uaf_pointers = [site for site in sites if site[-1] in UAF_POINTER_MESSAGES]
     uaf_field_files = {path for path, _, _, _, message in uaf_pointers if message in UAF_FIELD_MESSAGES}

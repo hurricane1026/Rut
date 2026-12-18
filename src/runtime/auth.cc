@@ -143,8 +143,9 @@ bool basic_matches(Str authorization, Str credentials) {
 }
 
 bool hmac_sha256_matches(Str message, Str key, Str signature, Str prefix) {
-    if (message.len.value() > kMaxHmacMessageBytes || (!message.ptr && message.len.value()) ||
-        !key.ptr || key.len.value() <= 0 || key.len.value() > kMaxHmacKeyBytes || !signature.ptr ||
+    if (message.len.value() > range_constant<kMaxHmacMessageBytes>().value() ||
+        (!message.ptr && message.len.value()) || !key.ptr || key.len.value() <= 0 ||
+        key.len.value() > range_constant<kMaxHmacKeyBytes>().value() || !signature.ptr ||
         (!prefix.ptr && prefix.len.value()))
         return false;
     range_int<0, __int128_t{kMaxHmacMessageBytes} + 1> message_size;

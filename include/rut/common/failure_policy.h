@@ -123,7 +123,7 @@ inline bool response_read_timeout_seconds_valid(u8 seconds) {
 // NUL and LF are valid here; the serializer will frame them by Content-Length.
 inline bool failure_policy_safe_body(Str value) {
     return (value.ptr != nullptr || value.len.value() == 0) &&
-           value.len.value() <= kMaxFailurePolicyBodyLen;
+           value.len.value() <= range_constant<kMaxFailurePolicyBodyLen>().value();
 }
 
 inline bool forward_failure_policy_spec_scalar_valid(const ForwardFailurePolicySpec& policy) {

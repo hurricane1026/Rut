@@ -13,7 +13,7 @@ namespace rut {
 [[nodiscard]] constexpr bool advance_send_bytes(u32* offset, u32* remaining, u32 completed) {
     const auto kOffset = range_int(*offset);
     const auto kRemaining = range_int(*remaining);
-    if (completed == 0 || completed > kRemaining.value() ||
+    if (completed == 0 || range_int{completed}.value() > kRemaining.value() ||
         !send_result_fits((kOffset + kRemaining).value()))
         return false;
     const auto kDelta = range_int(completed);

@@ -383,7 +383,7 @@ bool HttpsFetch::init_dns(const HttpsEndpoint& endpoint) {
 }
 bool HttpsFetch::set_dns_query(Str query) {
     if (!dns_ || state_ == State::Busy || !query.ptr || query.len.value() <= 0 ||
-        query.len.value() > kJwksDnsMessageLimit)
+        query.len.value() > range_constant<kJwksDnsMessageLimit>().value())
         return false;
     using QueryLength = range_int<1, __int128_t{kJwksDnsMessageLimit} + 1>;
     QueryLength query_length;
@@ -411,7 +411,7 @@ bool HttpsFetch::set_dns_query(Str query) {
 }
 bool HttpsFetch::set_address(Str address) {
     if (!context_.ssl_ctx || state_ == State::Busy || !address.ptr || address.len.value() <= 0 ||
-        address.len.value() >= sizeof(endpoint_.address))
+        address.len.value() >= range_constant<sizeof(endpoint_.address)>().value())
         return false;
     range_int<1, sizeof(endpoint_.address)> address_length;
     if (!address_length.try_set(address.len.value())) return false;

@@ -2,6 +2,7 @@
 
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
+#include "rut/common/range_int.h"
 #include "rut/common/request_policy.h"
 #include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
@@ -883,7 +884,7 @@ template <i64 Maximum, typename Native, i64 Begin, __int128_t End>
     const ValueId cond_id = br_term.operands[0];
     if (cond_id == kNoValue || cond_id.id >= fn.value_count) return false;
     const Value& cond_val = fn.values[cond_id.id];
-    if (cond_val.def_block.id != header_block ||
+    if (range_int{cond_val.def_block.id}.value() != header_block ||
         cond_val.def_inst >= fn.blocks[header_block].inst_count)
         return false;
     const Instruction& cmp = fn.blocks[header_block].insts[cond_val.def_inst];
@@ -913,7 +914,7 @@ template <i64 Maximum, typename Native, i64 Begin, __int128_t End>
     if (bound_num <= 0 || bound_num > kMaxVerifiedLoopBound) return false;
 
     const Value& iter_val = fn.values[iter_id.id];
-    if (iter_val.def_block.id != header_block ||
+    if (range_int{iter_val.def_block.id}.value() != header_block ||
         iter_val.def_inst >= fn.blocks[header_block].inst_count)
         return false;
     const Instruction& phi = fn.blocks[header_block].insts[iter_val.def_inst];
@@ -951,7 +952,7 @@ template <i64 Maximum, typename Native, i64 Begin, __int128_t End>
         if (inst.op != Opcode::Add || inst.operand_count != 2) return false;
         if (inst.operands[0] != iter_id || !is_unit_const(inst.operands[1])) return false;
         *add_block = v.def_block.id;
-        return v.def_block.id != header_block;
+        return range_int{v.def_block.id}.value() != header_block;
     };
 
     i64 latch = 0xffffffffu;
@@ -966,8 +967,8 @@ template <i64 Maximum, typename Native, i64 Begin, __int128_t End>
     } else {
         return false;
     }
-    if (preheader >= fn.block_count || latch >= fn.block_count || add_block != latch ||
-        header_block < 0 || header_block >= fn.block_count)
+    if (preheader >= blocks.value() || latch >= blocks.value() || add_block != latch ||
+        header_block < 0 || header_block >= blocks.value())
         return false;
     const Block& preheader_block = fn.blocks[preheader];
     const Block& latch_block = fn.blocks[latch];
@@ -984,8 +985,9 @@ template <i64 Maximum, typename Native, i64 Begin, __int128_t End>
     const Instruction& preheader_term = preheader_block.insts[preheader_last.index()];
     const Instruction& latch_term = latch_block.insts[latch_last.index()];
     if (preheader_term.op != Opcode::Jmp ||
-        preheader_term.imm.block_targets[0].id != header_block || latch_term.op != Opcode::Jmp ||
-        latch_term.imm.block_targets[0].id != header_block)
+        range_int{preheader_term.imm.block_targets[0].id}.value() != header_block ||
+        latch_term.op != Opcode::Jmp ||
+        range_int{latch_term.imm.block_targets[0].id}.value() != header_block)
         return false;
 
     // The false edge must leave this loop. Check the full reachable CFG from
@@ -1415,7 +1417,7 @@ inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst)
     const bool store = inst.op == Opcode::CtxStoreSlotScalar;
     if (!count && !load && !store) return true;
     if (!fn.values || (store && inst.result != kNoValue) || inst.extra_operands ||
-        inst.operand_count != (store ? 1 : 0))
+        inst.operand_count != (store ? 1u : 0u))
         return false;
     const ValueId value = store ? inst.operands[0] : inst.result;
     if (value == kNoValue || value.id >= fn.value_count) return false;
@@ -1429,7 +1431,7 @@ inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {
     const bool schedule = inst.op == Opcode::TimerSchedule;
     const bool cancel = inst.op == Opcode::TimerHandleCancel;
     if (!schedule && !cancel && inst.op != Opcode::TimerHandleReschedule) return true;
-    if (!fn.values || inst.extra_operands || inst.operand_count != (schedule || cancel ? 1 : 2))
+    if (!fn.values || inst.extra_operands || inst.operand_count != (schedule || cancel ? 1u : 2u))
         return false;
     const auto has_type = [&](ValueId id, TypeKind kind) {
         if (id.id >= fn.value_count) return false;

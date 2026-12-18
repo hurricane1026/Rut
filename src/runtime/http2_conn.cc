@@ -289,7 +289,7 @@ template <typename Size>
                                       const hpack::Header* hs,
                                       i64 n,
                                       bool end_stream) {
-    if (out_cap < kFrameHeaderSize || n < 0) return 0;
+    if (out_cap < range_constant<kFrameHeaderSize>().value() || n < 0) return 0;
     range_int<0, kI64ExclusiveEnd> header_count;
     if (!header_count.try_set(n)) return 0;
     FramePayload payload;
@@ -525,7 +525,7 @@ template <typename Size>
                                        i64 nhdrs,
                                        const u8* body,
                                        i64 body_len) {
-    if (body_len < 0 || body_len > kMaxAllowedFrameSize) return 0;
+    if (body_len < 0 || body_len > range_constant<kMaxAllowedFrameSize>().value()) return 0;
     auto staged = enc;
     const i64 n = http2_write_response_impl(
         out, out_cap, staged, stream_id, status, hdrs, nhdrs, body, body_len, false, false);

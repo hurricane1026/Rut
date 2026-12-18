@@ -65,7 +65,7 @@ struct Builder {
     explicit Builder(Instruction (&instructions)[N]) : code(instructions), capacity(N) {}
     u32 add(u8 op, u8 dst, u8 src = 0, i16 off = 0, i32 imm = 0) {
         range_int<0, 256> index;
-        if (!index.try_set(count) || count >= capacity)
+        if (!index.try_set(count) || index.value() >= capacity)
             RUT_TRAP("handoff bytecode builder capacity exceeded");
         code[index.index()] = instruction(op, dst, src, off, imm);
         count = (index + range_constant<1>()).to<decltype(count)>();
@@ -74,8 +74,8 @@ struct Builder {
     void jump(i64 from, i64 to) {
         range_int<0, 256> source;
         range_int<0, 257> target;
-        if (!source.try_set(from) || !target.try_set(to) || from >= count || to > count ||
-            count > capacity)
+        if (!source.try_set(from) || !target.try_set(to) || from >= range_int{count}.value() ||
+            to > range_int{count}.value() || range_int{count}.value() > capacity)
             RUT_TRAP("handoff bytecode jump outside generated instructions");
         code[source.index()].offset = (target - source - range_constant<1>()).to<i16>();
     }

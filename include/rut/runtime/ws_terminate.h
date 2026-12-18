@@ -228,7 +228,8 @@ struct WsInspector {
     u32 echo_close_reason_len = 0;
     Str echo_close_reason() const { return {echo_close_storage, echo_close_reason_len}; }
     bool set_echo_close_reason(Str reason) {
-        if (reason.len.value() > kWsMaxCloseReasonBytes || (!reason.ptr && reason.len.value()))
+        if (reason.len.value() > range_constant<kWsMaxCloseReasonBytes>().value() ||
+            (!reason.ptr && reason.len.value()))
             return false;
         u32 physical_length = 0;
         if (!reason.len.to(&physical_length)) return false;

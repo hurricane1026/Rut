@@ -39,10 +39,11 @@ inline Str trim_ascii_string(Str text) {
     *output = {};
     if (!arena || !arena->backend.pool || mode < 0 || mode > 2 ||
         text.len.value() > range_int{kStringInputLimit}.value() ||
-        (text.len.value() && !text.ptr) || replacement.len.value() > kStringInputLimit ||
+        (text.len.value() && !text.ptr) ||
+        replacement.len.value() > range_constant<kStringInputLimit>().value() ||
         (replacement.len.value() && !replacement.ptr) ||
-        (mode == 2 &&
-         (!needle.ptr || !needle.len.value() || needle.len.value() > kStringNeedleLimit)))
+        (mode == 2 && (!needle.ptr || !needle.len.value() ||
+                       needle.len.value() > range_constant<kStringNeedleLimit>().value())))
         return false;
     range_int<0, __int128_t{kStringInputLimit} + 1> text_size;
     range_int<0, __int128_t{kStringNeedleLimit} + 1> needle_size;

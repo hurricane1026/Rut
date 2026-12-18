@@ -208,8 +208,9 @@ inline bool tls_partial_initial_connect_request_owner(const Connection& conn) {
         conn.retry_req_send_len != 0 || conn.protocol != ConnProtocol::Http11 ||
         !conn.req_strict_h1_complete || conn.req_malformed || !conn.recv_buf.valid() ||
         conn.recv_buf.is_released() || conn.req_header_end == 0 ||
-        conn.req_header_end > conn.req_initial_send_len ||
-        conn.req_initial_send_len > conn.recv_buf.len() || !conn.request_body_incomplete())
+        range_int{conn.req_header_end}.value() > conn.req_initial_send_len ||
+        conn.req_initial_send_len > range_int{conn.recv_buf.len()}.value() ||
+        !conn.request_body_incomplete())
         return false;
     if (conn.req_body_mode == BodyMode::ContentLength) {
         range_int<1> declared, remaining, initial;

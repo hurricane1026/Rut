@@ -80,7 +80,7 @@ void put(u8* p, u16 v) {
             output[used.index()] = '.';
             if (!used.try_set((used + range_constant<1>()).value())) return false;
         }
-        for (i64 i = 0; i < kN; ++i) {
+        for (i64 i = 0; i < range_int{kN}.value(); ++i) {
             if (!wire_idx.try_set_at_most(at, wire_last)) return false;
             const u8 kC = lower(p[wire_idx.index()]);
             if (!at.try_set((at + range_constant<1>()).value())) return false;
@@ -363,7 +363,8 @@ void DnsResolver::init() {
         return retry();
     if (q.phase == 1) {
 #if defined(__linux__)
-        if (getrandom(&q.id, sizeof(q.id), GRND_NONBLOCK) != sizeof(q.id)) return -1;
+        if (getrandom(&q.id, sizeof(q.id), GRND_NONBLOCK) != range_constant<sizeof(q.id)>().value())
+            return -1;
 #else
         if (getentropy(&q.id, sizeof(q.id))) return -1;
 #endif
@@ -387,7 +388,7 @@ void DnsResolver::init() {
     if (q.phase == 2) {
         const auto kN = send(q.fd, q.question + 2, q.question_size, platform::kSendFlags);
         if (kN < 0 && pending()) return 0;
-        if (kN != q.question_size) return retry();
+        if (kN != range_int{q.question_size}.value()) return retry();
         q.phase = 3;
         return 0;
     }
@@ -427,7 +428,7 @@ void DnsResolver::init() {
         const i64 next_sent = (sent + written).value();
         if (next_sent < 0 || next_sent > target || !next.try_set(next_sent)) return retry();
         q.sent = next.to<u32>();
-        if (q.sent == target.value()) q.phase = 6;
+        if (range_int{q.sent}.value() == target.value()) q.phase = 6;
         return 0;
     } else if (q.phase == 6) {
         using PacketLength = range_int<0, sizeof(q.packet) + 1>;

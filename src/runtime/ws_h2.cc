@@ -159,7 +159,7 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
             selected = headers[i].value;
     if (c.ws_subprotocol.len.value() && !selected.eq(c.ws_subprotocol)) return false;
     if (selected.len.value()) {
-        if (selected.len.value() > SlicePool::kSliceSize) return false;
+        if (selected.len.value() > range_constant<SlicePool::kSliceSize>().value()) return false;
         SliceLease header_lease = pool.alloc_lease();
         if (!header_lease) return false;
         c.response_header_slice.store(pool, header_lease.transfer());
@@ -169,8 +169,8 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     }
     if (!c.alloc_ws_buffers(pool)) return false;
     const i64 output_capacity = pool.capacity_of(c.ws_c2u_out.data());
-    if ((output_capacity != SlicePool::kSliceSize &&
-         output_capacity != SlicePool::kBulkSliceSize) ||
+    if ((output_capacity != range_constant<SlicePool::kSliceSize>().value() &&
+         output_capacity != range_constant<SlicePool::kBulkSliceSize>().value()) ||
         output_capacity != range_int{pool.capacity_of(c.ws_u2c_out.data())}.value())
         return false;
     session.output_capacity_ = output_capacity;

@@ -382,9 +382,9 @@ struct HirTupleShapeView {
         case HirTypeKind::WebSocketDirection:
             return true;
         case HirTypeKind::Struct:
-            return struct_index != 0xffffffffu;
+            return struct_index != 0xffffffffLL;
         case HirTypeKind::Variant:
-            return variant_index != 0xffffffffu;
+            return variant_index != 0xffffffffLL;
         case HirTypeKind::Tuple: {
             range_int<0, range_constant<kMaxTupleSlots>().value() + 1> count;
             if (!count.try_set(tuple.len)) return false;
@@ -504,14 +504,14 @@ static FrontendResult<u32> intern_hir_type_shape(HirModule* mod,
         type == HirTypeKind::IP || type == HirTypeKind::Response || is_ws_borrowed_type(type) ||
         is_ws_enum_type(type) || type == HirTypeKind::Bytes || type == HirTypeKind::TcpConnection ||
         type == HirTypeKind::UdpSocket;
-    if (type == HirTypeKind::Variant) shape.is_concrete = variant_index != 0xffffffffu;
-    if (type == HirTypeKind::Struct) shape.is_concrete = struct_index != 0xffffffffu;
+    if (type == HirTypeKind::Variant) shape.is_concrete = variant_index != 0xffffffffLL;
+    if (type == HirTypeKind::Struct) shape.is_concrete = struct_index != 0xffffffffLL;
     if (type == HirTypeKind::Array || type == HirTypeKind::Collected) {
         // Array is concrete iff its element shape is concrete and the element
         // shape is actually resolved. Element shape is already interned (the
         // caller passed array_elem_shape_index), so just look it up.
         range_int<0, HirModule::kMaxTypeShapes> element_index;
-        shape.is_concrete = array_elem_shape_index < mod->type_shapes.len &&
+        shape.is_concrete = array_elem_shape_index < range_int{mod->type_shapes.len}.value() &&
                             element_index.try_set(array_slot.value()) &&
                             mod->type_shapes[element_index.index()].is_concrete;
     }
@@ -794,7 +794,8 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
         }
         case HirTypeKind::Struct: {
             range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
-            if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+            if (!index.try_set(struct_index) || struct_index >= range_int{mod.structs.len}.value())
+                return false;
             if (struct_visiting[index.index()]) return true;
             struct_visiting[index.index()] = true;
             const auto& st = mod.structs[index.index()];
@@ -821,7 +822,9 @@ static bool hir_type_shape_satisfies_eq_constraint(const HirModule& mod,
         }
         case HirTypeKind::Variant: {
             range_int<0, range_constant<HirModule::kMaxVariants>().value()> index;
-            if (!index.try_set(variant_index) || variant_index >= mod.variants.len) return false;
+            if (!index.try_set(variant_index) ||
+                variant_index >= range_int{mod.variants.len}.value())
+                return false;
             if (variant_visiting[index.index()]) return true;
             variant_visiting[index.index()] = true;
             const auto& variant = mod.variants[index.index()];
@@ -908,7 +911,8 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
         }
         case HirTypeKind::Struct: {
             range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
-            if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+            if (!index.try_set(struct_index) || struct_index >= range_int{mod.structs.len}.value())
+                return false;
             if (struct_visiting[index.index()]) return true;
             struct_visiting[index.index()] = true;
             const auto& st = mod.structs[index.index()];
@@ -937,7 +941,9 @@ static bool hir_type_shape_satisfies_ord_constraint(const HirModule& mod,
         }
         case HirTypeKind::Variant: {
             range_int<0, range_constant<HirModule::kMaxVariants>().value()> index;
-            if (!index.try_set(variant_index) || variant_index >= mod.variants.len) return false;
+            if (!index.try_set(variant_index) ||
+                variant_index >= range_int{mod.variants.len}.value())
+                return false;
             if (variant_visiting[index.index()]) return true;
             variant_visiting[index.index()] = true;
             const auto& variant = mod.variants[index.index()];
@@ -1006,8 +1012,8 @@ static bool same_variant_instance_shape(const HirVariant& variant,
                                         i64 template_variant_index,
                                         const GenericBinding* bindings,
                                         i64 binding_count) {
-    if (variant.template_variant_index != template_variant_index) return false;
-    if (variant.instance_type_arg_count != binding_count) return false;
+    if (range_int{variant.template_variant_index}.value() != template_variant_index) return false;
+    if (range_int{variant.instance_type_arg_count}.value() != binding_count) return false;
     range_int<0, range_constant<HirVariant::kMaxTypeParams>().value() + 1> count;
     if (!count.try_set(binding_count)) return false;
     for (i64 i = 0; i < count.value(); i++) {
@@ -1221,8 +1227,8 @@ static bool same_struct_instance_shape(const HirStruct& st,
                                        i64 template_struct_index,
                                        const GenericBinding* bindings,
                                        i64 binding_count) {
-    if (st.template_struct_index != template_struct_index) return false;
-    if (st.instance_type_arg_count != binding_count) return false;
+    if (range_int{st.template_struct_index}.value() != template_struct_index) return false;
+    if (range_int{st.instance_type_arg_count}.value() != binding_count) return false;
     range_int<0, range_constant<HirStruct::kMaxTypeParams>().value() + 1> count;
     if (!count.try_set(binding_count)) return false;
     for (i64 i = 0; i < count.value(); i++) {
@@ -2106,9 +2112,10 @@ static bool impl_matches_type(const HirModule& mod,
                               i64 struct_index) {
     if (impl.type != type) return false;
     if (type == HirTypeKind::Struct) {
-        if (!impl.is_generic_template) return impl.struct_index == struct_index;
+        if (!impl.is_generic_template) return range_int{impl.struct_index}.value() == struct_index;
         range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
-        if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+        if (!index.try_set(struct_index) || struct_index >= range_int{mod.structs.len}.value())
+            return false;
         return mod.structs[index.index()].template_struct_index == impl.struct_index;
     }
     return impl.struct_index == 0xffffffffu;
@@ -2259,15 +2266,18 @@ static bool impl_targets_overlap(const HirModule& mod,
                                  bool is_generic_template) {
     if (impl.type != type) return false;
     if (type != HirTypeKind::Struct) return impl.struct_index == 0xffffffffu;
-    if (impl.is_generic_template && is_generic_template) return impl.struct_index == struct_index;
-    if (!impl.is_generic_template && !is_generic_template) return impl.struct_index == struct_index;
+    if (impl.is_generic_template && is_generic_template)
+        return range_int{impl.struct_index}.value() == struct_index;
+    if (!impl.is_generic_template && !is_generic_template)
+        return range_int{impl.struct_index}.value() == struct_index;
     if (impl.is_generic_template) {
         range_int<0, range_constant<HirModule::kMaxStructs>().value()> index;
-        if (!index.try_set(struct_index) || struct_index >= mod.structs.len) return false;
+        if (!index.try_set(struct_index) || struct_index >= range_int{mod.structs.len}.value())
+            return false;
         return mod.structs[index.index()].template_struct_index == impl.struct_index;
     }
     if (impl.struct_index >= mod.structs.len) return false;
-    return mod.structs[impl.struct_index].template_struct_index == struct_index;
+    return range_int{mod.structs[impl.struct_index].template_struct_index}.value() == struct_index;
 }
 
 [[nodiscard]]
@@ -2275,7 +2285,7 @@ static bool impl_matches_exact_target(const HirImpl& impl,
                                       HirTypeKind type,
                                       i64 struct_index,
                                       bool is_generic_template) {
-    return impl.type == type && impl.struct_index == struct_index &&
+    return impl.type == type && range_int{impl.struct_index}.value() == struct_index &&
            impl.is_generic_template == is_generic_template;
 }
 
@@ -2574,20 +2584,24 @@ static bool ast_type_ref_contains_response(const AstTypeRef& ref) {
 }
 
 [[nodiscard]] static AstTypeRef get_ast_type_arg_ref(const AstTypeRef& ref, i64 index) {
-    if (index >= 0 && index < ref.type_args.len && ref.type_args[index] != nullptr)
+    if (index >= 0 && index < range_int{ref.type_args.len}.value() &&
+        ref.type_args[index] != nullptr)
         return *ref.type_args[index];
     AstTypeRef out{};
-    if (index >= 0 && index < ref.type_arg_names.len) out.name = ref.type_arg_names[index];
-    if (index >= 0 && index < ref.type_arg_namespaces.len)
+    if (index >= 0 && index < range_int{ref.type_arg_names.len}.value())
+        out.name = ref.type_arg_names[index];
+    if (index >= 0 && index < range_int{ref.type_arg_namespaces.len}.value())
         out.namespace_name = ref.type_arg_namespaces[index];
     return out;
 }
 
 [[nodiscard]] static AstTypeRef get_ast_tuple_elem_ref(const AstTypeRef& ref, i64 index) {
-    if (index >= 0 && index < ref.tuple_elem_types.len && ref.tuple_elem_types[index] != nullptr)
+    if (index >= 0 && index < range_int{ref.tuple_elem_types.len}.value() &&
+        ref.tuple_elem_types[index] != nullptr)
         return *ref.tuple_elem_types[index];
     AstTypeRef out{};
-    if (index >= 0 && index < ref.tuple_elem_names.len) out.name = ref.tuple_elem_names[index];
+    if (index >= 0 && index < range_int{ref.tuple_elem_names.len}.value())
+        out.name = ref.tuple_elem_names[index];
     return out;
 }
 
@@ -3378,11 +3392,12 @@ static bool same_hir_type_shape(const HirExpr& lhs, const HirExpr& rhs) {
                                                i64 lhs_shape_index,
                                                i64 rhs_shape_index) {
     if (lhs_shape_index == rhs_shape_index) return true;
-    if (lhs_shape_index == 0xffffffffu || rhs_shape_index == 0xffffffffu) return false;
+    if (lhs_shape_index == 0xffffffffLL || rhs_shape_index == 0xffffffffLL) return false;
     range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> lhs_index;
     range_int<0, range_constant<HirModule::kMaxTypeShapes>().value()> rhs_index;
     if (!lhs_index.try_set(lhs_shape_index) || !rhs_index.try_set(rhs_shape_index) ||
-        lhs_shape_index >= mod.type_shapes.len || rhs_shape_index >= mod.type_shapes.len)
+        lhs_shape_index >= range_int{mod.type_shapes.len}.value() ||
+        rhs_shape_index >= range_int{mod.type_shapes.len}.value())
         return false;
     const auto& lhs = mod.type_shapes[lhs_index.index()];
     const auto& rhs = mod.type_shapes[rhs_index.index()];
@@ -3727,7 +3742,8 @@ static bool impl_matches_binding(const HirModule& mod,
                                                                 i64 arg_index,
                                                                 const HirModule* mod = nullptr) {
     range_int<0, range_constant<HirStruct::kMaxTypeParams>().value()> index;
-    if (!index.try_set(arg_index) || arg_index >= st.instance_type_arg_count) return false;
+    if (!index.try_set(arg_index) || arg_index >= range_int{st.instance_type_arg_count}.value())
+        return false;
     range_int<0, range_constant<kMaxTupleSlots>().value() + 1> tuple_count;
     if (st.instance_type_args[index.index()] == HirTypeKind::Tuple &&
         !tuple_count.try_set(st.instance_tuple_lens[index.index()]))
@@ -5476,8 +5492,8 @@ static void checked_arith_value_range(const HirModule* mod,
                 return dst_iv;
             }
             if (!source || source->kind != HirExprKind::JsonOp ||
-                source->int_value != u8(json::Op::BytesFind) || source->args.len != 3 ||
-                source->args[1] == nullptr)
+                source->int_value != range_int{u8(json::Op::BytesFind)}.value() ||
+                source->args.len != 3 || source->args[1] == nullptr)
                 return result;
             const auto& delimiter = *source->args[1];
             if (delimiter.kind != HirExprKind::BytesLit && delimiter.kind != HirExprKind::StrLit)
@@ -5744,7 +5760,7 @@ static void install_arithmetic_facts(
             auto* headers = names->arena.alloc_array<HirExpr::RespondHeader>(
                 guard.fail_term.response_headers.len);
             if (headers == nullptr) return frontend_error(FrontendError::OutOfMemory, guard.span);
-            for (i64 hi = 0; hi < guard.fail_term.response_headers.len; ++hi) {
+            for (i64 hi = 0; hi < range_int{guard.fail_term.response_headers.len}.value(); ++hi) {
                 const auto& hdr = guard.fail_term.response_headers[hi];
                 headers[hi] = {hdr.key, hdr.value};
             }
@@ -6271,12 +6287,13 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                                                         const HirLocal* locals,
                                                         u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        (expression.int_value != u8(json::Op::ConsumerAuthenticate) &&
-         expression.int_value != u8(json::Op::ConsumerAuthenticateQuery) &&
-         expression.int_value != u8(json::Op::ConsumerAuthenticateForm) &&
-         expression.int_value != u8(json::Op::ConsumerAuthenticateMtls)))
+        (expression.int_value != range_int{u8(json::Op::ConsumerAuthenticate)}.value() &&
+         expression.int_value != range_int{u8(json::Op::ConsumerAuthenticateQuery)}.value() &&
+         expression.int_value != range_int{u8(json::Op::ConsumerAuthenticateForm)}.value() &&
+         expression.int_value != range_int{u8(json::Op::ConsumerAuthenticateMtls)}.value()))
         return {};
-    const bool kMtls = expression.int_value == u8(json::Op::ConsumerAuthenticateMtls);
+    const bool kMtls =
+        expression.int_value == range_int{u8(json::Op::ConsumerAuthenticateMtls)}.value();
     if (expression.args.len != (kMtls ? 1u : 3u) || !expression.args[kMtls ? 0 : 1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
     const u32 kConfigIndex = kMtls ? 0u : 1u;
@@ -6343,7 +6360,8 @@ static FrontendResult<void> normalize_consumer_registry(HirExpr& expression,
                               expression.span,
                               lit_str("Consumer method must be compile-time configuration"));
     }
-    const bool kFields = expression.int_value != u8(json::Op::ConsumerAuthenticate);
+    const bool kFields =
+        expression.int_value != range_int{u8(json::Op::ConsumerAuthenticate)}.value();
     if (kFields && !consumer_credential_name_valid(method->str_value))
         return frontend_error(FrontendError::UnsupportedSyntax,
                               expression.span,
@@ -6380,7 +6398,7 @@ static FrontendResult<void> normalize_rs256_policy(HirExpr& expression,
                                                    const HirLocal* locals,
                                                    u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        expression.int_value != u8(json::Op::JwtVerifyRs256))
+        expression.int_value != range_int{u8(json::Op::JwtVerifyRs256)}.value())
         return {};
     if (expression.args.len != 2 || !expression.args[1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
@@ -6430,7 +6448,7 @@ static FrontendResult<void> normalize_es256_policy(HirExpr& expression,
                                                    const HirLocal* locals,
                                                    u32 local_count) {
     if (expression.kind != HirExprKind::JsonOp ||
-        expression.int_value != u8(json::Op::JwtVerifyEs256))
+        expression.int_value != range_int{u8(json::Op::JwtVerifyEs256)}.value())
         return {};
     if (expression.args.len != 2 || !expression.args[1])
         return frontend_error(FrontendError::UnsupportedSyntax, expression.span);
@@ -6502,10 +6520,10 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
     }
     if (expr.lhs != nullptr && hir_has_unbound_value(*expr.lhs, owned, depth + 1)) return true;
     if (expr.rhs != nullptr && hir_has_unbound_value(*expr.rhs, owned, depth + 1)) return true;
-    for (i64 i = 0; i < expr.args.len; ++i)
+    for (i64 i = 0; i < range_int{expr.args.len}.value(); ++i)
         if (expr.args[i] != nullptr && hir_has_unbound_value(*expr.args[i], owned, depth + 1))
             return true;
-    for (i64 i = 0; i < expr.field_inits.len; ++i)
+    for (i64 i = 0; i < range_int{expr.field_inits.len}.value(); ++i)
         if (expr.field_inits[i].value != nullptr &&
             hir_has_unbound_value(*expr.field_inits[i].value, owned, depth + 1))
             return true;
@@ -6556,7 +6574,7 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
                 local.shape_index = value.shape_index;
                 local.is_runtime_synthetic = true;
                 local.tuple_len = value.tuple_len;
-                for (i64 ti = 0; ti < value.tuple_len; ++ti) {
+                for (i64 ti = 0; ti < range_int{value.tuple_len}.value(); ++ti) {
                     local.tuple_types[ti] = value.tuple_types[ti];
                     local.tuple_variant_indices[ti] = value.tuple_variant_indices[ti];
                     local.tuple_struct_indices[ti] = value.tuple_struct_indices[ti];
@@ -6676,7 +6694,8 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
                                                   u32 local_count,
                                                   const MatchPayloadBinding* binding,
                                                   u32 depth = 0) {
-    if (depth > json::kMaxDepth) return frontend_error(FrontendError::TooManyItems, ast.span);
+    range_int<0, json::kMaxDepth + 1> bounded_depth;
+    if (!bounded_depth.try_set(depth)) return frontend_error(FrontendError::TooManyItems, ast.span);
     if (ast.kind == AstExprKind::ObjectLit || ast.kind == AstExprKind::ArrayLit) {
         const bool object = ast.kind == AstExprKind::ObjectLit;
         auto result = make_json_op(object ? json::Op::EmptyObject : json::Op::EmptyArray,
@@ -6693,7 +6712,13 @@ static FrontendResult<HirExpr> analyze_json_value(const AstExpr& ast,
             const AstExpr* child = object ? ast.field_inits[i].value : ast.args[i];
             const auto guard_begin = checked_guard_count(route->guards.len);
             auto value =
-                analyze_json_value(*child, route, mod, locals, local_count, binding, depth + 1);
+                analyze_json_value(*child,
+                                   route,
+                                   mod,
+                                   locals,
+                                   local_count,
+                                   binding,
+                                   (bounded_depth + range_constant<1>()).to<decltype(depth)>());
             if (!value) return value;
             const auto guard_end = checked_guard_count(route->guards.len);
             if (guard_end != guard_begin.value()) {
@@ -6779,7 +6804,8 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
                                                    const HirModule& mod,
                                                    Span span,
                                                    u32 depth = 0) {
-    if (depth > json::kMaxDepth || index >= mod.structs.len)
+    range_int<0, json::kMaxDepth + 1> bounded_depth;
+    if (!bounded_depth.try_set(depth) || index >= mod.structs.len)
         return frontend_error(
             FrontendError::UnsupportedSyntax, span, lit_str("recursive JSON decoding shape"));
     HirExpr stable_source = source;
@@ -6846,8 +6872,13 @@ static FrontendResult<HirExpr> analyze_json_decode(const HirExpr& source,
         if (!selected) return selected;
         FrontendResult<HirExpr> decoded = selected;
         if (field.type == HirTypeKind::Struct) {
-            decoded = analyze_json_decode(
-                selected.value(), field.struct_index, route, mod, span, depth + 1);
+            decoded =
+                analyze_json_decode(selected.value(),
+                                    field.struct_index,
+                                    route,
+                                    mod,
+                                    span,
+                                    (bounded_depth + range_constant<1>()).to<decltype(depth)>());
         } else {
             json::Op op;
             if (field.type == HirTypeKind::Str)
@@ -6989,7 +7020,7 @@ static FrontendResult<HirExpr> analyze_json_call(const AstExpr& expr,
                     lit_str("JSON argument type mismatch; unwrap optional values first"));
             values[i] = value.value();
         }
-        for (i64 i = 0; i < entry.arity; ++i) {
+        for (i64 i = 0; i < range_int{entry.arity}.value(); ++i) {
             if (guard_end[i] == guard_begin[i].value()) continue;
             auto wrapped =
                 embed_operand_guards(values[i], *route, mod, guard_begin[i], guard_end[i]);
@@ -8091,7 +8122,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                       arg.span,
                                       lit_str("placeholder outside pipe"));
             const i64 kSlot = arg.int_value;
-            if (kSlot <= 0 || kSlot > kMaxTupleSlots)
+            if (kSlot <= 0 || kSlot > range_constant<kMaxTupleSlots>().value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       arg.span,
                                       lit_str("placeholder slot out of range"));
@@ -8102,7 +8133,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                           lit_str("non-tuple source with non-unit placeholder"));
                 return *pipe_placeholder_source;
             }
-            if (kSlot > pipe_placeholder_source->tuple_len)
+            if (kSlot > range_int{pipe_placeholder_source->tuple_len}.value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       arg.span,
                                       lit_str("placeholder slot exceeds tuple arity"));
@@ -8761,7 +8792,7 @@ static const HirExpr* find_error_field_init(const HirExpr& expr, Str field_name)
                                                                        bool keep_constructor) {
     if (depth > 8) return frontend_error(FrontendError::UnsupportedSyntax, span);
     if (base.kind == HirExprKind::LocalRef) {
-        if (base.local_index >= local_count)
+        if (range_int{base.local_index}.value() >= local_count)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         return analyze_known_error_field(locals[base.local_index].init,
                                          field_name,
@@ -9212,9 +9243,9 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
         return true;
     if (value.lhs && hir_has_checked_arithmetic(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_has_checked_arithmetic(*value.rhs, depth + 1)) return true;
-    for (i64 i = 0; i < value.args.len; ++i)
+    for (i64 i = 0; i < range_int{value.args.len}.value(); ++i)
         if (value.args[i] && hir_has_checked_arithmetic(*value.args[i], depth + 1)) return true;
-    for (i64 i = 0; i < value.field_inits.len; ++i)
+    for (i64 i = 0; i < range_int{value.field_inits.len}.value(); ++i)
         if (value.field_inits[i].value &&
             hir_has_checked_arithmetic(*value.field_inits[i].value, depth + 1))
             return true;
@@ -9233,9 +9264,9 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
                 hir_contains_checked_carrier(*value.args[0], depth + 1));
     if (value.lhs && hir_contains_checked_carrier(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) return true;
-    for (i64 i = 0; i < value.args.len; ++i)
+    for (i64 i = 0; i < range_int{value.args.len}.value(); ++i)
         if (value.args[i] && hir_contains_checked_carrier(*value.args[i], depth + 1)) return true;
-    for (i64 i = 0; i < value.field_inits.len; ++i)
+    for (i64 i = 0; i < range_int{value.field_inits.len}.value(); ++i)
         if (value.field_inits[i].value &&
             hir_contains_checked_carrier(*value.field_inits[i].value, depth + 1))
             return true;
@@ -9271,7 +9302,9 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     range_int<0, 129> admitted_depth;
     if (!admitted_depth.try_set(depth)) return true;
     const i64 next_depth = (admitted_depth + range_constant<1>()).value();
-    if (value.kind == HirExprKind::JsonOp && value.int_value == u8(json::Op::NetError)) return true;
+    if (value.kind == HirExprKind::JsonOp &&
+        value.int_value == range_int{u8(json::Op::NetError)}.value())
+        return true;
     if (value.lhs && hir_has_net_error_query(*value.lhs, next_depth)) return true;
     if (value.rhs && hir_has_net_error_query(*value.rhs, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
@@ -9291,7 +9324,7 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
 
 [[nodiscard]] static bool function_has_embedded_respond_guard(const HirFunction& fn) {
     if (fn.body.kind == HirExprKind::RespondGuardThen) return true;
-    for (i64 i = 0; i < fn.exprs.len; ++i)
+    for (i64 i = 0; i < range_int{fn.exprs.len}.value(); ++i)
         if (fn.exprs[i].kind == HirExprKind::RespondGuardThen) return true;
     return false;
 }
@@ -9729,7 +9762,7 @@ struct LexicalCallArguments {
         return out;
     }
     if (expr.kind == HirExprKind::LocalRef) {
-        if (expr.local_index >= arg_count)
+        if (range_int{expr.local_index}.value() >= arg_count)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         HirExpr arg = args[expr.local_index];
         arg.span = expr.span;
@@ -10899,9 +10932,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                                          ? scratch->ws_handler.max_message_size
                                                          : kWsTerminateMessageCapacity)
                                                   : 123u;
+                    const i64 kMinimum = range_int{kBounds.minimum}.value();
                     if ((value->type == HirTypeKind::Str && !kBounds.valid_utf8) ||
-                        kBounds.minimum > (kForward ? kWsMaxMessageCapacity : 123u) ||
-                        (kMaximum && kBounds.minimum > kMaximum))
+                        kMinimum > (kForward ? kWsMaxMessageCapacity : 123) ||
+                        (kMaximum && kMinimum > kMaximum))
                         return frontend_error(FrontendError::UnsupportedSyntax, call.args[i]->span);
                 }
                 operands[i] = value.value();
@@ -11027,7 +11061,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         auto then_expr = analyze_function_body_stmt(
             *stmt.then_stmt, scratch, mod, then_scoped, then_count, binding, false);
         if (!then_expr) return core::make_unexpected(then_expr.error());
-        for (i64 i = 0; i < local_count; ++i) then_scoped[i] = locals[i];
+        for (i64 i = 0; i < range_int{local_count}.value(); ++i) then_scoped[i] = locals[i];
         install_arithmetic_facts(cond_expr, false, then_scoped, local_count);
         auto else_expr = analyze_function_body_stmt(
             *stmt.else_stmt, scratch, mod, then_scoped, local_count, binding, false);
@@ -11940,7 +11974,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                 guard.fail_term.response_headers.len);
                             if (headers == nullptr)
                                 return frontend_error(FrontendError::OutOfMemory, inner.span);
-                            for (i64 hi = 0; hi < guard.fail_term.response_headers.len; ++hi) {
+                            for (i64 hi = 0;
+                                 hi < range_int{guard.fail_term.response_headers.len}.value();
+                                 ++hi) {
                                 const auto& hdr = guard.fail_term.response_headers[hi];
                                 headers[hi] = {hdr.key, hdr.value};
                             }
@@ -12406,7 +12442,7 @@ static FrontendResult<HirWsClosePolicy> analyze_message_close_policy(const AstEx
         auto reason = analyze_ws_value(*call.args[1], scope, mod);
         if (!reason) return core::make_unexpected(reason.error());
         if (reason->kind != HirExprKind::StrLit || reason->type != HirTypeKind::Str ||
-            reason->str_value.len.value() > kWsMaxCloseReasonBytes ||
+            reason->str_value.len.value() > range_constant<kWsMaxCloseReasonBytes>().value() ||
             !utf8_valid(reinterpret_cast<const u8*>(reason->str_value.ptr),
                         reason->str_value.len.value()))
             return frontend_error(FrontendError::UnsupportedSyntax, call.args[1]->span);
@@ -13305,22 +13341,24 @@ static bool ws_typed_json_path(const HirExpr& expr, Str& path) {
     const HirExpr* root = &expr;
     path = {};
     if (root->kind == HirExprKind::JsonOp && root->type == HirTypeKind::Json && !root->may_nil &&
-        !root->may_error && root->int_value == u8(json::Op::Get) && root->args.len == 2 &&
-        root->args[0] && root->args[1] && root->args[1]->kind == HirExprKind::StrLit) {
+        !root->may_error && root->int_value == range_int{u8(json::Op::Get)}.value() &&
+        root->args.len == 2 && root->args[0] && root->args[1] &&
+        root->args[1]->kind == HirExprKind::StrLit) {
         path = root->args[1]->str_value;
         if (path.len.value() > json::kMaxBytes || (!path.ptr && path.len.value())) return false;
         root = root->args[0];
     }
     return root->kind == HirExprKind::JsonOp && root->type == HirTypeKind::Json && !root->may_nil &&
-           !root->may_error && root->int_value == u8(json::Op::Parse) && root->args.len == 1 &&
-           root->args[0] && ws_typed_field(*root->args[0], lit_str("text")) &&
+           !root->may_error && root->int_value == range_int{u8(json::Op::Parse)}.value() &&
+           root->args.len == 1 && root->args[0] &&
+           ws_typed_field(*root->args[0], lit_str("text")) &&
            root->args[0]->lhs->kind == HirExprKind::LocalRef &&
            root->args[0]->lhs->local_index == 0;
 }
 
 static bool ws_typed_json_scalar(const HirExpr& expr, json::Op op, Str& path) {
     return expr.kind == HirExprKind::JsonOp && !expr.may_nil && !expr.may_error &&
-           expr.int_value == u8(op) && expr.args.len == 1 && expr.args[0] &&
+           expr.int_value == range_int{u8(op)}.value() && expr.args.len == 1 && expr.args[0] &&
            ws_typed_json_path(*expr.args[0], path);
 }
 
@@ -14013,11 +14051,11 @@ static const WsJsonBinding* ws_json_helper_proof(const HirExpr& source,
     if (value.type != HirTypeKind::Json || value.may_nil || value.may_error ||
         value.kind != HirExprKind::JsonOp || value.args.len == 0 || !value.args[0])
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
-    if (value.int_value == u8(json::Op::Parse) && value.args.len == 1 &&
+    if (value.int_value == range_int{u8(json::Op::Parse)}.value() && value.args.len == 1 &&
         ws_typed_field(*value.args[0], lit_str("text")))
         return Str{};
-    if (value.int_value != u8(json::Op::Get) || value.args.len != 2 || !value.args[1] ||
-        value.args[1]->kind != HirExprKind::StrLit)
+    if (value.int_value != range_int{u8(json::Op::Get)}.value() || value.args.len != 2 ||
+        !value.args[1] || value.args[1]->kind != HirExprKind::StrLit)
         return frontend_error(FrontendError::UnsupportedSyntax, value.span);
     auto source = ws_json_proof_path(*value.args[0], mod, proofs, next_depth);
     if (!source) return core::make_unexpected(source.error());
@@ -14132,7 +14170,7 @@ static FrontendResult<u32> lower_ws_json_optional(const HirExpr& value,
             value.span,
             lit_str("message optional bindings require a supported value or JSON projection"));
     for (const auto& projection : kWsJsonProjections) {
-        if (value.int_value != u8(projection.op)) continue;
+        if (value.int_value != range_int{u8(projection.op)}.value()) continue;
         binding.kind = projection.kind;
         WsLenGuard node{};
         node.verdict = verdict;
@@ -15647,7 +15685,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 if (slot == 0 && !checked->checked_arithmetic_safe) {
                     bool proven = false;
                     if (checked->kind == HirExprKind::LocalRef) {
-                        for (i64 li = 0; li < local_count; ++li) {
+                        for (i64 li = 0; li < range_int{local_count}.value(); ++li) {
                             if (locals[li].ref_index == checked->local_index &&
                                 (locals[li].checked_arithmetic_success ||
                                  locals[li].init.checked_arithmetic_safe)) {
@@ -15967,7 +16005,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         bool bound_error_has_checked_init = false;
         if (base->kind == HirExprKind::LocalRef && base->local_index < local_count) {
             i64 local_index = base->local_index;
-            for (i64 depth = 0; depth <= local_count; ++depth) {
+            for (i64 depth = 0; depth <= range_int{local_count}.value(); ++depth) {
                 const auto& init = locals[local_index].init;
                 if (hir_requires_ordered_evaluation(init)) {
                     bound_error_has_checked_init = true;
@@ -16305,7 +16343,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         HirTypeKind integer_target = HirTypeKind::Unknown;
         bool integer_target_has_int_range = false;
         IntRange integer_target_int_range{};
-        for (i64 i = 0; i < out.args.len; i++) {
+        for (i64 i = 0; i < range_int{out.args.len}.value(); i++) {
             auto* elem = out.args[i];
             if (integer_bits(elem->type) && !elem->bare_integer) {
                 if (integer_target == HirTypeKind::Unknown) {
@@ -16317,14 +16355,14 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         if (integer_target == HirTypeKind::Unknown && integer_bits(first_elem_snapshot.type)) {
             integer_target = first_elem_snapshot.type;
-            for (i64 i = 1; i < out.args.len; i++) {
+            for (i64 i = 1; i < range_int{out.args.len}.value(); i++) {
                 auto* elem = out.args[i];
                 if (integer_bits(elem->type) > integer_bits(integer_target))
                     integer_target = elem->type;
             }
         }
         if (integer_target != HirTypeKind::Unknown) {
-            for (i64 i = 0; i < out.args.len; i++) {
+            for (i64 i = 0; i < range_int{out.args.len}.value(); i++) {
                 if (out.args[i]->bare_integer)
                     adopt_literal(*out.args[i],
                                   integer_target,
@@ -16335,7 +16373,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         // All elements must agree after contextual literal adoption. This
         // also rejects a non-literal width mismatch and out-of-range literal.
-        for (i64 i = 1; i < out.args.len; i++) {
+        for (i64 i = 1; i < range_int{out.args.len}.value(); i++) {
             if (!same_hir_type_shape(mod, first_elem_snapshot, *out.args[i]))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span);
         }
@@ -17074,7 +17112,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             bool tuple_source_needs_binding = false;
             if (lhs->type == HirTypeKind::Tuple && !lhs->may_nil && !lhs->may_error) {
                 if (lhs->kind == HirExprKind::Tuple && lhs->args.len == lhs->tuple_len) {
-                    for (i64 slot = 0; slot < lhs->args.len; ++slot) {
+                    for (i64 slot = 0; slot < range_int{lhs->args.len}.value(); ++slot) {
                         if (lhs->args[slot] != nullptr &&
                             (call_argument_needs_evaluation(*lhs->args[slot]) ||
                              hir_contains_respond_guard_then(*lhs->args[slot]))) {
@@ -19505,11 +19543,12 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 type == HirTypeKind::Int || type == HirTypeKind::Bytes || type == HirTypeKind::Str)
                 return true;
             if (type != HirTypeKind::Struct || struct_index < 0 ||
-                struct_index >= mod.structs.len || mod.structs[struct_index].conforms_error ||
+                struct_index >= range_int{mod.structs.len}.value() ||
+                mod.structs[struct_index].conforms_error ||
                 mod.structs[struct_index].fields.len == 0)
                 return false;
             const auto& fields = mod.structs[struct_index].fields;
-            for (i64 i = 0; i < fields.len; ++i)
+            for (i64 i = 0; i < range_int{fields.len}.value(); ++i)
                 if (!self(self, fields[i].type, fields[i].struct_index, depth + 1)) return false;
             return true;
         };
@@ -20496,7 +20535,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     bool has_checked_argument = false;
     bool has_ordered_argument = false;
     bool has_guarded_argument = false;
-    for (i64 ai = 0; ai < effective_arg_count; ++ai) {
+    for (i64 ai = 0; ai < range_int{effective_arg_count}.value(); ++ai) {
         has_checked_argument |= hir_has_checked_arithmetic(analyzed_args[ai]);
         has_ordered_argument |= hir_needs_guard_ordering(analyzed_args[ai]);
         has_guarded_argument |= hir_contains_respond_guard_then(analyzed_args[ai]);
@@ -20530,7 +20569,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         (fn.respond_guards.len == 0 && hir_needs_guard_ordering(selected_body.value())) ||
         uses_lexical_values(route);
     if (should_embed_arg_guards && route->guards.len > call_guard_begin) {
-        for (i64 ai = 0; ai < effective_arg_count; ++ai) {
+        for (i64 ai = 0; ai < range_int{effective_arg_count}.value(); ++ai) {
             if (arg_guard_end[ai] <= arg_guard_begin[ai].value()) continue;
             auto wrapped = embed_operand_guards(
                 analyzed_args[ai], *route, mod, arg_guard_begin[ai], arg_guard_end[ai]);
@@ -21140,8 +21179,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                     break;
                 case HirExprKind::JsonOp:
                     // String/Bytes field extraction is pure and allocation-free.
-                    if (e.int_value != u8(json::Op::BytesSlice) &&
-                        e.int_value != u8(json::Op::BytesFind))
+                    if (e.int_value != range_int{u8(json::Op::BytesSlice)}.value() &&
+                        e.int_value != range_int{u8(json::Op::BytesFind)}.value())
                         return false;
                     break;
                 default:
@@ -21298,12 +21337,12 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
     if (expr.rhs != nullptr &&
         hir_expr_reads_mutable_local(*expr.rhs, locals, local_count, depth + 1))
         return true;
-    for (i64 ai = 0; ai < expr.args.len; ai++) {
+    for (i64 ai = 0; ai < range_int{expr.args.len}.value(); ai++) {
         if (expr.args[ai] != nullptr &&
             hir_expr_reads_mutable_local(*expr.args[ai], locals, local_count, depth + 1))
             return true;
     }
-    for (i64 fi = 0; fi < expr.field_inits.len; fi++) {
+    for (i64 fi = 0; fi < range_int{expr.field_inits.len}.value(); fi++) {
         if (expr.field_inits[fi].value != nullptr &&
             hir_expr_reads_mutable_local(
                 *expr.field_inits[fi].value, locals, local_count, depth + 1))
@@ -22101,8 +22140,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                       decision_depth);
     }
     if (stmt.kind == AstStmtKind::Match) {
-        if (arm->race_wait_index == 0xffffffff || decision_depth < 0 || decision_depth >= 4 ||
-            route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
+        if (arm->race_wait_index == 0xffffffffLL || decision_depth < 0 || decision_depth >= 4 ||
+            range_int{route->terminal_decisions.len}.value() >= HirRoute::kMaxTerminalDecisions)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         auto subject = analyze_expr(stmt.expr, route, mod, locals, legacy_local_count, binding);
         if (!subject) return core::make_unexpected(subject.error());
@@ -22382,7 +22421,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 local.error_variant_index = init->error_variant_index;
                 local.shape_index = init->shape_index;
                 local.init = init.value();
-                if (arm->race_wait_index != 0xffffffffu) {
+                if (arm->race_wait_index != 0xffffffffLL) {
                     if (!route->exprs.push(local.init))
                         return frontend_error(FrontendError::OutOfMemory, inner.span);
                     const i64 expr_index = route->exprs.last_index();
@@ -22405,7 +22444,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 auto bound = analyze_expr(
                     inner.expr, route, mod, scoped_locals.data, scoped_locals.len, binding);
                 if (!bound) return core::make_unexpected(bound.error());
-                if (arm->race_wait_index != 0xffffffff && bound->kind != HirExprKind::LocalRef) {
+                if (arm->race_wait_index != 0xffffffffLL && bound->kind != HirExprKind::LocalRef) {
                     const auto hidden_ref =
                         next_local_ref_index(route, scoped_locals.data, scoped_locals.len);
                     if (hidden_ref >= HirRoute::kMaxLocals)
@@ -22560,7 +22599,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     auto init = make_guard_bound_init(route, bound.value(), inner.span);
                     if (!init) return core::make_unexpected(init.error());
                     local.init = init.value();
-                    if (arm->race_wait_index != 0xffffffffu) {
+                    if (arm->race_wait_index != 0xffffffffLL) {
                         if (!route->exprs.push(local.init))
                             return frontend_error(FrontendError::OutOfMemory, inner.span);
                         arm->guards.back().success_bind_expr_index = route->exprs.last_index();
@@ -22648,13 +22687,13 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
     }
     if (stmt.kind == AstStmtKind::If) {
         const bool compound_race_if =
-            arm->race_wait_index != 0xffffffffu && stmt.then_stmt != nullptr &&
+            arm->race_wait_index != 0xffffffffLL && stmt.then_stmt != nullptr &&
             stmt.else_stmt != nullptr &&
             (stmt.bind_value ||
              !(is_ast_hir_terminator(*stmt.then_stmt) && is_ast_hir_terminator(*stmt.else_stmt)));
         if (compound_race_if) {
             if (decision_depth < 0 || decision_depth >= 4 ||
-                route->terminal_decisions.len >= HirRoute::kMaxTerminalDecisions)
+                range_int{route->terminal_decisions.len}.value() >= HirRoute::kMaxTerminalDecisions)
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
             HirExpr cond_expr{};
             HirExpr bound_expr{};
@@ -23340,12 +23379,12 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         // (unless the cond folded to constant false — then the arm is
         // unreachable and the binding is skipped).
         FixedVec<HirLocal, HirRoute::kMaxLocals> then_locals;
-        for (i64 i = 0; i < local_count; i++) {
+        for (i64 i = 0; i < range_int{local_count}.value(); i++) {
             if (!then_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
         FixedVec<HirLocal, HirRoute::kMaxLocals> else_locals;
-        for (i64 i = 0; i < local_count; i++) {
+        for (i64 i = 0; i < range_int{local_count}.value(); i++) {
             if (!else_locals.push(locals[i]))
                 return frontend_error(FrontendError::TooManyItems, stmt.span);
         }
@@ -24190,7 +24229,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             auto protocol =
                 decoded_expression_string(stmt.ws_subprotocol, mod, stmt.ws_subprotocol_span);
             if (!protocol) return core::make_unexpected(protocol.error());
-            if (protocol->len.value() > SlicePool::kSliceSize ||
+            if (protocol->len.value() > range_constant<SlicePool::kSliceSize>().value() ||
                 !ws_valid_subprotocol(protocol.value()))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -24663,7 +24702,7 @@ static FrontendResult<void> validate_imported_selected_names(
             const Str name = import_visible_name(
                 imported, imported.module->structs[source_structure.index()].name);
             const auto found = range_int{find_struct_index(target, name)};
-            if (found.value() < target.structs.len)
+            if (found.value() < range_int{target.structs.len}.value())
                 *structure_id = found.to<decltype(HirStruct::FieldDecl::struct_index)>();
         }
         range_int<0, HirModule::kMaxVariants> source_variant;
@@ -24672,7 +24711,7 @@ static FrontendResult<void> validate_imported_selected_names(
             const Str name = import_visible_name(
                 imported, imported.module->variants[source_variant.index()].name);
             const auto found = range_int{find_variant_index(target, name)};
-            if (found.value() < target.variants.len)
+            if (found.value() < range_int{target.variants.len}.value())
                 *variant_id = found.to<decltype(HirStruct::FieldDecl::variant_index)>();
         }
     };
@@ -26097,7 +26136,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
 
     bool has_http_arm = false;
-    for (i64 ai = 0; ai < stmt.match_arms.len; ++ai) {
+    for (i64 ai = 0; ai < range_int{stmt.match_arms.len}.value(); ++ai) {
         const auto* pattern = stmt.match_arms[ai].pattern;
         if (pattern && pattern->kind == AstExprKind::Call &&
             pattern->name.eq(lit_str("httpCall")) &&
@@ -26110,7 +26149,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
             route.is_lexical_helper || route.for_loops.len != 0 || route.has_password_prefix)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
         const auto has_resumable_value = [&]() {
-            for (i64 li = 0; li < route.locals.len; ++li)
+            for (i64 li = 0; li < range_int{route.locals.len}.value(); ++li)
                 if (hir_has_resumable_call(route.locals[li].init)) return true;
             for (i64 ei = 0; ei < range_int{route.exprs.len}.value(); ++ei)
                 if (hir_has_resumable_call(route.exprs[ei])) return true;
@@ -26277,7 +26316,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     i64 timer_ms = 0;
     const AstStatement::MatchArm* timer_arm = nullptr;
     const AstStatement::MatchArm* recv_arm = nullptr;
-    for (i64 ai = 0; ai < stmt.match_arms.len; ai++) {
+    for (i64 ai = 0; ai < range_int{stmt.match_arms.len}.value(); ai++) {
         const auto& arm = stmt.match_arms[ai];
         i64 arm_timer_ms = 0;
         if (wait_timer_call_ms(*arm.pattern, &arm_timer_ms)) {
@@ -26733,7 +26772,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
         }
         if (array->kind == HirExprKind::ArrayLit && array->args.len != 0) {
             loop_range.known = true;
-            for (i64 ai = 0; ai < array->args.len; ai++) {
+            for (i64 ai = 0; ai < range_int{array->args.len}.value(); ai++) {
                 if (array->args[ai] == nullptr) {
                     loop_range.known = false;
                     break;
@@ -26921,7 +26960,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     next_local_ref_index(route, route->locals.data, route->locals.len);
                 carrier.type = HirTypeKind::Tuple;
                 carrier.tuple_len = init->tuple_len;
-                for (i64 ti = 0; ti < init->tuple_len; ti++) {
+                for (i64 ti = 0; ti < range_int{init->tuple_len}.value(); ti++) {
                     carrier.tuple_types[ti] = init->tuple_types[ti];
                     carrier.tuple_variant_indices[ti] = init->tuple_variant_indices[ti];
                     carrier.tuple_struct_indices[ti] = init->tuple_struct_indices[ti];
@@ -26945,7 +26984,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier_ref.local_index = carrier.ref_index;
                 carrier_ref.shape_index = carrier.shape_index;
                 carrier_ref.tuple_len = carrier.tuple_len;
-                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                for (i64 ti = 0; ti < range_int{carrier.tuple_len}.value(); ti++) {
                     carrier_ref.tuple_types[ti] = carrier.tuple_types[ti];
                     carrier_ref.tuple_variant_indices[ti] = carrier.tuple_variant_indices[ti];
                     carrier_ref.tuple_struct_indices[ti] = carrier.tuple_struct_indices[ti];
@@ -27057,7 +27096,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier.generic_has_ord_constraint = original_init.generic_has_ord_constraint;
                 carrier.generic_protocol_index = original_init.generic_protocol_index;
                 carrier.generic_protocol_count = original_init.generic_protocol_count;
-                for (i64 cpi = 0; cpi < carrier.generic_protocol_count; cpi++)
+                for (i64 cpi = 0; cpi < range_int{carrier.generic_protocol_count}.value(); cpi++)
                     carrier.generic_protocol_indices[cpi] =
                         original_init.generic_protocol_indices[cpi];
                 carrier.may_nil = original_init.may_nil;
@@ -27065,7 +27104,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier.variant_index = original_init.variant_index;
                 carrier.struct_index = original_init.struct_index;
                 carrier.tuple_len = original_init.tuple_len;
-                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                for (i64 ti = 0; ti < range_int{carrier.tuple_len}.value(); ti++) {
                     carrier.tuple_types[ti] = original_init.tuple_types[ti];
                     carrier.tuple_variant_indices[ti] = original_init.tuple_variant_indices[ti];
                     carrier.tuple_struct_indices[ti] = original_init.tuple_struct_indices[ti];
@@ -27184,7 +27223,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier.generic_has_ord_constraint = bound_expr.generic_has_ord_constraint;
                 carrier.generic_protocol_index = bound_expr.generic_protocol_index;
                 carrier.generic_protocol_count = bound_expr.generic_protocol_count;
-                for (i64 cpi = 0; cpi < carrier.generic_protocol_count; cpi++)
+                for (i64 cpi = 0; cpi < range_int{carrier.generic_protocol_count}.value(); cpi++)
                     carrier.generic_protocol_indices[cpi] =
                         bound_expr.generic_protocol_indices[cpi];
                 carrier.may_nil = bound_expr.may_nil;
@@ -27192,7 +27231,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 carrier.variant_index = bound_expr.variant_index;
                 carrier.struct_index = bound_expr.struct_index;
                 carrier.tuple_len = bound_expr.tuple_len;
-                for (i64 ti = 0; ti < carrier.tuple_len; ti++) {
+                for (i64 ti = 0; ti < range_int{carrier.tuple_len}.value(); ti++) {
                     carrier.tuple_types[ti] = bound_expr.tuple_types[ti];
                     carrier.tuple_variant_indices[ti] = bound_expr.tuple_variant_indices[ti];
                     carrier.tuple_struct_indices[ti] = bound_expr.tuple_struct_indices[ti];
@@ -27324,7 +27363,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 local.variant_index = bound_expr.variant_index;
                 local.struct_index = bound_expr.struct_index;
                 local.tuple_len = bound_expr.tuple_len;
-                for (i64 ti = 0; ti < bound_expr.tuple_len; ti++) {
+                for (i64 ti = 0; ti < range_int{bound_expr.tuple_len}.value(); ti++) {
                     local.tuple_types[ti] = bound_expr.tuple_types[ti];
                     local.tuple_variant_indices[ti] = bound_expr.tuple_variant_indices[ti];
                     local.tuple_struct_indices[ti] = bound_expr.tuple_struct_indices[ti];
@@ -28561,7 +28600,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
             if (!has_wildcard) return frontend_error(FrontendError::UnsupportedSyntax, bstmt.span);
             bool has_loop_exit = false;
             bool has_timer_body = false;
-            for (i64 ai = 0; ai < body_match.arms.len; ++ai) {
+            for (i64 ai = 0; ai < range_int{body_match.arms.len}.value(); ++ai) {
                 const auto& arm = body_match.arms[ai];
                 has_loop_exit |= arm.body_kind == HirForLoopMatchArm::BodyKind::LoopBreak ||
                                  arm.body_kind == HirForLoopMatchArm::BodyKind::LoopContinue;
@@ -28835,7 +28874,7 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
         auto ok = check_expr(route.locals[i].init);
         if (!ok) return ok;
     }
-    for (i64 i = 0; i < route.assigns.len; i++) {
+    for (i64 i = 0; i < range_int{route.assigns.len}.value(); i++) {
         auto ok = check_expr(route.assigns[i].value);
         if (!ok) return ok;
     }
@@ -28911,7 +28950,7 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
             auto l_ok = check_expr(body.locals[li].init);
             if (!l_ok) return l_ok;
         }
-        for (i64 ai = 0; ai < body.assigns.len; ai++) {
+        for (i64 ai = 0; ai < range_int{body.assigns.len}.value(); ai++) {
             auto a_ok = check_expr(body.assigns[ai].value);
             if (!a_ok) return a_ok;
         }
@@ -29033,9 +29072,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
         if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
-        for (i64 i = 0; i < expr.args.len; i++)
+        for (i64 i = 0; i < range_int{expr.args.len}.value(); i++)
             if (expr.args[i] != nullptr && self(self, *expr.args[i])) return true;
-        for (i64 i = 0; i < expr.field_inits.len; i++)
+        for (i64 i = 0; i < range_int{expr.field_inits.len}.value(); i++)
             if (expr.field_inits[i].value != nullptr && self(self, *expr.field_inits[i].value))
                 return true;
         return false;
@@ -29047,9 +29086,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
         if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
-        for (i64 i = 0; i < expr.args.len; i++)
+        for (i64 i = 0; i < range_int{expr.args.len}.value(); i++)
             if (expr.args[i] != nullptr && self(self, *expr.args[i])) return true;
-        for (i64 i = 0; i < expr.field_inits.len; i++)
+        for (i64 i = 0; i < range_int{expr.field_inits.len}.value(); i++)
             if (expr.field_inits[i].value != nullptr && self(self, *expr.field_inits[i].value))
                 return true;
         return false;
@@ -29559,9 +29598,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 // Only the explicit host/port form admits a single DNS name.
                 // The compiler validates it but never performs a lookup.
                 char dns_name[254]{};
-                bool valid_name = item.upstream.port_is_set && host_part.len.value() > 0 &&
-                                  host_part.len.value() < sizeof(dns_name) &&
-                                  item.upstream.failover_count == 0;
+                bool valid_name =
+                    item.upstream.port_is_set && host_part.len.value() > 0 &&
+                    host_part.len.value() < range_constant<sizeof(dns_name)>().value() &&
+                    item.upstream.failover_count == 0;
                 if (valid_name) {
                     for (i64 j = 0; j < host_part.len.value(); ++j) {
                         if (host_part.ptr[j] == 0) valid_name = false;
@@ -29616,7 +29656,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 decoded_expression_string(item.upstream.hc_header_values[h], mod, item.span);
             if (!decoded) return core::make_unexpected(decoded.error());
             const Str value = decoded.value();
-            if (value.len.value() > ActiveHealthHeaders::kMaxValue ||
+            if (value.len.value() > range_constant<ActiveHealthHeaders::kMaxValue>().value() ||
                 validate_response_header(name.ptr, name.len, value.ptr, value.len) !=
                     HttpHeaderValidation::Ok)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -31362,7 +31402,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.impl_decl.span, proto_name);
             for (u32 seen = 0; seen < protocol_indices.len; seen++) {
-                if (protocol_indices[seen] == protocol_index)
+                if (protocol_indices[seen] == range_int{protocol_index}.value())
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.impl_decl.span, proto_name);
             }
@@ -32116,7 +32156,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.impl_decl.span, proto_name);
             for (u32 seen = 0; seen < protocol_indices.len; seen++) {
-                if (protocol_indices[seen] == protocol_index)
+                if (protocol_indices[seen] == range_int{protocol_index}.value())
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.impl_decl.span, proto_name);
             }
@@ -34806,7 +34846,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             if (!collected) return core::make_unexpected(collected.error());
             collected = collect_named_error_cases(guard.fail_match_expr, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            for (i64 li = 0; li < guard.fail_body.locals.len; li++) {
+            for (i64 li = 0; li < range_int{guard.fail_body.locals.len}.value(); li++) {
                 collected =
                     collect_named_error_cases(guard.fail_body.locals[li].init, named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
@@ -34824,7 +34864,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            if (guard.success_bind_expr_index != 0xffffffff &&
+            if (guard.success_bind_expr_index != 0xffffffffLL &&
                 guard.success_bind_expr_index < range_int{route.exprs.len}.value()) {
                 collected = collect_named_error_cases(route.exprs[guard.success_bind_expr_index],
                                                       named_error_cases);
@@ -34839,21 +34879,21 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 collected = collect_named_error_cases(arm.arm_guard, named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (i64 gi = 0; gi < arm.guards.len; gi++) {
+            for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); gi++) {
                 collected = collect_guard_cases(arm.guards[gi]);
                 if (!collected) return core::make_unexpected(collected.error());
             }
             collected = collect_named_error_cases(arm.cond, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            for (i64 bi = 0; bi < arm.scoped_binds.len; bi++) {
+            for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); bi++) {
                 const i64 expr_index = arm.scoped_binds[bi].expr_index;
-                if (expr_index != 0xffffffff && expr_index < range_int{route.exprs.len}.value()) {
+                if (expr_index != 0xffffffffLL && expr_index < range_int{route.exprs.len}.value()) {
                     collected =
                         collect_named_error_cases(route.exprs[expr_index], named_error_cases);
                     if (!collected) return core::make_unexpected(collected.error());
                 }
             }
-            for (i64 ei = 0; ei < arm.effect_expr_indices.len; ei++) {
+            for (i64 ei = 0; ei < range_int{arm.effect_expr_indices.len}.value(); ei++) {
                 const i64 expr_index = arm.effect_expr_indices[ei];
                 if (expr_index >= 0 && expr_index < range_int{route.exprs.len}.value()) {
                     collected =
@@ -34863,48 +34903,50 @@ static FrontendResult<HirModule*> analyze_file_internal(
             }
             return {};
         };
-        for (i64 li = 0; li < route.locals.len; li++) {
+        for (i64 li = 0; li < range_int{route.locals.len}.value(); li++) {
             auto collected = collect_named_error_cases(route.locals[li].init, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
         }
-        for (i64 gi = 0; gi < route.guards.len; gi++) {
+        for (i64 gi = 0; gi < range_int{route.guards.len}.value(); gi++) {
             auto collected = collect_guard_cases(route.guards[gi]);
             if (!collected) return core::make_unexpected(collected.error());
         }
-        for (i64 fi = 0; fi < route.for_loops.len; fi++) {
+        for (i64 fi = 0; fi < range_int{route.for_loops.len}.value(); fi++) {
             auto collected =
                 collect_named_error_cases(route.for_loops[fi].iter_expr, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            for (i64 li = 0; li < route.for_loops[fi].body.locals.len; li++) {
+            for (i64 li = 0; li < range_int{route.for_loops[fi].body.locals.len}.value(); li++) {
                 collected = collect_named_error_cases(route.for_loops[fi].body.locals[li].init,
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (i64 gi = 0; gi < route.for_loops[fi].body.guards.len; gi++) {
+            for (i64 gi = 0; gi < range_int{route.for_loops[fi].body.guards.len}.value(); gi++) {
                 collected = collect_guard_cases(route.for_loops[fi].body.guards[gi]);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (i64 ii = 0; ii < route.for_loops[fi].body.ifs.len; ii++) {
+            for (i64 ii = 0; ii < range_int{route.for_loops[fi].body.ifs.len}.value(); ii++) {
                 collected = collect_named_error_cases(route.for_loops[fi].body.ifs[ii].cond,
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (i64 mi = 0; mi < route.for_loops[fi].body.matches.len; mi++) {
+            for (i64 mi = 0; mi < range_int{route.for_loops[fi].body.matches.len}.value(); mi++) {
                 collected = collect_named_error_cases(
                     route.for_loops[fi].body.matches[mi].match_expr, named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
-                for (i64 ai = 0; ai < route.for_loops[fi].body.matches[mi].arms.len; ai++) {
+                for (i64 ai = 0;
+                     ai < range_int{route.for_loops[fi].body.matches[mi].arms.len}.value();
+                     ai++) {
                     HirForLoopMatchArm& arm = route.for_loops[fi].body.matches[mi].arms[ai];
                     collected = collect_named_error_cases(arm.pattern, named_error_cases);
                     if (!collected) return core::make_unexpected(collected.error());
                     collected = collect_named_error_cases(arm.arm_guard, named_error_cases);
                     if (!collected) return core::make_unexpected(collected.error());
-                    for (i64 li = 0; li < arm.locals.len; li++) {
+                    for (i64 li = 0; li < range_int{arm.locals.len}.value(); li++) {
                         collected =
                             collect_named_error_cases(arm.locals[li].init, named_error_cases);
                         if (!collected) return core::make_unexpected(collected.error());
                     }
-                    for (i64 gi = 0; gi < arm.guards.len; gi++) {
+                    for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); gi++) {
                         collected = collect_guard_cases(arm.guards[gi]);
                         if (!collected) return core::make_unexpected(collected.error());
                     }
@@ -34919,7 +34961,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         } else if (route.control.kind == HirControlKind::Match) {
             auto collected = collect_named_error_cases(route.control.match_expr, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            for (i64 ai = 0; ai < route.control.match_arms.len; ai++) {
+            for (i64 ai = 0; ai < range_int{route.control.match_arms.len}.value(); ai++) {
                 collected = collect_arm_cases(route.control.match_arms[ai]);
                 if (!collected) return core::make_unexpected(collected.error());
             }
@@ -34928,19 +34970,19 @@ static FrontendResult<HirModule*> analyze_file_internal(
             const auto& decision = route.terminal_decisions[di];
             auto collected = collect_named_error_cases(decision.subject, named_error_cases);
             if (!collected) return core::make_unexpected(collected.error());
-            if (decision.subject_expr_index != 0xffffffff &&
+            if (decision.subject_expr_index != 0xffffffffLL &&
                 decision.subject_expr_index < range_int{route.exprs.len}.value()) {
                 collected = collect_named_error_cases(route.exprs[decision.subject_expr_index],
                                                       named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            if (decision.subject_local_expr_index != 0xffffffff &&
+            if (decision.subject_local_expr_index != 0xffffffffLL &&
                 decision.subject_local_expr_index < range_int{route.exprs.len}.value()) {
                 collected = collect_named_error_cases(
                     route.exprs[decision.subject_local_expr_index], named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
-            for (i64 ai = 0; ai < decision.arms.len; ai++) {
+            for (i64 ai = 0; ai < range_int{decision.arms.len}.value(); ai++) {
                 collected = collect_arm_cases(decision.arms[ai]);
                 if (!collected) return core::make_unexpected(collected.error());
             }
@@ -34949,7 +34991,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             HirVariant error_variant{};
             error_variant.span = route_decl.span;
             error_variant.name = {"__error_route", 13};
-            for (i64 ci = 0; ci < named_error_cases.len; ci++) {
+            for (i64 ci = 0; ci < range_int{named_error_cases.len}.value(); ci++) {
                 HirVariant::CaseDecl case_decl{};
                 case_decl.name = named_error_cases[ci].name;
                 if (!error_variant.cases.push(case_decl))
@@ -34965,7 +35007,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             const auto patch_guard = [&](HirGuard* guard) {
                 patch_expr(&guard->cond);
                 patch_expr(&guard->fail_match_expr);
-                for (i64 li = 0; li < guard->fail_body.locals.len; li++) {
+                for (i64 li = 0; li < range_int{guard->fail_body.locals.len}.value(); li++) {
                     HirLocal& local = guard->fail_body.locals[li];
                     patch_expr(&local.init);
                     if (local.may_error && local.error_variant_index == 0xffffffff)
@@ -34982,58 +35024,66 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         break;
                     patch_expr(&slot.at(mod.guard_match_arms.data).pattern);
                 }
-                if (guard->success_bind_expr_index != 0xffffffff &&
+                if (guard->success_bind_expr_index != 0xffffffffLL &&
                     guard->success_bind_expr_index < range_int{route.exprs.len}.value())
                     patch_expr(&route.exprs[guard->success_bind_expr_index]);
             };
             const auto patch_arm = [&](HirMatchArm* arm) {
                 patch_expr(&arm->pattern);
                 if (arm->has_arm_guard) patch_expr(&arm->arm_guard);
-                for (i64 gi = 0; gi < arm->guards.len; gi++) patch_guard(&arm->guards[gi]);
+                for (i64 gi = 0; gi < range_int{arm->guards.len}.value(); gi++)
+                    patch_guard(&arm->guards[gi]);
                 patch_expr(&arm->cond);
-                for (i64 bi = 0; bi < arm->scoped_binds.len; bi++) {
+                for (i64 bi = 0; bi < range_int{arm->scoped_binds.len}.value(); bi++) {
                     const i64 expr_index = arm->scoped_binds[bi].expr_index;
-                    if (expr_index != 0xffffffff && expr_index < range_int{route.exprs.len}.value())
+                    if (expr_index != 0xffffffffLL &&
+                        expr_index < range_int{route.exprs.len}.value())
                         patch_expr(&route.exprs[expr_index]);
                 }
-                for (i64 ei = 0; ei < arm->effect_expr_indices.len; ei++) {
+                for (i64 ei = 0; ei < range_int{arm->effect_expr_indices.len}.value(); ei++) {
                     const i64 expr_index = arm->effect_expr_indices[ei];
                     if (expr_index >= 0 && expr_index < range_int{route.exprs.len}.value())
                         patch_expr(&route.exprs[expr_index]);
                 }
             };
-            for (i64 li = 0; li < route.locals.len; li++) {
+            for (i64 li = 0; li < range_int{route.locals.len}.value(); li++) {
                 patch_expr(&route.locals[li].init);
                 if (route.locals[li].may_error &&
                     route.locals[li].error_variant_index == 0xffffffff)
                     route.locals[li].error_variant_index = route.error_variant_index;
             }
-            for (i64 gi = 0; gi < route.guards.len; gi++) patch_guard(&route.guards[gi]);
-            for (i64 fi = 0; fi < route.for_loops.len; fi++) {
+            for (i64 gi = 0; gi < range_int{route.guards.len}.value(); gi++)
+                patch_guard(&route.guards[gi]);
+            for (i64 fi = 0; fi < range_int{route.for_loops.len}.value(); fi++) {
                 patch_expr(&route.for_loops[fi].iter_expr);
-                for (i64 li = 0; li < route.for_loops[fi].body.locals.len; li++) {
+                for (i64 li = 0; li < range_int{route.for_loops[fi].body.locals.len}.value();
+                     li++) {
                     HirLocal& local = route.for_loops[fi].body.locals[li];
                     patch_expr(&local.init);
                     if (local.may_error && local.error_variant_index == 0xffffffff)
                         local.error_variant_index = route.error_variant_index;
                 }
-                for (i64 gi = 0; gi < route.for_loops[fi].body.guards.len; gi++)
+                for (i64 gi = 0; gi < range_int{route.for_loops[fi].body.guards.len}.value(); gi++)
                     patch_guard(&route.for_loops[fi].body.guards[gi]);
-                for (i64 ii = 0; ii < route.for_loops[fi].body.ifs.len; ii++)
+                for (i64 ii = 0; ii < range_int{route.for_loops[fi].body.ifs.len}.value(); ii++)
                     patch_expr(&route.for_loops[fi].body.ifs[ii].cond);
-                for (i64 mi = 0; mi < route.for_loops[fi].body.matches.len; mi++) {
+                for (i64 mi = 0; mi < range_int{route.for_loops[fi].body.matches.len}.value();
+                     mi++) {
                     patch_expr(&route.for_loops[fi].body.matches[mi].match_expr);
-                    for (i64 ai = 0; ai < route.for_loops[fi].body.matches[mi].arms.len; ai++) {
+                    for (i64 ai = 0;
+                         ai < range_int{route.for_loops[fi].body.matches[mi].arms.len}.value();
+                         ai++) {
                         HirForLoopMatchArm& arm = route.for_loops[fi].body.matches[mi].arms[ai];
                         patch_expr(&arm.pattern);
                         patch_expr(&arm.arm_guard);
-                        for (i64 li = 0; li < arm.locals.len; li++) {
+                        for (i64 li = 0; li < range_int{arm.locals.len}.value(); li++) {
                             HirLocal& local = arm.locals[li];
                             patch_expr(&local.init);
                             if (local.may_error && local.error_variant_index == 0xffffffff)
                                 local.error_variant_index = route.error_variant_index;
                         }
-                        for (i64 gi = 0; gi < arm.guards.len; gi++) patch_guard(&arm.guards[gi]);
+                        for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); gi++)
+                            patch_guard(&arm.guards[gi]);
                         patch_expr(&arm.cond);
                     }
                 }
@@ -35042,19 +35092,20 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 patch_expr(&route.control.cond);
             } else if (route.control.kind == HirControlKind::Match) {
                 patch_expr(&route.control.match_expr);
-                for (i64 ai = 0; ai < route.control.match_arms.len; ai++)
+                for (i64 ai = 0; ai < range_int{route.control.match_arms.len}.value(); ai++)
                     patch_arm(&route.control.match_arms[ai]);
             }
             for (i64 di = 0; di < range_int{route.terminal_decisions.len}.value(); di++) {
                 auto& decision = route.terminal_decisions[di];
                 patch_expr(&decision.subject);
-                if (decision.subject_expr_index != 0xffffffff &&
+                if (decision.subject_expr_index != 0xffffffffLL &&
                     decision.subject_expr_index < range_int{route.exprs.len}.value())
                     patch_expr(&route.exprs[decision.subject_expr_index]);
-                if (decision.subject_local_expr_index != 0xffffffff &&
+                if (decision.subject_local_expr_index != 0xffffffffLL &&
                     decision.subject_local_expr_index < range_int{route.exprs.len}.value())
                     patch_expr(&route.exprs[decision.subject_local_expr_index]);
-                for (i64 ai = 0; ai < decision.arms.len; ai++) patch_arm(&decision.arms[ai]);
+                for (i64 ai = 0; ai < range_int{decision.arms.len}.value(); ai++)
+                    patch_arm(&decision.arms[ai]);
             }
         }
 

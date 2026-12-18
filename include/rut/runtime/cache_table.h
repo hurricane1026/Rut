@@ -236,7 +236,8 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
                                           i64 count,
                                           const void* owner) {
     if (count < 0 || (count != 0 && (!capacities || !identities))) return;
-    if (count > CacheRegistry::kMaxInstances) count = CacheRegistry::kMaxInstances;
+    if (count > range_constant<CacheRegistry::kMaxInstances>().value())
+        count = range_constant<CacheRegistry::kMaxInstances>().value();
     if (reg.seed.load(std::memory_order_relaxed) == 0) {
         // getrandom can be interrupted (EINTR) — retry; it only blocks
         // pre-entropy-pool-init on ancient boots. If it still fails, mix

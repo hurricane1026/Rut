@@ -362,7 +362,7 @@ struct Parser {
     static FrontendResult<u32> parse_bounded_decimal(const Token& token,
                                                      u32 maximum,
                                                      bool reject_leading_zero) {
-        if (reject_leading_zero && token.text.len.value() > 1u && token.text.ptr[0] == '0')
+        if (reject_leading_zero && token.text.len.value() > 1 && token.text.ptr[0] == '0')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), token.text);
         checked_index_range<INT64_MAX> slots;
         if (!decltype(slots)::try_make(token.text.len.value(), &slots))
@@ -664,35 +664,39 @@ struct Parser {
     }
 
     [[nodiscard]] bool push_block_stmt(AstStatement& block, AstStatement* stmt) {
-        if (block.block_stmts.len >= file->limits.max_block_statements) return false;
+        if (range_int{block.block_stmts.len}.value() >= file->limits.max_block_statements)
+            return false;
         return block.block_stmts.push(stmt);
     }
 
     [[nodiscard]] bool push_route_stmt(
         FixedVec<AstStatement*, AstRouteDecl::kMaxStatementsCap>& stmts, AstStatement* stmt) {
-        if (stmts.len >= file->limits.max_route_statements) return false;
+        if (range_int{stmts.len}.value() >= file->limits.max_route_statements) return false;
         return stmts.push(stmt);
     }
 
     [[nodiscard]] bool push_file_item(const AstItem& item) {
-        if (file->items.len >= file->limits.max_items) return false;
+        if (range_int{file->items.len}.value() >= file->limits.max_items) return false;
         return file->items.push(item);
     }
 
     FrontendResult<AstExpr*> alloc_expr(const AstExpr& expr) {
-        if (file->expr_pool.len >= file->limits.max_expr_pool || !file->expr_pool.push(expr))
+        if (range_int{file->expr_pool.len}.value() >= file->limits.max_expr_pool ||
+            !file->expr_pool.push(expr))
             return frontend_error(FrontendError::TooManyItems, expr.span);
         return &file->expr_pool.back();
     }
 
     FrontendResult<AstStatement*> alloc_stmt(const AstStatement& stmt) {
-        if (file->stmt_pool.len >= file->limits.max_stmt_pool || !file->stmt_pool.push(stmt))
+        if (range_int{file->stmt_pool.len}.value() >= file->limits.max_stmt_pool ||
+            !file->stmt_pool.push(stmt))
             return frontend_error(FrontendError::TooManyItems, stmt.span);
         return &file->stmt_pool.back();
     }
 
     FrontendResult<AstTypeRef*> alloc_type(const AstTypeRef& type) {
-        if (file->type_pool.len >= file->limits.max_type_pool || !file->type_pool.push(type))
+        if (range_int{file->type_pool.len}.value() >= file->limits.max_type_pool ||
+            !file->type_pool.push(type))
             return frontend_error(FrontendError::TooManyItems, Span{});
         return &file->type_pool.back();
     }
@@ -3478,7 +3482,7 @@ struct Parser {
                     u64 bytes = 0;
                     if (mul_overflow(kAmount, mult, &bytes) || bytes == 0)
                         return frontend_error(FrontendError::UnsupportedSyntax, span_from(start));
-                    if (bytes > kWsMaxMessageCapacity) {
+                    if (bytes > range_constant<kWsMaxMessageCapacity>().to_u64()) {
                         const Span kValueSpan{num.value()->start,
                                               unit.value()->end,
                                               num.value()->line,
@@ -4541,7 +4545,8 @@ struct Parser {
                                 if (!value) return core::make_unexpected(value.error());
                                 range_int<0, ActiveHealthHeaders::kMaxCount> slot;
                                 if (!slot.try_set(headers.count) ||
-                                    name.value()->text.len.value() > ActiveHealthHeaders::kMaxName)
+                                    name.value()->text.len.value() >
+                                        range_constant<ActiveHealthHeaders::kMaxName>().value())
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
                                                           hc_key);
@@ -6075,7 +6080,7 @@ struct Parser {
             AstStructDecl::FieldDecl field{};
             field.name = field_name.value()->text;
             field.type = field_type.value();
-            if (item.struct_decl.fields.len >= file->limits.max_struct_fields ||
+            if (range_int{item.struct_decl.fields.len}.value() >= file->limits.max_struct_fields ||
                 !item.struct_decl.fields.push(field))
                 return frontend_error(FrontendError::TooManyItems, span_from(*field_name.value()));
             take(TokenType::Comma);
@@ -6236,7 +6241,8 @@ struct Parser {
         if (!arg) return core::make_unexpected(arg.error());
         if (!expect(TokenType::RParen))
             return frontend_error(FrontendError::UnexpectedToken, deco_span, kName);
-        if (arg.value()->text.len.value() > RateLimitKeyComponent::kMaxName)
+        if (arg.value()->text.len.value() >
+            range_constant<RateLimitKeyComponent::kMaxName>().value())
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   span_from(*arg.value()),
                                   lit_str("rate-limit key names must be at most 32 bytes"));
@@ -7280,7 +7286,7 @@ struct Parser {
                               Parser::span_from(last.at(tokens.tokens.data)));
     auto file = std::make_unique<AstFile>();
     if (limits.max_upstream_backends == 0 ||
-        limits.max_upstream_backends > AstUpstreamDecl::kMaxBackends)
+        limits.max_upstream_backends > range_constant<AstUpstreamDecl::kMaxBackends>().value())
         limits.max_upstream_backends = AstUpstreamDecl::kMaxBackends;
     if (limits.max_items == 0 || limits.max_items > AstFile::kMaxItemsCap)
         limits.max_items = AstFile::kMaxItemsCap;

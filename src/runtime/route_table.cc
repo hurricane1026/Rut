@@ -915,7 +915,7 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
                                                             const WsTextRewrite* forward_texts,
                                                             WsForwardTextCount forward_text_count,
                                                             Str subprotocol) {
-    if (subprotocol.len.value() > SlicePool::kSliceSize ||
+    if (subprotocol.len.value() > range_constant<SlicePool::kSliceSize>().value() ||
         (subprotocol.len.value() != 0 && !ws_valid_subprotocol(subprotocol)))
         return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;

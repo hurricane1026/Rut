@@ -307,7 +307,7 @@ bool fresh_enough(u64 timestamp, i64 now) {
                                                       sizeof(expected),
                                                       &expected_len) != 0;
     const bool kMatches =
-        kEncoded && expected_len == value.len.value() &&
+        kEncoded && range_int{expected_len}.value() == value.len.value() &&
         rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), expected, expected_len) != 0;
     rut_crypto_clear_v1(expected, sizeof(expected));
     return kMatches;
@@ -338,7 +338,9 @@ bool signed_request_hmac_sha256_valid(Str method,
         !fields.key_id.eq(trusted_key_id) || !equal(fields.algorithm, "hmac-sha256", 11) ||
         !equal(fields.headers, "@request-target date digest", 27))
         return false;
-    if (!fields.signature.ptr || fields.signature.len.value() != kBase64Size) return false;
+    if (!fields.signature.ptr ||
+        fields.signature.len.value() != range_constant<kBase64Size>().value())
+        return false;
 
     u64 date_seconds = 0;
     if (!parse_http_date(date, date_seconds) || !fresh_enough(date_seconds, unix_seconds))

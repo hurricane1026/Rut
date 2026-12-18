@@ -1,5 +1,6 @@
 #include "rut/runtime/jwt_claims.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/auth.h"
 #include "rut/runtime/crypto_c.h"
@@ -172,7 +173,8 @@ bool scope_set_matches(json::Document& document,
                        Str required_scopes,
                        bool require_all) {
     constexpr u32 kMaxRequiredBytes = 1024;
-    if (required_scopes.len.value() > kMaxRequiredBytes || !jwt_scope_list_valid(required_scopes))
+    if (required_scopes.len.value() > range_constant<kMaxRequiredBytes>().value() ||
+        !jwt_scope_list_valid(required_scopes))
         return false;
     // Preserve required bytes even when the caller borrowed document scratch.
     char required[kMaxRequiredBytes];

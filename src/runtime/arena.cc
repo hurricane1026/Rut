@@ -1,5 +1,6 @@
 #include "rut/runtime/arena.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/slice_pool.h"
 
 namespace rut {
@@ -11,7 +12,7 @@ static_assert(__int128_t{UINT32_MAX} * SlicePool::kSliceSize +
 
 u8* SlicePoolBackend::acquire(i64 needed, i64* out_size) {
     if (!pool || needed < 0) return nullptr;
-    if (needed > SlicePool::kSliceSize) {
+    if (needed > range_constant<SlicePool::kSliceSize>().value()) {
         return nullptr;
     }
     SliceLease slice = pool->alloc_lease();
@@ -21,8 +22,9 @@ u8* SlicePoolBackend::acquire(i64 needed, i64* out_size) {
 }
 
 u8* SlicePoolBackend::acquire_bulk(i64 needed, i64* out_size) {
-    if (!pool || needed < 0 || needed > SlicePool::kBulkSliceSize) return nullptr;
-    if (needed <= SlicePool::kSliceSize) return acquire(needed, out_size);
+    if (!pool || needed < 0 || needed > range_constant<SlicePool::kBulkSliceSize>().value())
+        return nullptr;
+    if (needed <= range_constant<SlicePool::kSliceSize>().value()) return acquire(needed, out_size);
     SliceLease bulk = pool->alloc_bulk_lease();
     if (!bulk) return nullptr;
     *out_size = bulk.capacity();

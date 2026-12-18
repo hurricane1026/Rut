@@ -614,7 +614,7 @@ bool NetClientWorker::read(Slot& s) {
         }
         return success(s, 0);
     }
-    if (s.eof || count == kMaxBytes) return failed(s);
+    if (s.eof || count == range_constant<kMaxBytes>().value()) return failed(s);
     constexpr auto kCapacity = range_int<kMaxBytes, __int128_t{kMaxBytes} + 1>{};
     const auto available = kCapacity - buffered;
     const auto start = buffered.min(range_constant<__int128_t{kMaxBytes} - 1>());

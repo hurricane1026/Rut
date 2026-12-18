@@ -69,7 +69,7 @@ static_assert(alignof(LiveAccessLogRing) == 64u);
 static_assert(offsetof(LiveAccessLogRing, published_pos) == 0u);
 static_assert(offsetof(LiveAccessLogRing, committed_pos) == 64u);
 static_assert(offsetof(LiveAccessLogRing, entries) == 128u);
-static_assert(sizeof(LiveAccessLogRing) >=
+static_assert(range_constant<sizeof(LiveAccessLogRing)>().value() >=
               128 + __int128_t{LiveAccessLogRing::kCapacity} * sizeof(AccessLogEntry));
 static_assert(std::is_trivially_copyable_v<LiveAccessLogTicket>);
 

@@ -969,7 +969,8 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
                                             BufferedSendVector* vector) {
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_generation;
     range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
-    if (!bounded_conn.try_set(connection) || connection >= connection_capacity ||
+    if (!bounded_conn.try_set(connection) ||
+        bounded_conn.value() >= range_int{connection_capacity}.value() ||
         !bounded_length.try_set(length) || !bounded_generation.try_set(generation_value))
         return false;
     const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
@@ -1019,8 +1020,9 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     if (wrote_all) *wrote_all = false;
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_offset, bounded_generation;
     range_int<1, __int128_t{INT32_MAX} + 1> bounded_length;
-    if (!bounded_conn.try_set(connection) || connection >= connection_capacity || fd < 0 ||
-        file_fd < 0 || !bounded_offset.try_set(file_offset) || !bounded_length.try_set(length) ||
+    if (!bounded_conn.try_set(connection) ||
+        bounded_conn.value() >= range_int{connection_capacity}.value() || fd < 0 || file_fd < 0 ||
+        !bounded_offset.try_set(file_offset) || !bounded_length.try_set(length) ||
         !bounded_generation.try_set(generation_value))
         return false;
     const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
@@ -1126,7 +1128,8 @@ void IoUringBackend::probe_nop_inject_result() {
                                                                i64 flags_value) {
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_generation, bounded_flags;
     range_int<0, __int128_t{INT32_MAX} + 1> bounded_length, bounded_written;
-    if (!bounded_conn.try_set(connection) || connection >= connection_capacity ||
+    if (!bounded_conn.try_set(connection) ||
+        bounded_conn.value() >= range_int{connection_capacity}.value() ||
         !bounded_length.try_set(length) || !bounded_written.try_set(already_written) ||
         already_written > length || !bounded_generation.try_set(generation_value) ||
         !bounded_flags.try_set(flags_value) || (already_written == length && !nop_inject_result) ||
@@ -1186,7 +1189,8 @@ bool IoUringBackend::flush_pending_nonblocking() {
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn;
     range_int<0, __int128_t{INT32_MAX} + 1> bounded_length;
     range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
-    if (!bounded_conn.try_set(connection) || connection >= connection_capacity ||
+    if (!bounded_conn.try_set(connection) ||
+        bounded_conn.value() >= range_int{connection_capacity}.value() ||
         !bounded_length.try_set(length) || !bounded_episode.try_set(episode))
         return false;
     const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
@@ -1225,7 +1229,8 @@ bool IoUringBackend::flush_pending_nonblocking() {
                                                i64 upstream_episode) {
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_address;
     range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
-    if (!bounded_conn.try_set(conn_id) || conn_id >= connection_capacity ||
+    if (!bounded_conn.try_set(conn_id) ||
+        bounded_conn.value() >= range_int{connection_capacity}.value() ||
         !bounded_address.try_set(addr_len) || !bounded_episode.try_set(upstream_episode))
         return false;
     io_uring_sqe* sqe = get_sqe_flushing();
@@ -2048,7 +2053,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     (conn.response_body_tail.size != 0 || nbytes > avail);
                 bool deadline_copy_eligible =
                     type == IoEventType::UpstreamRecv && deadline_owner &&
-                    nbytes <= provided_buffer_size(buf_id) &&
+                    nbytes <= range_int{provided_buffer_size(buf_id)}.value() &&
                     (nbytes <= avail || buffered_overflow) &&
                     ((last_read_owner_valid && last_read_owner_head.distance_to(head.value) == 1 &&
                       cqe->user_data == last_read_owner_token) ||
@@ -2308,7 +2313,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             if (cqe->res > 0 && !stale_direct) {
                 const u32 nbytes = static_cast<u32>(cqe->res);
                 const i64 target_avail = conn.upstream_recv_buf.write_avail();
-                if (nbytes > target_avail) {
+                if (range_int{nbytes}.value() > target_avail) {
                     // A direct recv's destination length was set from write_avail()
                     // at arm time and is pinned until this CQE; the kernel can never
                     // legitimately report more bytes than it was asked to read.

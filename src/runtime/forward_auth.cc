@@ -320,7 +320,8 @@ void ForwardAuthWorker::run() {
                         static_cast<u32>(__builtin_strlen(slot.policy.identity_header))};
                     const auto kIdentity = fetch.unique_header(kName);
                     if (kIdentity.ptr && kIdentity.len.value() &&
-                        kIdentity.len.value() <= sizeof(slot.reply.identity) &&
+                        kIdentity.len.value() <=
+                            range_constant<sizeof(slot.reply.identity)>().value() &&
                         validate_response_header(
                             kName.ptr, kName.len, kIdentity.ptr, kIdentity.len) ==
                             HttpHeaderValidation::Ok) {

@@ -66,9 +66,10 @@ rut_crypto_flag_v1 rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
                                                      const uint8_t* prefix,
                                                      rut_crypto_size_v1 prefix_len) {
     const int64_t prefix_size = prefix_len;
+    const int64_t signature_size = signature_len;
     if ((!message && message_len) || message_len > 1024u * 1024u || !key || !key_len ||
         key_len > 4096 || !signature || prefix_size > 64 || (!prefix && prefix_size) ||
-        signature_len != prefix_size + 64)
+        signature_size != prefix_size + 64)
         return 0;
     for (int64_t i = 0; i < prefix_size; ++i)
         if (signature[i] != prefix[i]) return 0;

@@ -428,6 +428,7 @@ jobs:
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \
             --mixed-sign-compare-inventory mixed-sign-comparisons.txt \
+            --strict-mixed-sign-compare \
             --uaf-pointer-inventory uaf-pointer-fields.jsonl \
             --strict-uaf-pointers \
             --uaf-allocator-inventory uaf-allocator-calls.jsonl \

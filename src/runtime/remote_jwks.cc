@@ -358,7 +358,8 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         return false;
     constexpr u32 kDiscoveryOriginMask = 16384 | 32768 | 65536 | 131072;
     if (fields & kDiscoveryOriginMask) {
-        if ((fields & (16384 | 65536 | 131072)) != (16384 | 65536 | 131072)) return false;
+        constexpr decltype(fields) kRequiredDiscoveryOrigin = 16384u | 65536u | 131072u;
+        if ((fields & kRequiredDiscoveryOrigin) != kRequiredDiscoveryOrigin) return false;
         next.discovery_separate = true;
         next.discovery_endpoint.tls.enabled = true;
         next.discovery_endpoint.allow_ipv6 = true;
@@ -464,7 +465,7 @@ void JwksValidator::clear() {
 bool JwksValidator::bind(Str entity_tag, Str selected_address) {
     clear();
     if (!strong_etag_valid(entity_tag) || !selected_address.ptr || !selected_address.len.value() ||
-        selected_address.len.value() >= sizeof(address))
+        selected_address.len.value() >= range_constant<sizeof(address)>().value())
         return false;
     __builtin_memcpy(address, selected_address.ptr, selected_address.len.value());
     sockaddr_storage parsed{};
@@ -515,7 +516,8 @@ u32 jwks_response_retry_after(const ParsedResponse& response, u32 cap_seconds) {
         for (const auto j : digits)
             if (!append_decimal_digit(kValue.ptr[j.index()], &delay)) return 0;
     }
-    return delay.value() < cap_seconds ? delay.to<u32>() : cap_seconds;
+    return delay.value() < range_int{cap_seconds}.value() ? delay.to<decltype(cap_seconds)>()
+                                                          : cap_seconds;
 }
 [[nodiscard]] bool jwks_cache_fresh(u64 now, u64 last_success, u32 max_age_seconds) {
     if (!now || !last_success || now < last_success) return false;
@@ -575,8 +577,9 @@ u16 read16(const u8* data) {
         range_int<0, 254> used;
         if (!label_size.try_set(count) || !used.try_set(output - kOutput)) return false;
         const auto expanded = used + label_size + range_int{u8{output != kOutput}};
-        if (label_size.value() > limit - cursor || expanded.value() >= sizeof(out) ||
-            *cursor == '-' || cursor[(label_size - range_constant<1>()).index()] == '-')
+        if (label_size.value() > limit - cursor ||
+            expanded.value() >= range_constant<sizeof(out)>().value() || *cursor == '-' ||
+            cursor[(label_size - range_constant<1>()).index()] == '-')
             return false;
         if (output != kOutput) {
             *output = '.';
@@ -691,7 +694,8 @@ bool jwks_dns_answer(Str packet,
                      JwksDnsAddresses& addresses) {
     range_int<17, 273> query_size;
     if (!packet.ptr || !query.ptr || !query_size.try_set(query.len.value()) ||
-        packet.len.value() > kJwksDnsMessageLimit || packet.len.value() < query.len.value())
+        packet.len.value() > range_constant<kJwksDnsMessageLimit>().value() ||
+        packet.len.value() < query.len.value())
         return false;
     range_int<17, __int128_t{kJwksDnsMessageLimit} + 1> packet_size;
     if (!packet_size.try_set(packet.len.value())) return false;
@@ -1167,7 +1171,7 @@ bool JwksFetch::advance_dns_stream(u64 now) {
             if (status == DnsTransfer::Blocked) return true;
             if (status == DnsTransfer::Partial) continue;
             const i64 expected = range_int{read16(dns_length_)}.value();
-            if (expected < 12 || expected > sizeof(dns_in_)) return false;
+            if (expected < 12 || expected > range_constant<sizeof(dns_in_)>().value()) return false;
             dns_in_expected_ = expected;
             dns_in_len_ = 0;
             dns_step_ = DnsStep::ReadBody;
@@ -1216,7 +1220,7 @@ bool JwksFetch::advance_dns_https(u64 now) {
         for (const auto j : digits) {
             if (!append_decimal_digit(header.value.ptr[j.index()], &age)) return false;
         }
-        if (age.value() != 0 && age.value() >= result.ttl_seconds) return false;
+        if (age.value() != 0 && age.value() >= range_int{result.ttl_seconds}.value()) return false;
         if (!(range_int{result.ttl_seconds} - age).to(&result.ttl_seconds)) return false;
         seen_age = true;
     }

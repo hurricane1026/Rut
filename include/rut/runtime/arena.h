@@ -149,7 +149,7 @@ struct Arena {
 
         static constexpr i64 kHeaderSize = [] {
             constexpr i64 kBlockSize = sizeof(Block);
-            static_assert(kBlockSize <= UINT32_MAX);
+            static_assert(kBlockSize <= range_constant<UINT32_MAX>().value());
             return (kBlockSize + 15) / 16 * 16;
         }();
         u8* data() { return reinterpret_cast<u8*>(this) + kHeaderSize; }
@@ -265,9 +265,11 @@ public:
         requires(Begin >= 0)
     [[nodiscard]] T* alloc_array(range_int<Begin, End> count) {
         constexpr auto kElementSize = range_constant<sizeof(T)>();
-        if constexpr (End - 1 <= kMaxPayloadBytes / sizeof(T)) {
+        if constexpr (End - 1 <=
+                      range_constant<kMaxPayloadBytes / kElementSize.value()>().value()) {
             return alloc_array_aligned<T>(count * kElementSize);
-        } else if constexpr (End - 1 <= INT64_MAX / sizeof(T)) {
+        } else if constexpr (End - 1 <=
+                             range_constant<INT64_MAX / kElementSize.value()>().value()) {
             const auto bytes = count * kElementSize;
             AllocationSize admitted;
             if (!admitted.try_set(bytes.value())) return nullptr;

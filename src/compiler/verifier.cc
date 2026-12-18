@@ -153,7 +153,8 @@ namespace rut::rir {
         fn.yield_count >= Function::kMaxResumeBlocks)
         return false;
     const Value& produced = fn.values[race.result.id];
-    if (produced.def_block.id != race_block || produced.def_inst != race_inst ||
+    if (range_int{produced.def_block.id}.value() != race_block ||
+        range_int{produced.def_inst}.value() != race_inst ||
         produced.def_inst >= fn.blocks[race_block].inst_count ||
         fn.blocks[race_block].insts[produced.def_inst].result != race.result)
         return false;
@@ -162,7 +163,8 @@ namespace rut::rir {
         bool seen[kMaxBlocks]{};
         verifier_detail::NodeStack pending;
         verifier_detail::NodeIndex first;
-        if (start < 0 || start >= fn.block_count || start == forbidden) return false;
+        if (start < 0 || start >= range_int{fn.block_count}.value() || start == forbidden)
+            return false;
         if (!first.try_set(start) || !pending.push({first.to<decltype(BlockId::id)>()}))
             return true;
         first.at(seen) = true;
@@ -226,8 +228,8 @@ namespace rut::rir {
             value.def_inst >= fn.blocks[value.def_block.id].inst_count ||
             fn.blocks[value.def_block.id].insts[value.def_inst].result != id)
             return false;
-        if (value.def_block.id == race_block) {
-            if (value.def_inst >= race_inst) return false;
+        if (range_int{value.def_block.id}.value() == race_block) {
+            if (range_int{value.def_inst}.value() >= race_inst) return false;
         } else {
             bool bypass = false;
             range_int<0, Function::kMaxResumeBlocks> yield_count;
@@ -248,7 +250,7 @@ namespace rut::rir {
     }
     if (!fn.has_explicit_resume_blocks || next_state >= Function::kMaxResumeBlocks) return false;
     const i64 resume_id = fn.resume_blocks[next_state];
-    if (resume_id >= fn.block_count || !fn.blocks[resume_id].insts) return false;
+    if (resume_id >= range_int{fn.block_count}.value() || !fn.blocks[resume_id].insts) return false;
     i64 seen_fields = 0;
     bool more_blocks = true;
     for (verifier_detail::NodeIndex bi; more_blocks && bi < fn.block_count;
@@ -1297,7 +1299,7 @@ VerifyResult verify_module_impl(const Module& mod,
                      request_policy < 0 || request_policy > 0xffff || !complete_policy))
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
-                if (!has_preflight || bundle_id != preflight_id ||
+                if (!has_preflight || bundle_id != range_int{preflight_id}.value() ||
                     (sole_timeout_ret != nullptr && !framing_preflight))
                     return verify_fail(summary,
                                        VerifyIssueCode::InvalidForwardPreflight,
@@ -1393,7 +1395,7 @@ VerifyResult verify_module_impl(const Module& mod,
                        request_policy.imm.i32_val == static_cast<i32>(expected_policy) &&
                        bundle.op == Opcode::ConstI32 && bundle.operand_count == 0 &&
                        exact_primitive_result(bundle, block.id.id, 2, TypeKind::I32) &&
-                       bundle.imm.i32_val == preflight_id &&
+                       bundle.imm.i32_val == range_int{preflight_id}.value() &&
                        forward.op == Opcode::RetForwardBundle && forward.result == kNoValue &&
                        forward.operand_count == 3 && forward.operand(0).id == upstream.result.id &&
                        forward.operand(1).id == request_policy.result.id &&
@@ -1513,7 +1515,8 @@ VerifyResult verify_module_impl(const Module& mod,
                   static_cast<u16>(request_policy.imm.i32_val) ==
                       static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
                 bundle.op == Opcode::ConstI32 && bundle.operand_count == 0 &&
-                exact_result(bundle, 2, 2) && bundle.imm.i32_val == preflight_id &&
+                exact_result(bundle, 2, 2) &&
+                bundle.imm.i32_val == range_int{preflight_id}.value() &&
                 forward.op == Opcode::RetForwardBundle && forward.result == kNoValue &&
                 forward.operand_count == 3 && forward.operand(0).id == upstream.result.id &&
                 forward.operand(1).id == request_policy.result.id &&

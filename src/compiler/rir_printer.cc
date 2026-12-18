@@ -1324,7 +1324,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         }
         case Opcode::YieldHttpRace: {
-            for (i64 i = 0; i < inst.operand_count; i++) {
+            for (i64 i = 0; i < range_int{inst.operand_count}.value(); i++) {
                 buf.put_cstr(i == 0 ? " " : ", ");
                 decltype(inst.operand_count) operand_idx = 0;
                 if (range_int{i}.to(&operand_idx)) print_value_ref(buf, inst.operand(operand_idx));

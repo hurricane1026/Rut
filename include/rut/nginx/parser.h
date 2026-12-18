@@ -10,7 +10,7 @@ namespace rut::nginx {
 // The shared bounded readable-view grammar for the one-name proxy_hide_header
 // slice. Callers must establish that the view is readable before invoking it.
 inline bool valid_proxy_hide_header_name(Str name) {
-    if (name.ptr == nullptr || name.len.value() < 3u || name.len.value() > 46u ||
+    if (name.ptr == nullptr || name.len.value() < 3 || name.len.value() > 46 ||
         (name.ptr[0] != 'X' && name.ptr[0] != 'x') || name.ptr[1] != '-')
         return false;
     const auto lower = [](char c) -> char {
@@ -18,9 +18,9 @@ inline bool valid_proxy_hide_header_name(Str name) {
         if (upper.try_set(byte_value(c))) return (upper + range_constant<'a' - 'A'>()).to<char>();
         return c;
     };
-    if ((name.len.value() == 5u && lower(name.ptr[2]) == 'p' && lower(name.ptr[3]) == 'a' &&
+    if ((name.len.value() == 5 && lower(name.ptr[2]) == 'p' && lower(name.ptr[3]) == 'a' &&
          lower(name.ptr[4]) == 'd') ||
-        (name.len.value() >= 8u && lower(name.ptr[2]) == 'a' && lower(name.ptr[3]) == 'c' &&
+        (name.len.value() >= 8 && lower(name.ptr[2]) == 'a' && lower(name.ptr[3]) == 'c' &&
          lower(name.ptr[4]) == 'c' && lower(name.ptr[5]) == 'e' && lower(name.ptr[6]) == 'l' &&
          name.ptr[7] == '-'))
         return false;

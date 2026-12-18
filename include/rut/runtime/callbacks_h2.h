@@ -14,6 +14,7 @@
 // conn.protocol == Http2 (ALPN) or the cleartext h2c preface is detected.
 
 #include "rut/common/byte_span.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/access_log.h"  // monotonic_us
 #include "rut/runtime/connection.h"
 #include "rut/runtime/format_integer.h"
@@ -374,7 +375,8 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     const auto offset = range_int{h2.outbound_body_offset};
     const i64 kRemaining = (range_int{h2.outbound_body_len} - offset).value();
     i64 n = kRemaining;
-    if (n > h2.peer_settings.max_frame_size) n = h2.peer_settings.max_frame_size;
+    const i64 max_frame_size = range_int{h2.peer_settings.max_frame_size}.value();
+    if (n > max_frame_size) n = max_frame_size;
     if (n > h2.conn_send_window) n = h2.conn_send_window;
     if (n > stream->send_window) n = stream->send_window;
     if (n > cap - kHeader) n = cap - kHeader;
@@ -482,7 +484,8 @@ template <typename Loop>
             body = body_lease.data();
         }
     } else if (source == H2OutboundBodySource::ProxySynth) {
-        if (body != h2.pending_synth || body_len > Http2Conn::kBodySynthCap ||
+        if (body != h2.pending_synth ||
+            body_len > range_constant<Http2Conn::kBodySynthCap>().value() ||
             conn->h2_proxy_synth_quarantined) {
             if (body_lease) body_lease.release(*body_pool);
             return false;
@@ -2167,7 +2170,8 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
 
     if (route->request_body_limit != 0) {
-        const u16 status = req.has_content_length && req.content_length > route->request_body_limit
+        const u16 status = req.has_content_length &&
+                                   req.content_length > range_int{route->request_body_limit}.value()
                                ? 413
                            : !req.has_content_length && !end_stream ? 411
                                                                     : 0;
@@ -2401,7 +2405,9 @@ void h2_on_headers_cb(void* ctx,
                       i64 n,
                       bool end) {
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
-    if (d->close_after_process || n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
+    if (d->close_after_process || n < 0 ||
+        n > range_constant<Http2Conn::kMaxHeadersPerReq>().value())
+        return;
     h2_dispatch_request(*d, stream_id, hs, n, end);
 }
 
@@ -2760,7 +2766,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 
     // Compact unconsumed bytes (a partial trailing frame) to the front so the
     // next recv appends after them.
-    if (r.consumed > conn.recv_buf.len()) {
+    if (r.consumed > range_int{conn.recv_buf.len()}.value()) {
         h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;

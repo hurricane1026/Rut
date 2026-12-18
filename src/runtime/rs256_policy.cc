@@ -2,6 +2,7 @@
 
 #include "core/placement_new.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
@@ -29,8 +30,9 @@ bool Rs256Policy::load_jwks(
 
 bool Rs256Policy::import_jwks(
     Str jwks, Str issuer, Str audience, const Str* approved_ids, u32 count) {
-    if (keys_.valid() || !issuer.ptr || issuer.len.value() <= 0 || issuer.len.value() > kMaxName ||
-        !audience.ptr || audience.len.value() <= 0 || audience.len.value() > kMaxName)
+    if (keys_.valid() || !issuer.ptr || issuer.len.value() <= 0 ||
+        issuer.len.value() > range_constant<kMaxName>().value() || !audience.ptr ||
+        audience.len.value() <= 0 || audience.len.value() > range_constant<kMaxName>().value())
         return false;
     u32 jwks_len = 0;
     if (!try_crypto_length(jwks.len.value(), &jwks_len) || (jwks_len != 0 && jwks.ptr == nullptr) ||
@@ -63,7 +65,7 @@ bool Rs256Policy::import_jwks(
 
 bool Rs256Policy::load(Str configuration) {
     if (keys_.valid() || !configuration.ptr || configuration.len.value() <= 0 ||
-        configuration.len.value() > kMaxText)
+        configuration.len.value() > range_constant<kMaxText>().value())
         return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)

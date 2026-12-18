@@ -75,7 +75,7 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
         if (!first) out.put(',');
         first = false;
         u8 lower[128];
-        if (name.len.value() > sizeof(lower)) return false;
+        if (name.len.value() > range_constant<sizeof(lower)>().value()) return false;
         for (i64 j = 0; j < name.len.value(); ++j) {
             const u8 byte = byte_value(name.ptr[j]);
             using Uppercase = range_int<'A', 'Z' + 1>;
@@ -286,7 +286,7 @@ void HttpCallWorker::stop() {
 }
 void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     if (!started) return;
-    for (i64 i = 0; i < kCapacity; ++i) {
+    for (i64 i = 0; i < range_constant<kCapacity>().value(); ++i) {
         auto& slot = slots[i];
         i64 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (state == kEmpty || state == kReserved || state == kConsuming ||

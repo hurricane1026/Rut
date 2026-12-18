@@ -1,6 +1,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/io_event.h"
 
@@ -13,7 +14,7 @@ consteval bool allocation_matches(u32 initial, u32 maximum) {
     u32 counter = initial;
     u32 owner = 73;
     const i64 kNext = range_int{initial}.template to<i64>() + 1;
-    const bool kFits = kNext <= maximum;
+    const bool kFits = kNext <= range_int{maximum}.value();
     const bool kIssued = allocate_io_generation(counter, owner, maximum);
     return kIssued == kFits &&
            range_int{counter}.to<i64>() == (kFits ? kNext : range_int{initial}.to<i64>()) &&

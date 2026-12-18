@@ -73,9 +73,11 @@ namespace {
     range_int<0, 3> head_slot;
     const auto* expected_head = head_slot.try_set(retired.value()) ? &head_slot.at(nodes) : nullptr;
     if (chain.head != expected_head) return false;
-    if (nodes[0].offset != (range_constant<1>() + used.min(range_constant<2>())).value() ||
+    if (range_int{nodes[0].offset}.value() !=
+            (range_constant<1>() + used.min(range_constant<2>())).value() ||
         nodes[1].offset != (kUsed >= 3 ? 1u : 0u) ||
-        nodes[2].offset != (used - range_constant<3>()).max(range_constant<0>()).value())
+        range_int{nodes[2].offset}.value() !=
+            (used - range_constant<3>()).max(range_constant<0>()).value())
         return false;
     if (pinned && kUsed == 5) {
         i64 zero = 0;
@@ -127,11 +129,14 @@ static_assert(
     const i64 kExpectedLen = (range_constant<2>() + received).value();
     return chain.head == (sent < 2 ? &prefix : &tail) && chain.tail == &tail &&
            (sent >= 2 || prefix.next == &tail) && prefix.len == 3 &&
-           prefix.offset == (range_constant<1>() + sent.min(range_constant<2>())).value() &&
-           tail.next == nullptr && tail.len == kExpectedLen &&
-           tail.offset == (sent - range_constant<2>()).max(range_constant<0>()).value() &&
+           range_int{prefix.offset}.value() ==
+               (range_constant<1>() + sent.min(range_constant<2>())).value() &&
+           tail.next == nullptr && range_int{tail.len}.value() == kExpectedLen &&
+           range_int{tail.offset}.value() ==
+               (sent - range_constant<2>()).max(range_constant<0>()).value() &&
            chain.size == (range_constant<4>() - sent + received).value() &&
-           tail.dirty_end == (dirty > kExpectedLen ? dirty.value() : kExpectedLen);
+           range_int{tail.dirty_end}.value() ==
+               (dirty > kExpectedLen ? dirty.value() : kExpectedLen);
 }
 
 static_assert(
@@ -158,10 +163,11 @@ consteval bool direct_write_extent_contract() {
             u32 tail_dirty = 2;
             u32 node_dirty = 6;
             u64 kOffset = 0;
+            range_int<0, __int128_t{kCapacity} + 1> bounded_offset;
             const bool kValid =
                 kAddress >= kBegin && !sub_overflow(kAddress, kBegin, &kOffset) &&
-                kOffset <= kCapacity &&
-                kCount <= (range_int(kCapacity) - range_int(static_cast<u32>(kOffset))).value();
+                bounded_offset.try_set(kOffset) &&
+                range_int{kCount}.value() <= (range_constant<kCapacity>() - bounded_offset).value();
             if (detail::record_direct_write_extent(
                     kBegin, kAddress, kCapacity, kCount, &tail_dirty, &node_dirty) != kValid)
                 return false;

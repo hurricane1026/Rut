@@ -139,7 +139,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             continue;
         }
 
-        if (c == '/' && after(kOne) < source_len && source.ptr[after(kOne)] == '/') {
+        if (c == '/' && after(kOne) < end.value() && source.ptr[after(kOne)] == '/') {
             advance(kTwo);
             while (pos < source_len && source.ptr[pos] != '\n') {
                 advance(kOne);
@@ -152,7 +152,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
         tok.line = line;
         tok.col = col;
 
-        if (c == 'r' && after(kTwo) < source_len && source.ptr[after(kOne)] == 'e' &&
+        if (c == 'r' && after(kTwo) < end.value() && source.ptr[after(kOne)] == 'e' &&
             source.ptr[after(kTwo)] == '"') {
             const u32 literal_start = pos;
             const u32 literal_col = col;
@@ -164,7 +164,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 const char cur = source.ptr[pos];
                 if (cur == '"') break;
                 if (cur == '\\') {
-                    if (after(kOne) >= source_len) {
+                    if (after(kOne) >= end.value()) {
                         return frontend_error(FrontendError::UnterminatedString,
                                               Span{literal_start, pos, tok.line, literal_col});
                     }
@@ -212,9 +212,9 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             // adjacent unit identifier. `0b1`/`0b_1`/`0b2` keep their binary
             // prefix diagnostics.
             const bool zero_byte_suffix =
-                c == '0' && after(kOne) < source_len && source.ptr[after(kOne)] == 'b' &&
-                (after(kTwo) >= source_len || !is_ident_continue(source.ptr[after(kTwo)]));
-            if (!zero_byte_suffix && c == '0' && after(kOne) < source_len &&
+                c == '0' && after(kOne) < end.value() && source.ptr[after(kOne)] == 'b' &&
+                (after(kTwo) >= end.value() || !is_ident_continue(source.ptr[after(kTwo)]));
+            if (!zero_byte_suffix && c == '0' && after(kOne) < end.value() &&
                 (source.ptr[after(kOne)] == 'b' || source.ptr[after(kOne)] == 'o' ||
                  source.ptr[after(kOne)] == 'x')) {
                 const char kPrefix = source.ptr[after(kOne)];
@@ -236,7 +236,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                             : kDigit >= 'A' && kDigit <= 'F'
                                 ? (kByte - range_int<'A', 'B'>{} + kHexOffset).value()
                                 : 16;
-                        if (kValue >= kRadix) valid = false;
+                        if (kValue >= range_int{kRadix}.value()) valid = false;
                     }
                     advance(kOne);
                 }
@@ -261,11 +261,11 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             // token boundary (not followed by another identifier char)
             // so e.g. `5mystery` isn't consumed as "5m" + "ystery".
             auto is_boundary = [&](i64 after) {
-                return after >= source_len || !is_ident_continue(source.ptr[after]);
+                return after >= end.value() || !is_ident_continue(source.ptr[after]);
             };
             bool dur_matched = false;
             u32 unit_end = pos;
-            if (after(kOne) < source_len && source.ptr[pos] == 'm' &&
+            if (after(kOne) < end.value() && source.ptr[pos] == 'm' &&
                 source.ptr[after(kOne)] == 's' && is_boundary(after(kTwo))) {
                 unit_end = position_after(kTwo).min(end).to<u32>();
                 dur_matched = true;
@@ -303,7 +303,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 const char cur = source.ptr[pos];
                 if (cur == '"') break;
                 if (cur == '\\') {
-                    if (after(kOne) >= source_len) {
+                    if (after(kOne) >= end.value()) {
                         return frontend_error(FrontendError::UnterminatedString,
                                               Span{quote_start, pos, tok.line, tok.col});
                     }
@@ -362,7 +362,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
             continue;
         }
         // Three-char range operators (`..<` and `...`).
-        if (c == '.' && after(kOne) < source_len && source.ptr[pos] == '.' &&
+        if (c == '.' && after(kOne) < end.value() && source.ptr[pos] == '.' &&
             (source.ptr[after(kOne)] == '<' || source.ptr[after(kOne)] == '.')) {
             tok.type = source.ptr[after(kOne)] == '<' ? TokenType::DotDotLt : TokenType::DotDotDot;
             advance(kTwo);
@@ -480,7 +480,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                         : (range_int(last->end) + range_int(static_cast<u8>(last_is_quoted)))
                               .value();
                 const bool after_value_token =
-                    last != nullptr && last_end == tok.start &&
+                    last != nullptr && last_end == range_int{tok.start}.value() &&
                     (last->type == TokenType::Ident || last->type == TokenType::IntLit ||
                      last->type == TokenType::FloatLit || last->type == TokenType::DurLit ||
                      last->type == TokenType::StringLit || last->type == TokenType::RegexLit ||

@@ -169,7 +169,8 @@ def main():
         source = "src/runtime/send_progress.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
-            ("completed > kRemaining.value()", "completed >= kRemaining.value()"),
+            ("range_int{completed}.value() > kRemaining.value()",
+             "range_int{completed}.value() >= kRemaining.value()"),
             ("total <= INT32_MAX", "total <= UINT32_MAX"),
             ("remaining = (kRemaining - kDelta).max(range_int<0, 1>{}).to<u32>();",
              "remaining = 0;"),

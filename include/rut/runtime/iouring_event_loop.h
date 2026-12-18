@@ -498,7 +498,8 @@ public:
         InactivityExpiry,
     };
 
-    static_assert(kMaxEventsPerWait <= INT64_MAX / INT32_MAX);
+    static_assert(range_constant<kMaxEventsPerWait>().value() <=
+                  range_constant<INT64_MAX / INT32_MAX>().value());
     [[nodiscard]] static bool try_add_response_read_positive_bytes(i64 current,
                                                                    i32 positive,
                                                                    i64* next) {
@@ -1018,7 +1019,7 @@ public:
         // No CQE can arrive after the backend is stopped.  Release any
         // deferred config epochs now so shutdown does not leave a shard pinned
         // forever when the kernel never returned a cancelled Send.
-        for (i64 i = 0; i < pending_free_count; i++) {
+        for (i64 i = 0; i < range_int{pending_free_count}.value(); i++) {
             ConnectionSlotIndex index;
             if (!index.try_set(i)) RUT_TRAP("pending connection index outside capacity");
             release_deferred_epoch(
@@ -1412,8 +1413,8 @@ private:
                          parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) != 0) ||
                     parsed.content_length_count != 1 || parsed.chunked ||
                     parsed.headers_truncated ||
-                    parsed.content_length != c.http1_prebuilt_body_len ||
-                    c.http1_prebuilt_body_len != timeout.body.len.value())
+                    parsed.content_length != range_int{c.http1_prebuilt_body_len}.value() ||
+                    range_int{c.http1_prebuilt_body_len}.value() != timeout.body.len.value())
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
                     range_int<0, __int128_t{kMaxHeaders} + 1> count;
@@ -1556,7 +1557,8 @@ private:
                    parser.header_end == c.http1_prebuilt_header_end &&
                    parsed.version == HttpVersion::Http11 && parsed.status_code == 200 &&
                    parsed.content_length_count == 1 && !parsed.chunked &&
-                   !parsed.headers_truncated && parsed.content_length == c.http1_prebuilt_body_len;
+                   !parsed.headers_truncated &&
+                   parsed.content_length == range_int{c.http1_prebuilt_body_len}.value();
         }
         const bool strict_no_body_metadata =
             c.http1_prebuilt_response_layout ==
@@ -1572,11 +1574,13 @@ private:
             !fixed_upload && c.http1_prebuilt_deadline_upload.raw_total_length != 0;
         const bool request_removed = c.request_upload_complete;
         const bool exact_get =
-            materialized_get && (request_removed ? c.pipeline_stash_len == 0
-                                                 : c.recv_buf.len() == c.req_initial_send_len);
+            materialized_get &&
+            (request_removed ? c.pipeline_stash_len == 0
+                             : range_int{c.recv_buf.len()}.value() == c.req_initial_send_len);
         const bool coalesced_get =
-            materialized_get && (request_removed ? c.pipeline_stash_len != 0
-                                                 : c.recv_buf.len() > c.req_initial_send_len);
+            materialized_get &&
+            (request_removed ? c.pipeline_stash_len != 0
+                             : range_int{c.recv_buf.len()}.value() > c.req_initial_send_len);
         const bool materialized_get_proof =
             materialized_get && (exact_get || coalesced_get) && c.retry_req_send_len == 0 &&
             response_read_deadline_coalesced_get_phase1_proof_is_stable(
@@ -1630,7 +1634,7 @@ private:
             parsed.status_code != c.http1_prebuilt_status || parsed.content_length_count != 1 ||
             parsed.chunked || parsed.headers_truncated ||
             parser.header_end != c.http1_prebuilt_header_end ||
-            parsed.content_length != c.http1_prebuilt_body_len)
+            parsed.content_length != range_int{c.http1_prebuilt_body_len}.value())
             return false;
         auto exact_header = [&](const char* name, u32 name_len, Str expected) {
             range_int<0, __int128_t{kMaxHeaders} + 1> count;
@@ -1736,7 +1740,8 @@ private:
                 return !c.request_upload_complete && !c.upstream_request_incomplete &&
                        (retiring_connect || retiring_send) &&
                        (!retiring_connect || selected_targets == kUpstreamOpConnect) &&
-                       request_prefix_len != 0 && request_prefix_len == c.req_initial_send_len &&
+                       request_prefix_len != 0 &&
+                       range_int{request_prefix_len}.value() == c.req_initial_send_len &&
                        request_prefix_len <= c.recv_buf.len() && c.retry_req_send_len == 0 &&
                        c.pipeline_stash_len == 0 &&
                        exact_send_source(c.recv_buf.data(), request_prefix_len);
@@ -1826,8 +1831,9 @@ private:
         const u32 prefix = c.http1_prebuilt_request_prefix_len;
         switch (c.http1_prebuilt_disposition) {
             case Http1RequestBufferDisposition::PrefixInRecv: {
-                if (prefix == 0 || prefix != c.req_initial_send_len || prefix > c.recv_buf.len() ||
-                    c.retry_req_send_len != 0 || c.pipeline_stash_len != 0)
+                if (prefix == 0 || range_int{prefix}.value() != c.req_initial_send_len ||
+                    prefix > c.recv_buf.len() || c.retry_req_send_len != 0 ||
+                    c.pipeline_stash_len != 0)
                     return false;
                 range_int<0> late;
                 if (!late.try_set((range_int{c.recv_buf.len()} - range_int{prefix}).value()))
@@ -1849,9 +1855,8 @@ private:
                 return true;
             case Http1RequestBufferDisposition::ExistingPipeline:
                 return prefix == c.retry_req_send_len &&
-                       range_int{c.retry_req_send_len}.template to<i64>() +
-                               range_int{c.pipeline_stash_len}.template to<i64>() <=
-                           c.send_buf.len();
+                       (range_int{c.retry_req_send_len} + range_int{c.pipeline_stash_len})
+                               .value() <= range_int{c.send_buf.len()}.value();
             case Http1RequestBufferDisposition::None:
                 return false;
         }
@@ -2095,7 +2100,7 @@ public:
         const u32 bulk_after =
             !c.tls_active &&
                     c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
-                    declared > SlicePool::kBulkSliceSize
+                    declared > range_constant<SlicePool::kBulkSliceSize>().value()
                 ? 0
                 : c.buffered_response_bulk_after();
         if (!c.response_body_tail.reserve_tail(pool, bulk_after)) return false;
@@ -2623,15 +2628,18 @@ public:
                        callback == &on_response_header_sent<Self> &&
                        src == c.response_header_buf.data() && len == c.response_header_buf.len() &&
                        c.response_read_deadline_post_commit_inflight_body == 0 &&
-                       c.upstream_send_len == c.response_read_deadline_post_commit_raw_header_end &&
-                       c.buffered_response_len() >= c.upstream_send_len;
+                       range_int{c.upstream_send_len}.value() ==
+                           c.response_read_deadline_post_commit_raw_header_end &&
+                       c.buffered_response_len() >= range_int{c.upstream_send_len}.value();
             case ResponseReadDeadlineSendKind::Body:
                 return c.response_read_deadline_post_commit_phase ==
                            ResponseReadDeadlinePostCommitPhase::BodySend &&
                        callback == &on_response_body_sent<Self> &&
                        src == c.buffered_response_data() &&
-                       len == c.response_read_deadline_post_commit_inflight_body && len != 0 &&
-                       c.upstream_send_len == len && c.buffered_response_len() >= len;
+                       range_int{len}.value() ==
+                           c.response_read_deadline_post_commit_inflight_body &&
+                       len != 0 && c.upstream_send_len == len &&
+                       c.buffered_response_len() >= range_int{len}.value();
             case ResponseReadDeadlineSendKind::Combined:
                 return c.response_read_deadline_post_commit_phase ==
                            ResponseReadDeadlinePostCommitPhase::CombinedSend &&
@@ -2691,7 +2699,7 @@ public:
                   ResponseReadDeadlinePostCommitPhase::BodySend &&
               c.on_send == &on_response_body_sent<Self> &&
               c.response_read_deadline_send_src.data() == c.buffered_response_data() &&
-              c.response_read_deadline_send_len ==
+              range_int{c.response_read_deadline_send_len}.value() ==
                   c.response_read_deadline_post_commit_inflight_body) ||
              (combined &&
               c.response_read_deadline_post_commit_phase ==
@@ -2841,7 +2849,7 @@ public:
                (cancel & static_cast<u8>(~recv_only)) == 0 &&
                (retry & static_cast<u8>(~recv_only)) == 0 &&
                (retry & static_cast<u8>(~target)) == 0 && (cancel & retry) == 0 &&
-               c.pending_ops >= counted_owners && !c.upstream_connect_armed &&
+               range_int{c.pending_ops}.value() >= counted_owners && !c.upstream_connect_armed &&
                (!c.upstream_recv_armed || (target & recv_only) != 0) && !c.upstream_send_armed &&
                c.on_upstream_recv == nullptr && c.on_upstream_send == nullptr &&
                !c.upstream_recv_paused_for_send && !c.upstream_recv_pause_cancel_pending &&
@@ -3336,7 +3344,8 @@ public:
     // The H1 ciphertext slice cannot hold that burst. Promote before accepting
     // application frames; the existing mmap ownership remains unchanged.
     bool grow_h2_tls_input(Connection& c) {
-        if (c.tls_in_buf.capacity() >= SlicePool::kBulkSliceSize) return true;
+        if (c.tls_in_buf.capacity() >= range_constant<SlicePool::kBulkSliceSize>().value())
+            return true;
         SliceLease region = pool.alloc_bulk_lease();
         if (!region) return false;
         const auto n = c.tls_in_buf.len();
@@ -4080,10 +4089,10 @@ public:
         if (!c.tls_active &&
             c.response_read_deadline_post_commit_phase ==
                 ResponseReadDeadlinePostCommitPhase::BodySend &&
-            len > c.buffered_response_front_size()) {
+            range_int{len}.value() > c.buffered_response_front_size()) {
             if (buf != c.buffered_response_data() || c.upstream_recv_buf.len() != 0 ||
-                len > c.buffered_response_send_span_size() || !c.response_body_tail.head ||
-                !c.response_body_tail.head->next) {
+                range_int{len}.value() > c.buffered_response_send_span_size() ||
+                !c.response_body_tail.head || !c.response_body_tail.head->next) {
                 if (deadline_send) c.clear_response_read_deadline_send_owner();
                 return false;
             }
@@ -4103,7 +4112,7 @@ public:
             c.req_client_connection_close_exact && !c.req_client_keep_alive && deadline_send &&
             !c.tls_active &&
             c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Body &&
-            len >= 32 * 1024 && backend.nop_inject_result && backend.sq_has_room()) {
+            len >= 32768u && backend.nop_inject_result && backend.sq_has_room()) {
             const u32 extra_flags = c.plaintext_send_has_follow_up(len) ? MSG_MORE : 0;
             TelemetryCounter<u64>::increment(&study_direct_body_attempts);
             const ssize_t n =
@@ -4659,7 +4668,7 @@ public:
             // private here, so a second F_GETPIPE_SZ only adds a syscall to
             // every new relay connection.
             int capacity = ::fcntl(fds[1], F_SETPIPE_SZ, kResponseSpliceChunkSize);
-            if (capacity < 64 * 1024 && kResponseSpliceChunkSize > 64 * 1024)
+            if (capacity < 65536 && kResponseSpliceChunkSize > 65536u)
                 capacity = ::fcntl(fds[1], F_SETPIPE_SZ, 64 * 1024);
             if (capacity < 64 * 1024) {
                 ::close(fds[0]);
@@ -4935,7 +4944,8 @@ public:
     void upgrade_upstream_recv_to_bulk(Connection& c) {
         u8* cur = c.upstream_recv_slice.data();
         if (cur == nullptr || pool.is_bulk(cur) || c.resp_body_mode != BodyMode::ContentLength ||
-            c.resp_body_remaining < kBulkRelayMinRemaining || c.upstream_recv_direct_armed)
+            c.resp_body_remaining < range_constant<kBulkRelayMinRemaining>().value() ||
+            c.upstream_recv_direct_armed)
             return;
         SliceLease bulk = pool.alloc_bulk_lease();
         if (!bulk) return;
@@ -5443,7 +5453,7 @@ public:
                c.response_read_deadline_send_upstream_episode == c.upstream_episode &&
                c.response_read_deadline_send_fd == c.fd &&
                c.response_read_deadline_send_src.data() == source &&
-               c.response_read_deadline_send_len == length &&
+               range_int{c.response_read_deadline_send_len}.value() == length &&
                c.response_read_deadline_send_kind == (header
                                                           ? ResponseReadDeadlineSendKind::Header
                                                           : ResponseReadDeadlineSendKind::Body) &&
@@ -5454,7 +5464,8 @@ public:
                              nonnegative_interval_has_size(completed, submitted, inflight)) &&
                send.src.data() == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
-               send.offset <= length && (bounded_length - range_int{send.offset}) == send.remaining;
+               range_int{send.offset}.value() <= length &&
+               (bounded_length - range_int{send.offset}) == send.remaining;
     }
 
     [[nodiscard]] bool promote_streaming_response_read_timer(Connection& c) {
@@ -6277,7 +6288,7 @@ public:
             c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
             c.req_method != map_log_method(HttpMethod::GET) || declared_body <= 0 ||
-            raw_header_end == 0 || raw_header_end > c.buffered_response_len() ||
+            raw_header_end == 0 || range_int{raw_header_end}.value() > c.buffered_response_len() ||
             raw_header_end > c.upstream_recv_buf.len())
             return false;
         const auto initial_body = c.buffered_response_length() - range_int{raw_header_end};
@@ -6300,7 +6311,7 @@ public:
             c.response_read_deadline_progress_generation == c.response_read_deadline_generation &&
             c.response_read_deadline_progress_episode == c.upstream_episode &&
             c.response_read_deadline_progress_bytes != 0 &&
-            c.response_read_deadline_progress_bytes < raw_header_end;
+            c.response_read_deadline_progress_bytes < range_int{raw_header_end}.value();
 
         // The pre-header ledger records cumulative raw header bytes. Once this
         // exact batch proves the final header boundary and selects a positive-
@@ -6352,10 +6363,10 @@ public:
             !response_read_deadline_route_method_matches(c.req_method,
                                                          c.response_read_deadline_route_method) ||
             declared_body <= 0 || raw_header_end == 0 ||
-            raw_header_end > c.buffered_response_len() ||
-            declared_body > ResponseBodyChain::kMaxBody ||
+            range_int{raw_header_end}.value() > c.buffered_response_len() ||
+            declared_body > range_constant<ResponseBodyChain::kMaxBody>().value() ||
             c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0 ||
-            c.response_header_buf.len() > c.response_header_buf.capacity() ||
+            range_int{c.response_header_buf.len()}.value() > c.response_header_buf.capacity() ||
             !complete_content_length_raw_origin_matches_pinned(
                 c, raw_header_end, declared_body, &classification))
             return false;
@@ -6368,7 +6379,7 @@ public:
             c.response_read_deadline_progress_generation == c.response_read_deadline_generation &&
             c.response_read_deadline_progress_episode == c.upstream_episode &&
             c.response_read_deadline_progress_bytes != 0 &&
-            c.response_read_deadline_progress_bytes < raw_header_end;
+            c.response_read_deadline_progress_bytes < range_int{raw_header_end}.value();
         if (fragmented_header_transition) {
             c.response_read_deadline_progress_generation = 0;
             c.response_read_deadline_progress_episode = 0;
@@ -6593,8 +6604,10 @@ public:
                 ResponseReadDeadlinePostCommitPhase::Buffering ||
             c.response_read_deadline_state != ResponseReadDeadlineState::Armed || target <= 0 ||
             c.response_read_deadline_post_commit_raw_header_end <= 0 ||
-            c.response_read_deadline_post_commit_raw_header_end > c.upstream_recv_buf.len() ||
-            c.response_read_deadline_post_commit_raw_header_end > UINT32_MAX ||
+            c.response_read_deadline_post_commit_raw_header_end >
+                range_int{c.upstream_recv_buf.len()}.value() ||
+            c.response_read_deadline_post_commit_raw_header_end >
+                range_constant<UINT32_MAX>().value() ||
             target > c.response_read_deadline_post_commit_origin_received ||
             target > c.response_read_deadline_post_commit_declared_body ||
             !response_read_deadline_post_commit_is_stable(c) || c.send_armed ||

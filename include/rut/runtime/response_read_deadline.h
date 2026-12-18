@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/request_policy.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_capacity.h"
@@ -331,7 +332,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
             const u32 expected_len = c.response_read_deadline_upload.downstream_close
                                          ? sizeof(kClose) - 1u
                                          : sizeof(kKeepAlive) - 1u;
-            if (header.value.len.value() != expected_len ||
+            if (header.value.len.value() != range_int{expected_len}.value() ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
@@ -364,8 +365,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     i64 raw_header_end,
     i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
-    if (raw_header_end <= 0 || raw_header_end > c.upstream_recv_buf.len() ||
-        raw_header_end > UINT32_MAX || declared_body < 0 ||
+    if (raw_header_end <= 0 || raw_header_end > range_int{c.upstream_recv_buf.len()}.value() ||
+        raw_header_end > range_constant<UINT32_MAX>().value() || declared_body < 0 ||
         c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0)
         return false;
 
@@ -378,10 +379,10 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     const u32 raw_header_end_u32 = raw_header_end_bounded.to<u32>();
     if (raw_parser.parse(c.upstream_recv_buf.data(), raw_header_end_u32, &raw) !=
             ParseStatus::Complete ||
-        raw_parser.header_end != raw_header_end || raw.version != HttpVersion::Http11 ||
-        raw.status_code != c.resp_status || raw.content_length_count != 1 ||
-        !raw.has_content_length || raw.chunked || raw.headers_truncated ||
-        raw.content_length != declared_body)
+        range_int{raw_parser.header_end}.value() != raw_header_end ||
+        raw.version != HttpVersion::Http11 || raw.status_code != c.resp_status ||
+        raw.content_length_count != 1 || !raw.has_content_length || raw.chunked ||
+        raw.headers_truncated || raw.content_length != declared_body)
         return false;
 
     HttpResponseParser pinned_parser;
@@ -551,7 +552,7 @@ inline bool header_only_head_explicit_close_arm_is_stable(
         proof.upload_episode != c.upstream_episode || proof.raw_header_end == 0 ||
         proof.raw_content_length != 0 || proof.raw_total_length != proof.raw_header_end ||
         proof.rewritten_header_end == 0 || proof.rewritten_header_end != c.req_header_end ||
-        proof.rewritten_total_length != c.req_initial_send_len ||
+        range_int{proof.rewritten_total_length}.value() != c.req_initial_send_len ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         c.protocol != ConnProtocol::Http11 || c.tls_active || !c.h2.empty() ||
         c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
@@ -793,9 +794,9 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
             return false;
     } else if (c.state != ConnState::Sending ||
                c.http1_prebuilt_disposition != Http1RequestBufferDisposition::ExistingPipeline ||
-               c.resp_body_sent != c.http1_prebuilt_total_len ||
-               c.resp_body_sent != c.http1_prebuilt_header_end || c.upstream_fd >= 0 ||
-               !c.upstream_abandoned ||
+               c.resp_body_sent != range_int{c.http1_prebuilt_total_len}.value() ||
+               c.resp_body_sent != range_int{c.http1_prebuilt_header_end}.value() ||
+               c.upstream_fd >= 0 || !c.upstream_abandoned ||
                copied_proof.upload_episode != c.upstream_retiring_episode ||
                !valid_upstream_episode(copied_proof.upload_episode) ||
                !valid_upstream_episode(c.upstream_episode) ||
@@ -808,7 +809,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         const u8 retry = c.upstream_retirement_cancel_retry;
         const u8 recv = kUpstreamOpRecv;
         const bool ledger_active = c.upstream_retirement_active &&
-                                   (target | cancel | retry) == recv &&
+                                   (target | cancel | retry) == range_int{recv}.value() &&
                                    (retry & static_cast<u8>(~target)) == 0 && (cancel & retry) == 0;
         const bool ledger_drained =
             !c.upstream_retirement_active && c.upstream_retirement_target_owned == 0 &&
@@ -847,8 +848,8 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         timeout.version != ForwardFailurePolicyVersion::Http11 || timeout.status_code != 504 ||
         timeout.connection != ForwardFailurePolicyConnection::Request ||
         timeout.head_mode != FailurePolicyHeadMode::SuppressBody ||
-        timeout.body.len.value() != c.http1_prebuilt_body_len || !c.response_policy_suppress_body ||
-        !c.failure_policy_suppress_body)
+        timeout.body.len.value() != range_int{c.http1_prebuilt_body_len}.value() ||
+        !c.response_policy_suppress_body || !c.failure_policy_suppress_body)
         return false;
     HttpResponseParser parser;
     ParsedResponse parsed;
@@ -861,9 +862,9 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         (timeout.reason.len.value() != 0 &&
          __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) !=
              0) ||
-        parsed.content_length_count != 1 || parsed.content_length != c.http1_prebuilt_body_len ||
-        parsed.chunked || parsed.headers_truncated ||
-        parser.header_end != c.response_header_buf.len())
+        parsed.content_length_count != 1 ||
+        parsed.content_length != range_int{c.http1_prebuilt_body_len}.value() || parsed.chunked ||
+        parsed.headers_truncated || parser.header_end != c.response_header_buf.len())
         return false;
     range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
     if (!header_count.try_set(parsed.header_count)) return false;
@@ -900,7 +901,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
                 return false;
             const char* expected = c.keep_alive && c.req_client_keep_alive ? "keep-alive" : "close";
             const u32 expected_len = c.keep_alive && c.req_client_keep_alive ? 10u : 5u;
-            if (header.value.len.value() != expected_len ||
+            if (header.value.len.value() != range_int{expected_len}.value() ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
@@ -922,7 +923,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
            copied_proof.raw_content_length == 0 &&
            copied_proof.raw_total_length == copied_proof.raw_header_end &&
            copied_proof.rewritten_header_end == c.req_header_end &&
-           copied_proof.rewritten_total_length == c.req_initial_send_len &&
+           range_int{copied_proof.rewritten_total_length}.value() == c.req_initial_send_len &&
            copied_proof.expected_upload_length == copied_proof.rewritten_total_length &&
            copied_proof.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
            (explicit_close || default_keep_alive) && route.action == RouteAction::JitHandler &&
@@ -1125,11 +1126,11 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
            target.addr_count == 1 && target.addrs[0].sin_family == AF_INET &&
            target.max_inflight == 0 && c.upstream_idx == proof.upstream_id &&
            c.request_policy_id == proof.request_policy_id && c.req_client_has_content_length &&
-           c.req_content_length == proof.raw_content_length &&
+           c.req_content_length == range_int{proof.raw_content_length}.value() &&
            c.req_body_mode == BodyMode::ContentLength && c.req_body_remaining == 0 &&
            c.request_body_fully_buffered && !c.request_policy_body_pending &&
            !c.req_body_streamed && c.req_header_end == proof.rewritten_header_end &&
-           c.req_initial_send_len == proof.rewritten_total_length &&
+           c.req_initial_send_len == range_int{proof.rewritten_total_length}.value() &&
            (!require_upload_complete || c.request_upload_complete) &&
            !c.upstream_request_incomplete;
 }
@@ -1357,12 +1358,12 @@ inline bool response_read_deadline_coalesced_get_phase1_proof_is_stable(
     if (identity_method == 0xffu) identity_method = c.response_read_deadline_method;
     if (identity_route_method == 0xffu)
         identity_route_method = c.response_read_deadline_route_method;
-    const bool exact_explicit_close = proof.downstream_close && c.pipeline_depth == 0 &&
-                                      c.http1_pipeline_request_generation == 0 &&
-                                      c.pipeline_stash_len == 0 && c.req_header_end != 0 &&
-                                      c.req_initial_send_len == c.req_header_end &&
-                                      complete_content_length_explicit_close_request_is_stable(
-                                          c, proof, identity_buffering, identity_profile);
+    const bool exact_explicit_close =
+        proof.downstream_close && c.pipeline_depth == 0 &&
+        c.http1_pipeline_request_generation == 0 && c.pipeline_stash_len == 0 &&
+        c.req_header_end != 0 && c.req_initial_send_len == range_int{c.req_header_end}.value() &&
+        complete_content_length_explicit_close_request_is_stable(
+            c, proof, identity_buffering, identity_profile);
     if (cfg == nullptr ||
         identity_profile != ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(identity_buffering) ||
@@ -1394,7 +1395,7 @@ inline bool response_read_deadline_coalesced_get_phase1_proof_is_stable(
            route.method == kRouteMethodGet && target.addr_count == 1 &&
            target.addrs[0].sin_family == AF_INET && target.max_inflight == 0 &&
            c.req_header_end == proof.rewritten_header_end &&
-           c.req_initial_send_len == proof.rewritten_total_length &&
+           c.req_initial_send_len == range_int{proof.rewritten_total_length}.value() &&
            c.req_body_mode == BodyMode::None && c.req_body_remaining == 0 &&
            !c.request_body_fully_buffered && !c.req_body_streamed &&
            !c.req_client_has_content_length && !c.req_client_has_transfer_encoding &&
@@ -1543,7 +1544,7 @@ inline bool http1_pipeline_successor_semantic_shape_is_stable(
            c.req_body_mode == BodyMode::None && c.req_body_remaining == 0 &&
            !c.request_body_fully_buffered && !c.req_body_streamed && !c.req_malformed &&
            !c.req_wants_upgrade && !c.req_upgrade_is_websocket && !c.resp_upgrade_is_websocket &&
-           c.req_header_end != 0 && c.req_initial_send_len == c.req_header_end &&
+           c.req_header_end != 0 && c.req_initial_send_len == range_int{c.req_header_end}.value() &&
            c.pipeline_stash_len == 0 && c.retry_req_send_len == 0 &&
            !c.response_mutations_snapshotted && !c.target_transform_recorded &&
            !c.req_path_overridden && c.req_header_override_count == 0 &&
@@ -1561,7 +1562,7 @@ inline bool http1_pipeline_successor_request_shape_is_stable(
     u8 route_method) {
     return http1_pipeline_successor_semantic_shape_is_stable(
                c, proof, profile, buffering, method, route_method) &&
-           c.recv_buf.len() == c.req_initial_send_len;
+           range_int{c.recv_buf.len()}.value() == c.req_initial_send_len;
 }
 
 inline bool http1_pipeline_request_generation_provisional_is_stable(
@@ -1647,7 +1648,8 @@ inline bool http1_pipeline_successor_materialization_is_stable(const Connection&
                     c.response_read_deadline_bundle_id)]
                 .response_buffering) ||
         c.pipeline_stash_len != 0 || c.recv_buf.data() == nullptr || c.req_header_end == 0 ||
-        c.req_header_end != c.req_initial_send_len || c.req_initial_send_len != c.recv_buf.len() ||
+        range_int{c.req_header_end}.value() != c.req_initial_send_len ||
+        c.req_initial_send_len != range_int{c.recv_buf.len()}.value() ||
         c.req_client_has_content_length || c.req_client_content_length_count != 0 ||
         !http1_pipeline_successor_upstream_owners_are_neutral(c))
         return false;
@@ -1714,7 +1716,7 @@ inline bool http1_pipeline_request_generation_preconnect_is_stable(
                c, proof, profile, buffering, method, route_method, true) &&
            proof.raw_header_end == 0 && proof.raw_content_length == 0 &&
            proof.raw_total_length == 0 && proof.rewritten_header_end == c.req_header_end &&
-           proof.rewritten_total_length == c.req_initial_send_len &&
+           range_int{proof.rewritten_total_length}.value() == c.req_initial_send_len &&
            proof.expected_upload_length == proof.rewritten_total_length &&
            proof.upload_episode == 0;
 }
@@ -1735,7 +1737,7 @@ inline bool http1_pipeline_request_generation_upload_active_is_stable(
                c, proof, profile, buffering, method, route_method, false) &&
            proof.raw_header_end == 0 && proof.raw_content_length == 0 &&
            proof.raw_total_length == 0 && proof.rewritten_header_end == c.req_header_end &&
-           proof.rewritten_total_length == c.req_initial_send_len &&
+           range_int{proof.rewritten_total_length}.value() == c.req_initial_send_len &&
            proof.expected_upload_length == proof.rewritten_total_length &&
            valid_upstream_episode(proof.upload_episode) && episode;
 }
@@ -1826,7 +1828,7 @@ inline bool http1_pipeline_request_generation_prebuilt_is_stable(
         copied_proof.route_fn == nullptr || copied_proof.raw_header_end != 0 ||
         copied_proof.raw_content_length != 0 || copied_proof.raw_total_length != 0 ||
         copied_proof.rewritten_header_end != c.req_header_end ||
-        copied_proof.rewritten_total_length != c.req_initial_send_len ||
+        range_int{copied_proof.rewritten_total_length}.value() != c.req_initial_send_len ||
         copied_proof.rewritten_total_length != copied_proof.rewritten_header_end ||
         copied_proof.expected_upload_length != copied_proof.rewritten_total_length ||
         !bodyless_get_complete_content_length_request_policy_is_admitted(
@@ -2173,7 +2175,7 @@ inline bool header_only_head_keep_alive_arm_is_stable(const Connection& c,
         proof.upstream_id != c.upstream_idx || proof.raw_header_end == 0 ||
         proof.raw_content_length != 0 || proof.raw_total_length != proof.raw_header_end ||
         proof.rewritten_header_end == 0 || proof.rewritten_header_end != c.req_header_end ||
-        proof.rewritten_total_length != c.req_initial_send_len ||
+        range_int{proof.rewritten_total_length}.value() != c.req_initial_send_len ||
         proof.rewritten_total_length != proof.rewritten_header_end ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         !valid_upstream_episode(proof.upload_episode) ||
@@ -2234,7 +2236,7 @@ inline bool bodyless_get_keep_alive_precise_arm_is_stable(
         proof.upstream_id != c.upstream_idx || proof.raw_header_end == 0 ||
         proof.raw_content_length != 0 || proof.raw_total_length != proof.raw_header_end ||
         proof.rewritten_header_end == 0 || proof.rewritten_header_end != c.req_header_end ||
-        proof.rewritten_total_length != c.req_initial_send_len ||
+        range_int{proof.rewritten_total_length}.value() != c.req_initial_send_len ||
         proof.rewritten_total_length != proof.rewritten_header_end ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         !valid_upstream_episode(proof.upload_episode) ||
@@ -2321,7 +2323,7 @@ inline bool fixed_upload_head_after_host_precise_progress_is_stable(
         c.response_read_deadline_progress_episode != c.upstream_episode ||
         c.response_read_deadline_progress_episode != proof.upload_episode ||
         c.response_read_deadline_progress_bytes == 0 ||
-        c.response_read_deadline_progress_bytes != retained_buffer_length ||
+        c.response_read_deadline_progress_bytes != range_int{retained_buffer_length}.value() ||
         retained_buffer_length > c.upstream_recv_buf.len() ||
         c.response_read_deadline_post_commit_phase != ResponseReadDeadlinePostCommitPhase::None ||
         c.request_policy_id !=
@@ -2391,9 +2393,9 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.response_read_deadline_post_commit_downstream_submitted == body_len &&
            c.response_read_deadline_post_commit_downstream_completed == 0 &&
            c.response_read_deadline_post_commit_inflight_body == body_len &&
-           c.resp_body_mode == BodyMode::ContentLength && c.resp_body_sent == send_len &&
-           c.resp_body_remaining == 0 && c.upstream_send_len == retained_len &&
-           c.upstream_recv_buf.len() == retained_len &&
+           c.resp_body_mode == BodyMode::ContentLength &&
+           c.resp_body_sent == range_int{send_len}.value() && c.resp_body_remaining == 0 &&
+           c.upstream_send_len == retained_len && c.upstream_recv_buf.len() == retained_len &&
            c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined &&
            c.response_read_deadline_send_src.data() == c.response_header_buf.data() &&
            c.response_read_deadline_send_len == send_len && c.fd >= 0 &&
@@ -2475,8 +2477,8 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
         c.response_read_deadline_post_commit_raw_header_end <= 0 ||
         c.response_read_deadline_post_commit_declared_body <= 0 ||
         c.response_read_deadline_post_commit_raw_header_end > c.upstream_recv_buf.capacity() ||
-        (complete_buffering &&
-         c.response_read_deadline_post_commit_declared_body > ResponseBodyChain::kMaxBody) ||
+        (complete_buffering && c.response_read_deadline_post_commit_declared_body >
+                                   range_constant<ResponseBodyChain::kMaxBody>().value()) ||
         c.response_read_deadline_post_commit_origin_received >
             c.response_read_deadline_post_commit_declared_body ||
         c.response_read_deadline_post_commit_downstream_completed >

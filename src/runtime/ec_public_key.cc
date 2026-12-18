@@ -4,6 +4,7 @@
 #include "crypto_rsa_math_internal.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
 
@@ -79,7 +80,9 @@ void EcP256PublicKey::reset() {
 }
 
 bool EcP256PublicKey::load(Str der) {
-    if (key || !der.ptr || der.len.value() <= 0 || der.len.value() > kMaxDerBytes) return false;
+    if (key || !der.ptr || der.len.value() <= 0 ||
+        der.len.value() > range_constant<kMaxDerBytes>().value())
+        return false;
     const ErrorScope kErrors;
     range_int<1, __int128_t{kMaxDerBytes} + 1> der_size;
     if (!der_size.try_set(der.len.value())) return false;
@@ -88,7 +91,9 @@ bool EcP256PublicKey::load(Str der) {
 }
 
 bool EcP256PublicKey::load_es256_jwk(Str jwk) {
-    if (key || !jwk.ptr || jwk.len.value() <= 0 || jwk.len.value() > kMaxDerBytes) return false;
+    if (key || !jwk.ptr || jwk.len.value() <= 0 ||
+        jwk.len.value() > range_constant<kMaxDerBytes>().value())
+        return false;
     const ErrorScope kErrors;
     json::Document document;
     if (!document.parse(jwk) || document.nodes[0].kind != json::Kind::Object) return false;
@@ -135,9 +140,10 @@ bool EcP256PublicKey::load_es256_jwk(Str jwk) {
 }
 
 bool EcP256PublicKey::load_es256_jwks(Str jwks, Str configured_kid) {
-    if (key || !jwks.ptr || jwks.len.value() <= 0 || jwks.len.value() > kMaxDerBytes ||
-        !configured_kid.ptr || configured_kid.len.value() <= 0 ||
-        configured_kid.len.value() > Es256KeySet::kMaxKidBytes)
+    if (key || !jwks.ptr || jwks.len.value() <= 0 ||
+        jwks.len.value() > range_constant<kMaxDerBytes>().value() || !configured_kid.ptr ||
+        configured_kid.len.value() <= 0 ||
+        configured_kid.len.value() > range_constant<Es256KeySet::kMaxKidBytes>().value())
         return false;
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object) return false;
@@ -214,11 +220,12 @@ bool EcP256Sha256Verifier::verify(Str message, Str signature) {
 bool Es256KeySet::load(Str jwks, const Str* approved_ids, i64 approved_count) {
     range_int<1, kMaxKeys + 1> admitted;
     if (valid() || !approved_ids || !admitted.try_set(approved_count) || !jwks.ptr ||
-        jwks.len.value() <= 0 || jwks.len.value() > EcP256PublicKey::kMaxDerBytes)
+        jwks.len.value() <= 0 ||
+        jwks.len.value() > range_constant<EcP256PublicKey::kMaxDerBytes>().value())
         return false;
     for (i64 i = 0; i < admitted.value(); ++i) {
         if (!approved_ids[i].ptr || approved_ids[i].len.value() <= 0 ||
-            approved_ids[i].len.value() > kMaxKidBytes)
+            approved_ids[i].len.value() > range_constant<kMaxKidBytes>().value())
             return false;
         for (i64 j = 0; j < i; ++j)
             if (approved_ids[i].eq(approved_ids[j])) return false;
@@ -276,7 +283,9 @@ void Es256VerifierSet::reset() {
 }
 
 Es256VerifierSet::Selection Es256VerifierSet::select(Str kid) {
-    if (!kid.ptr || kid.len.value() <= 0 || kid.len.value() > Es256KeySet::kMaxKidBytes) return {};
+    if (!kid.ptr || kid.len.value() <= 0 ||
+        kid.len.value() > range_constant<Es256KeySet::kMaxKidBytes>().value())
+        return {};
     for (i64 i = 0; i < count.value(); ++i)
         if (kid.eq({ids[i], lengths[i]})) return {&verifiers[i], {ids[i], lengths[i]}};
     return {};

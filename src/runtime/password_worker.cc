@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
@@ -106,8 +107,8 @@ bool PasswordWorker::drain_completions() {
 
 PasswordTask PasswordWorker::submit(Str password, Str record) {
     if (!started || next_generation == 0 || !password.ptr || password.len.value() <= 0 ||
-        password.len.value() > kPasswordMaxBytes || !record.ptr ||
-        record.len.value() != kPasswordRecordBytes)
+        password.len.value() > range_constant<kPasswordMaxBytes>().value() || !record.ptr ||
+        record.len.value() != range_constant<kPasswordRecordBytes>().value())
         return {};
     range_int<1, __int128_t{kPasswordMaxBytes} + 1> password_length;
     if (!password_length.try_set(password.len.value())) return {};

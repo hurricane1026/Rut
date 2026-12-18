@@ -1,4 +1,5 @@
 #pragma once
+#include "rut/common/range_int.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jwt_sign_config.h"
@@ -23,9 +24,9 @@ inline bool is_http_call(const Instruction& inst) {
 }
 [[nodiscard]] inline bool function_uses_http_race(const Function& fn) {
     if (!fn.blocks) return false;
-    for (i64 b = 0; b < fn.block_count; ++b) {
+    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
         if (!fn.blocks[b].insts) continue;
-        for (i64 i = 0; i < fn.blocks[b].inst_count; ++i)
+        for (i64 i = 0; i < range_int{fn.blocks[b].inst_count}.value(); ++i)
             if (is_http_race(fn.blocks[b].insts[i])) return true;
     }
     return false;

@@ -6,6 +6,7 @@
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/rate_limit_enforce.h"
 #include "rut/runtime/route_canon.h"
+#include "rut/runtime/route_method.h"
 
 namespace rut::harness {
 namespace {
@@ -279,7 +280,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         parsed_header_end = parser.header_end;
         if (parsed_request.method == HttpMethod::Unknown ||
             !str_equal(scenario.path, parsed_request.path) ||
-            scenario.method != static_cast<u8>(parsed_request.method) + kRouteMethodGet) {
+            scenario.method != route_method_key(parsed_request.method)) {
             out.harness.outcome = Outcome::Invalid;
             out.harness.cleanup = CleanupOutcome::Clean;
             copy_harness_detail(out.harness.detail,

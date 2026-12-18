@@ -215,7 +215,7 @@ public:
             c.retry_req_send_len != 0 || src != c.recv_buf.data())
             return false;
         if (c.on_upstream_send == &on_upstream_request_sent<Derived> &&
-            (c.req_header_end == 0 || len <= c.req_header_end))
+            (c.req_header_end == 0 || len <= range_int{c.req_header_end}.value()))
             return false;
         const RouteConfig* cfg = c.request_config.config_ptr();
         if (!cfg || c.upstream_idx >= cfg->upstream_count) return false;
@@ -1027,7 +1027,7 @@ public:
             loop.sync_timer_control();
             const auto handle = loop.dynamic_timers.from_token(token, loop.shard_id);
             if (cancel) return loop.cancel_dynamic_timer(handle);
-            if (delay <= 0 || delay > UINT32_MAX) return false;
+            if (delay <= 0 || delay > range_constant<UINT32_MAX>().value()) return false;
             return loop.reschedule_dynamic_timer(handle, static_cast<u32>(delay));
         };
         return result;

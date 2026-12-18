@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/uri_normalize.h"
 
@@ -25,7 +26,8 @@ struct ForwardTargetTransformSpec {
 
 inline bool forward_target_transform_clean_prefix(Str value) {
     if (value.ptr == nullptr || value.len.value() == 0 ||
-        value.len.value() > kMaxForwardTargetTransformPrefixLen || value.ptr[0] != '/')
+        value.len.value() > range_constant<kMaxForwardTargetTransformPrefixLen>().value() ||
+        value.ptr[0] != '/')
         return false;
     using PrefixLength = range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
     PrefixLength length;
@@ -51,7 +53,7 @@ inline bool forward_target_transform_clean_prefix(Str value) {
 inline bool forward_target_transform_replacement_prefix(Str value) {
     if (forward_target_transform_clean_prefix(value)) return true;
     if (value.ptr == nullptr || value.len.value() < 2 ||
-        value.len.value() > kMaxForwardTargetTransformPrefixLen)
+        value.len.value() > range_constant<kMaxForwardTargetTransformPrefixLen>().value())
         return false;
 
     using PrefixCount = range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
@@ -95,8 +97,10 @@ inline bool forward_target_transform_spec_valid(const ForwardTargetTransformSpec
         if (spec.mode != ForwardTargetTransformMode::RawPrefix &&
             spec.mode != ForwardTargetTransformMode::NormalizedPrefix)
             return false;
-        if (spec.strip_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
-            spec.replace_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
+        if (spec.strip_prefix.len.value() >
+                range_constant<kMaxForwardTargetTransformPrefixLen>().value() ||
+            spec.replace_prefix.len.value() >
+                range_constant<kMaxForwardTargetTransformPrefixLen>().value() ||
             !forward_target_valid(spec.strip_prefix) || !forward_target_valid(spec.replace_prefix))
             return false;
         if (__builtin_memchr(spec.strip_prefix.ptr, '?', spec.strip_prefix.len.to_u64()))

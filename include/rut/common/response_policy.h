@@ -82,7 +82,7 @@ struct ForwardResponsePolicySpec {
 
 inline bool response_policy_safe_server(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
-        value.len.value() > kMaxResponsePolicyServerLen)
+        value.len.value() > range_constant<kMaxResponsePolicyServerLen>().value())
         return false;
     for (i64 i = 0; i < value.len.value(); i++) {
         const u8 c = byte_value(value.ptr[i]);
@@ -93,7 +93,7 @@ inline bool response_policy_safe_server(Str value) {
 
 inline bool response_policy_safe_header_name(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
-        value.len.value() > kMaxResponsePolicyHeaderNameLen)
+        value.len.value() > range_constant<kMaxResponsePolicyHeaderNameLen>().value())
         return false;
     for (i64 i = 0; i < value.len.value(); i++) {
         if (!is_http_tchar(byte_value(value.ptr[i]))) return false;
@@ -104,7 +104,7 @@ inline bool response_policy_safe_header_name(Str value) {
 inline bool response_policy_safe_content_type(Str value) {
     static constexpr char kName[] = "Content-Type";
     if (value.ptr == nullptr || value.len.value() <= 0 ||
-        value.len.value() > kMaxForwardResponseContentTypeLen)
+        value.len.value() > range_constant<kMaxForwardResponseContentTypeLen>().value())
         return false;
     return validate_response_header(
                kName, StrLength::constant<sizeof(kName) - 1u>(), value.ptr, value.len) ==
