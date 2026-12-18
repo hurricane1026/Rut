@@ -1194,7 +1194,7 @@ struct ConnectionBase {
         return next_non_upstream_send_generation(response_read_deadline_send_owner_generation);
     }
 
-    // One monotonically increasing token namespace covers strict plaintext and
+    // One monotonically increasing token namespace covers ordinary and strict plaintext and
     // raw TLS sends. Allocating a raw/logical TLS token must not overwrite the
     // active strict plaintext owner's generation.
     bool next_non_upstream_send_generation(u32& generation) {

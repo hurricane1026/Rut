@@ -1021,6 +1021,62 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
                                upstream_episode);
 }
 
+IoUringBackend::SendSubmission IoUringBackend::submit_send(Connection& conn,
+                                                           const u8* buf,
+                                                           SqeLength len,
+                                                           SendGeneration generation,
+                                                           bool more_follows,
+                                                           BufferedSendVector* vector,
+                                                           i64 written) {
+    if (conn.id >= connection_capacity || conn.send_armed || conn.pending_ops == UINT32_MAX ||
+        generation == 0 || generation != conn.response_read_deadline_send_generation)
+        return SendSubmission{-1};
+    const bool queued =
+        written != 0 ? add_send_after_direct_write(conn.fd,
+                                                   conn.id,
+                                                   buf,
+                                                   len,
+                                                   written,
+                                                   generation,
+                                                   vector,
+                                                   more_follows ? MSG_MORE : 0)
+                     : add_send(conn.fd, conn.id, buf, len, generation, more_follows, vector);
+    if (!queued) return SendSubmission{-1};
+    return SendSubmission{range_int{conn.id}.value(), generation};
+}
+
+IoUringBackend::SendSubmission IoUringBackend::submit_file(Connection& conn,
+                                                           decltype(io_uring_sqe::fd) file_fd,
+                                                           i64 file_off,
+                                                           i64 len,
+                                                           bool final,
+                                                           bool allow_sync,
+                                                           bool* completed_sync) {
+    *completed_sync = false;
+    SendGeneration generation = 0;
+    bool wrote_all = false;
+    if (conn.id >= connection_capacity || conn.send_armed || conn.pending_ops == UINT32_MAX ||
+        !conn.next_non_upstream_send_generation(generation) ||
+        !add_send_file(
+            conn.fd, conn.id, file_fd, file_off, len, generation, final, &wrote_all, allow_sync))
+        return SendSubmission{-1};
+    if (!final && wrote_all && allow_sync) {
+        *completed_sync = true;
+        return SendSubmission{-1};
+    }
+    if (final && wrote_all) conn.direct_write_completion_pending = true;
+    return SendSubmission{range_int{conn.id}.value(), generation};
+}
+
+void IoUringBackend::SendSubmission::record(Connection& conn) {
+    if (slot < 0 || slot != range_int{conn.id}.value() ||
+        generation != conn.response_read_deadline_send_generation || conn.send_armed ||
+        !try_add_to(&conn.pending_ops, 1))
+        RUT_TRAP("invalid downstream send accounting");
+    conn.send_armed = true;
+    slot = -1;
+}
+
 [[nodiscard]] bool IoUringBackend::add_send(decltype(io_uring_sqe::fd) fd,
                                             i64 connection,
                                             const u8* buf,
@@ -2624,6 +2680,11 @@ u32 IoUringBackend::wait(IoEvent* events,
                 count = next_count;
                 continue;
             }
+            // A partial completion can arrive after close. Never issue a
+            // continuation on a descriptor that no longer belongs to this slot.
+            if (downstream_send_proactor && ss.generation != 0 && conns && conn_id < max_conns &&
+                conns[conn_id].response_read_deadline_send_close_generation == ss.generation)
+                ss.remaining = 0;
             if (cqe->res > 0 && ss.remaining > 0) {
                 auto nw = range_int{cqe->res}.max(range_constant<0>()).to<decltype(ss.remaining)>();
                 u32 next_offset = ss.offset;
@@ -2641,9 +2702,10 @@ u32 IoUringBackend::wait(IoEvent* events,
                     event.buf_id = 0;
                     event.has_buf = 0;
                     event.more = 0;
-                    event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
+                    event.aux = 0;
                     event.upstream_episode = upstream_episode;
-                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
+                    event.non_upstream_generation =
+                        type == IoEventType::Send ? ss.generation : 0;
                     ++head;
                     count = next_count;
                     continue;

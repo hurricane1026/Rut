@@ -220,6 +220,14 @@ token. Generation exhaustion refuses a new receive. The low-level
 `add_recv` and `add_recv_once` interfaces retain generation zero for
 standalone backend use.
 
+Downstream io_uring sends use a linear `SendSubmission` for memory,
+direct-write completions, TLS ciphertext and asynchronous file sends.
+Synchronous file sends queue no SQE and produce no receipt. Ordinary sends
+share the per-slot generation counter with TLS and deadline sends. The
+backend preserves the token on partial writes. Dispatch checks the armed
+target before accounting, and close tracks the target and its cancellation
+separately. Standalone backend calls can still use generation zero.
+
 On Linux, io_uring downstream and upstream receive pauses return a linear
 `RecvPauseSubmission`. Check the result and call `record(conn)` exactly
 once on success. The cancel owns a separate count from the receive target.

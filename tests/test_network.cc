@@ -44556,13 +44556,13 @@ TEST(iouring_staged_local_send, first_attempt_success_does_not_flush) {
     CHECK_EQ(send.offset, 0u);
     CHECK_EQ(send.remaining, len);
     CHECK_EQ(send.type, IoEventType::Send);
-    CHECK_EQ(send.generation, 0u);
+    CHECK_EQ(send.generation, 24u);
     CHECK_EQ(conn.request_config.config_ptr(), &config);
     CHECK_EQ(conn.request_policy_id, 7u);
     CHECK_EQ(conn.failure_policy_id, 11u);
     CHECK_EQ(conn.req_start_us, 1234u);
     CHECK(conn.epoch_held);
-    CHECK_EQ(conn.response_read_deadline_send_generation, 23u);
+    CHECK_EQ(conn.response_read_deadline_send_generation, 24u);
     CHECK_EQ(conn.response_header_buf.len(), len);
     CHECK(__builtin_memcmp(conn.response_header_buf.data(), kResponse, len) == 0);
 
@@ -44615,7 +44615,8 @@ TEST(iouring_staged_local_send, sq_full_flushes_once_and_retries_once) {
     CHECK_EQ(send.fd, conn.fd);
     CHECK_EQ(send.offset, 0u);
     CHECK_EQ(send.remaining, len);
-    CHECK_EQ(send.generation, 0u);
+    CHECK_NE(send.generation, 0u);
+    CHECK_EQ(send.generation, conn.response_read_deadline_send_generation);
     const auto& sqe = loop->backend.sq_entries[full_tail & *loop->backend.sq_ring_mask];
     CHECK_EQ(sqe.opcode, IORING_OP_SEND);
     CHECK_EQ(sqe.addr, reinterpret_cast<u64>(src));
@@ -44626,7 +44627,7 @@ TEST(iouring_staged_local_send, sq_full_flushes_once_and_retries_once) {
     IoUringBackend::decode_user_data(sqe.user_data, decoded_conn, decoded_type, decoded_generation);
     CHECK_EQ(decoded_conn, conn.id);
     CHECK_EQ(decoded_type, IoEventType::Send);
-    CHECK_EQ(decoded_generation, 0u);
+    CHECK_EQ(decoded_generation, send.generation);
     CHECK_EQ(conn.response_header_buf.len(), len);
     CHECK(__builtin_memcmp(conn.response_header_buf.data(), kResponse, len) == 0);
 }
@@ -46214,8 +46215,25 @@ IoEvent relay_upstream_event(const Connection& conn, u32 len) {
             conn.upstream_episode};
 }
 
-IoEvent relay_send_event(const Connection& conn, u32 len) {
-    return {conn.id, static_cast<i32>(len), 0, 0, IoEventType::Send, 0, 0, 0};
+IoEvent ordinary_send_event(const Connection& conn,
+                            i64 result,
+                            bool more = false,
+                            bool cancel = false) {
+    IoEvent event{};
+    if (!range_int{result}.to(&event.result)) RUT_TRAP("invalid send test result");
+    event.conn_id = conn.id;
+    event.type = IoEventType::Send;
+    event.more = more;
+    event.non_upstream_generation = conn.response_read_deadline_send_generation;
+    if (cancel) event.non_upstream_generation |= kNonUpstreamSendCancelBit;
+    return event;
+}
+
+IoEvent relay_send_event(Connection& conn, i64 len) {
+    // These fixtures invoke the callback directly, after dispatch would have retired the target.
+    conn.send_armed = false;
+    conn.pending_ops--;
+    return ordinary_send_event(conn, len);
 }
 
 // Unwind fixture-visible kernel ownership before cleanup closes the slot.
@@ -49378,7 +49396,8 @@ bool harvest_prebuilt_d2_composition_batch(IoUringEventLoop* loop,
         tail++;
     };
     auto append_header = [&] {
-        append(encode_non_upstream_user_data({conn.id, IoEventType::Send, 0}),
+        append(encode_non_upstream_user_data(
+                   {conn.id, IoEventType::Send, conn.response_read_deadline_send_generation}),
                static_cast<i32>(conn.response_header_buf.len()),
                0);
     };
@@ -49408,15 +49427,16 @@ bool harvest_prebuilt_d2_composition_batch(IoUringEventLoop* loop,
     return *event_count == 4;
 }
 
+IoEvent prebuilt_header_event(IoUringEventLoop* loop, Connection& conn) {
+    const auto len = conn.response_header_buf.len();
+    auto& send = loop->backend.send_state[conn.id];
+    send.offset = len;
+    send.remaining = 0;
+    return ordinary_send_event(conn, len);
+}
+
 void complete_prebuilt_d2_header(IoUringEventLoop* loop, Connection& conn) {
-    const u32 len = conn.response_header_buf.len();
-    loop->backend.send_state[conn.id] = {View::Borrowed::from(conn.response_header_buf.data(), 0),
-                                         conn.fd,
-                                         len,
-                                         0,
-                                         IoEventType::Send,
-                                         0};
-    loop->dispatch({conn.id, static_cast<i32>(len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(prebuilt_header_event(loop, conn));
 }
 
 void drain_prebuilt_d2_retirement(IoUringEventLoop* loop,
@@ -51107,7 +51127,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             loop->backend.pending = fixture.backend_pending;
             const u32 response1_len = conn.response_header_buf.len();
             loop->backend.send_state[id].remaining = 0;
-            loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
             REQUIRE_GE(conn.fd, 0);
             CHECK_EQ(conn.resp_status, 200u);
             CHECK_EQ(conn.pipeline_depth, 1u);
@@ -51133,7 +51153,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
 
             const u32 response2_len = conn.send_buf.len();
             loop->backend.send_state[id].remaining = 0;
-            loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
             CHECK_EQ(metrics.requests_total, 2u);
             CHECK_EQ(metrics.requests_active, 0u);
             CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 4u);
@@ -51247,7 +51267,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     __atomic_store_n(loop->backend.sq_tail, sq_tail, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending;
     loop->backend.send_state[conn->id].remaining = 0;
-    loop->dispatch({conn->id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(*conn, response1_len));
     REQUIRE_EQ(conn->resp_status, 204u);
     CHECK_EQ(conn->pipeline_depth, 1u);
     CHECK_EQ(conn->recv_buf.len(), sizeof(kSuccessor) - 1u);
@@ -51792,7 +51812,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         CHECK_EQ(__builtin_memcmp(normalized, expected.data(), expected.size()), 0);
         const u32 response2_len = conn.send_buf.len();
         loop->backend.send_state[id].remaining = 0;
-        loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
         CHECK_EQ(metrics.requests_total, 2u);
         CHECK_EQ(metrics.requests_active, 0u);
         CHECK_EQ(loop->conns[id].fd, -1);
@@ -51854,7 +51874,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
 
     const u32 exact_len = conn.send_buf.len();
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(exact_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], exact_len));
     CHECK_EQ(loop->conns[id].fd, -1);
     cleanup_coalesced_phase1_fixture(loop, fixture);
 }
@@ -52427,7 +52447,7 @@ bool stage_pipeline_generation_successor_upload(
     const u32 backend_pending = loop->backend.pending;
     const u32 response_len = conn.response_header_buf.len();
     loop->backend.send_state[conn.id].remaining = 0;
-    loop->dispatch({conn.id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(conn, response_len));
     if (conn.fd < 0 || !conn.upstream_connect_armed ||
         !http1_pipeline_request_generation_preconnect_is_stable(
             conn,
@@ -53171,7 +53191,7 @@ TEST(http1_pipeline_generation_activation,
                 const u32 backend_pending_before_request2 = loop->backend.pending;
                 const u32 response1_len = conn.response_header_buf.len();
                 loop->backend.send_state[id].remaining = 0;
-                loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+                loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
 
                 REQUIRE_GE(conn.fd, 0);
                 REQUIRE_GE(conn.upstream_fd, 0);
@@ -53250,7 +53270,7 @@ TEST(http1_pipeline_generation_activation,
 
                 const u32 response2_len = conn.response_header_buf.len();
                 loop->backend.send_state[id].remaining = 0;
-                loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+                loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
                 CHECK_EQ(metrics.requests_total, 2u);
                 CHECK_EQ(metrics.requests_active, 0u);
                 CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 4u);
@@ -53347,7 +53367,7 @@ TEST(http1_pipeline_generation_activation,
         const u32 backend_pending_before_request2 = loop->backend.pending;
         loop->backend.send_state[id].remaining = 0;
         const u32 response1_len = conn.response_header_buf.len();
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
         REQUIRE_GE(conn.fd, 0);
         REQUIRE(conn.upstream_connect_armed);
         REQUIRE(http1_pipeline_request_generation_preconnect_is_stable(
@@ -53615,7 +53635,7 @@ TEST(http1_pipeline_generation_activation,
                                     : sizeof(kSuccessor) - 1u;
         REQUIRE_EQ(conn.recv_buf.write(request, request_len), request_len);
         loop->backend.send_state[id].remaining = 0;
-        loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
         CHECK_EQ(loop->conns[id].fd, -1);
         CHECK_EQ(loop->conns[id].upstream_fd, -1);
         CHECK_FALSE(loop->conns[id].upstream_connect_armed);
@@ -54167,7 +54187,7 @@ TEST(http1_pipeline_generation_activation,
             }
 
             if (boundary == Boundary::HeaderSend) {
-                IoEvent header = exact_response_deadline_send_event(loop, conn);
+                IoEvent header = prebuilt_header_event(loop, conn);
                 loop->dispatch_batch(&header, 1);
             } else if (boundary == Boundary::Retirement) {
                 drain_prebuilt_d2_retirement(loop, conn, kUpstreamOpRecv, false);
@@ -54217,7 +54237,7 @@ TEST(http1_pipeline_generation_activation,
     conn.http1_prebuilt_deadline_upload.request_policy_id =
         static_cast<u16>(RequestPolicyId::Http11FixedStrip);
     const u32 requests_before = metrics.requests_total;
-    const IoEvent header = exact_response_deadline_send_event(loop, conn);
+    const IoEvent header = prebuilt_header_event(loop, conn);
     loop->dispatch_batch(&header, 1);
     CHECK_EQ(loop->conns[id].fd, -1);
     CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
@@ -54442,7 +54462,7 @@ TEST(http1_pipeline_generation_activation,
                sizeof(kFirstFragment) - 1u);
     const u32 response1_len = conn.response_header_buf.len();
     loop->backend.send_state[conn.id].remaining = 0;
-    loop->dispatch({conn.id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(conn, response1_len));
     REQUIRE_GE(conn.fd, 0);
     CHECK_EQ(conn.state, ConnState::ReadingHeader);
     CHECK_EQ(conn.pipeline_depth, 1u);
@@ -54509,7 +54529,7 @@ TEST(http1_pipeline_generation_activation,
         REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(request), len), len);
         loop->backend.send_state[id].remaining = 0;
         const u32 response1_len = conn.response_header_buf.len();
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
         CHECK_FALSE(loop->conns[id].upstream_connect_armed);
         CHECK_FALSE(loop->conns[id].upstream_send_armed);
         CHECK_FALSE(loop->conns[id].upstream_recv_armed);
@@ -54556,7 +54576,7 @@ TEST(http1_pipeline_generation_activation,
             conn.pipeline_depth = 2;
         loop->backend.send_state[id].remaining = 0;
         const u32 response1_len = conn.response_header_buf.len();
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
         REQUIRE(conn.fd >= 0);
         CHECK(conn.upstream_connect_armed);
         CHECK_EQ(conn.pipeline_depth, 0u);
@@ -54639,7 +54659,7 @@ TEST(http1_pipeline_generation_activation,
                    sizeof(kSuccessor) - 1u);
         loop->backend.send_state[id].remaining = 0;
         const u32 response1_len = conn.response_header_buf.len();
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
         response_coalesced_phase1_mutation_conn = nullptr;
         response_coalesced_phase1_mutation_kind = 0;
 
@@ -54735,7 +54755,7 @@ TEST(iouring_validated_failure_pipeline,
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
         loop->backend.pending = fixture.backend_pending;
         loop->backend.send_state[id].remaining = 0;
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
 
         REQUIRE_GE(conn.fd, 0);
         CHECK_EQ(conn.pipeline_depth, 1u);
@@ -54819,7 +54839,7 @@ TEST(iouring_validated_failure_pipeline,
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
         loop->backend.pending = fixture.backend_pending;
         loop->backend.send_state[id].remaining = 0;
-        loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
         CHECK_EQ(metrics.requests_total, 2u);
         CHECK_EQ(metrics.requests_active, 0u);
         CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 4u);
@@ -54871,7 +54891,7 @@ TEST(iouring_validated_failure_pipeline,
     loop->backend.pending = fixture.backend_pending;
     const u32 response1_len = conn.response_header_buf.len();
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
 
     REQUIRE_GE(conn.fd, 0);
     CHECK_EQ(conn.resp_status, 200u);
@@ -54893,7 +54913,7 @@ TEST(iouring_validated_failure_pipeline,
 
     const u32 response2_len = conn.send_buf.len();
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
     CHECK_EQ(loop->conns[id].fd, -1);
     CHECK_EQ(metrics.requests_total, 2u);
     CHECK_EQ(metrics.requests_active, 0u);
@@ -54946,7 +54966,7 @@ TEST(iouring_validated_failure_pipeline,
 
     const u32 response1_len = conn.response_header_buf.len();
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
 
     REQUIRE_GE(conn.fd, 0);
     CHECK_EQ(conn.resp_status, 206u);
@@ -54965,7 +54985,7 @@ TEST(iouring_validated_failure_pipeline,
 
     const u32 response2_len = conn.send_buf.len();
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
 
     REQUIRE_GE(conn.fd, 0);
     CHECK_FALSE(conn.send_armed);
@@ -55018,7 +55038,7 @@ TEST(iouring_validated_failure_pipeline,
         const u32 tail_before_send = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
         const u32 response1_len = conn.response_header_buf.len();
         loop->backend.send_state[id].remaining = 0;
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
 
         REQUIRE_GE(conn.fd, 0);
         CHECK_EQ(conn.pipeline_depth, 1u);
@@ -55056,7 +55076,7 @@ TEST(iouring_validated_failure_pipeline,
             __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
             loop->backend.pending = fixture.backend_pending;
             loop->backend.send_state[id].remaining = 0;
-            loop->dispatch({id, static_cast<i32>(response2_len), 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], response2_len));
             CHECK_GE(loop->conns[id].fd, 0);
             CHECK(loop->conns[id].recv_armed);
             CHECK_EQ(loop->conns[id].pending_ops, 1u);
@@ -55100,7 +55120,7 @@ TEST(iouring_validated_failure_pipeline,
         loop->backend.sq_tail, sq_head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
     loop->backend.send_state[id].remaining = 0;
     const u32 response1_len = conn.response_header_buf.len();
-    loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
     __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
     loop->backend.pending = fixture.backend_pending;
 
@@ -55146,7 +55166,7 @@ TEST(iouring_validated_failure_pipeline,
         loop->backend.pending = fixture.backend_pending;
         loop->backend.send_state[id].remaining = 0;
         const u32 response1_len = conn.response_header_buf.len();
-        loop->dispatch({id, static_cast<i32>(response1_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
 
         CHECK_EQ(loop->conns[id].fd, -1);
         CHECK_EQ(loop->conns[id].pending_ops, 0u);
@@ -55191,7 +55211,7 @@ TEST(iouring_validated_failure_pipeline,
     __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
     loop->backend.pending = fixture.backend_pending;
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, -EPIPE, 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], -EPIPE));
 
     CHECK_EQ(loop->conns[id].fd, -1);
     CHECK_EQ(loop->conns[id].pending_ops, 0u);
@@ -55257,7 +55277,7 @@ TEST(iouring_connect_completion_failure,
 
         const u32 request1_response_len = conn.response_header_buf.len();
         loop->backend.send_state[id].remaining = 0;
-        loop->dispatch({id, static_cast<i32>(request1_response_len), 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], request1_response_len));
         REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
         REQUIRE_EQ(conn.on_recv, &on_header_received<IoUringEventLoop>);
         REQUIRE(conn.recv_armed);
@@ -55345,8 +55365,7 @@ TEST(iouring_connect_completion_failure,
         if (terminal_downstream_recv) {
             const i32 ring_fd = loop->backend.ring_fd;
             loop->backend.ring_fd = -1;
-            loop->dispatch(
-                {id, static_cast<i32>(request2_response_len), 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], request2_response_len));
             loop->backend.ring_fd = ring_fd;
             loop->backend.fatal_error.store(0, std::memory_order_release);
             CHECK_EQ(loop->conns[id].fd, -1);
@@ -55354,8 +55373,7 @@ TEST(iouring_connect_completion_failure,
             CHECK_EQ(loop->free_top, free_before);
             CHECK_EQ(loop->conns[id].upstream_retiring_episode, request2_episode);
         } else {
-            loop->dispatch(
-                {id, static_cast<i32>(request2_response_len), 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], request2_response_len));
             REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
             REQUIRE_EQ(conn.on_recv, &on_header_received<IoUringEventLoop>);
             REQUIRE(conn.recv_armed);
@@ -55448,7 +55466,7 @@ TEST(iouring_connect_completion_failure,
     CHECK_EQ(conn.upstream_retiring_episode, old_episode);
 
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
     REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
     REQUIRE_EQ(conn.on_recv, &on_header_received<IoUringEventLoop>);
     REQUIRE(conn.recv_armed);
@@ -55510,7 +55528,7 @@ TEST(iouring_connect_completion_failure,
     loop->backend.send_state[id].remaining = 0;
     const i32 ring_fd = loop->backend.ring_fd;
     loop->backend.ring_fd = -1;
-    loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
     loop->backend.ring_fd = ring_fd;
     loop->backend.fatal_error.store(0, std::memory_order_release);
     CHECK_EQ(loop->free_top, free_before);
@@ -55745,7 +55763,7 @@ TEST(iouring_connect_completion_failure,
 
     const u32 response_len = conn.response_header_buf.len();
     loop->backend.send_state[id].remaining = 0;
-    loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
     REQUIRE_EQ(conn.state, ConnState::ReadingHeader);
     REQUIRE_EQ(conn.on_recv, &on_header_received<IoUringEventLoop>);
     REQUIRE(conn.recv_armed);
@@ -55867,7 +55885,7 @@ TEST(iouring_preconnect_failure,
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
     loop->backend.send_state[conn->id].remaining = 0;
-    loop->dispatch({conn->id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(*conn, response_len));
     REQUIRE_GE(conn->fd, 0);
     REQUIRE_EQ(conn->state, ConnState::ReadingHeader);
     REQUIRE_EQ(conn->on_recv, &on_header_received<IoUringEventLoop>);
@@ -56049,11 +56067,11 @@ TEST(iouring_preconnect_failure, complete_buffered_get_socket_create_honors_expl
     const u32 response_len = conn->response_header_buf.len();
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
-    loop->backend.send_state[conn->id] = {};
+    loop->backend.send_state[id].offset = response_len;
     loop->backend.send_state[id].remaining = 0;
     const i32 ring_fd = loop->backend.ring_fd;
     loop->backend.ring_fd = -1;
-    loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
     loop->backend.ring_fd = ring_fd;
     loop->backend.fatal_error.store(0, std::memory_order_release);
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
@@ -56215,7 +56233,7 @@ TEST(iouring_preconnect_failure,
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
     loop->backend.send_state[conn->id].remaining = 0;
-    loop->dispatch({conn->id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(*conn, response_len));
     REQUIRE_EQ(conn->state, ConnState::ReadingHeader);
     REQUIRE_EQ(conn->on_recv, &on_header_received<IoUringEventLoop>);
     REQUIRE(conn->recv_armed);
@@ -56361,7 +56379,7 @@ TEST(iouring_preconnect_failure,
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
     loop->backend.send_state[conn->id].remaining = 0;
-    loop->dispatch({conn->id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(*conn, response_len));
     REQUIRE_GE(conn->fd, 0);
     REQUIRE_EQ(conn->state, ConnState::ReadingHeader);
     REQUIRE_EQ(conn->on_recv, &on_header_received<IoUringEventLoop>);
@@ -56433,7 +56451,7 @@ TEST(iouring_preconnect_failure,
     const u32 completion_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     const i32 ring_fd = loop->backend.ring_fd;
     loop->backend.ring_fd = -1;
-    loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
     loop->backend.ring_fd = ring_fd;
     loop->backend.fatal_error.store(0, std::memory_order_release);
 
@@ -57906,7 +57924,7 @@ TEST(iouring_prebuilt, invalid_preflight_and_header_error_never_claim_completion
                               &fixture));
     Connection& conn = *fixture.conn;
     const u32 request_count_before = metrics.requests_total;
-    loop->dispatch({conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(conn, -EPIPE));
     CHECK_EQ(metrics.requests_total, request_count_before);
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
     CHECK_EQ(conn.fd, -1);
@@ -58108,12 +58126,7 @@ TEST(iouring_prebuilt, header_send_duplicates_and_invalid_terminals_do_not_steal
         const u32 epoch_before_duplicate = epoch.epoch.load(std::memory_order_acquire);
         REQUIRE(conn.recv_armed);
         REQUIRE_EQ(conn.http1_prebuilt_wait, kHttp1WaitUpstreamRetirement);
-        loop->dispatch({conn.id,
-                        static_cast<i32>(conn.response_header_buf.len()),
-                        0,
-                        0,
-                        IoEventType::Send,
-                        0});
+        loop->dispatch(ordinary_send_event(conn, conn.response_header_buf.len()));
         CHECK_EQ(conn.pending_ops, pending_before_duplicate);
         CHECK(conn.recv_armed);
         CHECK_EQ(metrics.requests_total, requests_before_duplicate);
@@ -58163,7 +58176,7 @@ TEST(iouring_prebuilt, header_send_duplicates_and_invalid_terminals_do_not_steal
         const u32 id = fixture.conn->id;
         const i32 ring_fd = loop->backend.ring_fd;
         loop->backend.ring_fd = -1;
-        loop->dispatch({id, test.result, 0, 0, IoEventType::Send, static_cast<u8>(test.more)});
+        loop->dispatch(ordinary_send_event(*fixture.conn, test.result, test.more));
         loop->backend.ring_fd = ring_fd;
         loop->backend.fatal_error.store(0, std::memory_order_release);
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail_before, __ATOMIC_RELEASE);
@@ -58185,7 +58198,10 @@ TEST(iouring_prebuilt, header_send_duplicates_and_invalid_terminals_do_not_steal
         for (u32 i = 0; i < test.downstream_records; i++) {
             const IoEventType type =
                 test.header_target_remains_live && i < 2 ? IoEventType::Send : IoEventType::Recv;
-            loop->dispatch({id, -ECANCELED, 0, 0, type, 0});
+            if (type == IoEventType::Send)
+                loop->dispatch(ordinary_send_event(closed, -ECANCELED, false, i == 1));
+            else
+                loop->dispatch({id, -ECANCELED, 0, 0, type, 0});
         }
         CHECK_EQ(loop->pending_free_count, 0u);
         CHECK_EQ(loop->free_top, free_before);
@@ -61011,12 +61027,7 @@ TEST(response_read_deadline, matching_response_wins_expiry_in_both_batch_orders)
         CHECK_FALSE(buf_has(conn.response_header_buf.data(),
                             conn.response_header_buf.len(),
                             "504 Gateway Time-out"));
-        loop->dispatch({conn.id,
-                        static_cast<i32>(conn.response_header_buf.len()),
-                        0,
-                        0,
-                        IoEventType::Send,
-                        0});
+        loop->dispatch(ordinary_send_event(conn, conn.response_header_buf.len()));
         drain_prebuilt_d2_retirement(loop, conn, kUpstreamOpRecv, false);
         REQUIRE(conn.http1_boundary_ready);
         loop->resume_deferred_http1_boundaries();
@@ -64411,7 +64422,7 @@ TEST(response_read_deadline_fixed_upload_head_timeout_unreachable,
             REQUIRE(conn.send_armed);
             origin_episode = conn.upstream_retiring_episode;
             REQUIRE_EQ(conn.upstream_retiring_episode, origin_episode);
-            loop->dispatch({id, -EPIPE, 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], -EPIPE));
         } else {
             REQUIRE(complete_unreachable_fixed_upload_head_and_arm(loop, fixture));
             origin_episode = conn.upstream_episode;
@@ -64533,7 +64544,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
                        sizeof(kSuccessor) - 1u);
             const u32 response_len = conn.response_header_buf.len();
             loop->backend.send_state[id].remaining = 0;
-            loop->dispatch({id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], response_len));
             REQUIRE_GE(conn.fd, 0);
             CHECK_EQ(conn.pipeline_depth, 1u);
             CHECK_EQ(conn.resp_status, 204u);
@@ -68994,14 +69005,7 @@ TEST(response_buffering_explicit_close,
     CHECK_EQ(response_buffering_runtime_handler_calls, 0u);
     CHECK_EQ(conn.handler_gen, 0u);
     const u32 id = conn.id;
-    const u32 header_len = conn.response_header_buf.len();
-    loop->backend.send_state[id] = {View::Borrowed::from(conn.response_header_buf.data(), 0),
-                                    conn.fd,
-                                    header_len,
-                                    0,
-                                    IoEventType::Send,
-                                    0};
-    const IoEvent header{id, static_cast<i32>(header_len), 0, 0, IoEventType::Send, 0};
+    const IoEvent header = prebuilt_header_event(loop, conn);
     loop->dispatch_batch(&header, 1);
 
     CHECK_EQ(loop->conns[id].fd, -1);
@@ -73411,7 +73415,7 @@ TEST(response_read_deadline_get_304_metadata,
                 const i32 result = fault == Fault::SendError
                                        ? -EPIPE
                                        : static_cast<i32>(conn.response_header_buf.len() - 1u);
-                loop->dispatch({id, result, 0, 0, IoEventType::Send, 0});
+                loop->dispatch(ordinary_send_event(loop->conns[id], result));
             }
         }
         CHECK_EQ(loop->conns[id].fd, -1);
@@ -77788,7 +77792,7 @@ TEST(response_read_deadline_get_cl0, full_frame_send_errors_and_duplicates_do_no
         loop->dispatch_batch(&response, 1);
         REQUIRE_EQ(conn.http1_prebuilt_response_purpose,
                    Http1PrebuiltResponsePurpose::StrictNonHeadCl0Success);
-        loop->dispatch({id, result, 0, 0, IoEventType::Send, 0});
+        loop->dispatch(ordinary_send_event(loop->conns[id], result));
         CHECK_EQ(loop->conns[id].fd, -1);
         CHECK_FALSE(loop->conns[id].http1_boundary_ready);
         cleanup_prebuilt_d2(loop, fixture);
@@ -77846,7 +77850,7 @@ TEST(response_read_deadline_get_cl0, full_frame_send_errors_and_duplicates_do_no
     complete_prebuilt_d2_header(loop, conn);
     REQUIRE_FALSE(conn.http1_boundary_ready);
     const u8 wait_after_first = conn.http1_prebuilt_wait;
-    loop->dispatch({conn.id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(conn, response_len));
     CHECK_EQ(conn.http1_prebuilt_wait, wait_after_first);
     CHECK_FALSE(conn.http1_boundary_ready);
     drain_prebuilt_d2_retirement(loop, conn, kUpstreamOpRecv, false);
@@ -77992,8 +77996,8 @@ TEST(iouring_timeout_policy, timer_rearm_bounds_a_stuck_rendezvous) {
     __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = fixture.backend_pending_before;
     drain_prebuilt_d2_retirement(loop, closed, kUpstreamOpRecv, false);
-    loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Send, 0});
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[id], -ECANCELED));
+    loop->dispatch(ordinary_send_event(loop->conns[id], -ENOENT, false, true));
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
     loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0});
     CHECK_EQ(loop->pending_free_count, 0u);
@@ -81263,8 +81267,7 @@ TEST(iouring_retirement, production_paired_head_success_retires_before_old_preco
     // completion dispatch, then drive the unchanged terminal close lifecycle.
     __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending_before;
-    loop->dispatch(
-        {conn_id, static_cast<i32>(downstream_send.remaining), 0, 0, IoEventType::Send, 0});
+    loop->dispatch(ordinary_send_event(loop->conns[conn_id], downstream_send.remaining));
     REQUIRE_EQ(loop->pending_free_count, 1u);
     REQUIRE_EQ(loop->free_top, free_before);
     loop->dispatch({conn_id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, kRetiringEpisode});
@@ -81429,8 +81432,8 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     REQUIRE(conn->send_armed);
     REQUIRE_EQ(conn->pending_ops, 4u);
 
-    loop->backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0};
-    loop->dispatch({id, 1, 0, 0, IoEventType::Send, 0});
+    loop->backend.send_state[id].remaining = 0;
+    loop->dispatch(ordinary_send_event(*conn, 1));
     REQUIRE(conn->http1_boundary_deferred);
     REQUIRE_EQ(metrics.requests_total, 1u);
     REQUIRE_EQ(metrics.requests_active, 0u);
@@ -81487,8 +81490,8 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest3), sizeof(kRequest3) - 1),
                sizeof(kRequest3) - 1);
 
-    loop->backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0};
-    loop->dispatch({id, 1, 0, 0, IoEventType::Send, 0});
+    loop->backend.send_state[id].remaining = 0;
+    loop->dispatch(ordinary_send_event(*conn, 1));
     REQUIRE(conn->http1_boundary_deferred);
     REQUIRE_EQ(metrics.requests_total, 2u);
     REQUIRE_EQ(metrics.requests_active, 0u);
@@ -85879,7 +85882,7 @@ TEST(request_body_overflow, iouring_full_body_suffix_survives_lossy_successor) {
     CHECK_EQ(loop->backend.send_state[c->id].remaining, response_send_len);
     loop->backend.send_state[c->id].offset = response_send_len;
     loop->backend.send_state[c->id].remaining = 0;
-    loop->dispatch({c->id, static_cast<i32>(response_send_len), 0, 0, IoEventType::Send, 0, 0});
+    loop->dispatch(ordinary_send_event(*c, response_send_len));
     CHECK_EQ(c->fd, -1);
     close(downstream[1]);
     close(upstream[1]);
@@ -86211,7 +86214,7 @@ TEST(request_body_overflow, iouring_full_cl_initial_owner_send_first_clears_succ
     CHECK_EQ(response_send.type, IoEventType::Send);
     loop->backend.send_state[c->id].offset = response_send_len;
     loop->backend.send_state[c->id].remaining = 0;
-    loop->dispatch({c->id, static_cast<i32>(response_send_len), 0, 0, IoEventType::Send, 0, 0});
+    loop->dispatch(ordinary_send_event(*c, response_send_len));
     CHECK_EQ(c->fd, -1);
     close(downstream[1]);
     close(upstream[1]);
@@ -86452,8 +86455,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_EQ(loop->backend.send_state[c->id].remaining, response_len);
             loop->backend.send_state[c->id].offset = response_len;
             loop->backend.send_state[c->id].remaining = 0;
-            loop->dispatch(
-                {c->id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0, 0, 0});
+            loop->dispatch(ordinary_send_event(*c, response_len));
             CHECK_EQ(c->fd, -1);
         } else {
             CHECK_FALSE(c->req_body_overflow_rejected);
@@ -86496,8 +86498,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_EQ(loop->backend.send_state[c->id].src.data(), c->upstream_recv_buf.data());
             loop->backend.send_state[c->id].offset = response_len;
             loop->backend.send_state[c->id].remaining = 0;
-            loop->dispatch(
-                {c->id, static_cast<i32>(response_len), 0, 0, IoEventType::Send, 0, 0, 0});
+            loop->dispatch(ordinary_send_event(*c, response_len));
             CHECK_EQ(c->fd, -1);
         }
         close(downstream[1]);
@@ -91970,7 +91971,7 @@ TEST(response_read_deadline_fixed_upload_head_terminal_unreachable,
             REQUIRE_GE(conn.fd, 0);
             REQUIRE(conn.send_armed);
             loop->backend.send_state[id].remaining = 0;
-            loop->dispatch({id, -EIO, 0, 0, IoEventType::Send, 0});
+            loop->dispatch(ordinary_send_event(loop->conns[id], -EIO));
         }
         CHECK_EQ(loop->conns[id].fd, -1);
         CHECK_FALSE(loop->conns[id].send_armed);
