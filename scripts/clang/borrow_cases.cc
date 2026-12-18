@@ -316,6 +316,83 @@ i64 local_cycle(const Entries& entries RUT_NOESCAPE, const Entry* other, i64 cou
     return first->selected->value;
 }
 
+const Entry* offset_read(const Entries& entries RUT_NOESCAPE, i64 index) {
+    Scratch slots[2]{};
+    slots[1].selected = &entries[0];
+    const auto* base = &slots[0];
+    const auto* cursor = index + base;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return cursor->selected;
+}
+
+void offset_store(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    Scratch slots[2]{};
+    slots[0].selected = &entries[0];
+    const auto* end = slots + 2;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    output = (end - 2)->selected;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_pointer(end[-2].selected);
+}
+
+i64 offset_distance(const Entries& entries RUT_NOESCAPE) {
+    Scratch slots[2]{};
+    slots[1].selected = &entries[0];
+    auto* cursor = slots;
+    ++cursor;
+    return (cursor - slots) + cursor->selected->value;
+}
+
+struct Accessor {
+    const Entry* selected;
+    const Entry* get() const { return selected; }
+    const Entry& at() const { return *get(); }
+    const Entry* save(const Entry*& output) const {
+        // escape-error@+1 {{rut::Borrow view escapes}}
+        output = selected;
+        return selected;
+    }
+};
+
+const Entry* read_accessor(const Entries& entries RUT_NOESCAPE) {
+    Accessor local{&entries[0]};
+    const auto* alias = &local;
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    return alias->get();
+}
+
+void use_accessor(const Entries& entries RUT_NOESCAPE, const Entry*& output) {
+    Accessor local{&entries[0]};
+    inspect(local.at());
+    read_pointer(local.save(output));
+    // escape-error@+1 {{rut::Borrow view escapes}}
+    retain_reference(local.at());
+}
+
+struct Lookup {
+    Entry item;
+    i64 read_and_store(const Entry*& output) const {
+        const auto* alias = &item;
+        // escape-error@+1 {{rut::Borrow view escapes}}
+        output = alias;
+        return item.value;
+    }
+    const Entry& operator[](i64) const {
+        // escape-error@+1 {{rut::Borrow view escapes}}
+        static const auto* saved = &item;
+        return item;
+    }
+    const Entry& read(const Entry*& output) const {
+        // escape-error@+1 {{rut::Borrow view escapes}}
+        output = &item;
+        return item;
+    }
+};
+
+i64 use_lookup(const Lookup& lookup RUT_NOESCAPE, const Entry*& output) {
+    return lookup.read(output).value + lookup.read_and_store(output) + lookup[0].value;
+}
+
 struct EntryRef {
     const Entry& item;
 };

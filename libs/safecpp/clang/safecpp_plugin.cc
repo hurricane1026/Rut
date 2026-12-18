@@ -7390,12 +7390,28 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return false;
     }
 
-    enum class BorrowSource { Guard, Parameter, Element, OverloadedIndex };
+    enum class BorrowSource { Guard, Parameter, Element, OverloadedIndex, Receiver };
     llvm::DenseMap<const VarDecl*, BorrowSource> borrowed_elements;
 
     // A definition can precede its caller. Revisit the body once per newly
     // borrowed parameter, including recursive and mutually recursive calls.
     llvm::SmallVector<Stmt*, 16> pending_bodies;
+
+    llvm::DenseSet<const Stmt*> receiver_bodies;
+    bool checking_receiver = false;
+
+    // Check side effects inside a visible accessor once. The result is
+    // followed at every call site, including calls to opaque accessors.
+    void check_accessor(const CallExpr* call, BorrowSource source) {
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
+        if (method && method->isImplicitObjectMemberFunction()) {
+            if (const auto* definition = method->getDefinition()) {
+                auto* body = definition->getBody();
+                if (body && receiver_bodies.insert(body).second) pending_bodies.push_back(body);
+            }
+        }
+        if (call->isGLValue() || call->getType()->isPointerType()) check_borrow_use(call, source);
+    }
 
     bool follow_index_argument(const CallExpr* call, const Expr* argument) {
         const auto* callee = call->getDirectCallee();
@@ -7457,8 +7473,17 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (depth >= 32) return nullptr;
         expr = expr->IgnoreParenImpCasts();
         if (const auto* op = dyn_cast<UnaryOperator>(expr);
-            op && (op->getOpcode() == UO_Deref || op->getOpcode() == UO_AddrOf))
-            expr = op->getSubExpr()->IgnoreParenImpCasts();
+            op && (op->getOpcode() == UO_Deref || op->getOpcode() == UO_AddrOf ||
+                   op->isIncrementDecrementOp()))
+            return record_base(op->getSubExpr(), depth + 1);
+        if (const auto* index = dyn_cast<ArraySubscriptExpr>(expr))
+            return record_base(index->getBase(), depth + 1);
+        // Ignore the offset, including in integer + pointer. Pointer
+        // subtraction yielding an integer is a value, never an alias.
+        if (const auto* op = dyn_cast<BinaryOperator>(expr);
+            op && op->isAdditiveOp() && op->getType()->isPointerType())
+            return record_base(
+                op->getLHS()->getType()->isPointerType() ? op->getLHS() : op->getRHS(), depth + 1);
         if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
             const auto* var = dyn_cast<VarDecl>(ref->getDecl());
             if (var && var->getType()->isReferenceType() && var->hasInit())
@@ -7600,14 +7625,15 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // of calls too, since they may forward the borrowed address.
     void check_borrow_use(const Expr* expr, BorrowSource source = BorrowSource::Guard) {
         const bool indexed = source == BorrowSource::OverloadedIndex;
-        const bool element = source == BorrowSource::Element || indexed;
+        const bool receiver = source == BorrowSource::Receiver;
+        const bool element = source == BorrowSource::Element || indexed || receiver;
         const bool parameter = source != BorrowSource::Guard;
         const auto parents = context.getParents(*expr);
         for (const auto& parent : parents) {
             if (const auto* var = parent.get<VarDecl>()) {
                 if (element && var->hasLocalStorage() &&
                     (var->getType()->isReferenceType() ||
-                     (indexed && var->getType()->isPointerType()))) {
+                     ((indexed || receiver) && var->getType()->isPointerType()))) {
                     borrowed_elements[var->getCanonicalDecl()] = source;
                     continue;
                 }
@@ -7615,6 +7641,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                     reject_borrow_escape(expr->getExprLoc());
                 continue;
             }
+            if (receiver && checking_receiver && parent.get<ReturnStmt>()) continue;
             // Direct captures of a parameter are checked at the closure's use.
             if (parameter && parent.get<LambdaExpr>() && isa<DeclRefExpr>(expr)) continue;
             if (const auto* init = parent.get<InitListExpr>();
@@ -7669,14 +7696,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 }
                 if (op->getOpcode() == BO_Comma && op->getLHS() == expr) continue;
             }
-            // Bound member functions are prvalues. Follow the receiver through
-            // the member call only when the result can alias its storage.
+            // Bound member functions are prvalues. Visit the method even
+            // when only its side effects could retain the receiver.
             if (const auto* member = dyn_cast<MemberExpr>(next);
                 member && isa<CXXMethodDecl>(member->getMemberDecl())) {
                 for (const auto& use : context.getParents(*member)) {
                     const auto* call = use.get<CXXMemberCallExpr>();
-                    if (call && (call->isGLValue() || call->getType()->isPointerType()))
-                        check_borrow_use(
+                    if (call)
+                        check_accessor(
                             call,
                             source == BorrowSource::Parameter ? BorrowSource::Element : source);
                 }
@@ -7685,11 +7712,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (const auto* call = dyn_cast<CallExpr>(next)) {
                 if (const auto* op = dyn_cast<CXXOperatorCallExpr>(call);
                     parameter && op && op->getOperator() == OO_Subscript && op->getArg(0) == expr) {
-                    if (call->isGLValue() || call->getType()->isPointerType())
-                        check_borrow_use(call,
-                                         source == BorrowSource::Parameter
-                                             ? BorrowSource::OverloadedIndex
-                                             : source);
+                    check_accessor(
+                        call,
+                        source == BorrowSource::Parameter ? BorrowSource::OverloadedIndex : source);
                     continue;
                 }
                 if (!accepts_borrow(call, expr) &&
@@ -7745,6 +7770,9 @@ public:
     }
 
     bool VisitBinaryOperator(const BinaryOperator* op) {
+        if (op->isAdditiveOp() && op->getType()->isPointerType() && !borrowed_fields.empty() &&
+            has_borrowed_field(record_base(op)))
+            check_record_use(op);
         if (op->getOpcode() == BO_Assign && op->getLHS()->getType()->isPointerType()) {
             const auto* lhs = dyn_cast<DeclRefExpr>(op->getLHS()->IgnoreParenImpCasts());
             if (lhs) remember_alias(dyn_cast<VarDecl>(lhs->getDecl()), op->getRHS());
@@ -7769,7 +7797,25 @@ public:
     }
 
     void finish_borrows() {
-        while (!pending_bodies.empty()) TraverseStmt(pending_bodies.pop_back_val());
+        while (!pending_bodies.empty()) {
+            auto* body = pending_bodies.pop_back_val();
+            checking_receiver = receiver_bodies.contains(body);
+            TraverseStmt(body);
+        }
+        checking_receiver = false;
+    }
+
+    bool VisitCXXThisExpr(const CXXThisExpr* self) {
+        if (checking_receiver) check_borrow_use(self, BorrowSource::Receiver);
+        return true;
+    }
+
+    bool VisitCXXMemberCallExpr(const CXXMemberCallExpr* call) {
+        if (borrowed_fields.empty()) return true;
+        const auto* object = call->getImplicitObjectArgument();
+        if (object && has_borrowed_field(record_base(object)))
+            check_accessor(call, BorrowSource::OverloadedIndex);
+        return true;
     }
 
     bool VisitDeclRefExpr(const DeclRefExpr* ref) {
@@ -7808,6 +7854,7 @@ public:
     bool VisitLambdaExpr(const LambdaExpr* lambda) {
         if (!lambda) return true;
         for (const auto& capture : lambda->captures()) {
+            if (checking_receiver && capture.capturesThis()) check_closure_use(lambda);
             if (!capture.capturesVariable()) continue;
             if (const auto* var = dyn_cast<VarDecl>(capture.getCapturedVar());
                 var && has_borrowed_field(var))
