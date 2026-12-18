@@ -21308,6 +21308,20 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
     return false;
 }
 
+[[nodiscard]] static bool try_guard_match_arm_slot(
+    const HirGuard& guard,
+    range_int<0, __int128_t{UINT32_MAX} + 1> offset,
+    const FixedVec<HirGuardMatchArm, HirModule::kMaxGuardMatchArms>& guard_match_arms,
+    range_int<0, HirModule::kMaxGuardMatchArms>* slot) {
+    if (slot == nullptr) return false;
+    range_int<0, HirModule::kMaxGuardMatchArms> candidate;
+    if (!candidate.try_set((range_int{guard.fail_match_start} + offset).value()) ||
+        candidate.value() >= range_int{guard_match_arms.len}.value())
+        return false;
+    *slot = candidate;
+    return true;
+}
+
 static bool guard_reads_any_local(const HirGuard& guard,
                                   const HirModule& mod,
                                   const HirLocal* locals,
@@ -21315,9 +21329,10 @@ static bool guard_reads_any_local(const HirGuard& guard,
     if (expr_reads_any_local(guard.cond, locals, local_count)) return true;
     if (terminator_reads_any_local(guard.fail_term, locals, local_count)) return true;
     if (expr_reads_any_local(guard.fail_match_expr, locals, local_count)) return true;
-    for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-        const auto& arm =
-            mod.guard_match_arms[(range_int{guard.fail_match_start} + range_int{ai}).index()];
+    for (decltype(guard.fail_match_count) ai = 0; ai < guard.fail_match_count; ai++) {
+        range_int<0, HirModule::kMaxGuardMatchArms> slot;
+        if (!try_guard_match_arm_slot(guard, range_int{ai}, mod.guard_match_arms, &slot)) break;
+        const auto& arm = slot.at(mod.guard_match_arms.data);
         if (expr_reads_any_local(arm.pattern, locals, local_count)) return true;
         if (terminator_reads_any_local(arm.direct_term, locals, local_count)) return true;
     }
@@ -21376,10 +21391,11 @@ static FrontendResult<void> analyze_guard_match_arms(
             if (pattern.variant_index != 0xffffffffu && case_index >= HirVariant::kMaxCases)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             bool duplicate = false;
-            for (u32 i = 0; i < guard->fail_match_count; i++) {
-                const auto& seen =
-                    (*guard_match_arms)[(range_int{guard->fail_match_start} + range_int{i})
-                                            .index()];
+            for (decltype(guard->fail_match_count) i = 0; i < guard->fail_match_count; i++) {
+                range_int<0, HirModule::kMaxGuardMatchArms> slot;
+                if (!try_guard_match_arm_slot(*guard, range_int{i}, *guard_match_arms, &slot))
+                    return frontend_error(FrontendError::TooManyItems, arm.span);
+                const auto& seen = slot.at(guard_match_arms->data);
                 if (!seen.is_wildcard &&
                     ((pattern.variant_index == 0xffffffffu &&
                       seen.pattern.str_value.eq(pattern.str_value)) ||
@@ -28793,10 +28809,10 @@ static FrontendResult<void> validate_timer_route(const HirRoute& route,
         if (!term_ok) return term_ok;
         // `guard match ... else` fail arms live in mod.guard_match_arms
         // (fail_match_start/count), not inside HirGuard.
-        for (u32 mi = 0; mi < g.fail_match_count; mi++) {
-            const auto idx = range_int{g.fail_match_start} + range_int{mi};
-            if (idx >= mod.guard_match_arms.len) break;
-            const auto& arm = mod.guard_match_arms[idx.index()];
+        for (decltype(g.fail_match_count) mi = 0; mi < g.fail_match_count; mi++) {
+            range_int<0, HirModule::kMaxGuardMatchArms> slot;
+            if (!try_guard_match_arm_slot(g, range_int{mi}, mod.guard_match_arms, &slot)) break;
+            const auto& arm = slot.at(mod.guard_match_arms.data);
             auto pattern_ok = check_expr(arm.pattern);
             if (!pattern_ok) return pattern_ok;
             auto arm_term_ok = check_term(arm.direct_term);
@@ -34343,11 +34359,14 @@ static FrontendResult<HirModule*> analyze_file_internal(
                         mark_guard_status(guard.fail_body.direct_term);
                     }
                 } else {
-                    for (u32 ai = 0; ai < guard.fail_match_count; ++ai)
-                        mark_guard_status(
-                            mod.guard_match_arms[(range_int{guard.fail_match_start} + range_int{ai})
-                                                     .index()]
-                                .direct_term);
+                    for (decltype(guard.fail_match_count) ai = 0; ai < guard.fail_match_count;
+                         ++ai) {
+                        range_int<0, HirModule::kMaxGuardMatchArms> slot;
+                        if (!try_guard_match_arm_slot(
+                                guard, range_int{ai}, mod.guard_match_arms, &slot))
+                            break;
+                        mark_guard_status(slot.at(mod.guard_match_arms.data).direct_term);
+                    }
                 }
             };
             for (u32 gi = 0; gi < route.guards.len; ++gi) mark_guard(route.guards[gi]);
@@ -34454,11 +34473,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     note_timeout(guard.fail_body.else_term);
                 }
             } else {
-                for (u32 ai = 0; ai < guard.fail_match_count; ai++)
-                    note_timeout(
-                        mod.guard_match_arms[(range_int{guard.fail_match_start} + range_int{ai})
-                                                 .index()]
-                            .direct_term);
+                for (decltype(guard.fail_match_count) ai = 0; ai < guard.fail_match_count; ai++) {
+                    range_int<0, HirModule::kMaxGuardMatchArms> slot;
+                    if (!try_guard_match_arm_slot(
+                            guard, range_int{ai}, mod.guard_match_arms, &slot))
+                        break;
+                    note_timeout(slot.at(mod.guard_match_arms.data).direct_term);
+                }
             }
         };
         if (route.control.kind == HirControlKind::Direct) {
@@ -34792,11 +34813,11 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (!collected) return core::make_unexpected(collected.error());
             }
             for (decltype(guard.fail_match_count) fai = 0; fai < guard.fail_match_count; ++fai) {
-                collected = collect_named_error_cases(
-                    mod.guard_match_arms[(range_int{guard.fail_match_start} + range_int{fai})
-                                             .index()]
-                        .pattern,
-                    named_error_cases);
+                range_int<0, HirModule::kMaxGuardMatchArms> slot;
+                if (!try_guard_match_arm_slot(guard, range_int{fai}, mod.guard_match_arms, &slot))
+                    return frontend_error(FrontendError::TooManyItems, guard.span);
+                collected = collect_named_error_cases(slot.at(mod.guard_match_arms.data).pattern,
+                                                      named_error_cases);
                 if (!collected) return core::make_unexpected(collected.error());
             }
             if (guard.success_bind_expr_index != 0xffffffff &&
@@ -34950,11 +34971,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     guard->fail_body.body_kind == HirGuardBody::BodyKind::If)
                     patch_expr(&guard->fail_body.cond);
                 for (decltype(guard->fail_match_count) fai = 0; fai < guard->fail_match_count;
-                     ++fai)
-                    patch_expr(
-                        &mod.guard_match_arms[(range_int{guard->fail_match_start} + range_int{fai})
-                                                  .index()]
-                             .pattern);
+                     ++fai) {
+                    range_int<0, HirModule::kMaxGuardMatchArms> slot;
+                    if (!try_guard_match_arm_slot(
+                            *guard, range_int{fai}, mod.guard_match_arms, &slot))
+                        break;
+                    patch_expr(&slot.at(mod.guard_match_arms.data).pattern);
+                }
                 if (guard->success_bind_expr_index != 0xffffffff &&
                     guard->success_bind_expr_index < range_int{route.exprs.len}.value())
                     patch_expr(&route.exprs[guard->success_bind_expr_index]);
@@ -35179,11 +35202,18 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 return frontend_error(FrontendError::OutOfMemory, route_decl.span);
             for (const auto i : all_guards)
                 guard_storage.data()[i.index()] = i.at(route.guards.data);
-            for (const auto i : decorator_guards)
-                i.at(route.guards.data) = guard_storage.data()[(user_guards.size() + i).index()];
-            for (const auto i : user_guards)
-                route.guards[(decorator_guards.size() + i).index()] =
-                    guard_storage.data()[i.index()];
+            for (const auto i : decorator_guards) {
+                GuardSlots::index_type src;
+                if (!src.try_set((user_guards.size() + i).value()))
+                    return frontend_error(FrontendError::TooManyItems, route_decl.span);
+                i.at(route.guards.data) = guard_storage.data()[src.index()];
+            }
+            for (const auto i : user_guards) {
+                GuardSlots::index_type dst;
+                if (!dst.try_set((decorator_guards.size() + i).value()))
+                    return frontend_error(FrontendError::TooManyItems, route_decl.span);
+                dst.at(route.guards.data) = guard_storage.data()[i.index()];
+            }
         }
         if (route.waits.len != 0 && route.decorator_guard_count != 0) {
             const u32 first_wait_start = route.waits[0].span.start;

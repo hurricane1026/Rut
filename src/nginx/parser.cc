@@ -202,6 +202,22 @@ constexpr bool clean_path_segment_byte_is_unreserved(char value) {
            (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~';
 }
 
+template <i64 MaxLen, i64 StartBegin, __int128_t StartEnd, i64 EndBegin, __int128_t EndEnd>
+    requires(StartBegin >= 1 && StartEnd <= MaxLen + 2 && EndBegin >= 0 && EndEnd <= MaxLen + 2)
+[[nodiscard]] bool segment_is_dot_segment(Str s,
+                                          range_int<StartBegin, StartEnd> segment_start,
+                                          range_int<EndBegin, EndEnd> segment_end) {
+    const auto segment_len = segment_end - segment_start;
+    if (segment_len == 0) return true;
+    if (segment_len != 1 && segment_len != 2) return false;
+    const auto last = (segment_end - kOne).min(range_constant<MaxLen - 1>());
+    range_int<0, MaxLen> b0;
+    if (!b0.try_set_at_most(segment_start, last) || s.ptr[b0.index()] != '.') return false;
+    if (segment_len == 1) return true;
+    range_int<0, MaxLen> b1;
+    return !b1.try_set_at_most(segment_start + kOne, last) || s.ptr[b1.index()] == '.';
+}
+
 bool proxy_pass_uri_is_clean(Str uri) {
     if (uri.ptr == nullptr || uri.len.value() == 0 || uri.len.value() > kMaxProxyPassUriLen ||
         uri.ptr[0] != '/' ||
@@ -220,11 +236,7 @@ bool proxy_pass_uri_is_clean(Str uri) {
             continue;
         }
 
-        const auto segment_len = i - segment_start;
-        if (segment_len == 0 || (segment_len == 1 && uri.ptr[segment_start.index()] == '.') ||
-            (segment_len == 2 && uri.ptr[segment_start.index()] == '.' &&
-             uri.ptr[(segment_start + kOne).index()] == '.'))
-            return false;
+        if (segment_is_dot_segment<kMaxProxyPassUriLen>(uri, segment_start, i)) return false;
         segment_start = i + kOne;
     }
     return true;
@@ -248,11 +260,7 @@ bool proxy_location_path_is_clean(Str path) {
             continue;
         }
 
-        const auto segment_len = i - segment_start;
-        if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start.index()] == '.') ||
-            (segment_len == 2 && path.ptr[segment_start.index()] == '.' &&
-             path.ptr[(segment_start + kOne).index()] == '.'))
-            return false;
+        if (segment_is_dot_segment<kMaxProxyLocationPathLen>(path, segment_start, i)) return false;
         segment_start = i + kOne;
     }
     return true;
@@ -273,10 +281,7 @@ bool exact_local_return_path_is_clean(Str path) {
             continue;
         }
 
-        const auto segment_len = i - segment_start;
-        if (segment_len == 0 || (segment_len == 1 && path.ptr[segment_start.index()] == '.') ||
-            (segment_len == 2 && path.ptr[segment_start.index()] == '.' &&
-             path.ptr[(segment_start + kOne).index()] == '.'))
+        if (segment_is_dot_segment<kMaxExactLocalReturnPathLen>(path, segment_start, i))
             return false;
         segment_start = i + kOne;
     }
@@ -284,10 +289,7 @@ bool exact_local_return_path_is_clean(Str path) {
     // A single trailing slash is part of the clean bounded profile. Otherwise
     // the final segment must be non-empty and cannot be a dot segment.
     if (segment_start.value() == path.len.value()) return true;
-    const auto segment_len = bytes.size() - segment_start;
-    return !((segment_len == 1 && path.ptr[segment_start.index()] == '.') ||
-             (segment_len == 2 && path.ptr[segment_start.index()] == '.' &&
-              path.ptr[(segment_start + kOne).index()] == '.'));
+    return !segment_is_dot_segment<kMaxExactLocalReturnPathLen>(path, segment_start, bytes.size());
 }
 
 bool access_log_path_is_clean(Str path) {
@@ -311,11 +313,7 @@ bool access_log_path_is_clean(Str path) {
                 return false;
             continue;
         }
-        const auto segment_len = i - segment_start;
-        if (segment_len == 0u || (segment_len == 1u && path.ptr[segment_start.index()] == '.') ||
-            (segment_len == 2u && path.ptr[segment_start.index()] == '.' &&
-             path.ptr[(segment_start + kOne).index()] == '.'))
-            return false;
+        if (segment_is_dot_segment<kMaxAccessLogPathLen>(path, segment_start, i)) return false;
         segment_start = i + kOne;
     }
     return true;

@@ -81,8 +81,8 @@ def main():
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("(node == chain.tail && tail_pinned)", "false"),
-            ("chain.size = next_size.value();",
-             "chain.size = 0;"),
+            ("chain.size = next_size;",
+             "chain.size = {};"),
             ("chain.head = node->next;", "chain.head = nullptr;"),
         ]:
             probe = mutate(root, overlay, source, before, after)
@@ -104,8 +104,8 @@ def main():
         for before, after in [
             ("tail->len = tail_size.to<detail::PhysicalExtent>();",
              "tail->len = received.to<detail::PhysicalExtent>();"),
-            ("size = next.value();",
-             "size = tail->len - tail->offset;"),
+            ("size = next;",
+             "(void)size.try_set((range_int{tail->len} - range_int{tail->offset}).value());"),
             ("if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;",
              "tail->dirty_end = tail->len;"),
             ("tail->len = tail_size.to<detail::PhysicalExtent>();",
@@ -203,7 +203,8 @@ def main():
             ("event.copy_begin == expected_begin &&", ""),
             ("event.result > 0 &&", "event.result >= 0 &&"),
             ("event.copy_witness == IoEventCopyWitness::Full &&", ""),
-            ("event.copy_end - event.copy_begin ==", "event.copy_end - event.copy_begin !="),
+            ("nonnegative_interval_has_size(event.copy_begin, event.copy_end, event.result)",
+             "!nonnegative_interval_has_size(event.copy_begin, event.copy_end, event.result)"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/io_event.h", before, after)
             check(compiler, root, overlay, "Response copy violates positive span contract", source=source)

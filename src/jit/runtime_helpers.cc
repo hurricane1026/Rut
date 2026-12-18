@@ -106,6 +106,7 @@ extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
 
 namespace {
 using RequestPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+using RequestByteIndex = range_int<0, UINT32_MAX>;
 [[nodiscard]] bool narrow_helper_len(i64 value, u32* narrowed) {
     if (!narrowed) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> checked;
@@ -319,12 +320,15 @@ void rut_helper_req_path(const u8* req_data,
     *out_len = 1;
     if (!req_data) return;
     const auto limit = range_int{req_len};
+    const auto last = limit - range_constant<1>();
     RequestPosition pos;
-    while (pos < limit.value() && req_data[pos.index()] != ' ')
+    RequestByteIndex byte_idx;
+    while (byte_idx.try_set_at_most(pos, last) && req_data[byte_idx.index()] != ' ')
         if (!pos.try_increment()) return;
     if (pos == limit.value() || !pos.try_increment()) return;
     const auto first = pos;
-    while (pos < limit.value() && req_data[pos.index()] != ' ' && req_data[pos.index()] != '\r')
+    while (byte_idx.try_set_at_most(pos, last) && req_data[byte_idx.index()] != ' ' &&
+           req_data[byte_idx.index()] != '\r')
         if (!pos.try_increment()) return;
     const Str source{reinterpret_cast<const char*>(req_data), limit};
     const Str path = source.slice(first.value(), pos.value());
@@ -1564,36 +1568,40 @@ static void req_cookie_impl(bool unique,
         if (!ascii_header_name_eq(h.name, "Cookie", 6)) continue;
         RequestPosition limit;
         if (!limit.try_set(h.value.len.value())) return;
+        const auto last = limit - range_constant<1>();
         const char* p = h.value.ptr;
         RequestPosition pos;
+        RequestByteIndex byte_idx;
         while (pos < limit.value()) {
-            while (pos < limit.value() &&
-                   (p[pos.index()] == ' ' || p[pos.index()] == '\t' || p[pos.index()] == ';'))
+            while (byte_idx.try_set_at_most(pos, last) &&
+                   (p[byte_idx.index()] == ' ' || p[byte_idx.index()] == '\t' ||
+                    p[byte_idx.index()] == ';'))
                 if (!pos.try_increment()) return;
             const auto key_start = pos;
-            while (pos < limit.value() && p[pos.index()] != '=' && p[pos.index()] != ';')
+            while (byte_idx.try_set_at_most(pos, last) && p[byte_idx.index()] != '=' &&
+                   p[byte_idx.index()] != ';')
                 if (!pos.try_increment()) return;
             auto key_end = pos;
             while (key_end > key_start.value()) {
                 auto previous = key_end;
-                if (!previous.try_decrement()) return;
-                if (p[previous.index()] != ' ' && p[previous.index()] != '\t') break;
+                if (!previous.try_decrement() || !byte_idx.try_set_at_most(previous, last)) return;
+                if (p[byte_idx.index()] != ' ' && p[byte_idx.index()] != '\t') break;
                 key_end = previous;
             }
-            if (pos >= limit.value() || p[pos.index()] != '=') {
-                while (pos < limit.value() && p[pos.index()] != ';')
+            if (!byte_idx.try_set_at_most(pos, last) || p[byte_idx.index()] != '=') {
+                while (byte_idx.try_set_at_most(pos, last) && p[byte_idx.index()] != ';')
                     if (!pos.try_increment()) return;
                 continue;
             }
             if (!pos.try_increment()) return;
             const auto value_start = pos;
-            while (pos < limit.value() && p[pos.index()] != ';')
+            while (byte_idx.try_set_at_most(pos, last) && p[byte_idx.index()] != ';')
                 if (!pos.try_increment()) return;
             auto value_end = pos;
             while (value_end > value_start.value()) {
                 auto previous = value_end;
-                if (!previous.try_decrement()) return;
-                if (p[previous.index()] != ' ' && p[previous.index()] != '\t') break;
+                if (!previous.try_decrement() || !byte_idx.try_set_at_most(previous, last)) return;
+                if (p[byte_idx.index()] != ' ' && p[byte_idx.index()] != '\t') break;
                 value_end = previous;
             }
             const Str key = h.value.slice(key_start.value(), key_end.value());
@@ -1642,13 +1650,16 @@ namespace {
     *query = {};
     RequestPosition limit;
     if (!limit.try_set(target.len.value())) return false;
+    const auto last = limit - range_constant<1>();
     RequestPosition pos;
-    while (pos < limit.value() && target.ptr[pos.index()] != '?' && target.ptr[pos.index()] != '#')
+    RequestByteIndex byte_idx;
+    while (byte_idx.try_set_at_most(pos, last) && target.ptr[byte_idx.index()] != '?' &&
+           target.ptr[byte_idx.index()] != '#')
         if (!pos.try_increment()) return false;
-    if (pos == limit.value() || target.ptr[pos.index()] != '?') return true;
+    if (!byte_idx.try_set_at_most(pos, last) || target.ptr[byte_idx.index()] != '?') return true;
     if (!pos.try_increment()) return false;
     auto end = pos;
-    while (end < limit.value() && target.ptr[end.index()] != '#')
+    while (byte_idx.try_set_at_most(end, last) && target.ptr[byte_idx.index()] != '#')
         if (!end.try_increment()) return false;
     *present = true;
     *query = target.slice(pos.value(), end.value());
@@ -1659,22 +1670,24 @@ template <typename Fn>
 [[nodiscard]] bool scan_query_components(Str query, Str name, Fn&& on_match) {
     RequestPosition limit;
     if (!limit.try_set(query.len.value())) return false;
+    const auto last = limit - range_constant<1>();
     RequestPosition pos;
-    while (pos < limit.value()) {
-        if (query.ptr[pos.index()] == '&') {
+    RequestByteIndex byte_idx;
+    while (byte_idx.try_set_at_most(pos, last)) {
+        if (query.ptr[byte_idx.index()] == '&') {
             if (!pos.try_increment()) return false;
             continue;
         }
         const auto key_start = pos;
-        while (pos < limit.value() && query.ptr[pos.index()] != '&' &&
-               query.ptr[pos.index()] != '=')
+        while (byte_idx.try_set_at_most(pos, last) && query.ptr[byte_idx.index()] != '&' &&
+               query.ptr[byte_idx.index()] != '=')
             if (!pos.try_increment()) return false;
         const auto key_end = pos;
         auto value_start = pos;
-        if (pos < limit.value() && query.ptr[pos.index()] == '=') {
+        if (byte_idx.try_set_at_most(pos, last) && query.ptr[byte_idx.index()] == '=') {
             if (!pos.try_increment()) return false;
             value_start = pos;
-            while (pos < limit.value() && query.ptr[pos.index()] != '&')
+            while (byte_idx.try_set_at_most(pos, last) && query.ptr[byte_idx.index()] != '&')
                 if (!pos.try_increment()) return false;
         }
         if (query.slice(key_start.value(), key_end.value()).eq(name) &&

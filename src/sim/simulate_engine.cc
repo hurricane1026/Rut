@@ -231,10 +231,14 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
                                         i64* out_static_segments = nullptr,
                                         u64* out_static_mask = nullptr) {
     using PatternPosition = range_int<0, sizeof(route.pattern) + 1>;
+    using PatternByteIndex = range_int<0, sizeof(route.pattern)>;
     using PathPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using PathByteIndex = range_int<0, UINT32_MAX>;
     PatternPosition pattern_len;
     PathPosition path_size;
     if (!pattern_len.try_set(route.pattern_len) || !path_size.try_set(path_len)) return false;
+    const auto pattern_last = pattern_len - range_constant<1>();
+    const auto path_last = path_size - range_constant<1>();
     PathPosition pi;
     PatternPosition ri;
     PatternPosition param_count;
@@ -244,22 +248,28 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
     const auto advance = []<i64 Begin, __int128_t End>(range_int<Begin, End>& position) {
         return position.try_set((position + range_constant<1>()).value());
     };
+    PatternByteIndex r_idx;
+    PathByteIndex p_idx;
+    const auto prev_pattern_slash = [&](PatternPosition pos) {
+        if (pos == 0) return true;
+        PatternByteIndex prev_idx;
+        return prev_idx.try_set_at_most(pos.max(range_constant<1>()) - range_constant<1>(),
+                                        pattern_last) &&
+               prev_idx.at(route.pattern) == '/';
+    };
     u64 static_mask = 0;
-    while (ri < pattern_len.value()) {
-        const bool kParamSegment =
-            route.pattern[ri.index()] == ':' &&
-            (ri == 0 ||
-             route.pattern[(ri.max(range_constant<1>()) - range_constant<1>()).index()] == '/');
+    while (r_idx.try_set_at_most(ri, pattern_last)) {
+        const bool kParamSegment = r_idx.at(route.pattern) == ':' && prev_pattern_slash(ri);
         if (kParamSegment) {
             if (!advance(depth)) return false;
             const auto name_start = ri + range_constant<1>();
             if (!ri.try_set(name_start.value())) return false;
-            while (ri < pattern_len.value() && route.pattern[ri.index()] != '/')
+            while (r_idx.try_set_at_most(ri, pattern_last) && r_idx.at(route.pattern) != '/')
                 if (!advance(ri)) return false;
             const auto name_len = ri - name_start;
             const auto param_start = pi;
-            while (pi < path_size.value() && path[pi.index()] != '/' && path[pi.index()] != '?' &&
-                   path[pi.index()] != '#')
+            while (p_idx.try_set_at_most(pi, path_last) && path[p_idx.index()] != '/' &&
+                   path[p_idx.index()] != '?' && path[p_idx.index()] != '#')
                 if (!advance(pi)) return false;
             if (pi.value() == param_start.value()) return false;
             if (out_params && stored_param_count < out_param_cap) {
@@ -281,12 +291,10 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
             if (!advance(param_count)) return false;
             continue;
         }
-        if (pi >= path_len) return false;
-        if (path[pi.index()] == '?' || path[pi.index()] == '#') return false;
-        if (route.pattern[ri.index()] != path[pi.index()]) return false;
-        if ((ri == 0 ||
-             route.pattern[(ri.max(range_constant<1>()) - range_constant<1>()).index()] == '/') &&
-            route.pattern[ri.index()] != '/') {
+        if (!p_idx.try_set_at_most(pi, path_last)) return false;
+        if (path[p_idx.index()] == '?' || path[p_idx.index()] == '#') return false;
+        if (r_idx.at(route.pattern) != path[p_idx.index()]) return false;
+        if (prev_pattern_slash(ri) && r_idx.at(route.pattern) != '/') {
             if (!advance(depth)) return false;
             if (!advance(static_segments)) return false;
             range_int<1, 64> mask_depth;
@@ -584,23 +592,27 @@ bool load_manifest(const char* path, Manifest& out) {
 
     const char* data = static_cast<const char*>(map);
     const i64 kSize = map_size.value();
+    const auto map_last = map_size - range_constant<1>();
     range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+    range_int<0, UINT32_MAX> byte_idx;
     const auto advance_position = [&] {
         if (!pos.try_set((pos + range_constant<1>()).value()))
             RUT_TRAP("simulate manifest cursor exceeds mapped input");
     };
 
     while (pos < kSize) {
-        while (pos < kSize &&
-               (data[pos.index()] == ' ' || data[pos.index()] == '\t' || data[pos.index()] == '\r'))
+        while (byte_idx.try_set_at_most(pos, map_last) &&
+               (data[byte_idx.index()] == ' ' || data[byte_idx.index()] == '\t' ||
+                data[byte_idx.index()] == '\r'))
             advance_position();
-        if (pos >= kSize) break;
-        if (data[pos.index()] == '\n') {
+        if (!byte_idx.try_set_at_most(pos, map_last)) break;
+        if (data[byte_idx.index()] == '\n') {
             advance_position();
             continue;
         }
-        if (data[pos.index()] == '#') {
-            while (pos < kSize && data[pos.index()] != '\n') advance_position();
+        if (data[byte_idx.index()] == '#') {
+            while (byte_idx.try_set_at_most(pos, map_last) && data[byte_idx.index()] != '\n')
+                advance_position();
             continue;
         }
 
@@ -610,31 +622,38 @@ bool load_manifest(const char* path, Manifest& out) {
         };
         Token tokens[5]{};
         range_int<0, 6> tok_count;
-        while (pos < kSize && data[pos.index()] != '\n') {
-            while (pos < kSize && (data[pos.index()] == ' ' || data[pos.index()] == '\t' ||
-                                   data[pos.index()] == '\r'))
+        while (byte_idx.try_set_at_most(pos, map_last) && data[byte_idx.index()] != '\n') {
+            while (byte_idx.try_set_at_most(pos, map_last) &&
+                   (data[byte_idx.index()] == ' ' || data[byte_idx.index()] == '\t' ||
+                    data[byte_idx.index()] == '\r'))
                 advance_position();
-            if (pos >= kSize || data[pos.index()] == '\n' || data[pos.index()] == '#') break;
-            if (tok_count >= 5) {
-                munmap(map, static_cast<u64>(st.st_size));
+            if (!byte_idx.try_set_at_most(pos, map_last) || data[byte_idx.index()] == '\n' ||
+                data[byte_idx.index()] == '#')
+                break;
+            range_int<0, 5> tok_slot;
+            if (!tok_slot.try_set(tok_count.value())) {
+                munmap(map, map_size.to_u64());
                 return false;
             }
             const auto token_start = pos;
-            tokens[tok_count.index()].ptr = data + pos.index();
-            while (pos < kSize && data[pos.index()] != '\n' && data[pos.index()] != ' ' &&
-                   data[pos.index()] != '\t' && data[pos.index()] != '\r')
+            tok_slot.at(tokens).ptr = data + byte_idx.index();
+            while (byte_idx.try_set_at_most(pos, map_last) && data[byte_idx.index()] != '\n' &&
+                   data[byte_idx.index()] != ' ' && data[byte_idx.index()] != '\t' &&
+                   data[byte_idx.index()] != '\r')
                 advance_position();
             range_int<0, __int128_t{UINT32_MAX} + 1> token_len;
             if (!token_len.try_set((pos - token_start).value()) ||
-                !token_len.to(&tokens[tok_count.index()].len)) {
+                !token_len.to(&tok_slot.at(tokens).len)) {
                 munmap(map, map_size.to_u64());
                 return false;
             }
             if (!tok_count.try_set((tok_count + range_constant<1>()).value()))
                 RUT_TRAP("simulate manifest token count exceeds capacity");
         }
-        while (pos < kSize && data[pos.index()] != '\n') advance_position();
-        if (pos < kSize && data[pos.index()] == '\n') advance_position();
+        while (byte_idx.try_set_at_most(pos, map_last) && data[byte_idx.index()] != '\n')
+            advance_position();
+        if (byte_idx.try_set_at_most(pos, map_last) && data[byte_idx.index()] == '\n')
+            advance_position();
         if (tok_count == 0) continue;
 
         if (tokens[0].len == 8 && __builtin_memcmp(tokens[0].ptr, "upstream", 8) == 0) {

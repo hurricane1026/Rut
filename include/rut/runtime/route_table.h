@@ -387,15 +387,13 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         if (rule.max == 0 || rule.window_sec == 0) {
             if (rule.emit_interval_us != 0 || rule.tau_us != 0) return false;
         } else {
-            range_int<1, 0x100000000LL> burst;
+            PositiveRateLimitValue burst;
             if (!burst.try_set(rule.burst)) return false;
             if (!rate_limit_params_representable(rule.max, rule.window_sec, rule.burst))
                 return false;
             const u64 emit = rate_limit_emit_interval_us(rule.max, rule.window_sec);
-            const i64 tolerance_intervals = (burst - range_constant<1>()).value();
-            const __int128_t tolerance_wide = __int128_t{tolerance_intervals} * emit;
             u64 expected_tolerance = 0;
-            if (!rate_limit_u128_to_u64(tolerance_wide, &expected_tolerance) ||
+            if (!rate_limit_tolerance_us(burst, emit, &expected_tolerance) ||
                 rule.emit_interval_us != emit || rule.tau_us != expected_tolerance)
                 return false;
         }

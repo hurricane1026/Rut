@@ -979,7 +979,10 @@ struct AstFile {
             return false;
         for (range_int<0, __int128_t{kMaxFailurePolicyBodyLen} + 1> i; i.value() < byte_len.value();
              ++i) {
-            if (!failure_policy_body_pool.push(bytes[i.index()])) return false;
+            range_int<0, kMaxFailurePolicyBodyLen> byte_slot;
+            if (!byte_slot.try_set(i.value()) ||
+                !failure_policy_body_pool.push(bytes[byte_slot.index()]))
+                return false;
         }
         out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start.index()]), len};
         return true;
@@ -996,7 +999,10 @@ struct AstFile {
         for (range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> i;
              i.value() < byte_len.value();
              ++i) {
-            if (!strict_local_response_body_pool.push(bytes[i.index()])) return false;
+            range_int<0, kMaxStrictLocalResponseBodyLen> byte_slot;
+            if (!byte_slot.try_set(i.value()) ||
+                !strict_local_response_body_pool.push(bytes[byte_slot.index()]))
+                return false;
         }
         out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start.index()]),
                len};
@@ -1100,7 +1106,10 @@ public:
             return false;
         for (range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> i; i.value() < byte_len.value();
              ++i) {
-            if (!redirect_policy_body_pool.push(bytes[i.index()])) return false;
+            range_int<0, kMaxRedirectBodyLen> byte_slot;
+            if (!byte_slot.try_set(i.value()) ||
+                !redirect_policy_body_pool.push(bytes[byte_slot.index()]))
+                return false;
         }
         // An empty literal still receives a non-null pointer into the owned
         // pool, preserving the explicit-body distinction across AstFile moves.

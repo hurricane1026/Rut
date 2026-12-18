@@ -93,14 +93,20 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     const u32 regex_count = p.engine.regex_slot_count;
     if (regex_count > p.engine.regex_slot_cap || (regex_count != 0 && !p.engine.regex_slots))
         return false;
-    checked_index_range<UINT32_MAX> regex_slots;
+    constexpr auto kArtifactRegexCap =
+        range_constant<UINT32_MAX>().divided_by<sizeof(native::Regex)>();
+    checked_index_range<kArtifactRegexCap.value()> regex_slots;
     if (!decltype(regex_slots)::try_make(regex_count, &regex_slots)) return false;
     using EbpfPlanSize = decltype(native::Header::ebpf_plan_size);
     const auto kEbpfBytes =
         p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<EbpfPlanSize>() : EbpfPlanSize{0};
     constexpr auto header_extent = range_constant<sizeof(native::Header)>();
     const auto route_extent = route_slots.size().scaled_by<sizeof(RouteEntry)>();
-    const auto metadata_extent = range_int{native::metadata_size(c)};
+    constexpr i64 kMaxMetadataSectionBytes = sizeof(c) - sizeof(c.routes) -
+                                             sizeof(c.backend_selection) - sizeof(c.trie) -
+                                             sizeof(c.art_state) - sizeof(c.host_scopes);
+    range_int<0, __int128_t{kMaxMetadataSectionBytes} + 1> metadata_extent;
+    if (!metadata_extent.try_set(native::metadata_size(c))) return false;
     const auto aligned_metadata_extent = align_up<8>(metadata_extent);
     // The checked fixed artifact extent bounds the entire relocation table.
     constexpr auto kArtifactRelocationCap =
@@ -224,11 +230,12 @@ bool write_native_program(LoadedProgram& p, const char* output) {
             if (!slot.try_set_at_most(absolute, route_extent - width)) return nullptr;
             return routes + slot.index();
         }
-        range_int<0, sizeof(c)> relative;
-        if (!relative.try_set((absolute - metadata_origin).value()) ||
-            relative > (metadata_extent - width).value())
-            return nullptr;
-        return metadata + relative.index();
+        range_int<0, __int128_t{sizeof(c)} + 1> relative;
+        if (!relative.try_set((absolute - metadata_origin).value())) return nullptr;
+        using MetadataSectionSlot = range_int<0, kMaxMetadataSectionBytes>;
+        MetadataSectionSlot slot;
+        if (!slot.try_set_at_most(relative, metadata_extent - width)) return nullptr;
+        return metadata + slot.index();
     };
     auto clear_field = [&](native::ArtifactConfigOffset offset) {
         constexpr auto width = range_constant<sizeof(void*)>();

@@ -132,10 +132,14 @@ inline bool rir_function_buffers_h2_forward_body(const rir::Function& fn, const 
             if (inst.op == rir::Opcode::ReqSetTargetTransform && inst.imm.i32_val > 0) {
                 range_int<1, __int128_t{INT32_MAX} + 1> transform_id;
                 if (!transform_id.try_set(inst.imm.i32_val)) return false;
-                if (transform_id <= mod.target_transform_count &&
-                    mod.target_transforms[(transform_id - range_constant<1>()).index()].mode !=
+                if (transform_id <= mod.target_transform_count) {
+                    range_int<0, kMaxForwardTargetTransforms> transform_slot;
+                    if (!transform_slot.try_set((transform_id - range_constant<1>()).value()))
+                        return false;
+                    if (transform_slot.at(mod.target_transforms).mode !=
                         ForwardTargetTransformMode::CleanPrefix)
-                    return true;
+                        return true;
+                }
             }
         }
     }
@@ -825,7 +829,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     for (range_int<0, __int128_t{rir::Module::kMaxResponseBodies} + 1> i;
          i < mod.response_body_count;
          ++i) {
-        const auto& body = mod.response_bodies[i.index()];
+        range_int<0, rir::Module::kMaxResponseBodies> slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& body = slot.at(mod.response_bodies);
         u16 idx = retain_response_body_views
                       ? cfg.add_response_body_view(body.ptr, body.len.value())
                       : cfg.add_response_body(body.ptr, body.len.value());
@@ -841,7 +847,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // (key, value) pointer tables add_response_header_set expects.
     for (range_int<0, __int128_t{rir::Module::kMaxHeaderSets} + 1> i; i < mod.header_set_count;
          ++i) {
-        const auto& ref = mod.header_sets[i.index()];
+        range_int<0, rir::Module::kMaxHeaderSets> header_set_slot;
+        if (!header_set_slot.try_set(i.value())) return false;
+        const auto& ref = header_set_slot.at(mod.header_sets);
         const char* keys[RouteConfig::kMaxHeadersPerSet];
         u32 key_lens[RouteConfig::kMaxHeadersPerSet];
         const char* vals[RouteConfig::kMaxHeadersPerSet];
@@ -868,18 +876,24 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // Response policies (1-based IDs preserved). RouteConfig copies every
     // string into its own pool before the RIR/compiler arena can be released.
     for (range_int<0, __int128_t{kMaxResponsePolicies} + 1> i; i < mod.response_policy_count; ++i) {
-        u16 idx = cfg.add_response_policy(mod.response_policies[i.index()]);
+        range_int<0, kMaxResponsePolicies> slot;
+        if (!slot.try_set(i.value())) return false;
+        u16 idx = cfg.add_response_policy(slot.at(mod.response_policies));
         if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     for (range_int<0, __int128_t{kMaxForwardFailurePolicies} + 1> i; i < mod.failure_policy_count;
          ++i) {
-        u16 idx = cfg.add_failure_policy(mod.failure_policies[i.index()]);
+        range_int<0, kMaxForwardFailurePolicies> slot;
+        if (!slot.try_set(i.value())) return false;
+        u16 idx = cfg.add_failure_policy(slot.at(mod.failure_policies));
         if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     for (range_int<0, __int128_t{RouteConfig::kMaxForwardPolicyBundles} + 1> i;
          i < mod.policy_bundle_count;
          ++i) {
-        const auto& bundle = mod.policy_bundles[i.index()];
+        range_int<0, RouteConfig::kMaxForwardPolicyBundles> slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& bundle = slot.at(mod.policy_bundles);
         u16 idx = cfg.add_policy_bundle(bundle.response_policy_id,
                                         bundle.failure_policy_id,
                                         bundle.timeout_failure_policy_id,
@@ -904,7 +918,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     for (range_int<0, __int128_t{kMaxForwardTargetTransforms} + 1> i;
          i < mod.target_transform_count;
          ++i) {
-        u16 idx = cfg.add_target_transform(mod.target_transforms[i.index()]);
+        range_int<0, kMaxForwardTargetTransforms> slot;
+        if (!slot.try_set(i.value())) return false;
+        u16 idx = cfg.add_target_transform(slot.at(mod.target_transforms));
         if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     if (!cfg.add_redirect_policy_table(mod.redirect_policies, mod.redirect_policy_count))
