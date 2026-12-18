@@ -155,10 +155,17 @@ noescape contract. The analysis tracks pointer fields assigned on local
 objects or initialized in simple aggregates. It rejects whole-object copies
 and checks reads of those fields for returns, stores and escaping captures.
 
-This is a conservative AST check. It can merge array elements of a local
-scratch buffer. It does not model all aliases through pointers to scratch
-objects, mutations across loop iterations, or arbitrary accessor bodies.
-External declarations still require trusted contracts.
+The plugin follows local record pointers through address-taking, pointer
+copies, conditional choices and reassignment. It checks field reads through
+`p->field` and `(*p).field`, copies of the pointed-to record and escaping
+closures. It revisits an outer loop including its nested loops until no new
+aliases or borrowed fields are found, then checks subsequent statements.
+
+This conservative AST check merges possible pointees across branches and
+iterations. Reassigning a pointer does not clear an earlier borrow. Array
+elements of a local scratch buffer can also be merged. Pointer arithmetic,
+arbitrary accessor bodies and aliases hidden behind external calls remain
+outside this analysis. External declarations still require trusted contracts.
 
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
