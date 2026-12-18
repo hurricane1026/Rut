@@ -327,6 +327,100 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
 }
 
 #ifdef __linux__
+TEST(flight_ledger, pause_generation_fences_old_completions_before_and_after_wait) {
+    constexpr bool lanes[] = {false, true};
+    for (const bool upstream : lanes) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto* loop = guard.loop;
+        auto& backend = loop->backend;
+        auto* conn = loop->alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 42;
+        conn->upstream_fd = 43;
+        conn->upstream_episode = 9;
+        auto submit = [&]() -> decltype(io_uring_sqe::user_data) {
+            const IoUringPosition tail{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+            auto submission = upstream ? backend.submit_upstream_recv_pause(*conn)
+                                       : backend.submit_recv_pause(*conn);
+            if (!submission) return 0;
+            submission.record(*conn);
+            backend.pending = 0;
+            return backend.sq_entries[tail.slot(*backend.sq_ring_mask)].user_data;
+        };
+        auto inject = [&](decltype(io_uring_cqe::user_data) token) {
+            const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+            auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+            cqe.user_data = token;
+            cqe.res = -ENOENT;
+            cqe.flags = 0;
+            __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+        };
+        IoEvent events[2]{};
+        const auto first = submit();
+        REQUIRE(first != 0);
+        inject(first);
+        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+        const auto late = events[0];
+        REQUIRE_EQ(late.pause_generation, 1u);
+        loop->dispatch(late);
+        REQUIRE_EQ(conn->pending_ops, 0u);
+
+        // A second pause of the same target has the same slot and episode.
+        const auto second = submit();
+        REQUIRE(second != 0);
+        REQUIRE_NE(first, second);
+        loop->dispatch(late);
+        CHECK_EQ(conn->pending_ops, 1u);
+        inject(first);
+        inject(second);
+        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+        CHECK_EQ(events[0].pause_generation, 2u);
+        CHECK_EQ(events[0].upstream_episode, upstream ? 9u : 0u);
+        loop->dispatch(events[0]);
+        CHECK_EQ(conn->pending_ops, 0u);
+        CHECK_FALSE(conn->flight_accounting_quarantined);
+        conn->fd = -1;
+        conn->upstream_fd = -1;
+        loop->free_conn(*conn);
+        auto* reused = loop->alloc_conn();
+        REQUIRE(reused != nullptr);
+        REQUIRE_EQ(reused->id, late.conn_id);
+        CHECK_EQ(reused->recv_pause_generation, upstream ? 0u : 2u);
+        CHECK_EQ(reused->upstream_recv_pause_generation, upstream ? 2u : 0u);
+        // No new pause is owned yet. A repeated last CQE still matches the
+        // counter, but it must not enter the new connection's wait batch.
+        inject(second);
+        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 0u);
+        CHECK_EQ(backend.failure_code(), 0);
+        loop->free_conn(*reused);
+    }
+}
+
+TEST(flight_ledger, exhausted_pause_generation_never_wraps_or_publishes) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = 42;
+    conn->upstream_fd = 43;
+    conn->recv_pause_generation = kRecvPauseMask;
+    conn->upstream_recv_pause_generation = kRecvPauseMask;
+    conn->recv_armed = true;
+    conn->upstream_recv_armed = true;
+    const auto tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    CHECK_FALSE(loop->pause_recv(*conn));
+    CHECK_FALSE(loop->pause_upstream_recv_impl(*conn));
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail);
+    CHECK_EQ(conn->recv_pause_generation, kRecvPauseMask);
+    CHECK_EQ(conn->upstream_recv_pause_generation, kRecvPauseMask);
+    CHECK_EQ(conn->pending_ops, 0u);
+    conn->fd = -1;
+    conn->upstream_fd = -1;
+    loop->free_conn(*conn);
+}
+
 TEST(flight_ledger, upstream_pause_requires_exact_live_episode_and_single_completion) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");

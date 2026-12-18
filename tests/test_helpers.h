@@ -508,6 +508,19 @@ inline IoEvent make_ev(u32 conn_id, IoEventType type, i32 result, u16 buf_id = 0
     return {conn_id, result, buf_id, has_buf, type, 0};
 }
 
+inline IoEvent make_pause_event(const Connection& conn,
+                                IoEventType type,
+                                decltype(IoEvent::result) result) {
+    IoEvent event{conn.id, result, 0, 0, type, 0, kPauseCancelAux};
+    if (type == IoEventType::UpstreamRecv) {
+        event.upstream_episode = conn.upstream_episode;
+        event.pause_generation = conn.upstream_recv_pause_generation;
+    } else {
+        event.pause_generation = conn.recv_pause_generation;
+    }
+    return event;
+}
+
 inline IoEvent make_ev_more(u32 conn_id, IoEventType type, i32 result, u8 more) {
     return {conn_id, result, 0, 0, type, more};
 }

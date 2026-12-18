@@ -331,8 +331,11 @@ struct IoUringBackend {
         friend struct IoUringBackend;
         i64 slot;
         IoUpstreamEpisode episode;
-        explicit RecvPauseSubmission(i64 id, IoUpstreamEpisode upstream = 0)
-            : slot(id), episode(upstream) {}
+        IoPauseGeneration generation;
+        explicit RecvPauseSubmission(i64 id,
+                                     IoPauseGeneration sequence = 0,
+                                     IoUpstreamEpisode upstream = 0)
+            : slot(id), episode(upstream), generation(sequence) {}
 
     public:
         RecvPauseSubmission(const RecvPauseSubmission&) = delete;
@@ -351,10 +354,10 @@ struct IoUringBackend {
         void record(Connection& conn);
     };
 
-    [[nodiscard]] RecvPauseSubmission submit_recv_pause(const Connection& conn);
+    [[nodiscard]] RecvPauseSubmission submit_recv_pause(Connection& conn);
     // Cancel the multishot upstream recv by user_data (recv-only). The cancel's own
     // completion is tagged kPauseCancelAux so dispatch re-arms only once it drains.
-    [[nodiscard]] RecvPauseSubmission submit_upstream_recv_pause(const Connection& conn);
+    [[nodiscard]] RecvPauseSubmission submit_upstream_recv_pause(Connection& conn);
     // Exact-token cancel used by bounded upstream-episode retirement. The
     // cancel's own CQE retains the selected operation type and is tagged
     // separately from pause/rearm cancellation. Returns true only after the

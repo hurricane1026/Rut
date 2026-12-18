@@ -46833,14 +46833,7 @@ TEST(iouring_upstream_recv, terminal_eof_error_and_pause_cancel_account_exactly_
     CHECK_FALSE(conn.upstream_recv_cancel_inflight);
     CHECK(conn.upstream_recv_pause_cancel_pending);
 
-    loop->dispatch({conn.id,
-                    -ENOENT,
-                    0,
-                    0,
-                    IoEventType::UpstreamRecv,
-                    0,
-                    kPauseCancelAux,
-                    conn.upstream_episode});
+    loop->dispatch(make_pause_event(conn, IoEventType::UpstreamRecv, -ENOENT));
     CHECK_EQ(conn.pending_ops, 1u);  // cancel drained, exactly one replacement recv acquired
     CHECK(conn.upstream_recv_armed);
     CHECK_FALSE(conn.upstream_recv_pause_cancel_pending);
@@ -47492,8 +47485,8 @@ struct RawDownstreamRecvBatch {
     void append_pause_cancel(Connection& conn, i32 result) {
         u32 cursor = tail();
         auto& cqe = guard.loop->backend.cq_entries[cursor & *guard.loop->backend.cq_ring_mask];
-        cqe.user_data =
-            IoUringBackend::encode_user_data(conn.id, IoEventType::Recv, kPauseCancelAux);
+        cqe.user_data = IoUringBackend::encode_user_data(
+            conn.id, IoEventType::Recv, kRecvPauseBit | conn.recv_pause_generation);
         cqe.res = result;
         cqe.flags = 0;
         __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
@@ -48736,7 +48729,7 @@ TEST(iouring_downstream_ring_empty, pause_cancel_race_clears_flag_and_resume_arm
 
     // The cancel completion owns clearing the pause marker. It must not cancel
     // a receive re-armed in the interval between these two CQEs.
-    const IoEvent cancel{conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux};
+    const IoEvent cancel = make_pause_event(conn, IoEventType::Recv, -ENOENT);
     loop->dispatch(cancel);
     CHECK_FALSE(conn.recv_pause_cancel_pending);
     CHECK(conn.recv_armed);
@@ -48770,7 +48763,7 @@ TEST(iouring_downstream_ring_empty, pause_cancel_cqe_first_waits_for_recv_termin
 
     // The cancel drains while the target recv is still armed. Keep a second
     // owner so the following terminal cannot be mistaken for a fresh recv.
-    loop->dispatch({conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
     CHECK_FALSE(conn.recv_pause_cancel_pending);
     CHECK(conn.recv_pause_rearm_pending);
     CHECK(conn.recv_armed);
@@ -48839,7 +48832,7 @@ TEST(iouring_downstream_ring_empty, closed_bitmap_owner_reclaims_once_without_re
     CHECK_LT(conn.fd, 0);
     CHECK_EQ(loop->recv_rearm_count, 0u);
     CHECK_EQ(loop->pending_free_count, 1u);
-    loop->dispatch({id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
     CHECK_EQ(loop->recv_rearm_count, 0u);
@@ -70271,14 +70264,8 @@ TEST(iouring_response_read_timer,
                                           0,
                                           0,
                                           conn.upstream_episode};
-                const IoEvent cancel_complete{conn.id,
-                                              -ENOENT,
-                                              0,
-                                              0,
-                                              IoEventType::UpstreamRecv,
-                                              0,
-                                              kPauseCancelAux,
-                                              conn.upstream_episode};
+                const IoEvent cancel_complete =
+                    make_pause_event(conn, IoEventType::UpstreamRecv, -ENOENT);
                 const IoEvent first_cancel = timer_first ? cancel_complete : recv_cancel;
                 const IoEvent second_cancel = timer_first ? recv_cancel : cancel_complete;
                 loop->dispatch_batch(&first_cancel, 1);
@@ -78148,6 +78135,15 @@ TEST(iouring_episode, upstream_submissions_carry_episode_and_aux) {
         decoded_type = IoEventType::Count;
         decoded_aux = 0;
         decoded_episode = 0;
+        if (expected_aux[i] == kPauseCancelAux) {
+            // The cancel targets the exact episode but owns a separate sequence.
+            CHECK_EQ(backend.sq_entries[(first_tail + i) & sq_mask].addr, multishot.user_data);
+            IoUringBackend::decode_user_data(expected[i], decoded_conn, decoded_type, decoded_aux);
+            CHECK_EQ(decoded_conn, kConnId);
+            CHECK_EQ(decoded_type, IoEventType::UpstreamRecv);
+            CHECK_EQ(decoded_aux, kRecvPauseBit | paused.upstream_recv_pause_generation);
+            continue;
+        }
         IoUringBackend::decode_user_data(
             expected[i], decoded_conn, decoded_type, decoded_aux, decoded_episode);
         CHECK_EQ(decoded_conn, kConnId);
@@ -86447,14 +86443,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_EQ(loop->backend.send_state[c->id].src.data(), c->send_buf.data());
             CHECK_EQ(loop->backend.send_state[c->id].offset, 0u);
             CHECK_EQ(loop->backend.send_state[c->id].remaining, response_len);
-            loop->dispatch({c->id,
-                            -ECANCELED,
-                            0,
-                            0,
-                            IoEventType::Recv,
-                            0,
-                            kPauseCancelAux,
-                            c->upstream_episode});
+            loop->dispatch(make_pause_event(*c, IoEventType::Recv, -ECANCELED));
             loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, 0, c->upstream_episode});
             CHECK_FALSE(c->recv_pause_cancel_pending);
             CHECK_FALSE(c->recv_pause_target_inflight);
@@ -86593,7 +86582,7 @@ TEST(request_body_overflow, iouring_response_owner_first_loss_pauses_recv) {
     CHECK(c->recv_pause_cancel_pending);
     CHECK(c->recv_pause_target_inflight);
     CHECK_EQ(c->pending_ops, 2u);
-    loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(*c, IoEventType::Recv, -ECANCELED));
     loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->recv_pause_cancel_pending);
     CHECK_FALSE(c->recv_pause_target_inflight);
@@ -86635,7 +86624,7 @@ TEST(request_body_overflow, iouring_tls_body_prefix_defers_loss_classification) 
     tls_recv<IoUringEventLoop>(loop, *c, {c->id, 5, 0, 0, IoEventType::Recv, 1, 0});
     CHECK_EQ(c->tls_in_buf.len(), 6u);  // raced bytes are discarded to the saved prefix
     CHECK(c->tls_recv_overflow_prefix_len != 0);
-    loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(*c, IoEventType::Recv, -ECANCELED));
     loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->recv_pause_cancel_pending);
     CHECK_FALSE(c->recv_pause_target_inflight);

@@ -1912,6 +1912,8 @@ struct ConnectionBase {
     // reused-socket retry predicate refuses it. Reset at the per-request boundary.
     bool req_body_streamed;
     BodyMode resp_body_mode;
+    // Per-slot pause counters survive reset. Both occupy existing alignment gaps.
+    IoPauseGeneration recv_pause_generation = 0;
     i64 resp_body_remaining;          // bytes left for Content-Length mode
     ChunkedParser resp_chunk_parser;  // for chunked mode end detection
     i64 resp_body_sent;               // total response body bytes sent (for access log)
@@ -2066,6 +2068,8 @@ struct ConnectionBase {
     u32 upstream_us;
     sockaddr_in live_dns_address{};
     char upstream_name[kMaxUpstreamNameLen];
+    // Independent of downstream pauses, including during simultaneous drains.
+    IoPauseGeneration upstream_recv_pause_generation = 0;
     u64 upstream_start_us;
 
     // Bytes staged in the owning loop's capture slice for this request.

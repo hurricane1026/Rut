@@ -7422,10 +7422,7 @@ static void mark_upstream_recv_delivered(void* /*lp*/, Connection& /*conn*/, IoE
 
 // A pause cancel's own tracked completion (kPauseCancelAux) as a synthetic CQE.
 static IoEvent pause_cancel_cqe(const Connection& conn) {
-    IoEvent e = make_ev(conn.id, IoEventType::UpstreamRecv, 0);
-    e.upstream_episode = conn.upstream_episode;
-    e.aux = kPauseCancelAux;
-    return e;
+    return make_pause_event(conn, IoEventType::UpstreamRecv, 0);
 }
 
 // Set conn into "armed recv + counted pause cancel in flight, re-arm deferred" — the
@@ -8120,7 +8117,7 @@ TEST(uring, pause_recv_defers_rearm_until_send_completes) {
     CHECK(!conn.recv_armed);
     CHECK(conn.recv_pause_rearm_pending);
     CHECK_EQ(conn.pending_ops, 1u);  // pause cancel remains after target drains
-    loop->dispatch({conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
     CHECK(!conn.recv_pause_cancel_pending);
     CHECK(conn.recv_armed);
     CHECK(!conn.recv_pause_rearm_pending);
@@ -8134,7 +8131,7 @@ TEST(uring, pause_recv_defers_rearm_until_send_completes) {
     conn.recv_pause_target_inflight = true;
     conn.recv_pause_rearm_pending = true;
     conn.pending_ops = 2;
-    loop->dispatch({conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
     CHECK_FALSE(conn.recv_pause_cancel_pending);
     CHECK(conn.recv_pause_target_inflight);
     CHECK_EQ(conn.pending_ops, 1u);
@@ -8296,7 +8293,7 @@ TEST(uring, tls_want_read_clears_send_pause_across_cancel_orders) {
         CHECK_EQ(conn.pending_ops, 2u);
 
         if (cancel_first) {
-            loop->dispatch({conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+            loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
             CHECK_FALSE(conn.recv_pause_cancel_pending);
             CHECK(conn.recv_pause_target_inflight);
             CHECK(conn.recv_pause_rearm_pending);
@@ -8308,7 +8305,7 @@ TEST(uring, tls_want_read_clears_send_pause_across_cancel_orders) {
             CHECK_FALSE(conn.recv_pause_target_inflight);
             CHECK(conn.recv_pause_rearm_pending);
             CHECK_EQ(conn.pending_ops, 1u);
-            loop->dispatch({conn.id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+            loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
         }
         CHECK_FALSE(conn.recv_paused_for_send);
         CHECK_FALSE(conn.recv_pause_cancel_pending);
@@ -8524,7 +8521,7 @@ TEST(uring, initial_request_overflow_cancels_recv_before_send_completion) {
     CHECK(c->recv_pause_cancel_pending);
     CHECK_FALSE(c->recv_armed);
     CHECK(c->upstream_send_armed);
-    loop->dispatch({c->id, -ENOENT, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(*c, IoEventType::Recv, -ENOENT));
     CHECK_FALSE(c->recv_pause_cancel_pending);
     CHECK(c->upstream_send_armed);
     loop->shutdown();
@@ -8568,7 +8565,7 @@ TEST(uring, abandoned_upload_discards_late_recv_cqes_during_response) {
     CHECK_EQ(c->pending_ops, pending_after_cancel);
     CHECK_EQ(c->recv_buf.len(), 0u);
     CHECK_EQ(c->state, ConnState::Sending);
-    loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, kPauseCancelAux});
+    loop->dispatch(make_pause_event(*c, IoEventType::Recv, -ECANCELED));
     loop->dispatch({c->id, -ECANCELED, 0, 0, IoEventType::Recv, 0, 0});
     CHECK_FALSE(c->recv_pause_cancel_pending);
     CHECK_FALSE(c->recv_pause_target_inflight);
