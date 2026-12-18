@@ -95,8 +95,7 @@ struct PassiveHealthPolicy {
         range_int<200, 600> code;
         if (!code.try_set(status)) return false;
         const auto offset = code - range_constant<200>();
-        range_int<0, kWords> word;
-        if (!word.try_set(offset.value() / 64)) return false;
+        const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
         return (statuses[word.index()] & (u64{1} << bit.value())) != 0;
     }
@@ -122,8 +121,7 @@ struct ActiveHealthStatuses {
         range_int<200, 600> code;
         if (!code.try_set(status)) return false;
         const auto offset = code - range_constant<200>();
-        range_int<0, kWords> word;
-        if (!word.try_set(offset.value() / 64)) return false;
+        const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
         return (word.at(words) & (u64{1} << bit.value())) != 0;
     }

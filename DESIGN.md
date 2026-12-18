@@ -409,6 +409,14 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+io_uring exact-header and date scans carry the parser's 64-header bound through
+iteration and match counts. Batch pin/owner counts, deferred accepts and relay
+queue positions retain their fixed storage capacities; relay call budgets keep
+the 16-call turn ceiling. Deferred receive counts use the connection-capacity
+range. Their compact fields are published from statically representable typed
+results after admission. Exact positive response-copy predicates share the
+bounded I/O copy-span validator. Health bitmap word division uses compile-time
+range propagation without a second runtime admission.
 Connection completion accounting uses one `record_completed_op` operation in
 both generic asynchronous dispatch and io_uring-specific ownership paths. It
 admits a positive pending count, subtracts within range_int and publishes the

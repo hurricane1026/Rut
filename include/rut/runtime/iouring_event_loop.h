@@ -120,7 +120,9 @@ struct SyncSendCompletionGuard {
                 RUT_TRAP("synchronous send completion nesting exceeds its count range");
             if (depth > max_depth) max_depth = depth;
         } else if (depth != 0) {
-            depth--;
+            range_int<1, __int128_t{UINT32_MAX} + 1> current;
+            if (!current.try_set(depth)) RUT_TRAP("invalid synchronous send nesting");
+            depth = (current - range_constant<1>()).to<decltype(depth)>();
         }
         return *this;
     }
@@ -1406,17 +1408,19 @@ private:
                     c.http1_prebuilt_body_len != timeout.body.len.value())
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
-                    u32 count = 0;
-                    for (u32 i = 0; i < parsed.header_count; ++i) {
-                        if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len.value(),
+                    range_int<0, kMaxHeaders + 1> count;
+                    checked_index_range<kMaxHeaders> headers;
+                    if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
+                    for (const auto i : headers) {
+                        if (!http_header_name_eq_ci(i.at(parsed.headers).name.ptr,
+                                                    i.at(parsed.headers).name.len.value(),
                                                     name,
                                                     name_len))
                             continue;
-                        ++count;
-                        if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                        if (!count.try_increment()) return false;
+                        if (i.at(parsed.headers).value.len.value() != expected.len.value() ||
                             (expected.len.value() != 0 &&
-                             __builtin_memcmp(parsed.headers[i].value.ptr,
+                             __builtin_memcmp(i.at(parsed.headers).value.ptr,
                                               expected.ptr,
                                               expected.len.value()) != 0))
                             return false;
@@ -1424,15 +1428,17 @@ private:
                     return count == 1;
                 };
                 auto exact_date = [&] {
-                    u32 count = 0;
-                    for (u32 i = 0; i < parsed.header_count; ++i) {
-                        if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len.value(),
+                    range_int<0, kMaxHeaders + 1> count;
+                    checked_index_range<kMaxHeaders> headers;
+                    if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
+                    for (const auto i : headers) {
+                        if (!http_header_name_eq_ci(i.at(parsed.headers).name.ptr,
+                                                    i.at(parsed.headers).name.len.value(),
                                                     "date",
                                                     4))
                             continue;
-                        ++count;
-                        if (parsed.headers[i].value.len.value() != 29) return false;
+                        if (!count.try_increment()) return false;
+                        if (i.at(parsed.headers).value.len.value() != 29) return false;
                     }
                     return count == 1;
                 };
@@ -1481,32 +1487,36 @@ private:
                     parsed.headers_truncated || c.http1_prebuilt_body_len != 0)
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
-                    u32 count = 0;
-                    for (u32 i = 0; i < parsed.header_count; ++i) {
-                        if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                    parsed.headers[i].name.len.value(),
+                    range_int<0, kMaxHeaders + 1> count;
+                    checked_index_range<kMaxHeaders> headers;
+                    if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
+                    for (const auto i : headers) {
+                        if (!http_header_name_eq_ci(i.at(parsed.headers).name.ptr,
+                                                    i.at(parsed.headers).name.len.value(),
                                                     name,
                                                     name_len))
                             continue;
-                        ++count;
-                        if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                        if (!count.try_increment()) return false;
+                        if (i.at(parsed.headers).value.len.value() != expected.len.value() ||
                             (expected.len.value() != 0 &&
-                             __builtin_memcmp(parsed.headers[i].value.ptr,
+                             __builtin_memcmp(i.at(parsed.headers).value.ptr,
                                               expected.ptr,
                                               expected.len.value()) != 0))
                             return false;
                     }
                     return count == 1;
                 };
-                u32 date_count = 0;
-                for (u32 i = 0; i < parsed.header_count; ++i) {
-                    if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                                parsed.headers[i].name.len.value(),
+                range_int<0, kMaxHeaders + 1> date_count;
+                checked_index_range<kMaxHeaders> headers;
+                if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
+                for (const auto i : headers) {
+                    if (!http_header_name_eq_ci(i.at(parsed.headers).name.ptr,
+                                                i.at(parsed.headers).name.len.value(),
                                                 "date",
                                                 4))
                         continue;
-                    ++date_count;
-                    if (!response_read_deadline_http_date_is_normalized(parsed.headers[i].value))
+                    if (!date_count.try_increment()) return false;
+                    if (!response_read_deadline_http_date_is_normalized(i.at(parsed.headers).value))
                         return false;
                 }
                 static constexpr Str kKeepAlive{"keep-alive", 10};
@@ -1615,18 +1625,20 @@ private:
             parsed.content_length != c.http1_prebuilt_body_len)
             return false;
         auto exact_header = [&](const char* name, u32 name_len, Str expected) {
-            u32 count = 0;
-            for (u32 i = 0; i < parsed.header_count; ++i) {
-                if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                            parsed.headers[i].name.len.value(),
+            range_int<0, kMaxHeaders + 1> count;
+            checked_index_range<kMaxHeaders> headers;
+            if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
+            for (const auto i : headers) {
+                if (!http_header_name_eq_ci(i.at(parsed.headers).name.ptr,
+                                            i.at(parsed.headers).name.len.value(),
                                             name,
                                             name_len))
                     continue;
-                ++count;
-                if (parsed.headers[i].value.len.value() != expected.len.value() ||
+                if (!count.try_increment()) return false;
+                if (i.at(parsed.headers).value.len.value() != expected.len.value() ||
                     (expected.len.value() != 0 &&
                      __builtin_memcmp(
-                         parsed.headers[i].value.ptr, expected.ptr, expected.len.value()) != 0))
+                         i.at(parsed.headers).value.ptr, expected.ptr, expected.len.value()) != 0))
                     return false;
             }
             return count == 1;
@@ -2106,11 +2118,10 @@ public:
         if (response_read_batch_event_index >= response_read_batch_event_count ||
             ev.type != IoEventType::UpstreamRecv || ev.conn_id != c.id || ev.aux != 0 ||
             ev.result <= 0 || ev.more || ev.upstream_episode != upstream_episode ||
-            ev.copy_witness != IoEventCopyWitness::Full ||
+            !matches_positive_copy_span(ev, ev.copy_begin) ||
             ev.copy_deadline_generation != deadline_generation ||
             ev.copy_deadline_profile != static_cast<u8>(profile) ||
-            ev.copy_deadline_method != method || ev.copy_begin < 0 || ev.copy_end < ev.copy_begin ||
-            ev.copy_end - ev.copy_begin != ev.result || ev.copy_end != c.buffered_response_len() ||
+            ev.copy_deadline_method != method || ev.copy_end != c.buffered_response_len() ||
             c.upstream_episode != upstream_episode)
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
@@ -3359,7 +3370,12 @@ public:
         if (cid >= slots_initialized || response_read_batch_reuse_pinned(cid) ||
             response_read_batch_pin_count >= kMaxEventsPerWait)
             return;
-        response_read_batch_pins[response_read_batch_pin_count++] = cid;
+        range_int<0, kMaxEventsPerWait> position;
+        if (!position.try_set(response_read_batch_pin_count))
+            RUT_TRAP("response read pin count exceeds batch capacity");
+        position.at(response_read_batch_pins) = cid;
+        response_read_batch_pin_count =
+            (position + range_constant<1>()).to<decltype(response_read_batch_pin_count)>();
     }
 
     void release_deferred_epoch(Connection& c) {
@@ -3698,8 +3714,11 @@ public:
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
         const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).value();
         if ((word & bit) != 0) return;
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        const auto next = advance_connection_count(
+            checked_connection_count(recv_rearm_count, capacity.value()), capacity);
         word |= bit;
-        recv_rearm_count++;
+        recv_rearm_count = next.to<decltype(recv_rearm_count)>();
     }
 
     void clear_deferred_recv(u32 cid) {
@@ -3709,8 +3728,10 @@ public:
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
         const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).value();
         if ((word & bit) == 0) return;
+        range_int<1, __int128_t{kMaxConnectionCapacity} + 1> count;
+        if (!count.try_set(recv_rearm_count)) RUT_TRAP("invalid deferred receive count");
         word &= ~bit;
-        recv_rearm_count--;
+        recv_rearm_count = (count - range_constant<1>()).to<decltype(recv_rearm_count)>();
     }
 
     // Re-arm downstream recvs that completed with the provided ring empty. Their
@@ -4427,9 +4448,13 @@ public:
         }
         if (deferred_relay_read_count < kDeferredRelayReadLimit) {
             study_queue_started[c.id] = monotonic_ns();
-            deferred_relay_read_ids[deferred_relay_read_count] = c.id;
-            deferred_relay_read_episodes[deferred_relay_read_count] = r.upstream_episode;
-            deferred_relay_read_count++;
+            range_int<0, kDeferredRelayReadLimit> position;
+            if (!position.try_set(deferred_relay_read_count))
+                RUT_TRAP("deferred relay count exceeds queue capacity");
+            position.at(deferred_relay_read_ids) = c.id;
+            position.at(deferred_relay_read_episodes) = r.upstream_episode;
+            deferred_relay_read_count =
+                (position + range_constant<1>()).to<decltype(deferred_relay_read_count)>();
             return;
         }
         // Queue saturation is only a fairness guard.  Preserve progress by
@@ -4507,7 +4532,11 @@ public:
             }
             const u32 kId = deferred_relay_read_ids[0];
             const u32 kEpisode = deferred_relay_read_episodes[0];
-            --deferred_relay_read_count;
+            range_int<1, kDeferredRelayReadLimit + 1> queued;
+            if (!queued.try_set(deferred_relay_read_count))
+                RUT_TRAP("invalid deferred relay count");
+            deferred_relay_read_count =
+                (queued - range_constant<1>()).to<decltype(deferred_relay_read_count)>();
             for (u32 j = 0; j < deferred_relay_read_count; ++j) {
                 deferred_relay_read_ids[j] =
                     deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
@@ -4571,7 +4600,11 @@ public:
                 ++i;
                 continue;
             }
-            --deferred_relay_read_count;
+            range_int<1, kDeferredRelayReadLimit + 1> queued;
+            if (!queued.try_set(deferred_relay_read_count))
+                RUT_TRAP("invalid deferred relay count");
+            deferred_relay_read_count =
+                (queued - range_constant<1>()).to<decltype(deferred_relay_read_count)>();
             for (u32 j = i; j < deferred_relay_read_count; ++j) {
                 deferred_relay_read_ids[j] =
                     deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
@@ -4694,7 +4727,10 @@ public:
                 defer_response_splice_read(c);
                 return;
             }
-            --relay_budget_calls;
+            range_int<1, kRelayTurnMaxCalls + 1> calls;
+            if (!calls.try_set(relay_budget_calls))
+                RUT_TRAP("relay call budget exceeds turn limit");
+            relay_budget_calls = (calls - range_constant<1>()).to<decltype(relay_budget_calls)>();
             range_int<0> remaining;
             if (!remaining.try_set(c.resp_body_remaining)) {
                 close_conn(c);
@@ -4771,7 +4807,9 @@ public:
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
-        --relay_budget_calls;
+        range_int<1, kRelayTurnMaxCalls + 1> calls;
+        if (!calls.try_set(relay_budget_calls)) RUT_TRAP("relay call budget exceeds turn limit");
+        relay_budget_calls = (calls - range_constant<1>()).to<decltype(relay_budget_calls)>();
         using SegmentSize = range_int<0, range_constant<kResponseSpliceChunkSize>().value() + 1>;
         SegmentSize segment_len, segment_sent;
         if (!segment_len.try_set(r.segment_len) || !segment_sent.try_set(r.segment_sent) ||
@@ -5288,8 +5326,7 @@ public:
         if (streaming_precise && response_read_deadline_uses_precise_timer(c)) {
             return ev.type == IoEventType::UpstreamRecv && ev.result > 0 && ev.aux == 0 &&
                    ev.upstream_episode == c.upstream_episode &&
-                   ev.copy_witness == IoEventCopyWitness::Full && ev.copy_begin >= 0 &&
-                   ev.copy_end >= ev.copy_begin && ev.copy_end - ev.copy_begin == ev.result &&
+                   matches_positive_copy_span(ev, ev.copy_begin) &&
                    ev.copy_end == c.buffered_response_len() &&
                    ev.copy_deadline_generation == c.response_read_deadline_generation &&
                    ev.copy_deadline_profile == static_cast<u8>(c.response_read_deadline_profile) &&
@@ -5299,8 +5336,7 @@ public:
             return true;
         if (ev.type != IoEventType::UpstreamRecv || ev.result <= 0 || ev.aux != 0 ||
             ev.upstream_episode != c.upstream_episode ||
-            ev.copy_witness != IoEventCopyWitness::Full || ev.copy_begin < 0 ||
-            ev.copy_end < ev.copy_begin || ev.copy_end - ev.copy_begin != ev.result ||
+            !matches_positive_copy_span(ev, ev.copy_begin) ||
             ev.copy_end != c.buffered_response_len() ||
             ev.copy_deadline_generation != c.response_read_deadline_generation ||
             ev.copy_deadline_profile != static_cast<u8>(c.response_read_deadline_profile) ||
@@ -5565,7 +5601,12 @@ public:
     }
 
     u16 publish_response_read_batch_owner() {
-        const u16 index = static_cast<u16>(++response_read_batch_owner_count);
+        range_int<0, kMaxEventsPerWait> position;
+        if (!position.try_set(response_read_batch_owner_count))
+            RUT_TRAP("response read owner count exceeds batch capacity");
+        const auto next = position + range_constant<1>();
+        response_read_batch_owner_count = next.to<decltype(response_read_batch_owner_count)>();
+        const u16 index = next.to<u16>();
         if (response_read_batch_owner_index_active) {
             const u32 cid =
                 response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id;
@@ -9820,7 +9861,12 @@ private:
             if (!c) {
                 // Defer the accept fd and retry after the batch finishes.
                 if (deferred_accept_count < kMaxDeferredAccepts) {
-                    deferred_accepts[deferred_accept_count++] = ev.result;
+                    range_int<0, kMaxDeferredAccepts> position;
+                    if (!position.try_set(deferred_accept_count))
+                        RUT_TRAP("deferred accept count exceeds queue capacity");
+                    position.at(deferred_accepts) = ev.result;
+                    deferred_accept_count =
+                        (position + range_constant<1>()).to<decltype(deferred_accept_count)>();
                 } else {
                     ::close(ev.result);
                 }

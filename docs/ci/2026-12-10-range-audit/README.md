@@ -1,5 +1,10 @@
 # CI and integer-range audit evidence
 
+## io_uring local count bounds
+
+The [count report](iouring-counts.md) records 19 removals in bounded local
+counts and repeated copy-witness checks. The project retains 724 entries.
+
 ## Connection completion accounting
 
 The [completion report](pending-bounds.md) records 16 unified decrement call
