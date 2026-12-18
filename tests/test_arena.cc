@@ -1625,6 +1625,102 @@ TEST(response_body_chain, cross_node_completion_preserves_the_receive_tail) {
     pool.destroy();
 }
 
+TEST(response_body_chain, maximum_consume_drains_available_bytes_and_preserves_the_pinned_tail) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 0).has_value());
+    ResponseBodyChain chain;
+    const u8 prefix[ResponseBodyChain::kPayload]{};
+    const u8 suffix[] = {7, 8, 9};
+    REQUIRE(chain.append(pool, prefix, sizeof(prefix)));
+    REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
+    auto* const tail = chain.tail;
+    REQUIRE_NE(chain.head, tail);
+    chain.consume(sizeof(prefix) - 1, true);
+    CHECK_EQ(chain.front_size(), 1);
+    CHECK_EQ(pool.in_use(), 2u);
+
+    chain.consume(INT64_MAX, true);
+    REQUIRE_EQ(chain.head, tail);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(tail->offset, tail->len);
+    CHECK_EQ(chain.size, 0);
+    CHECK_EQ(pool.in_use(), 1u);
+    chain.consume(0, true);
+    CHECK_EQ(chain.head, tail);
+    chain.consume(0);
+    CHECK_EQ(chain.head, nullptr);
+    CHECK_EQ(chain.tail, nullptr);
+    CHECK_EQ(chain.owner, nullptr);
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
+TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_without_mutation) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 0).has_value());
+    ResponseBodyChain chain;
+    const u8 prefix[ResponseBodyChain::kPayload]{};
+    const u8 suffix[] = {7, 8, 9};
+    REQUIRE(chain.append(pool, prefix, sizeof(prefix)));
+    REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
+    auto* const head = chain.head;
+    auto* const tail = chain.tail;
+    REQUIRE_NE(head, tail);
+    const auto valid_size = chain.size;
+    const auto head_dirty = head->dirty_end;
+    constexpr decltype(head->len) kHeadLength = sizeof(prefix);
+    constexpr decltype(head->len) kOverBody = ResponseBodyChain::kMaxBody + 1;
+    struct InvalidAccounting {
+        i64 size;
+        decltype(ResponseBodyChain::Node::len) length;
+        decltype(ResponseBodyChain::Node::offset) offset;
+        i64 request;
+    };
+    const InvalidAccounting invalid[] = {
+        {valid_size.value(), kHeadLength, kHeadLength + 1, 1},
+        {kHeadLength - 1, kHeadLength, 0, 1},
+        {-1, kHeadLength, 0, 1},
+        {kOverBody, kHeadLength, 0, 1},
+        {valid_size.value(), kOverBody, 0, 1},
+        {valid_size.value(), kHeadLength, kOverBody, 1},
+        {valid_size.value(), kHeadLength, 0, -1},
+    };
+    for (const auto& accounting : invalid) {
+        const auto previous_size = chain.size;
+        if (!chain.size.try_set(accounting.size)) {
+            CHECK(accounting.size < 0 || accounting.size > ResponseBodyChain::kMaxBody);
+            CHECK_EQ(chain.size.value(), previous_size.value());
+            continue;
+        }
+        head->len = accounting.length;
+        head->offset = accounting.offset;
+        chain.consume(accounting.request);
+        REQUIRE_EQ(chain.head, head);
+        CHECK_EQ(chain.tail, tail);
+        CHECK_EQ(head->next, tail);
+        CHECK_EQ(chain.owner, &pool);
+        CHECK_EQ(chain.size, accounting.size);
+        CHECK_EQ(head->len, accounting.length);
+        CHECK_EQ(head->offset, accounting.offset);
+        CHECK_EQ(head->dirty_end, head_dirty);
+        CHECK_EQ(pool.in_use(), 2u);
+    }
+
+    // A prior node may be consumed before invalid accounting in the next one is discovered.
+    REQUIRE(chain.size.try_set((valid_size - range_constant<1>()).value()));
+    head->len = kHeadLength;
+    head->offset = 0;
+    chain.consume(INT64_MAX);
+    REQUIRE_EQ(chain.head, tail);
+    CHECK_EQ(chain.size, 2);
+    CHECK_EQ(tail->offset, 0u);
+    CHECK_EQ(tail->len, sizeof(suffix));
+    CHECK_EQ(pool.in_use(), 1u);
+    chain.release();
+    CHECK_EQ(pool.in_use(), 0u);
+    pool.destroy();
+}
+
 TEST(response_body_chain, exhausted_reservation_is_atomic_and_reusable) {
     SlicePool pool;
     constexpr u32 kTestBulk = 4;
@@ -1651,6 +1747,89 @@ TEST(response_body_chain, exhausted_reservation_is_atomic_and_reusable) {
     CHECK_EQ(chain.data()[0], 91);
     chain.release();
     for (u8* b : bulk) pool.free(b);
+    pool.destroy();
+}
+
+TEST(response_body_chain, append_rejects_invalid_sizes_without_mutation) {
+    SlicePool pool;
+    REQUIRE(pool.init(8).has_value());
+    ResponseBodyChain chain;
+    const u8 byte = 0x5a;
+    REQUIRE(chain.append(pool, &byte, 1));
+    auto* const head = chain.head;
+    auto* const tail = chain.tail;
+    const auto available = pool.available();
+    auto* const owner = chain.owner;
+    const auto tail_len = tail->len;
+    const auto tail_dirty = tail->dirty_end;
+    const auto chain_tail_dirty = chain.tail_dirty_end;
+    const u8 first_byte = chain.data()[0];
+    const auto check_unchanged = [&] {
+        CHECK_EQ(chain.owner, owner);
+        CHECK_EQ(chain.head, head);
+        CHECK_EQ(chain.tail, tail);
+        CHECK_EQ(chain.tail->len, tail_len);
+        CHECK_EQ(chain.tail->dirty_end, tail_dirty);
+        CHECK_EQ(chain.tail_dirty_end, chain_tail_dirty);
+        CHECK_EQ(pool.available(), available);
+        CHECK_EQ(chain.data()[0], first_byte);
+    };
+    CHECK(chain.append(pool, nullptr, 0));
+    CHECK_FALSE(chain.append(pool, nullptr, 1));
+    CHECK_FALSE(chain.append(pool, &byte, -1));
+    CHECK_FALSE(chain.append(pool, &byte, INT64_MAX));
+    CHECK_FALSE(chain.size.try_set(-1));
+    CHECK_EQ(chain.size, 1);
+    check_unchanged();
+    CHECK_FALSE(chain.size.try_set(INT64_MAX));
+    CHECK_EQ(chain.size, 1);
+    check_unchanged();
+    CHECK_EQ(chain.head, head);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(chain.size, 1);
+    CHECK_EQ(chain.data()[0], byte);
+    CHECK_EQ(pool.available(), available);
+    chain.release();
+    pool.destroy();
+}
+
+TEST(response_body_chain, append_exact_remaining_and_one_over_is_atomic) {
+    SlicePool pool;
+    REQUIRE(pool.init(80, 0, SlicePool::kMaxCachedSlices, 8).has_value());
+    static u8 body[ResponseBodyChain::kMaxBody];
+    __builtin_memset(body, 0x4c, sizeof(body));
+    ResponseBodyChain chain;
+    REQUIRE(chain.append(pool, body, ResponseBodyChain::kMaxBody - 1));
+    REQUIRE(chain.append(pool, body, 1));
+    auto* const head = chain.head;
+    auto* const tail = chain.tail;
+    const auto available = pool.available();
+    CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
+    CHECK_FALSE(chain.append(pool, body, 1));
+    CHECK_EQ(chain.head, head);
+    CHECK_EQ(chain.tail, tail);
+    CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
+    CHECK_EQ(pool.available(), available);
+    chain.release();
+    pool.destroy();
+}
+
+TEST(response_body_chain, append_full_tail_advances_to_reserved_node) {
+    SlicePool pool;
+    REQUIRE(pool.init(4).has_value());
+    static u8 body[ResponseBodyChain::kPayload];
+    __builtin_memset(body, 0x27, sizeof(body));
+    ResponseBodyChain chain;
+    REQUIRE(chain.append(pool, body, sizeof(body)));
+    auto* const first = chain.tail;
+    const u8 suffix[] = {0x31, 0x32};
+    REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
+    REQUIRE(first != chain.tail);
+    CHECK_EQ(first->len, ResponseBodyChain::kPayload);
+    CHECK_EQ(chain.tail->len, sizeof(suffix));
+    CHECK_EQ(ResponseBodyChain::payload(chain.tail)[0], suffix[0]);
+    CHECK_EQ(ResponseBodyChain::payload(chain.tail)[1], suffix[1]);
+    chain.release();
     pool.destroy();
 }
 
@@ -1880,4 +2059,71 @@ TEST(slab_pool, rejects_misaligned_and_foreign_pointers_before_freeing) {
     pool.free(slot);
     CHECK_EQ(pool.in_use(), 0u);
     pool.destroy();
+}
+
+namespace {
+struct alignas(64) CacheAlignedValue {
+    u64 value;
+    explicit CacheAlignedValue(u64 initial = 73) : value(initial) {}
+};
+struct alignas(256) WideAlignedValue {
+    u64 value = 91;
+};
+}  // namespace
+
+TEST(arena, typed_allocations_honor_overalignment_after_unaligned_payload) {
+    MmapArena arena;
+    REQUIRE(arena.init(4096).has_value());
+    REQUIRE(arena.alloc(8));
+    auto* value = arena.alloc_t<CacheAlignedValue>(123);
+    REQUIRE(value);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(value) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(value->value, 123u);
+    REQUIRE(arena.alloc(8));
+    auto* values = arena.alloc_array<WideAlignedValue>(3);
+    REQUIRE(values);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(values) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(values[0].value, 91u);
+    CHECK_EQ(values[2].value, 91u);
+    values[1].value = 117;
+    CHECK_EQ(values[0].value, 91u);
+    CHECK_EQ(values[1].value, 117u);
+    CHECK_EQ(values[2].value, 91u);
+    const auto allocated = arena.space_allocated();
+    CHECK(arena.alloc_array<WideAlignedValue>(kArenaMaxBytes / sizeof(WideAlignedValue)) ==
+          nullptr);
+    CHECK_EQ(arena.space_allocated(), allocated);
+    arena.destroy();
+}
+
+TEST(arena, typed_overalignment_holds_across_block_growth_and_reset) {
+    MmapArena arena;
+    REQUIRE(arena.init(4096).has_value());
+    REQUIRE(arena.alloc(4000));
+    const auto allocated = arena.space_allocated();
+    auto* value = arena.alloc_t<WideAlignedValue>();
+    REQUIRE(value);
+    CHECK(arena.space_allocated() > allocated);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(value) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(value->value, 91u);
+    arena.reset();
+    auto* again = arena.alloc_t<CacheAlignedValue>();
+    REQUIRE(again);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(again) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(again->value, 73u);
+    arena.destroy();
+}
+
+TEST_F(SliceArenaF, typed_overalignment_for_objects_and_arrays) {
+    REQUIRE(self.ok);
+    REQUIRE(self.a.alloc(8));
+    auto* object = self.a.alloc_t<CacheAlignedValue>(19);
+    REQUIRE(object);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(object) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(object->value, 19u);
+    auto* array = self.a.alloc_array<WideAlignedValue>(2);
+    REQUIRE(array);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(array) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(array[0].value, 91u);
+    CHECK_EQ(array[1].value, 91u);
 }

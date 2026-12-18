@@ -1,6 +1,7 @@
 #include "rut/runtime/password.h"
 
 #include "password_internal.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/runtime/hash.h"
 
@@ -58,29 +59,42 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
     return ok;
 }
 
-void hex(const u8* bytes, i64 count, char* output) {
-    if (count < 0 || (count > 0 && (!bytes || !output))) return;
-    for (i64 i = 0; i < count; ++i) {
-        const i64 offset = i * 2;
-        output[offset] = kHex[bytes[i] >> 4];
-        output[offset + 1] = kHex[bytes[i] & 15];
+[[nodiscard]] bool hex(const u8* bytes, i64 count, char* output) {
+    checked_index_range<32> slots;
+    if ((count > 0 && (!bytes || !output)) || !checked_index_range<32>::try_make(count, &slots))
+        return false;
+    for (const auto index : slots) {
+        const auto offset = index.scaled_by<2>();
+        const auto byte = range_int{bytes[index.index()]};
+        output[offset.index()] = byte.divided_by<16>().at(kHex);
+        output[(offset + range_constant<1>()).index()] =
+            bounded_remainder<16>(byte.to_u64()).at(kHex);
     }
+    return true;
 }
 
-int nibble(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return -1;
+using HexNibble = range_int<0, 16>;
+
+[[nodiscard]] bool nibble(char c, HexNibble& output) {
+    const auto ascii = range_int{c};
+    if (c >= '0' && c <= '9') return output.try_set((ascii - range_constant<'0'>()).value());
+    if (c >= 'a' && c <= 'f')
+        return output.try_set((ascii - range_constant<'a'>() + range_constant<10>()).value());
+    return false;
 }
 
 [[nodiscard]] bool unhex(const char* input, i64 count, u8* output) {
-    if (count < 0 || (count > 0 && (!input || !output))) return false;
-    for (i64 i = 0; i < count; ++i) {
-        const i64 offset = i * 2;
-        const int kA = nibble(input[offset]);
-        const int kB = nibble(input[offset + 1]);
-        if (kA < 0 || kB < 0) return false;
-        output[i] = static_cast<u8>((kA << 4) | kB);
+    checked_index_range<32> slots;
+    if ((count > 0 && (!input || !output)) || !checked_index_range<32>::try_make(count, &slots))
+        return false;
+    for (const auto index : slots) {
+        const auto offset = index.scaled_by<2>();
+        HexNibble high;
+        HexNibble low;
+        if (!nibble(input[offset.index()], high) ||
+            !nibble(input[(offset + range_constant<1>()).index()], low))
+            return false;
+        output[index.index()] = (high.scaled_by<16>() + low).to<u8>();
     }
     return true;
 }
@@ -94,14 +108,14 @@ bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& outp
     u8 key[32]{};
     // Stage the record so even overlapping input/output cannot overwrite salt.
     char record[kPasswordRecordBytes];
-    const bool kOk = derive(password, salt, key);
+    const bool kOk = derive(password, salt, key) &&
+                     hex(reinterpret_cast<const u8*>(salt.ptr),
+                         kPasswordSaltBytes,
+                         record + kPrefixBytes.index()) &&
+                     hex(key, 32, record + (kPrefixBytes + range_int<33, 34>{}).index());
     if (kOk) {
         for (i64 i = 0; i < kPrefix.len.value(); ++i) record[i] = kPrefix.ptr[i];
-        hex(reinterpret_cast<const u8*>(salt.ptr),
-            kPasswordSaltBytes,
-            record + kPrefixBytes.index());
         record[(kPrefixBytes + range_int<32, 33>{}).index()] = '$';
-        hex(key, 32, record + (kPrefixBytes + range_int<33, 34>{}).index());
         constexpr i64 kRecordBytes = range_constant<kPasswordRecordBytes>().value();
         for (i64 i = 0; i < kRecordBytes; ++i) output[i] = record[i];
         output_len = kPasswordRecordBytes;

@@ -971,83 +971,115 @@ struct AstFile {
     }
 
     bool add_failure_policy_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxFailurePolicyBodyLen ||
-            failure_policy_body_pool.len > kFailurePolicyBodyPoolBytes ||
-            len > kFailurePolicyBodyPoolBytes - failure_policy_body_pool.len)
+        range_int<0, __int128_t{kFailurePolicyBodyPoolBytes} + 1> start;
+        range_int<0, __int128_t{kMaxFailurePolicyBodyLen} + 1> byte_len;
+        if ((bytes == nullptr && len != 0) || !byte_len.try_set(len) ||
+            !start.try_set(failure_policy_body_pool.len) ||
+            byte_len.value() > (range_constant<kFailurePolicyBodyPoolBytes>() - start).value())
             return false;
-        const i64 start = failure_policy_body_pool.len;
-        const i64 byte_len = range_int{len}.value();
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!failure_policy_body_pool.push(bytes[i])) return false;
+        for (range_int<0, __int128_t{kMaxFailurePolicyBodyLen} + 1> i; i.value() < byte_len.value();
+             ++i) {
+            range_int<0, kMaxFailurePolicyBodyLen> byte_slot;
+            if (!byte_slot.try_set(i.value()) ||
+                !failure_policy_body_pool.push(bytes[byte_slot.index()]))
+                return false;
         }
-        out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start]), len};
+        out = {reinterpret_cast<const char*>(&failure_policy_body_pool.data[start.index()]), len};
         return true;
     }
 
     bool add_strict_local_response_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen ||
-            strict_local_response_body_pool.len > kStrictLocalResponseBodyPoolBytes ||
-            len > kStrictLocalResponseBodyPoolBytes - strict_local_response_body_pool.len)
+        range_int<0, __int128_t{kStrictLocalResponseBodyPoolBytes} + 1> start;
+        range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> byte_len;
+        if ((bytes == nullptr && len != 0) || !byte_len.try_set(len) ||
+            !start.try_set(strict_local_response_body_pool.len) ||
+            byte_len.value() >
+                (range_constant<kStrictLocalResponseBodyPoolBytes>() - start).value())
             return false;
-        const i64 start = strict_local_response_body_pool.len;
-        const i64 byte_len = range_int{len}.value();
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!strict_local_response_body_pool.push(bytes[i])) return false;
+        for (range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> i;
+             i.value() < byte_len.value();
+             ++i) {
+            range_int<0, kMaxStrictLocalResponseBodyLen> byte_slot;
+            if (!byte_slot.try_set(i.value()) ||
+                !strict_local_response_body_pool.push(bytes[byte_slot.index()]))
+                return false;
         }
-        out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start]), len};
+        out = {reinterpret_cast<const char*>(&strict_local_response_body_pool.data[start.index()]),
+               len};
         return true;
     }
 
     bool add_response_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxStrictLocalResponseBodyLen) return false;
-        const i64 byte_len = range_int{len}.value();
+        range_int<0, __int128_t{kMaxStrictLocalResponseBodyLen} + 1> body_len;
+        if ((bytes == nullptr && len != 0) || !body_len.try_set(len)) return false;
+        constexpr auto kOne = range_constant<1>();
+        const auto last_body_slot = body_len - kOne;
+        using BodySlot = range_int<0, kMaxStrictLocalResponseBodyLen>;
+        using PoolOffset = range_int<0, kResponseBodyPoolBytes + 1>;
+        PoolOffset used;
+        if (!used.try_set(response_body_pool.len)) return false;
+        auto body_origin = [&](PoolOffset offset) {
+            range_int<0, kResponseBodyPoolBytes> slot;
+            // Only an empty body can start at the pool endpoint.
+            return slot.try_set(offset.value()) ? response_body_pool.data + slot.index()
+                                                : response_body_pool.data + offset.index();
+        };
         // Reuse an identical previously decoded body so repeated literals share
         // one pool entry.
         for (u32 i = 0; i < response_body_entries.len; i++) {
             const ResponseBodyEntry& entry = response_body_entries[i];
             if (entry.len != len) continue;
+            PoolOffset start;
+            if (!start.try_set(entry.offset) || start + body_len > used.value()) return false;
+            const auto* stored = body_origin(start);
             bool same = true;
-            for (i64 j = 0; j < byte_len; j++) {
-                if (response_body_pool.data[range_int{entry.offset}.index() + j] != bytes[j]) {
-                    same = false;
-                    break;
-                }
+            if (body_len != 0) {
+                BodySlot slot;
+                do {
+                    if (stored[slot.index()] != bytes[slot.index()]) {
+                        same = false;
+                        break;
+                    }
+                } while (slot.try_set_at_most(slot + kOne, last_body_slot));
             }
             if (same) {
-                out = {reinterpret_cast<const char*>(&response_body_pool.data[entry.offset]), len};
+                out = {reinterpret_cast<const char*>(stored), len};
                 return true;
             }
         }
         if (response_body_entries.len >= kMaxStmtPool) return false;
-        if (response_body_pool.len > kResponseBodyPoolBytes ||
-            len > kResponseBodyPoolBytes - response_body_pool.len)
-            return false;
-        const auto start = range_int{response_body_pool.len};
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!response_body_pool.push(bytes[i])) return false;
+        const auto start = used;
+        if (start + body_len > kResponseBodyPoolBytes) return false;
+        if (body_len != 0) {
+            BodySlot slot;
+            do {
+                if (!response_body_pool.push(bytes[slot.index()])) return false;
+            } while (slot.try_set_at_most(slot + kOne, last_body_slot));
         }
         if (!response_body_entries.push({start.to<decltype(ResponseBodyEntry::offset)>(), len}))
             return false;
-        out = {reinterpret_cast<const char*>(&response_body_pool.data[start.index()]), len};
+        out = {reinterpret_cast<const char*>(body_origin(start)), len};
         return true;
     }
 
 private:
     u16 add_validated_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
         if (strict_local_response_policies.len >= kMaxStrictLocalResponsePolicies) return 0;
-        i64 total = 0;
+        range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total;
         for (u32 i = 0; i < strict_local_response_policies.len; i++) {
             const auto& p = strict_local_response_policies[i];
             const Str fields[] = {p.reason, p.content_type, p.server, p.body};
             for (const Str field : fields) {
-                if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-                total += field.len.value();
+                decltype(total) length;
+                if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                    return 0;
             }
         }
         const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
         for (const Str field : fields) {
-            if (field.len.value() > kMaxStrictLocalResponsePolicyBytes - total) return 0;
-            total += field.len.value();
+            decltype(total) length;
+            if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                return 0;
         }
         if (!strict_local_response_policies.push(policy)) return 0;
         return static_cast<u16>(strict_local_response_policies.len);
@@ -1066,18 +1098,22 @@ public:
     }
 
     bool add_redirect_policy_body(const u8* bytes, u32 len, Str& out) {
-        if ((bytes == nullptr && len != 0) || len > kMaxRedirectBodyLen ||
-            redirect_policy_body_pool.len > kRedirectPolicyBodyPoolBytes ||
-            len > kRedirectPolicyBodyPoolBytes - redirect_policy_body_pool.len)
+        range_int<0, __int128_t{kRedirectPolicyBodyPoolBytes} + 1> start;
+        range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> byte_len;
+        if ((bytes == nullptr && len != 0) || !byte_len.try_set(len) ||
+            !start.try_set(redirect_policy_body_pool.len) ||
+            byte_len.value() > (range_constant<kRedirectPolicyBodyPoolBytes>() - start).value())
             return false;
-        const i64 start = redirect_policy_body_pool.len;
-        const i64 byte_len = range_int{len}.value();
-        for (i64 i = 0; i < byte_len; i++) {
-            if (!redirect_policy_body_pool.push(bytes[i])) return false;
+        for (range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> i; i.value() < byte_len.value();
+             ++i) {
+            range_int<0, kMaxRedirectBodyLen> byte_slot;
+            if (!byte_slot.try_set(i.value()) ||
+                !redirect_policy_body_pool.push(bytes[byte_slot.index()]))
+                return false;
         }
         // An empty literal still receives a non-null pointer into the owned
         // pool, preserving the explicit-body distinction across AstFile moves.
-        out = {reinterpret_cast<const char*>(&redirect_policy_body_pool.data[start]), len};
+        out = {reinterpret_cast<const char*>(&redirect_policy_body_pool.data[start.index()]), len};
         return true;
     }
 
@@ -1088,14 +1124,15 @@ public:
             if (redirect_policy_spec_equal(redirect_policies[i], policy) && id.try_set(i))
                 return (id + range_constant<1>()).to<u16>();
         }
-        i64 total = 0;
+        range_int<0, __int128_t{kRedirectPolicyBytes} + 1> total;
         for (u32 i = 0; i < redirect_policies.len; i++) {
             const auto& p = redirect_policies[i];
             const Str fields[] = {
                 p.reason, p.server, p.content_type, p.static_authority, p.target_path, p.body};
             for (const Str field : fields) {
-                if (field.len.value() > kRedirectPolicyBytes - total) return 0;
-                total += field.len.value();
+                decltype(total) length;
+                if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                    return 0;
             }
         }
         const Str fields[] = {policy.reason,
@@ -1105,8 +1142,9 @@ public:
                               policy.target_path,
                               policy.body};
         for (const Str field : fields) {
-            if (field.len.value() > kRedirectPolicyBytes - total) return 0;
-            total += field.len.value();
+            decltype(total) length;
+            if (!length.try_set(field.len.value()) || !total.try_set((total + length).value()))
+                return 0;
         }
         if (!redirect_policies.push(policy)) return 0;
         return static_cast<u16>(redirect_policies.len);

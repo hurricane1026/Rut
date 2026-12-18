@@ -248,43 +248,50 @@ bool tls_ensure_draining(Self* loop, Connection& c) {
 template <class Self>
 [[nodiscard]] TlsFill tls_fill_output(
     Self* loop, Connection& c, const u8* src, i64 len, i64* out_consumed) {
-    if (!out_consumed || len < 0 || (!src && len != 0)) return TlsFill::Fatal;
+    StrLength total;
+    if (!out_consumed || !total.try_set(len) || (!src && total != 0)) return TlsFill::Fatal;
     // Defer the initial drain only for a validated closing single-shot owner.
     const bool kDeferInitialDrain = !c.tls_out_inflight && c.tls_out_buf.len() == 0 &&
                                     !c.keep_alive && tls_single_shot_send_owner_is_current<Self>(c);
     bool defer_initial_drain = kDeferInitialDrain;
-    i64 off = 0;
-    while (off < len) {
-        const i64 remaining = len - off;
-        const i64 chunk = remaining < INT32_MAX ? remaining : INT32_MAX;
+    auto remaining = total;
+    while (remaining != 0) {
+        const auto consumed = (total - remaining).max(range_constant<0>());
+        range_int<0, INT64_MAX> source_slot;
+        if (!source_slot.try_set(consumed.value())) {
+            *out_consumed = consumed.value();
+            return TlsFill::Fatal;
+        }
+        const auto chunk = remaining.min(range_constant<INT32_MAX>());
         tls_engine_set_output(c.tls_engine, c.tls_out_buf.write_ptr(), c.tls_out_buf.write_avail());
         TlsOp st = TlsOp::Ok;
-        const i64 kW = tls_engine_write(c.tls_engine, src + off, chunk, &st);
+        const i64 kW =
+            tls_engine_write(c.tls_engine, src + source_slot.index(), chunk.value(), &st);
         c.tls_out_buf.commit(tls_engine_output_len(c.tls_engine));
         if (kW > 0) {
-            if (kW > chunk) {
-                *out_consumed = off;
+            range_int<1, __int128_t{INT32_MAX} + 1> written;
+            if (!written.try_set(kW) || written.value() > chunk.value()) {
+                *out_consumed = consumed.value();
                 return TlsFill::Fatal;
             }
-            const i64 previous = off;
-            off += kW;
-            if (!defer_initial_drain || off == len) {
+            remaining = (remaining - written).max(range_constant<0>());
+            if (!defer_initial_drain || remaining == 0) {
                 if (!tls_ensure_draining<Self>(loop, c)) {
-                    *out_consumed = previous;
+                    *out_consumed = consumed.value();
                     return TlsFill::Fatal;
                 }
                 defer_initial_drain = false;
             }
             continue;
         }
-        *out_consumed = off;
+        *out_consumed = consumed.value();
         if (!tls_ensure_draining<Self>(loop, c)) return TlsFill::Fatal;
         defer_initial_drain = false;
         if (st == TlsOp::WantWrite) return TlsFill::NeedRoom;
         if (st == TlsOp::WantRead) return TlsFill::NeedRead;
         return TlsFill::Fatal;
     }
-    *out_consumed = len;
+    *out_consumed = total.value();
     return TlsFill::Done;
 }
 
@@ -410,12 +417,13 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
     // (a) Finish a parked plaintext remainder (the buffer filled mid-chunk)
     // before any completion, so the chunk's tail is never lost.
     if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
+        const auto start = range_int{c.tls_send_off}.min(range_constant<UINT32_MAX - 1>());
         i64 consumed = 0;
         const TlsFill kSt = tls_fill_output<Self>(
             loop,
             c,
-            c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
-            (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
+            c.tls_send_src.data() + start.index(),
+            (range_int{c.tls_send_len} - start).max(range_constant<0>()).value(),
             &consumed);
         if (!tls_publish_consumed(c, consumed)) {
             loop->close_conn(c);
@@ -736,14 +744,13 @@ void tls_process(Self* loop, Connection& c) {
             }
             c.tls_pending_on_recv = nullptr;
             if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
+                const auto start = range_int{c.tls_send_off}.min(range_constant<UINT32_MAX - 1>());
                 i64 consumed = 0;
                 const TlsFill kFs = tls_fill_output<Self>(
                     loop,
                     c,
-                    c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
-                    (range_int{c.tls_send_len} - range_int{c.tls_send_off})
-                        .max(range_int<0, 1>{})
-                        .value(),
+                    c.tls_send_src.data() + start.index(),
+                    (range_int{c.tls_send_len} - start).max(range_constant<0>()).value(),
                     &consumed);
                 if (!tls_publish_consumed(c, consumed)) {
                     loop->close_conn(c);
@@ -1063,11 +1070,12 @@ void tls_resume_pending_send_recv(void* lp, Connection& c, IoEvent /*ev*/) {
     i64 consumed = 0;
     TlsFill kSt = TlsFill::Done;
     if (c.tls_send_src.valid() && c.tls_send_off < c.tls_send_len) {
+        const auto start = range_int{c.tls_send_off}.min(range_constant<UINT32_MAX - 1>());
         kSt = tls_fill_output<Self>(
             loop,
             c,
-            c.tls_send_src.data() + range_int{c.tls_send_off}.template to<i64>(),
-            (range_int{c.tls_send_len} - range_int{c.tls_send_off}).max(range_int<0, 1>{}).value(),
+            c.tls_send_src.data() + start.index(),
+            (range_int{c.tls_send_len} - start).max(range_constant<0>()).value(),
             &consumed);
         if (!tls_publish_consumed(c, consumed)) {
             loop->close_conn(c);

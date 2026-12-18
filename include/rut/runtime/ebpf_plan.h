@@ -11,7 +11,7 @@ inline bool validate_ebpf_plan(const ebpf::Plan& plan, const RouteConfig& config
     if (plan.version != ebpf::kPlanVersion || plan.route_count != config.route_count ||
         plan.route_count > ebpf::kMaxRoutes)
         return false;
-    u32 candidates = 0;
+    range_int<0, ebpf::kMaxRoutes + 1> candidates;
     for (u32 i = 0; i < plan.route_count; ++i) {
         const auto& route = plan.routes[i];
         if (route.decision == ebpf::Decision::BodyCandidate) {
@@ -34,7 +34,7 @@ inline bool validate_ebpf_plan(const ebpf::Plan& plan, const RouteConfig& config
     if (candidates != plan.candidate_count) return false;
     ebpf::BodyBytecode expected{};
     ebpf::HandoffCode handoff{};
-    if (candidates) {
+    if (candidates != 0) {
         if (plan.parser_instructions != ebpf::kParserInstructions ||
             plan.verdict_instructions != ebpf::kVerdictInstructions)
             return false;

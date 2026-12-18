@@ -1,0 +1,121 @@
+Range-carrying RIR builder counts and endpoints (2026-12-13)
+==========================================================
+
+Keep native Module/Function/Block/Instruction fields and all public signatures.
+The builder carries Count [0,UINT32_MAX+1) endpoints and Index [0,UINT32_MAX)
+append slots. The latter excludes the all-ones ValueId/BlockId sentinel and
+proves slot+1 fits the native count. Admit module/function/block append slots
+before allocation/publication, retain allocation-before-publication behavior,
+and carry positive rollback counts through typed -1, including UINT32_MAX.
+Check the instruction count against capacity before reading its predecessor.
+Backing pointers must still cover their declared capacities; arbitrary pointer
+or record corruption is not repaired by these count witnesses.
+
+Growth admits a capacity in [1,kMaxCap+1), kMaxCap=0x3fffffff, and a count no
+larger than capacity. Double with scaled_by<2>(), pass the typed count directly
+to Arena, copy with bounded loop indices, and convert only at publication.
+Zero capacity and count>capacity are rejected before allocating or copying.
+The previous upper-capacity refusal remains. Block growth still refreshes the
+active insertion pointer after relocating its array. Arena failures leave the
+original data pointer, capacity and live count unchanged.
+
+Struct definition sizes retain typed field_count*sizeof(FieldDef)+sizeof header
+through Arena allocation. Variadic operands retain typed spill counts/indices;
+struct creation reuses set_operands after its existing field/type validation.
+Keep the historical committed instruction/value and operand_count on a later
+struct operand-allocation failure; this is not newly transactional. Dynamic
+timer operand counts carry the bounded 0/1/2 alternatives through publication.
+
+Response interning admits fixed table counts before scanning. Full tables/pools
+still accept existing duplicates before refusing new entries. Validate matching
+header-set endpoints against the admitted pool usage before reading, retain
+bounded source/destination offsets and byte-copy loops, and publish pool/count/
+one-based IDs only at their existing boundaries. Failed later copies may retain
+earlier arena allocations and pool writes without publishing header counts.
+Keep copy order, ordered-set deduplication, source-buffer ownership and empty
+string behavior. Malformed counts/endpoints now refuse before invalid access
+or native capacity subtraction. No physical capacity or record width changes.
+
+Legacy HTTP yield counts admit a representable next count before emission and
+refuse UINT32_MAX without producing an instruction. HTTP race immediates keep
+state*2^32 + arm*2^24 + bounded duration typed through the final i64 store.
+For one HTTP/timer arm, the verifier requires duration 1..60000; reject negative
+values before emit as well. The two-HTTP-arm form still requires duration=0 and
+arm=0xff. No DSL syntax, keyword, dependency, allocation backend or gate changes.
+DESIGN.md records these contracts. No new proof annotation or exemption.
+
+Verification
+------------
+Clang 22 Debug rebuilt rut, test_frontend and test_rir with JIT/eBPF disabled and
+pinned static OpenSSL. Full RIR: 112 tests / 2,925 checks; full frontend: 1,774
+tests / 30,585 checks. Total 1,886 tests / 33,510 checks, zero failures. Eight new
+native cases cover capacity/OOM publication, 33-block insertion-point relocation,
+all three growth helpers' invalid states, rollback extrema, inline/spill ordering,
+full-table dedup and corrupt counts, yield-count exhaustion, and race timer
+boundaries. Runtime no-C++ dependency CTest, lexical checks, changed-region
+clang-format 20.1.8 and git diff --check passed. Existing warnings remain.
+
+The first policy run caught a new static_cast in a test. Replace it with a
+bounded range_int conversion; repeat the full policy and full RIR test on the
+final source. The frontend executable is unaffected by that test-only edit.
+The initial probe tried emitting two race terminators into one block; both
+builders correctly refused. Roll back each sampled emit before the next
+independent case. Archive those initial failure logs separately; neither is a
+passing final result.
+
+Final full integer gate: 144 production / 321 total compile commands; 353 Linux
+production files observed, with the existing three kqueue exclusions. All
+103,308 guard fixtures passed: 55,158 unsafe diagnosed / 48,150 safe accepted.
+No new arithmetic/conversion/index/address/mixed-sign exemptions or baselines.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+   2,217 growth/rollback paired cases
+      17 struct/operand paired cases
+ 263,699 flat-pool paired cases
+     516 body-interning paired cases
+      19 copy/OOM failure paired cases
+      43 yield/timer paired cases
+      23 new malformed/exhausted-state refusal scenarios
+The actual old/new Builder definitions execute as separate renamed classes,
+using the unchanged project RIR types, real MmapArena and range implementation.
+Only class names change in extraction; sizeof/alignment assertions compare them.
+Growth enumerates cap=1..16/count=0..cap for all three arrays, with working/null
+Arena states, plus 35 blocks * 37 real emissions and scalar rollback extrema.
+Full-width growth allocations are not executed; template interval endpoints
+prove their multiplication/conversion bounds, while actual backing remains a
+caller invariant. Pool coverage enumerates all used=0..512/request=0..513 pairs,
+plus ordered nonempty copies, mutated source buffers, full descriptor dedup and
+failed second copies. Bodies cover all count=0..128 with hits/misses/empty input.
+Race packing samples state 1/2/65535, duration 1/2/60000 and each timer arm, plus
+two-HTTP-arm packing; invalid negative/extreme times run only the hardened code.
+These checks do not claim exhaustive arbitrary aliasing or malformed pointers.
+
+Inventory
+---------
+Native diagnostic source positions: 3,869 -> 3,841. Existing proof annotations
+remain 15; unannotated candidates: 3,854 -> 3,826. Removed 28, added zero:
+  ++ 12; -- 2; += 1; multiplication 3; binary subtraction 4; addition 6.
+The full arithmetic inventory now has zero rows in rir_builder.h; this does not
+prove every caller or pointer contract. All other files' arithmetic rows are
+unchanged. Current remaining candidate operators:
+  ++ 1,082; -- 99 (steps 1,181)
+  binary +/- 2,041; +=/-= 276; multiplication 133
+  division 12; remainder 24; left shift 144; right shift 13; unary negation 2.
+Historical member steps: 333 -> 321 (265++ / 56--). Compiler-container purpose
+category: 39 -> 27; other purpose groups unchanged. Member positions/classification
+are mapped from the preceding historical AST inventory through current diff
+hunks and checked against final diagnostics; no new AST classification extraction.
+Resource-pool and health-threshold member-purpose categories remain zero.
+All counts are candidates/source locations, not confirmed vulnerabilities or
+one row per template instantiation. The overall range_int audit remains active.
+
+Reproduction/evidence
+---------------------
+Base commit: 6ba0e3813f0e9fd07d99ea7c25934abc56f212a1.
+run-policy.sh retains fixed arithmetic-proof migration snapshot
+ed90c2c7bc66fb0f50660e684bb81e6a14a593e5. run-tests.sh, prepare-probes.py,
+run-probe.sh, differential.cc, format.py and summarize.py document commands and
+checks. Compiler databases/native dependencies retain this workspace's paths.
+The archive includes final inventories, commands, test/probe logs, old/new probe
+classes and deltas; the manifest records byte lengths and SHA-256 for every
+archived file and final source hashes. Prior reports remain historical snapshots.

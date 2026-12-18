@@ -92,11 +92,12 @@ struct PassiveHealthPolicy {
     u64 unhealthy_statuses[kWords]{};
 
     static constexpr bool contains(const u64* statuses, u16 status) {
-        if (status < 200 || status > 599) return false;
-        const i64 offset = range_int{status}.value() - 200;
-        const i64 word = offset / 64;
-        const i64 bit = offset % 64;
-        return (statuses[word] & (u64{1} << bit)) != 0;
+        range_int<200, 600> code;
+        if (!code.try_set(status)) return false;
+        const auto offset = code - range_constant<200>();
+        const auto word = offset.divided_by<64>();
+        const auto bit = bounded_remainder<64>(offset.to_u64());
+        return (statuses[word.index()] & (u64{1} << bit.value())) != 0;
     }
     constexpr bool valid() const {
         if (!enabled) return true;
@@ -117,11 +118,12 @@ struct ActiveHealthStatuses {
     u64 words[kWords]{};
 
     constexpr bool contains(u16 status) const {
-        if (status < 200 || status > 599) return false;
-        const i64 offset = range_int{status}.value() - 200;
-        const i64 word = offset / 64;
-        const i64 bit = offset % 64;
-        return (words[word] & (u64{1} << bit)) != 0;
+        range_int<200, 600> code;
+        if (!code.try_set(status)) return false;
+        const auto offset = code - range_constant<200>();
+        const auto word = offset.divided_by<64>();
+        const auto bit = bounded_remainder<64>(offset.to_u64());
+        return (word.at(words) & (u64{1} << bit.value())) != 0;
     }
     constexpr bool empty() const {
         for (u32 i = 0; i < kWords; ++i)

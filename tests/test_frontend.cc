@@ -25,6 +25,7 @@
 #include "framing_selection_preflight_fixture.h"
 #include "route_config_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -986,6 +987,88 @@ TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
                 CHECK(instruction.imm.i32_val >= static_cast<i32>(kPersistentLocalSlotBase));
             }
         CHECK(saves >= 2);
+        rir.destroy();
+    }
+}
+
+TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
+    constexpr i64 kBoolCounts[] = {11, 12};
+    for (const auto bool_count : kBoolCounts) {
+        std::string source =
+            "route GET \"/\" {\n"
+            "let wide: int = int(parseInt(req.header(\"X-N\").or(\"0\")).or(0))\n"
+            "let checked = wide / wide\n";
+        for (i64 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
+        source += "wait(1)\nreturn 204\n}\n";
+
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        const auto& mir_fn = mir->functions[0];
+        CHECK_EQ(mir_fn.waits.len, 1u);
+        REQUIRE_GE(mir_fn.locals.len, 2u);
+        const auto& wide = mir_fn.locals[0];
+        CHECK(wide.name.eq(lit_str("wide")));
+        CHECK(wide.type == MirTypeKind::Int);
+        CHECK_FALSE(wide.may_nil);
+        CHECK_FALSE(wide.may_error);
+        const auto& checked = mir_fn.locals[1];
+        CHECK(checked.name.eq(lit_str("checked")));
+        CHECK(checked.type == MirTypeKind::Tuple);
+        CHECK(checked.init.checked_arithmetic);
+        CHECK_FALSE(checked.init.checked_arithmetic_folded);
+        REQUIRE_EQ(checked.init.tuple_len, 2u);
+        CHECK(checked.init.tuple_types[0] == MirTypeKind::Int);
+        CHECK(checked.init.tuple_types[1] == MirTypeKind::Bool);
+
+        FrontendRirModule rir{};
+        const auto lowered = lower_to_rir(mir.value(), rir);
+        if (bool_count == 12) {
+            REQUIRE_FALSE(lowered);
+            CHECK(lowered.error().code == FrontendError::TooManyItems);
+            CHECK_EQ(lowered.error().span.line, 15u);
+            CHECK_EQ(lowered.error().span.col, 1u);
+            CHECK(lowered.error().detail.eq(lit_str("timer wait locals exceed the handler frame")));
+            rir.destroy();
+            continue;
+        }
+        REQUIRE(lowered);
+        CHECK(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        bool seen[kMaxJitHandlerSlots]{};
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+                const auto& instruction = fn.blocks[bi].insts[ii];
+                if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
+                range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
+                REQUIRE(slot.try_set(instruction.imm.i32_val));
+                REQUIRE_EQ(instruction.operand_count, 1u);
+                const auto value = instruction.operand(0);
+                REQUIRE_LT(value.id, fn.value_count);
+                const auto* type = fn.values[value.id].type;
+                REQUIRE(type != nullptr);
+                if (slot == 8 || slot == 10) {
+                    CHECK(type->kind == rir::TypeKind::Int);
+                } else {
+                    CHECK_GE(slot.value(), 12);
+                    CHECK(type->kind == rir::TypeKind::Bool);
+                }
+                slot.at(seen) = true;
+            }
+        }
+        CHECK(seen[8]);
+        CHECK_FALSE(seen[9]);
+        CHECK(seen[10]);
+        CHECK_FALSE(seen[11]);
+        checked_index_range<kMaxJitHandlerSlots> slots;
+        REQUIRE(decltype(slots)::try_make(kMaxJitHandlerSlots, &slots));
+        for (const auto slot : slots)
+            if (slot >= 12) CHECK(slot.at(seen));
         rir.destroy();
     }
 }
@@ -2100,6 +2183,42 @@ TEST(frontend, access_log_exact_field_inventory_and_profiles_reject_mutations) {
     REQUIRE_FALSE(forged_hir);
     CHECK_EQ(forged_hir.error().span.start, item.access_log.format_value_span.start);
     CHECK_EQ(forged_hir.error().span.end, item.access_log.format_value_span.end);
+
+    auto& decl = forged->items[0].access_log;
+    decl.format = AccessLogFormatProfile::DownstreamRequestBytesLine;
+    decl.span.end = UINT32_MAX;
+    forged->items[0].span = decl.span;
+    decl.path_field_span = {UINT32_MAX - 8, UINT32_MAX, 1u, 13u};
+    const Span path{UINT32_MAX - 3, UINT32_MAX - 1, 1u, 20u};
+    const Span token{UINT32_MAX - 4, UINT32_MAX, 1u, 19u};
+    decl.path_span = path;
+    decl.path_token_span = token;
+    auto exact_hir = analyze_file_heap(*forged);
+    REQUIRE(exact_hir);
+    REQUIRE(exact_hir->has_access_log);
+    CHECK_EQ(exact_hir->access_log.path_span.start, path.start);
+    CHECK_EQ(exact_hir->access_log.path_span.end, path.end);
+    CHECK_EQ(exact_hir->access_log.path_token_span.start, token.start);
+    CHECK_EQ(exact_hir->access_log.path_token_span.end, token.end);
+
+    const auto rejects_span = [&](Span invalid_path, Span invalid_token) {
+        decl.path_span = invalid_path;
+        decl.path_token_span = invalid_token;
+        auto hir = analyze_file_heap(*forged);
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK_EQ(hir.error().span.start, decl.span.start);
+        CHECK_EQ(hir.error().span.end, decl.span.end);
+        CHECK_EQ(hir.error().span.line, decl.span.line);
+        CHECK_EQ(hir.error().span.col, decl.span.col);
+    };
+    rejects_span(path, {UINT32_MAX - 5, token.end, token.line, token.col});
+    rejects_span(path, {token.start, path.end, token.line, token.col});
+    rejects_span({UINT32_MAX - 2, UINT32_MAX, path.line, path.col},
+                 {UINT32_MAX - 3, UINT32_MAX, token.line, token.col});
+    rejects_span({path.end, path.start, path.line, path.col}, token);
+    rejects_span({UINT32_MAX - 4, path.end, path.line, path.col},
+                 {UINT32_MAX - 5, token.end, token.line, token.col});
 }
 
 TEST(frontend, imported_access_log_declaration_is_rejected_at_main_import) {
@@ -2527,6 +2646,51 @@ static std::string make_ident_stream(u32 count) {
         source.push_back('a');
     }
     return source;
+}
+
+TEST(frontend, parser_validates_token_storage_and_eof_before_access) {
+    MappedArray<LexedTokens> storage;
+    REQUIRE(storage.init(1));
+    auto& tokens = storage.data()[0];
+    auto empty = parse_file_heap(tokens);
+    REQUIRE_FALSE(empty);
+    CHECK(empty.error().code == FrontendError::UnexpectedEof);
+    tokens.tokens.len = LexedTokens::kMaxTokens + 1;
+    auto oversized = parse_file_heap(tokens);
+    REQUIRE_FALSE(oversized);
+    CHECK(oversized.error().code == FrontendError::TooManyTokens);
+    tokens.tokens.len = 0;
+    Token eof{};
+    eof.type = TokenType::Eof;
+    REQUIRE(tokens.tokens.push(eof));
+    auto valid = parse_file_heap(tokens);
+    REQUIRE(valid);
+    CHECK_EQ(valid->items.len, 0);
+    tokens.tokens.data[0].type = TokenType::IntLit;
+    tokens.tokens.data[0].start = 7;
+    tokens.tokens.data[0].end = 8;
+    auto missing_eof = parse_file_heap(tokens);
+    REQUIRE_FALSE(missing_eof);
+    CHECK(missing_eof.error().code == FrontendError::UnexpectedEof);
+    CHECK_EQ(missing_eof.error().span.start, 7);
+    CHECK_EQ(missing_eof.error().span.end, 8);
+}
+
+TEST(frontend, parser_reaches_eof_at_the_full_token_capacity) {
+    constexpr i64 kTerms = (LexedTokens::kMaxTokens - 8) / 2;
+    std::string source = "func capacity() -> Int { 1";
+    for (i64 term = 1; term < kTerms; ++term) source += "+1";
+    source += " }";
+    auto tokens = lex(Str{source.data(), source.size()});
+    REQUIRE(tokens);
+    REQUIRE_EQ(tokens->tokens.len, LexedTokens::kMaxTokens);
+    AstLimits limits = global_ast_limits();
+    limits.max_expr_pool = AstFile::kMaxExprPoolCap;
+    auto result = parse_file(tokens.value(), limits);
+    REQUIRE(result);
+    std::unique_ptr<AstFile> file{result.value()};
+    CHECK_EQ(file->items.len, 1);
+    CHECK_GT(file->expr_pool.len, AstFile::kMaxExprPool);
 }
 
 TEST(frontend, lex_token_capacity_boundaries_are_exact) {
@@ -3064,6 +3228,14 @@ TEST(frontend, crypto_system_import_charges_source_budget_once) {
     CHECK(single_budget.used_bytes > 0u);
     const u64 crypto_source_bytes = single_budget.used_bytes;
     delete single.value();
+
+    SourceBudget full{};
+    full.used_bytes = UINT64_MAX;
+    auto overflow = analyze_source_with_budget("import Crypto\n", full);
+    REQUIRE_FALSE(overflow);
+    CHECK(full.exceeded);
+    CHECK_EQ(full.used_bytes, UINT64_MAX);
+    CHECK(overflow.error().detail.eq(lit("source-bytes limit reached")));
 
     SourceBudget duplicate_budget{};
     auto duplicate = analyze_source_with_budget("import Crypto\nimport Crypto\n", duplicate_budget);
@@ -12169,16 +12341,57 @@ TEST(frontend, parse_upstream_no_address_still_works) {
     CHECK(!hir->upstreams[0].has_address);
 }
 
-TEST(frontend, parse_upstream_rejects_malformed_ip) {
-    // IPv4 dotted-quad with an out-of-range octet → analyze rejects.
-    const char* src = "upstream api at \"256.0.0.1:8080\"\nroute GET \"/u\" { return 200 }\n";
+TEST(frontend, parse_upstream_ipv4_forms_preserve_host_order) {
+    const char* src = R"rut(upstream packed at "0.0.0.0:1"
+upstream split { host: "255.255.255.255", port: 65535 }
+upstream grouped { backends: ["001.002.003.004:89", "010.020.030.040:90"], failover: ["10.20.30.40:90"] }
+)rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE(!hir);
-    CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->upstreams.len, 3u);
+    const auto& packed = hir->upstreams[0];
+    CHECK(packed.has_address);
+    CHECK_EQ(packed.ip, 0u);
+    CHECK_EQ(packed.port, 1u);
+    const auto& split = hir->upstreams[1];
+    CHECK(split.has_address);
+    CHECK_EQ(split.ip, UINT32_MAX);
+    CHECK_EQ(split.port, 65535u);
+    CHECK_EQ(split.dns_host.len.value(), 0);
+    const auto& grouped = hir->upstreams[2];
+    CHECK(grouped.has_address);
+    CHECK_EQ(grouped.ip, 0x01020304u);
+    CHECK_EQ(grouped.port, 89u);
+    REQUIRE_EQ(grouped.extra_count, 1u);
+    CHECK_EQ(grouped.extra_ips[0], 0x0a141e28u);
+    CHECK_EQ(grouped.extra_ports[0], 90u);
+    CHECK_EQ(grouped.failover_mask, 2u);
+}
+
+TEST(frontend, parse_upstream_rejects_malformed_ip) {
+    for (const char* host : {"1.2.3",
+                             "1.2..34",
+                             "1.2.3.4.5",
+                             "1.2.3.4.",
+                             "1.2.3.a",
+                             "256.0.0.1",
+                             "0000.0.0.1",
+                             "0000.255.255.255"}) {
+        char source[128];
+        snprintf(source, sizeof(source), "upstream api at \"%s:8080\"", host);
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(!hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(lit(host)));
+    }
 }
 
 TEST(frontend, parse_upstream_rejects_hostname) {
@@ -13528,6 +13741,65 @@ TEST(frontend, analyze_records_multiple_waits_in_order) {
     CHECK_EQ(hir->routes[0].waits[2].ms, 300);
 }
 
+TEST(frontend, build_mir_collects_max_route_guards_and_waits) {
+    const char* src =
+        "route GET \"/x\" { guard true else { return 400 } wait(1) "
+        "guard true else { return 401 } wait(2) guard true else { return 402 } wait(3) "
+        "guard true else { return 403 } wait(4) guard true else { return 404 } "
+        "guard true else { return 405 } guard true else { return 406 } "
+        "guard true else { return 407 } return 200 }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].guards.len, 8u);
+    REQUIRE_EQ(hir->routes[0].waits.len, 4u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions[0].waits.len, 4u);
+    REQUIRE(mir->functions[0].blocks.len >= 13u);
+    i64 yield_count = 0;
+    u16 next_state = 1;
+    i64 previous_span = -1;
+    for (i64 i = 0; i < 12; ++i) {
+        const auto& term = mir->functions[0].blocks[i].term;
+        CHECK(term.span.start > previous_span);
+        previous_span = term.span.start;
+        if (term.kind == MirTerminatorKind::YieldTimer) {
+            ++yield_count;
+            CHECK_EQ(term.yield_ms, next_state);
+            CHECK_EQ(term.yield_next_state, next_state);
+            ++next_state;
+        } else {
+            CHECK_EQ(term.kind, MirTerminatorKind::Branch);
+            CHECK_EQ(term.then_block, i + 1);
+            CHECK(term.else_block < mir->functions[0].blocks.len);
+        }
+    }
+    CHECK_EQ(yield_count, 4u);
+    CHECK_EQ(mir->functions[0].blocks[12].term.kind, MirTerminatorKind::ReturnStatus);
+    CHECK_EQ(mir->functions[0].blocks[12].term.status_code, 200);
+}
+
+TEST(frontend, build_mir_nonwait_max_route_guards_keeps_legacy_path) {
+    const char* src =
+        "route GET \"/x\" { guard true else { return 400 } guard true else { return 401 } "
+        "guard true else { return 402 } guard true else { return 403 } "
+        "guard true else { return 404 } guard true else { return 405 } "
+        "guard true else { return 406 } guard true else { return 407 } return 200 }\n";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].guards.len, 8u);
+    CHECK_EQ(hir->routes[0].waits.len, 0u);
+    REQUIRE(build_mir_heap(hir.value()));
+}
+
 TEST(frontend, analyze_accepts_wait_larger_than_u16_max) {
     // After the u32 payload widening, any non-negative ms value is legal.
     // Carry 100000ms (~100s) through HIR — well past the old 65535 cap.
@@ -13714,17 +13986,51 @@ TEST(frontend, analyze_wait_accepts_h_suffix) {
     CHECK_EQ(hir->routes[0].waits[0].ms, 3600u * 1000u);
 }
 
-TEST(frontend, parse_wait_rejects_duration_overflowing_u32) {
-    // UINT32_MAX ms ≈ 49.7 days ≈ 1193h. Anything above ~1193h
-    // overflows the 32-bit ms payload. The parser computes
-    // `value * multiplier_ms` in u64 and then range-checks the
-    // result against UINT32_MAX, so 50000h (~5.7 years) is rejected
-    // at that post-multiplication check.
-    const char* src = "route GET \"/x\" { wait(50000h) return 204 }\n";
-    auto lexed = lex(lit(src));
-    REQUIRE(lexed);
-    auto ast = parse_file_heap(lexed.value());
-    CHECK(!ast);
+TEST(frontend, wait_and_timer_scaled_duration_boundaries) {
+    for (const char* src : {R"(route GET "/" { wait(1193h) return 204 })",
+                            R"(route GET "/" { let ev = wait(1193h) return 204 })"}) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir->routes[0].waits.len, 1u);
+        CHECK_EQ(hir->routes[0].waits[0].ms, 4'294'800'000u);
+    }
+    for (const char* src : {R"(route GET "/" { wait(1194h) return 204 })",
+                            R"(route GET "/" { let ev = wait(1194h) return 204 })",
+                            R"(route GET "/" { wait(4294967295h) return 204 })"}) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(!ast);
+        CHECK_EQ(ast.error().code, FrontendError::InvalidInteger);
+    }
+    struct TimerDurationCase {
+        const char* source;
+        i64 expected_ms;
+    };
+    const TimerDurationCase timer_durations[] = {
+        {"timer tick, every: 1194h { return 204 }", UINT32_MAX},
+        {"timer tick, every: 4294967295ms { return 204 }", UINT32_MAX},
+        {"timer tick, every: 00000000000000000000000000000000"
+         "000000000000000000000000000000001ms { return 204 }",
+         1},
+    };
+    for (const auto& test : timer_durations) {
+        auto lexed = lex(lit(test.source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        REQUIRE_EQ(ast->items.len, 1u);
+        CHECK_EQ(ast->items[0].timer.interval_ms, test.expected_ms);
+    }
+    auto oversized = lex(lit("timer tick, every: 4294967296ms { return 204 }"));
+    REQUIRE(oversized);
+    auto ast = parse_file_heap(oversized.value());
+    REQUIRE(!ast);
+    CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
 }
 
 TEST(frontend, parse_wait_rejects_unknown_suffix) {
@@ -23830,6 +24136,74 @@ TEST(frontend, guard_match_lowers_to_fail_side_match_arms) {
     CHECK(mir->functions[0].blocks.len >= 5u);
 }
 
+TEST(frontend, mir_guard_match_block_plan_exact_capacity_and_overflow) {
+    auto lexed = lex(lit(R"(route GET "/users" {
+        let failed = error(.timeout)
+        guard match failed else { .timeout => return 503 _ => return 500 }
+        return 200
+    })"));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& route = hir->routes[0];
+    REQUIRE_EQ(route.guards.len, 1u);
+    // Seven guard matches take four blocks each. A direct guard takes two.
+    // One wait and the terminal block fill the remaining two positions.
+    for (i64 i = 1; i < 8; ++i) REQUIRE(route.guards.push(route.guards[0]));
+    auto& last = route.guards.back();
+    last.fail_kind = HirGuard::FailKind::Term;
+    last.fail_term = hir->guard_match_arms[1].direct_term;
+    HirRoute::Wait wait{};
+    wait.span = route.control.direct_term.span;
+    wait.ms = 1;
+    REQUIRE(route.waits.push(wait));
+    auto full = build_mir_heap(hir.value());
+    REQUIRE(full);
+    const auto& fn = full->functions[0];
+    REQUIRE_EQ(fn.blocks.len, MirFunction::kMaxBlocks);
+    CHECK_EQ(fn.blocks[7].term.else_block, fn.blocks.last_index());
+    CHECK_EQ(fn.blocks.back().term.status_code, 500);
+    CHECK_EQ(fn.resume_blocks[1], 9u);
+    REQUIRE(route.waits.push(wait));
+    auto overflow = build_mir_heap(hir.value());
+    REQUIRE(!overflow);
+    CHECK_EQ(overflow.error().code, FrontendError::TooManyItems);
+}
+
+TEST(frontend, mir_rejects_empty_match_and_invalid_guard_arm_ranges) {
+    auto lexed = lex(lit(R"(route GET "/users" {
+        let failed = error(.timeout)
+        guard match failed else { .timeout => return 503 _ => return 500 }
+        return 200
+    })"));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& route = hir->routes[0];
+    REQUIRE_EQ(route.guards.len, 1u);
+    auto& guard = route.guards[0];
+    guard.fail_match_start = UINT32_MAX;
+    CHECK(!build_mir_heap(hir.value()));
+    guard.fail_match_start = 1;
+    CHECK(!build_mir_heap(hir.value()));
+    guard.fail_match_start = 0;
+    guard.fail_match_count = UINT32_MAX;
+    CHECK(!build_mir_heap(hir.value()));
+    guard.fail_match_count = 0;
+    CHECK(!build_mir_heap(hir.value()));
+    route.guards.len = 0;
+    route.control.kind = HirControlKind::Match;
+    auto empty = build_mir_heap(hir.value());
+    REQUIRE(!empty);
+    CHECK_EQ(empty.error().code, FrontendError::UnsupportedSyntax);
+    route.control.match_arms.len = UINT32_MAX;
+    CHECK(!build_mir_heap(hir.value()));
+}
+
 TEST(frontend, lower_to_rir_supports_guard_match_known_error_fail_side) {
     const char* src =
         "route GET \"/users\" { let failed = error(.timeout) guard match failed else { "
@@ -26938,6 +27312,54 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
 }
+TEST(frontend, source_range_integer_impl_target_names_use_exact_decimal_bounds) {
+    const struct {
+        const char* range;
+        Str function_name;
+    } cases[] = {
+        {"Int<-170141183460469231731687303715884105728...1000000000000000000000000000000000001>",
+         lit_str("__impl_Distinct_Box_int_range_neg170141183460469231731687303715884105728_"
+                 "1000000000000000000000000000000000001_code")},
+        {"Int<-1000000000000000000000000000000000001...170141183460469231731687303715884105727>",
+         lit_str("__impl_Distinct_Box_int_range_neg1000000000000000000000000000000000001_"
+                 "170141183460469231731687303715884105727_code")},
+        {"Int<-1000000000000000001...1000000000000000001>",
+         lit_str("__impl_Distinct_Box_i64_range_neg1000000000000000001_1000000000000000001_code")},
+        {"Int<0...1000000000000000001>",
+         lit_str("__impl_Distinct_Box_u64_range_0_1000000000000000001_code")},
+    };
+    for (const auto& tc : cases) {
+        const std::string target = std::string("Box<") + tc.range + ">";
+        const std::string source =
+            "protocol Distinct { func code() -> i32 }\n"
+            "struct Box<T> { value: T }\n" +
+            target + " impl Distinct { func code(self: " + target + ") -> i32 => 204 }\n" +
+            "type Target = " + tc.range + R"rut(
+route GET "/" {
+    let box = Box(value: Target(0))
+    if box.code() == 204 { return 204 } else { return 500 }
+}
+)rut";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir->impls.len, 1u);
+        REQUIRE_EQ(hir->impls[0].methods.len, 1u);
+        const auto function_index = hir->impls[0].methods[0].function_index;
+        REQUIRE(function_index < hir->functions.len);
+        CHECK(hir->functions[function_index].name.eq(tc.function_name));
+
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    }
+}
 TEST(frontend, source_generic_struct_impl_method_dispatch_is_supported) {
     const auto src = R"rut(
 protocol Hashable { func hash() -> i32 }
@@ -27398,6 +27820,40 @@ route GET "/users" {
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
+}
+TEST(frontend, source_generic_protocol_dispatch_with_seven_explicit_arguments) {
+    const auto src = R"rut(
+protocol Pick {
+    func value(first: i32, second: i32, third: i32, fourth: i32, fifth: i32, sixth: i32, last: i32) -> i32 => (first &* 10) &+ last
+}
+struct DefaultBox { offset: i32 }
+DefaultBox impl Pick {}
+struct OverrideBox { offset: i32 }
+OverrideBox impl Pick {
+    func value(self: OverrideBox, first: i32, second: i32, third: i32, fourth: i32, fifth: i32, sixth: i32, last: i32) -> i32 => self.offset &+ (first &* 10) &+ last
+}
+func run<T: Pick>(box: T) -> i32 => box | _.value(2, 3, 4, 5, 6, 7, 9)
+route GET "/default" {
+    if run(DefaultBox(offset: 101)) == 29 { return 204 } else { return 500 }
+}
+route GET "/override" {
+    if run(OverrideBox(offset: 150)) == 179 { return 204 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes.len, 2u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_EQ(rir.module.func_count, 2u);
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
 }
 TEST(frontend, source_custom_protocol_default_method_supports_associated_type_param_and_return) {
     const auto src = R"rut(
@@ -32269,6 +32725,27 @@ route GET "/users" {
     CHECK(hir->routes[0].locals[0].name.eq(lit("_0")));
     CHECK_EQ(hir->routes[0].locals[1].type, HirTypeKind::I32);
 }
+TEST(frontend, source_pipe_keeps_long_placeholder_like_identifiers) {
+    const auto src = R"(
+func second(x: i32, y: i32) -> i32 => y
+route GET "/users" {
+    let _00000000000000000000000000000000 = 204
+    let _18446744073709551616000000000000suffix9 = _00000000000000000000000000000000
+    let code = 200 | second(_, _18446744073709551616000000000000suffix9)
+    if code == 204 { return 200 } else { return 500 }
+}
+)";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].locals.len, 3u);
+    CHECK(hir->routes[0].locals[0].name.eq(lit("_00000000000000000000000000000000")));
+    CHECK(hir->routes[0].locals[1].name.eq(lit("_18446744073709551616000000000000suffix9")));
+    CHECK_EQ(hir->routes[0].locals[2].type, HirTypeKind::I32);
+}
 TEST(frontend, analyze_rejects_conditional_pipe_with_non_unit_placeholder) {
     const auto src = R"(
 func id(x: i32) -> i32 => x
@@ -32359,6 +32836,46 @@ route GET "/users" {
     REQUIRE_FALSE(ast.has_value());
     CHECK_EQ(static_cast<u8>(ast.error().code), static_cast<u8>(FrontendError::UnsupportedSyntax));
     CHECK(ast.error().detail.eq(lit("placeholder index must be between _1 and _10")));
+}
+TEST(frontend, parse_rejects_pipe_with_oversized_decimal_placeholder) {
+    const auto src = R"(
+func id(x: i32) -> i32 => x
+route GET "/users" {
+    let code = 200 | id(_18446744073709551616000000000000)
+    return 200
+}
+)";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE_FALSE(ast);
+    CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(ast.error().detail.eq(lit("placeholder index must be between _1 and _10")));
+}
+TEST(frontend, parse_accepts_zero_padded_pipe_placeholder_slot_ten) {
+    const auto src = R"(
+func id(x: i32) -> i32 => x
+route GET "/users" {
+    let code = 200 | id(_00010)
+    return 200
+}
+)";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    REQUIRE_EQ(ast->items.len, 2u);
+    REQUIRE_EQ(ast->items[1].kind, AstItemKind::Route);
+    const auto& route = ast->items[1].route;
+    REQUIRE_EQ(route.statements.len, 2u);
+    const auto& pipe = route.statements[0]->expr;
+    REQUIRE_EQ(pipe.kind, AstExprKind::Pipe);
+    REQUIRE(pipe.rhs != nullptr);
+    REQUIRE_EQ(pipe.rhs->kind, AstExprKind::Call);
+    REQUIRE_EQ(pipe.rhs->args.len, 1u);
+    REQUIRE(pipe.rhs->args[0] != nullptr);
+    CHECK_EQ(pipe.rhs->args[0]->kind, AstExprKind::Placeholder);
+    CHECK_EQ(pipe.rhs->args[0]->int_value, 10);
 }
 TEST(frontend, source_pipe_runtime_optional_lhs_flows_via_any) {
     const auto src = R"(
@@ -41770,7 +42287,7 @@ route GET "/" {
         connection: .keepAlive,
         server: "nginx",
         date: .current,
-        hide_headers: ["Date", "Server", "X-Pad"]
+        hide_headers: ["Date", "Server", "X-Pad", "X-4", "X-5", "X-6", "X-7", "X-8"]
     })
 }
 )rut";
@@ -41794,6 +42311,10 @@ route GET "/" {
     REQUIRE_EQ(rir.module.response_policy_count, 1u);
     CHECK(rir.module.response_policies[0].server.eq(lit("nginx")));
     CHECK(rir.module.response_policies[0].head_mode == ResponsePolicyHeadMode::Reject);
+    const auto& policy = rir.module.response_policies[0];
+    REQUIRE_EQ(policy.hide_header_count, 8u);
+    CHECK(policy.hide_headers[0].eq(lit("Date")));
+    CHECK(policy.hide_headers[7].eq(lit("X-8")));
     const auto& block = rir.module.functions[0].blocks[0];
     const auto& ret = block.insts[block.inst_count - 1];
     CHECK_EQ(static_cast<u8>(ret.op), static_cast<u8>(rir::Opcode::RetForward));
@@ -42151,6 +42672,37 @@ route GET "/" {
         REQUIRE(populate_route_config(cfg, mod));
     }
     rir.destroy();
+}
+
+TEST(frontend, response_policy_hide_header_limit_preserves_validation_order) {
+    const char* prefix =
+        "upstream backend at \"127.0.0.1:9000\"\n"
+        "route GET \"/\" { return forward(backend, load_balance: .roundRobin, response_policy: { "
+        "version: .http11, framing: .contentLength, connection: .keepAlive, server: \"s\", "
+        "date: .current, hide_headers: [\"X-1\", \"X-2\", \"X-3\", \"X-4\", \"X-5\", \"X-6\", "
+        "\"X-7\", ";
+    const struct {
+        const char* suffix;
+        const char* offending_name;
+        FrontendError code;
+    } cases[] = {
+        {"\"x-1\"", "x-1", FrontendError::UnexpectedToken},
+        {"\"x-7\"", "x-7", FrontendError::UnexpectedToken},
+        {"\"X-8\", \"X-9\"", "X-9", FrontendError::TooManyItems},
+        {"\"X-8\", \"x-1\"", "x-1", FrontendError::TooManyItems},
+        {"\"X-8\", \"x-8\"", "x-8", FrontendError::TooManyItems},
+        {"\"X-8\", \"bad name\"", "bad name", FrontendError::UnsupportedSyntax},
+    };
+    for (const auto& test : cases) {
+        const std::string source = std::string(prefix) + test.suffix + "] }) }\n";
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto parsed = parse_file_heap(tokens.value());
+        REQUIRE_FALSE(parsed);
+        CHECK_EQ(parsed.error().code, test.code);
+        CHECK(parsed.error().detail.eq(lit(test.offending_name)));
+        CHECK_EQ(parsed.error().span.start, source.rfind(test.offending_name));
+    }
 }
 
 TEST(frontend, response_policy_rejects_invalid_values_duplicates_and_missing_fields) {
@@ -42647,7 +43199,15 @@ TEST(frontend, response_read_timeout_accepts_only_exact_whole_seconds_one_throug
     struct Accepted {
         const char* literal;
         u8 seconds;
-    } accepted[] = {{"1s", 1}, {"63s", 63}, {"1m", 60}, {"1000ms", 1}};
+    } accepted[] = {
+        {"1s", 1},
+        {"63s", 63},
+        {"1m", 60},
+        {"1000ms", 1},
+        {"00000000000000000000000000063000ms", 63},
+        {"00063s", 63},
+        {"0001m", 60},
+    };
     for (const auto& test : accepted) {
         const std::string source =
             std::string(
@@ -42684,8 +43244,11 @@ TEST(frontend, response_read_timeout_accepts_only_exact_whole_seconds_one_throug
         {"1ms", FrontendError::UnsupportedSyntax},
         {"500ms", FrontendError::UnsupportedSyntax},
         {"1500ms", FrontendError::UnsupportedSyntax},
+        {"63001ms", FrontendError::UnsupportedSyntax},
+        {"64000ms", FrontendError::UnsupportedSyntax},
         {"64s", FrontendError::UnsupportedSyntax},
         {"2m", FrontendError::UnsupportedSyntax},
+        {"1h", FrontendError::UnsupportedSyntax},
         {"184467440737095516160s", FrontendError::UnsupportedSyntax},
         {"1", FrontendError::UnexpectedToken},
         {"1d", FrontendError::UnexpectedToken},
@@ -42700,6 +43263,8 @@ TEST(frontend, response_read_timeout_accepts_only_exact_whole_seconds_one_throug
         auto ast = parse_file_heap(lexed.value());
         REQUIRE_FALSE(ast.has_value());
         CHECK_EQ(ast.error().code, test.code);
+        if (test.code == FrontendError::UnsupportedSyntax)
+            CHECK(ast.error().detail.eq(lit(test.literal)));
     }
 
     const char duplicate[] =
@@ -47461,12 +48026,21 @@ TEST(frontend, workload_payload_routes_preserve_binary_bytes) {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     ast.reset();
-    const auto& small = hir->routes[0].control.direct_term;
-    REQUIRE_EQ(small.response_body.len.value(), 4097u);
-    CHECK_EQ(static_cast<u8>(small.response_body.ptr[4]), 0u);
-    CHECK_EQ(static_cast<u8>(small.response_body.ptr[5]), 29u);
-    CHECK_EQ(static_cast<u8>(small.response_body.ptr[4096]), 1u);
-    REQUIRE_EQ(hir->routes[1].control.direct_term.response_body.len.value(), 1048576u);
+    const Str small = hir->routes[0].control.direct_term.response_body;
+    REQUIRE_EQ(small.len.value(), 4097u);
+    CHECK_EQ(byte_value(small.ptr[4]), 0u);
+    CHECK_EQ(byte_value(small.ptr[5]), 29u);
+    CHECK_EQ(byte_value(small.ptr[4095]), 111u);
+    CHECK_EQ(byte_value(small.ptr[4096]), 1u);
+    const Str large = hir->routes[1].control.direct_term.response_body;
+    REQUIRE_EQ(large.len.value(), 1048576u);
+    CHECK(large.slice(4096, 4100).eq(lit_str("\x01\0\0\0")));
+    CHECK_EQ(byte_value(large.ptr[4100]), 17u);
+    CHECK_EQ(byte_value(large.ptr[4101]), 46u);
+    constexpr i64 kLastBlock = 1048576 - 4096;
+    CHECK(large.slice(kLastBlock, kLastBlock + 4).eq(lit_str("\xff\0\0\0")));
+    CHECK_EQ(byte_value(large.ptr[kLastBlock + 4]), 239u);
+    CHECK_EQ(byte_value(large.ptr[1048575]), 94u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
@@ -47487,6 +48061,46 @@ TEST(frontend, workload_rejects_invalid_sizes_and_labels) {
         REQUIRE(tokens);
         CHECK(!parse_file_heap(tokens.value()));
     }
+}
+
+TEST(frontend, workload_aggregate_budget_accepts_exact_limit_and_rejects_next_body) {
+    constexpr i64 kSourceCapacity = 1024;
+    char source[kSourceCapacity]{};
+    range_int<0, kSourceCapacity> used;
+    const auto append_route = [&](range_int<0, 17> route) {
+        const auto remaining = range_constant<kSourceCapacity>() - used;
+        range_int<1, kSourceCapacity> written;
+        return written.try_set(
+                   snprintf(source + used.index(),
+                            remaining.to_u64(),
+                            "route GET \"/body%d\" { return workload(bytes: 1048576) }\n",
+                            route.to<int>())) &&
+               used.try_set((used + written).value());
+    };
+    checked_index_range<16> routes;
+    REQUIRE(decltype(routes)::try_make(16, &routes));
+    for (const auto route : routes) REQUIRE(append_route(route));
+    {
+        auto tokens = lex(Str{source, used.value()});
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir->routes.len, 16u);
+        REQUIRE(hir->generated_names != nullptr);
+        CHECK_EQ(hir->generated_names->workload_bytes, 16777216u);
+    }
+
+    REQUIRE(append_route(range_constant<16>()));
+    auto tokens = lex(Str{source, used.value()});
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(!hir);
+    CHECK_EQ(hir.error().code, FrontendError::TooManyItems);
+    CHECK_EQ(hir.error().span.line, 17u);
 }
 
 TEST(frontend, upstream_http2_protocol_reaches_runtime_config) {
@@ -47541,20 +48155,47 @@ TEST(frontend, upstream_http2_rejects_http1_health_probe) {
 }
 
 TEST(frontend, string_literals_decode_expression_escapes) {
-    auto valid = lex(lit("route GET \"/x\" { let s = \"a\\n\\u{41}\" return 200 }"));
+    auto valid = lex(lit(R"rut(route GET "/x" {
+        let s = "a\n\u{41}\u{00000041}\u{D7fF}\u{E000}\u{10FFFF}"
+        return 200
+    })rut"));
     REQUIRE(valid);
     auto valid_ast = parse_file_heap(valid.value());
     REQUIRE(valid_ast);
     auto hir = analyze_file_heap(valid_ast.value());
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 1u);
-    CHECK(hir->routes[0].locals[0].init.str_value.eq(lit_str("a\nA")));
+    CHECK(hir->routes[0].locals[0].init.str_value.eq(
+        lit_str("a\nAA\xed\x9f\xbf\xee\x80\x80\xf4\x8f\xbf\xbf")));
 
-    auto invalid = lex(lit("route GET \"/x\" { let s = \"a\\q\" return 200 }"));
-    REQUIRE(invalid);
-    auto invalid_ast = parse_file_heap(invalid.value());
-    REQUIRE(invalid_ast);
-    CHECK(!analyze_file_heap(invalid_ast.value()));
+    const struct {
+        const char* escape;
+        Str diagnostic;
+    } invalid_cases[] = {
+        {R"(\q)", lit_str("unsupported string escape")},
+        {R"(\u41)", lit_str("Swift Unicode escapes use \\u{hex}")},
+        {R"(\u{})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{41)", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{G})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{D800})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{DFFF})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{110000})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{FFFFFFFF})", lit_str("invalid Unicode scalar escape")},
+        {R"(\u{000000041})", lit_str("invalid Unicode scalar escape")},
+    };
+    for (const auto& tc : invalid_cases) {
+        char source[80];
+        snprintf(
+            source, sizeof(source), "route GET \"/x\" { let s = \"%s\" return 200 }", tc.escape);
+        auto invalid = lex(lit(source));
+        REQUIRE(invalid);
+        auto invalid_ast = parse_file_heap(invalid.value());
+        REQUIRE(invalid_ast);
+        auto rejected = analyze_file_heap(invalid_ast.value());
+        REQUIRE(!rejected);
+        CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(rejected.error().detail.eq(tc.diagnostic));
+    }
 }
 
 TEST(frontend, user_declared_i64_type_supports_wide_ws_helpers) {
@@ -50204,6 +50845,132 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, analyze_race_nested_decision_counts_eight_arms_and_four_prelude_guards) {
+    const char* source = R"rut(
+variant Choice { a, b, c, d, e, f, g, h }
+func choose(_ flag: bool) -> Choice { if flag { Choice.a } else { Choice.h } }
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      let selected = choose(req.http11)
+      match selected {
+        .a => {
+          guard let g0 = req.header("X-0") else { return 401 }
+          guard let g1 = req.header("X-1") else { return 402 }
+          guard let g2 = req.header("X-2") else { return 403 }
+          guard let g3 = req.header("X-3") else { return 404 }
+          return 200
+        }
+        .b => return 201
+        .c => return 202
+        .d => return 203
+        .e => return 204
+        .f => return 205
+        .g => return 206
+        .h => return 207
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_GT(hir->routes[0].terminal_decisions.len, 0u);
+    bool saw_eight_arms = false;
+    bool saw_four_guards = false;
+    bool saw_empty_guards = false;
+    for (i64 i = 0; i < hir->routes[0].terminal_decisions.len; ++i) {
+        const auto& decision = hir->routes[0].terminal_decisions[i];
+        if (decision.arms.len != HirTerminalDecision::kMaxArms) continue;
+        saw_eight_arms = true;
+        for (i64 ai = 0; ai < decision.arms.len; ++ai) {
+            saw_four_guards |= decision.arms[ai].guards.len == HirMatchArm::kMaxPreludeGuards;
+            saw_empty_guards |= decision.arms[ai].guards.len == 0;
+        }
+    }
+    CHECK(saw_eight_arms);
+    CHECK(saw_four_guards);
+    CHECK(saw_empty_guards);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    rir::VerifyOptions internal{};
+    internal.allow_unlowered_http_race = true;
+    CHECK(rir::verify_module_for_internal_propagation(rir.module, internal).ok);
+    rir.destroy();
+}
+
+TEST(frontend, analyze_race_nested_decision_enforces_subtree_arm_budget) {
+    constexpr char kSource[] = R"rut(
+route POST "/" {
+  guard let request = json.parse(req.body) else { return 400 }
+  wait any {
+    reply = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+      match req.path {
+        "/nested" => {
+          if req.http11 {
+            match req.header("X-Mode").or("") {
+              "a" => return 201
+              "b" => return 202
+              "c" => return 203
+              "d" => return 204
+              "e" => return 205
+              "f" => return 206
+              "g" => return 207
+              _ => return 208
+            }
+          } else { return 211 }
+        }
+        "/one" => return 212
+        "/two" => return 213
+        "/three" => return 214
+        "/four" => return 210
+%s        _ => return 215
+      }
+    }
+    timer(50) => { return 504 }
+  }
+}
+)rut";
+    constexpr bool kCases[] = {false, true};
+    for (const bool over_limit : kCases) {
+        char source[2048];
+        range_int<1, sizeof(source)> length;
+        REQUIRE(length.try_set(snprintf(source,
+                                        sizeof(source),
+                                        kSource,
+                                        over_limit ? "        \"/extra\" => return 216\n" : "")));
+        auto tokens = lex(Str{source, length.value()});
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        if (over_limit) {
+            REQUIRE(!hir);
+            CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+            const char* nested_arm = strstr(source, "/nested\"");
+            REQUIRE(nested_arm != nullptr);
+            CHECK_EQ(hir.error().span.start, nested_arm - source);
+            continue;
+        }
+        REQUIRE(hir);
+        const auto& decisions = hir->routes[0].terminal_decisions;
+        REQUIRE_EQ(decisions.len, 3u);
+        CHECK_EQ(decisions[0].arms.len, 6u);
+        CHECK_EQ(decisions[0].nested_arm_count, 16u);
+        CHECK_EQ(decisions[1].kind, HirTerminalDecision::Kind::If);
+        CHECK_EQ(decisions[1].nested_arm_count, 10u);
+        CHECK_EQ(decisions[2].nested_arm_count, 8u);
+    }
+}
+
 TEST(frontend, analyze_race_match_guarded_case_falls_through_to_unguarded_case) {
     const char* source = R"rut(
 route POST "/" {
@@ -51171,6 +51938,7 @@ route POST "/" {
     REQUIRE_EQ(hir->routes[0].terminal_decisions.len, 1);
     CHECK_FALSE(hir->routes[0].terminal_decisions[0].bind_value);
     CHECK(hir->routes[0].terminal_decisions[0].subject.kind == HirExprKind::LetIn);
+    CHECK_EQ(hir->routes[0].terminal_decisions[0].nested_arm_count, 2u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
@@ -51894,6 +52662,61 @@ route GET "/" {
 }
 
 #include "kong_routing_gap_frontend.inc"
+
+TEST(frontend, route_statement_capacity_is_checked_before_prescans) {
+    auto tokens = lex(lit(R"rut(route GET "/" { return 200 })rut"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    ast.value().items[0].route.statements.len = AstRouteDecl::kMaxStatementsCap + 1;
+    auto rejected = analyze_file_heap(ast.value());
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == FrontendError::TooManyItems);
+}
+
+TEST(frontend, upstream_hir_capacity_and_address_boundaries) {
+    auto tokens = lex(lit(R"rut(
+upstream api { backends: ["0.0.0.0:1", "127.0.0.1:2", "127.0.0.1:3",
+                         "127.0.0.1:4", "127.0.0.1:5", "127.0.0.1:6",
+                         "127.0.0.1:7", "255.255.255.255:65535"],
+               failover: ["255.255.255.255:65535"] }
+route GET "/" { return forward(api, load_balance: .roundRobin) }
+)rut"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    const auto& up = hir.value().upstreams[0];
+    CHECK_EQ(up.ip, 0u);
+    CHECK_EQ(up.port, 1u);
+    REQUIRE(up.extra_count == HirUpstream::kMaxExtraBackends);
+    CHECK_EQ(up.extra_ips[6], UINT32_MAX);
+    CHECK_EQ(up.extra_ports[6], 65535u);
+    CHECK_EQ(up.failover_mask, 128u);
+
+    // Exercise the AST-to-HIR boundary independently of parser limits.
+    auto& decl = ast.value().items[0].upstream;
+    for (auto* count : {&decl.backend_count, &decl.weight_count, &decl.failover_count}) {
+        const auto saved = *count;
+        *count = AstUpstreamDecl::kMaxBackends + 1;
+        auto rejected = analyze_file_heap(ast.value());
+        REQUIRE(!rejected);
+        CHECK(rejected.error().code == FrontendError::TooManyItems);
+        *count = saved;
+    }
+    for (auto bad : {"256.0.0.1:80",
+                     "0000.0.0.1:80",
+                     "1.2.3.4.5:80",
+                     "1.2.3.4:65536",
+                     "1.2.3.4:",
+                     "1.2.3.4:0"}) {
+        decl.backend_lits[0] = lit(bad);
+        auto rejected = analyze_file_heap(ast.value());
+        REQUIRE(!rejected);
+        CHECK(rejected.error().code == FrontendError::UnsupportedSyntax);
+    }
+}
 
 TEST(frontend, upstream_weights_round_trip_and_prebound_validation) {
     const char* source = R"rut(
@@ -53233,6 +54056,37 @@ TEST(frontend, parse_tuple_destructuring_let) {
     CHECK_FALSE(parse_file_heap(annotated.value()).has_value());
 }
 
+TEST(frontend, parse_tuple_destructuring_let_limit_preserves_last_name) {
+    const char* source =
+        "route GET \"/\" { let (a, b, c, d) = (1, 2, 3, 4) "
+        "guard a == 1 else { return 400 } guard d == 4 else { return 401 } return 204 }\n";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    const auto& stmt = *ast->items[0].route.statements[0];
+    REQUIRE_EQ(stmt.tuple_let_count, 4u);
+    CHECK(stmt.tuple_let_names[0].eq(lit("a")));
+    CHECK(stmt.tuple_let_names[3].eq(lit("d")));
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    const std::string over_source =
+        "route GET \"/\" { let (a, b, c, d, fifth) = (1, 2, 3, 4, 5) return 204 }";
+    auto over = lex(lit(over_source.c_str()));
+    REQUIRE(over);
+    auto rejected = parse_file_heap(over.value());
+    REQUIRE_FALSE(rejected);
+    CHECK_EQ(rejected.error().code, FrontendError::TooManyItems);
+    CHECK_EQ(rejected.error().span.start, over_source.find("fifth"));
+}
+
 TEST(frontend, parse_tuple_destructuring_in_for_loop) {
     const auto source =
         lit("route GET \"/x\" { for pair in [(200, 1)] { let (code, n) = pair "
@@ -53793,6 +54647,101 @@ TEST(frontend, mir_unrolls_for_loop_break_and_continue) {
     }
 }
 
+TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
+    struct Case {
+        const char* source;
+        i64 joins;
+        i64 predecessors;
+    };
+    const Case cases[] = {
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { break } "
+         "n = n &+ 4 guard i != 2 else { break } n = n &+ 8 "
+         "} if n == 14 { return 200 } else { return 400 } }",
+         1,
+         3},
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { continue } "
+         "n = n &+ 4 guard i != 2 else { continue } n = n &+ 8 "
+         "} if n == 32 { return 200 } else { return 400 } }",
+         1,
+         3},
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { break } "
+         "n = n &+ 4 guard i != 2 else { break } "
+         "n = n &+ 8 if i == 3 { break } else { n = n &+ 16 } "
+         "} if n == 30 { return 200 } else { return 400 } }",
+         1,
+         4},
+        {"route GET \"/\" { var n = 0 for i in 0..<4 { "
+         "n = n &+ 1 guard i != 1 else { break } "
+         "n = n &+ 4 guard i != 2 else { break } n = n &+ 8 "
+         "} for j in 0..<4 { n = n &+ 1 guard j != 1 else { continue } "
+         "n = n &+ 4 guard j != 2 else { continue } n = n &+ 8 "
+         "} if n == 46 { return 200 } else { return 400 } }",
+         2,
+         3},
+    };
+    for (const auto& test : cases) {
+        auto tokens = lex(lit(test.source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        const auto& mir_fn = mir->functions[0];
+        i64 incoming[MirFunction::kMaxBlocks]{};
+        for (i64 bi = 0; bi < mir_fn.blocks.len; ++bi) {
+            const auto& term = mir_fn.blocks[bi].term;
+            const bool branch = term.kind == MirTerminatorKind::Branch ||
+                                term.kind == MirTerminatorKind::LoopHeader;
+            if (branch || term.kind == MirTerminatorKind::Jump) {
+                REQUIRE_LT(term.then_block, mir_fn.blocks.len);
+                ++incoming[term.then_block];
+            }
+            if (branch) {
+                REQUIRE_LT(term.else_block, mir_fn.blocks.len);
+                ++incoming[term.else_block];
+            }
+        }
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        i64 join_count = 0;
+        i64 next_trampoline = mir_fn.blocks.len;
+        for (i64 bi = 0; bi < mir_fn.blocks.len; ++bi) {
+            if (mir_fn.blocks[bi].term.kind == MirTerminatorKind::LoopHeader || incoming[bi] <= 2)
+                continue;
+            ++join_count;
+            CHECK_EQ(incoming[bi], test.predecessors);
+            const i64 first = next_trampoline;
+            const i64 end = next_trampoline + incoming[bi] - 2;
+            REQUIRE_LE(end, fn.block_count);
+            for (; next_trampoline < end; ++next_trampoline) {
+                const auto& trampoline = fn.blocks[next_trampoline];
+                CHECK(trampoline.label.eq(lit_str("loop")));
+                REQUIRE_GE(trampoline.inst_count, 2u);
+                REQUIRE(trampoline.insts[0].op == rir::Opcode::Phi);
+                if (next_trampoline != first)
+                    CHECK_EQ(trampoline.insts[0].imm.block_targets[0].id, next_trampoline - 1);
+                const auto* jump = trampoline.terminator();
+                REQUIRE(jump && jump->op == rir::Opcode::Jmp);
+                const i64 target = next_trampoline + 1 < end ? next_trampoline + 1 : bi;
+                CHECK_EQ(jump->imm.block_targets[0].id, target);
+            }
+            const auto& join_block = fn.blocks[bi];
+            REQUIRE_GT(join_block.inst_count, 0u);
+            REQUIRE(join_block.insts[0].op == rir::Opcode::Phi);
+            CHECK_EQ(join_block.insts[0].imm.block_targets[0].id, end - 1);
+        }
+        CHECK_EQ(join_count, test.joins);
+        rir.destroy();
+    }
+}
+
 TEST(frontend, upstream_connect_attempts_bounds_and_prebound) {
     for (const char* value : {"1", "3", "8", "0x8", "0b1"}) {
         char source[160];
@@ -53980,6 +54929,28 @@ TEST(frontend, upstream_write_timeout_bounds_and_prebound) {
     auto duplicate = lex(lit("upstream api { write_timeout: 1s, write_timeout: 2s }"));
     REQUIRE(duplicate);
     CHECK_FALSE(parse_file_heap(duplicate.value()));
+}
+
+TEST(frontend, throttle_preserves_large_byte_totals_before_window_division) {
+    for (const char* source : {
+             "@throttle(downstream: 5gb, window: 5s) route GET \"/\" { return 200 }",
+             "@throttle(downstream: 4294967295gb, window: 4294967295s) "
+             "route GET \"/\" { return 200 }",
+         }) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE_EQ(rir.module.func_count, 1u);
+        CHECK_EQ(rir.module.functions[0].throttle_down_bps, 1'073'741'824u);
+        rir.destroy();
+    }
 }
 
 TEST(frontend, request_body_limit_decorator_bounds_and_lowering) {
@@ -54472,6 +55443,44 @@ TEST(frontend, active_probe_headers_validation) {
     CHECK_FALSE(headers.valid());
 }
 
+TEST(frontend, active_probe_headers_fill_last_slot) {
+    const std::string prefix =
+        "upstream api { host: \"127.0.0.1\", port: 80, health_check: { path: \"/\", interval: 1s, "
+        "headers: { \"X-A\": \"first\", \"X-B\": \"b\", \"X-C\": \"c\", \"X-D\": \"d\", "
+        "\"X-E\": \"e\", \"X-F\": \"f\", \"X-G\": \"g\", \"X-H\": \"last\"";
+    const auto source = prefix + " } } }";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    const auto& upstream = ast->items[0].upstream;
+    REQUIRE_EQ(upstream.hc_header_count, 8u);
+    CHECK(upstream.hc_header_names[0].eq(lit("X-A")));
+    CHECK(upstream.hc_header_values[0].eq(lit("first")));
+    CHECK(upstream.hc_header_names[7].eq(lit("X-H")));
+    CHECK(upstream.hc_header_values[7].eq(lit("last")));
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    const auto& headers = rir.module.upstreams[0].hc_headers;
+    REQUIRE_EQ(headers.count, 8u);
+    CHECK((Str{headers.entries[7].name, headers.entries[7].name_len}.eq(lit("X-H"))));
+    CHECK((Str{headers.entries[7].value, headers.entries[7].value_len}.eq(lit("last"))));
+    rir.destroy();
+
+    const auto over = prefix + ", \"X-I\": \"ninth\" } } }";
+    auto over_tokens = lex(lit(over.c_str()));
+    REQUIRE(over_tokens);
+    auto rejected = parse_file_heap(over_tokens.value());
+    REQUIRE_FALSE(rejected);
+    CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
+    CHECK(rejected.error().detail.eq(lit("headers")));
+    CHECK_EQ(rejected.error().span.start, over.find("X-I"));
+}
+
 TEST(frontend, active_probe_header_decodes_and_validates_values) {
     for (const char* value : {R"rut(a\nb)rut", R"rut(a\rb)rut", R"rut(a\0b)rut"}) {
         char source[512];
@@ -54636,6 +55645,113 @@ TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
+}
+
+TEST(frontend, upstream_backend_and_failover_append_limits) {
+    const auto endpoints = [](i64 first, i64 last, bool weighted) {
+        std::string result;
+        for (i64 port = first; port <= last; ++port) {
+            if (!result.empty()) result += ", ";
+            result += "\"127.0.0.1:" + std::to_string(port) + "\"";
+            if (weighted) result += ": " + std::to_string(port - 9000);
+        }
+        return result;
+    };
+    const auto source = "upstream api { backends: [" + endpoints(9001, 9008, true) +
+                        "], failover: [" + endpoints(9002, 9008, false) +
+                        "] }\nroute GET \"/\" { return forward(api, load_balance: .roundRobin) }\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    const auto& upstream = ast->items[0].upstream;
+    REQUIRE_EQ(upstream.backend_count, 8u);
+    REQUIRE_EQ(upstream.weight_count, 8u);
+    CHECK(upstream.backend_lits[7].eq(lit("127.0.0.1:9008")));
+    CHECK_EQ(upstream.backend_weights[7], 8u);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_EQ(rir.module.upstreams[0].failover_mask, 0xfeu);
+    rir.destroy();
+
+    // Parsing permits filling all eight failover slots. Analysis separately
+    // requires keeping a primary backend.
+    const auto exact = "upstream api { backends: [" + endpoints(9001, 9008, false) +
+                       "], failover: [" + endpoints(9001, 9008, false) + "] }";
+    auto exact_tokens = lex(lit(exact.c_str()));
+    REQUIRE(exact_tokens);
+    auto exact_ast = parse_file_heap(exact_tokens.value());
+    REQUIRE(exact_ast);
+    const auto& unweighted = exact_ast->items[0].upstream;
+    REQUIRE_EQ(unweighted.backend_count, 8u);
+    REQUIRE_EQ(unweighted.failover_count, 8u);
+    CHECK_EQ(unweighted.weight_count, 0u);
+    CHECK(unweighted.failover_lits[7].eq(lit("127.0.0.1:9008")));
+
+    AstLimits limits{};
+    limits.max_upstream_backends = 2;
+    auto two_tokens = lex(lit(
+        R"rut(upstream api { backends: ["127.0.0.1:9001": 1, "127.0.0.1:9002": 2], failover: ["127.0.0.1:9002"] })rut"));
+    REQUIRE(two_tokens);
+    HeapFrontendResult<AstFile> two{parse_file(two_tokens.value(), limits)};
+    REQUIRE(two);
+    CHECK_EQ(two->items[0].upstream.backend_count, 2u);
+    CHECK_EQ(two->items[0].upstream.weight_count, 2u);
+
+    const struct {
+        std::string source;
+        const char* offending_endpoint;
+        i64 limit;
+        FrontendError code;
+    } rejected[] = {
+        {"upstream api { backends: [" + endpoints(9001, 9009, false) + "] }",
+         "127.0.0.1:9009",
+         8,
+         FrontendError::TooManyItems},
+        {"upstream api { backends: [" + endpoints(9001, 9008, false) + "], failover: [" +
+             endpoints(9001, 9009, false) + "] }",
+         "127.0.0.1:9009",
+         8,
+         FrontendError::TooManyItems},
+        {"upstream api { backends: [" + endpoints(9001, 9002, true) +
+             ", \"127.0.0.1:9003\": bad] }",
+         "127.0.0.1:9003",
+         2,
+         FrontendError::TooManyItems},
+        {"upstream api { backends: [" + endpoints(9001, 9002, false) + "], failover: [" +
+             endpoints(9001, 9003, false) + "] }",
+         "127.0.0.1:9003",
+         2,
+         FrontendError::TooManyItems},
+        {R"rut(upstream api { backends: ["127.0.0.1:9001": 1, "127.0.0.1:9002"] })rut",
+         "127.0.0.1:9002",
+         8,
+         FrontendError::UnsupportedSyntax},
+        {R"rut(upstream api { backends: ["127.0.0.1:9001": 1, "127.0.0.1:9001": bad] })rut",
+         "127.0.0.1:9001",
+         8,
+         FrontendError::UnsupportedSyntax},
+        {"upstream api { backends: [" + endpoints(9001, 9007, true) +
+             ", \"127.0.0.1:9007\": bad] }",
+         "127.0.0.1:9007",
+         8,
+         FrontendError::UnsupportedSyntax},
+    };
+    for (const auto& test : rejected) {
+        auto bad_tokens = lex(lit(test.source.c_str()));
+        REQUIRE(bad_tokens);
+        limits.max_upstream_backends = test.limit;
+        HeapFrontendResult<AstFile> bad{parse_file(bad_tokens.value(), limits)};
+        REQUIRE_FALSE(bad);
+        CHECK_EQ(bad.error().code, test.code);
+        CHECK_EQ(bad.error().span.start, test.source.rfind(test.offending_endpoint));
+        if (test.code == FrontendError::UnsupportedSyntax)
+            CHECK(bad.error().detail.eq(lit("backends")));
+    }
 }
 
 TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
@@ -56225,6 +57341,16 @@ route POST "/flags" {
     }
 }
 
+TEST(frontend, interval_arithmetic_rejects_inverted_input_bounds) {
+    constexpr auto kInvalidLeft =
+        compute_interval_arith(IntervalArithOp::Mod, {2, 1, true}, {1, 2, true});
+    constexpr auto kInvalidRight =
+        compute_interval_arith(IntervalArithOp::Mod, {1, 2, true}, {2, 1, true});
+    static_assert(!kInvalidLeft.ok && !kInvalidRight.ok);
+    CHECK_FALSE(kInvalidLeft.ok);
+    CHECK_FALSE(kInvalidRight.ok);
+}
+
 TEST(frontend, phase2_mod_non_wrapping_bounds_and_guard_short_circuit) {
     constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
     constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
@@ -56486,4 +57612,326 @@ route POST "/helper-match-guard" {
         CHECK_FALSE(div_in_entry);
         rir.destroy();
     }
+}
+
+TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
+    const char* source =
+        "route GET \"/tuple-bounds\" { let tuple = (1, 2, 3, 4, 5, 6, 7, 8) return 200 }\n";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto& hir_local = hir->routes[0].locals[0];
+    REQUIRE(hir_local.name.eq(lit("tuple")));
+    hir_local.is_runtime_synthetic = true;
+    auto& tuple = hir_local.init;
+    REQUIRE_EQ(tuple.args.len, 8u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    MirLocal* mir_tuple = nullptr;
+    for (i64 fi = 0; fi < mir->functions.len; ++fi) {
+        for (i64 i = 0; i < mir->functions[fi].locals.len; ++i) {
+            if (mir->functions[fi].locals[i].name.eq(lit("tuple")) &&
+                mir->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
+                mir_tuple = &mir->functions[fi].locals[i];
+        }
+    }
+    REQUIRE(mir_tuple != nullptr);
+    REQUIRE_EQ(mir_tuple->init.args.len, 8u);
+    CHECK_EQ(mir_tuple->init.args[7]->int_value, 8);
+    CHECK_EQ(mir_tuple->init.args[7]->type, MirTypeKind::I32);
+
+    tuple.args.len = 9;
+    CHECK_FALSE(build_mir_heap(hir.value()).has_value());
+    tuple.args.len = 8;
+
+    const auto original_shape_index = tuple.shape_index;
+    REQUIRE_NE(original_shape_index, 0xffffffffu);
+    REQUIRE_LT(original_shape_index, hir->type_shapes.len);
+    // Keep the no-shape fallback probe independent from the valid-shape
+    // metadata transfer below.
+    tuple.shape_index = 0xffffffffu;
+    tuple.tuple_types[8] = HirTypeKind::I64;
+    tuple.tuple_types[9] = HirTypeKind::Bool;
+    tuple.tuple_len = 10;
+    auto metadata10 = build_mir_heap(hir.value());
+    REQUIRE(metadata10);
+    MirLocal* metadata_tuple = nullptr;
+    for (i64 fi = 0; fi < metadata10->functions.len; ++fi) {
+        for (i64 i = 0; i < metadata10->functions[fi].locals.len; ++i) {
+            if (metadata10->functions[fi].locals[i].name.eq(lit("tuple")) &&
+                metadata10->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
+                metadata_tuple = &metadata10->functions[fi].locals[i];
+        }
+    }
+    REQUIRE(metadata_tuple != nullptr);
+    CHECK_EQ(metadata_tuple->init.tuple_len, 10u);
+    CHECK_EQ(metadata_tuple->init.tuple_types[8], MirTypeKind::I64);
+    CHECK_EQ(metadata_tuple->init.tuple_types[9], MirTypeKind::Bool);
+    tuple.tuple_len = 8;
+    tuple.shape_index = original_shape_index;
+
+    REQUIRE_EQ(hir->type_shapes[original_shape_index].type, HirTypeKind::Tuple);
+    const auto existing_i32_shape_index =
+        hir->type_shapes[original_shape_index].tuple_elem_shape_indices[0];
+    HirTypeShape bool_shape{};
+    bool_shape.type = HirTypeKind::Bool;
+    bool_shape.is_concrete = true;
+    REQUIRE(hir->type_shapes.push(bool_shape));
+    const auto bool_shape_index = hir->type_shapes.last_index();
+    auto& tuple_shape = hir->type_shapes[original_shape_index];
+    tuple_shape.tuple_len = 10;
+    tuple_shape.tuple_elem_shape_indices[8] = existing_i32_shape_index;
+    tuple_shape.tuple_elem_shape_indices[9] = bool_shape_index;
+    tuple.tuple_len = 8;
+    tuple.tuple_types[8] = HirTypeKind::I32;
+    tuple.tuple_types[9] = HirTypeKind::Bool;
+    auto metadata10_with_shape = build_mir_heap(hir.value());
+    REQUIRE(metadata10_with_shape);
+    MirLocal* metadata10_tuple = nullptr;
+    for (i64 fi = 0; fi < metadata10_with_shape->functions.len; ++fi) {
+        for (i64 i = 0; i < metadata10_with_shape->functions[fi].locals.len; ++i) {
+            if (metadata10_with_shape->functions[fi].locals[i].name.eq(lit("tuple")) &&
+                metadata10_with_shape->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
+                metadata10_tuple = &metadata10_with_shape->functions[fi].locals[i];
+        }
+    }
+    REQUIRE(metadata10_tuple != nullptr);
+    CHECK_EQ(metadata10_tuple->init.tuple_len, 10u);
+    CHECK_EQ(metadata10_tuple->init.tuple_types[8], MirTypeKind::I32);
+    CHECK_EQ(metadata10_tuple->init.tuple_types[9], MirTypeKind::Bool);
+    REQUIRE_LT(original_shape_index, metadata10_with_shape->type_shapes.len);
+    const auto& copied_shape = metadata10_with_shape->type_shapes[original_shape_index];
+    CHECK_EQ(copied_shape.tuple_len, 10u);
+    CHECK_EQ(copied_shape.tuple_elem_shape_indices[9], bool_shape_index);
+    CHECK(copied_shape.carrier_ready);
+    hir->type_shapes[bool_shape_index].is_concrete = false;
+    auto nonconcrete_shape = build_mir_heap(hir.value());
+    REQUIRE(nonconcrete_shape);
+    CHECK_FALSE(nonconcrete_shape->type_shapes[original_shape_index].carrier_ready);
+    hir->type_shapes[bool_shape_index].is_concrete = true;
+
+    tuple.tuple_len = 11;
+    auto bad_expr_tuple_len = build_mir_heap(hir.value());
+    tuple.tuple_len = 8;
+    REQUIRE_FALSE(bad_expr_tuple_len.has_value());
+    CHECK_EQ(bad_expr_tuple_len.error().code, FrontendError::TooManyItems);
+
+    tuple_shape.tuple_len = 11;
+    auto bad_shape_tuple_len = build_mir_heap(hir.value());
+    tuple_shape.tuple_len = 10;
+    REQUIRE_FALSE(bad_shape_tuple_len.has_value());
+    CHECK_EQ(bad_shape_tuple_len.error().code, FrontendError::UnsupportedSyntax);
+    tuple.shape_index = original_shape_index;
+    const auto saved_shape_count = hir->type_shapes.len;
+    hir->type_shapes.len = HirModule::kMaxTypeShapes + 1;
+    auto bad_shape_count = build_mir_heap(hir.value());
+    hir->type_shapes.len = saved_shape_count;
+    REQUIRE_FALSE(bad_shape_count.has_value());
+    CHECK_EQ(bad_shape_count.error().code, FrontendError::UnsupportedSyntax);
+    REQUIRE(build_mir_heap(hir.value()));
+}
+
+TEST(frontend, checked_index_range_forward_preflight_block_budget) {
+    auto hir = std::make_unique<HirModule>();
+    HirRoute route{};
+    route.method = 'G';
+    route.path = lit("/forward-blocks");
+    route.control.kind = HirControlKind::Direct;
+    route.control.direct_term.kind = HirTerminatorKind::ReturnStatus;
+    route.control.direct_term.status_code = 204;
+    REQUIRE(hir->routes.push(route));
+    auto mir = build_mir_heap(*hir);
+    REQUIRE(mir);
+    auto& function = mir->functions[0];
+    const auto terminal = function.blocks[0].term;
+    function.blocks.len = MirFunction::kMaxBlocks;
+    checked_index_range<MirFunction::kMaxBlocks> blocks;
+    REQUIRE(decltype(blocks)::try_make(MirFunction::kMaxBlocks, &blocks));
+    for (const auto block : blocks) {
+        const auto i = block.index();
+        function.blocks[i] = MirBlock{};
+        if (i + 1 == MirFunction::kMaxBlocks) {
+            function.blocks[i].term = terminal;
+        } else {
+            function.blocks[i].term.kind = MirTerminatorKind::Jump;
+            function.blocks[i].term.then_block =
+                (block + range_constant<1>()).to<decltype(function.blocks[i].term.then_block)>();
+        }
+    }
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+
+    for (i64 i = 0; i < MirFunction::kMaxBlocks; ++i)
+        function.blocks[i].term.forward_response_read_timeout_seconds = 1;
+    CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
+    for (i64 i = 0; i < MirFunction::kMaxBlocks; ++i)
+        function.blocks[i].term.forward_response_read_timeout_seconds = 0;
+    function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 1;
+    CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
+    function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 0;
+    FrontendRirModule clean_rir{};
+    REQUIRE(lower_to_rir(mir.value(), clean_rir));
+    REQUIRE(rir::verify_module(clean_rir.module).ok);
+    clean_rir.destroy();
+    function.blocks.len = MirFunction::kMaxBlocks + 1;
+    CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
+}
+
+TEST(frontend, checked_index_range_struct_equality_visits_all_fields) {
+    const char* source = R"rut(
+struct Eight {
+    f0: i32
+    f1: i32
+    f2: i32
+    f3: i32
+    f4: i32
+    f5: i32
+    f6: i32
+    f7: i32
+}
+func same(_ lhs: Eight, _ rhs: Eight) -> bool { lhs == rhs }
+route GET "/struct-eq" { if same(Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6, f6: 7, f7: 8), Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6, f6: 7, f7: 9)) { return 200 } else { return 204 } }
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    i64 struct_fields = 0;
+    i64 comparisons = 0;
+    i64 last_field_uses = 0;
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
+        const auto& function = rir.module.functions[fi];
+        for (i64 bi = 0; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi];
+            for (i64 ii = 0; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii];
+                if (inst.op == rir::Opcode::StructField) {
+                    ++struct_fields;
+                    if (inst.imm.struct_ref.name.eq(lit("f7"))) ++last_field_uses;
+                } else if (inst.op == rir::Opcode::CmpEq) {
+                    ++comparisons;
+                }
+            }
+        }
+    }
+    CHECK_EQ(struct_fields, 16);
+    CHECK_EQ(comparisons, 8);
+    CHECK_EQ(last_field_uses, 2);
+    rir.destroy();
+}
+
+TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit) {
+    std::string source;
+    for (i64 i = 0; i < HirModule::kMaxFunctions; ++i) {
+        source += "func f" + std::to_string(i) + "() -> i32 => " + std::to_string(i) + "\n";
+    }
+    for (i64 i = 0; i < HirModule::kMaxAliases; ++i) {
+        const i64 target = i + 1 == HirModule::kMaxAliases ? HirModule::kMaxFunctions - 1 : 0;
+        source += "using a" + std::to_string(i) + " = v1.f" + std::to_string(target) + "\n";
+    }
+    source += "route GET \"/lookup\" {\n    if a" + std::to_string(HirModule::kMaxAliases - 1) +
+              "() == " + std::to_string(HirModule::kMaxFunctions - 1) +
+              " { return 200 } else { return 500 }\n}\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    CHECK_FALSE(parse_file(tokens.value()));
+    AstLimits limits{};
+    limits.max_items = AstFile::kMaxItemsCap;
+    auto parsed = parse_file(tokens.value(), limits);
+    REQUIRE(parsed);
+    std::unique_ptr<AstFile> ast(parsed.value());
+    auto hir = analyze_file_heap(*ast);
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->functions.len, HirModule::kMaxFunctions);
+    REQUIRE_EQ(hir->aliases.len, HirModule::kMaxAliases);
+    const std::string last_function_name = "f" + std::to_string(HirModule::kMaxFunctions - 1);
+    const std::string last_alias_name = "a" + std::to_string(HirModule::kMaxAliases - 1);
+    CHECK(hir->functions[HirModule::kMaxFunctions - 1].name.eq(lit(last_function_name.c_str())));
+    CHECK(hir->aliases[HirModule::kMaxAliases - 1].name.eq(lit(last_alias_name.c_str())));
+    REQUIRE_EQ(hir->aliases[HirModule::kMaxAliases - 1].target_parts.len, 2u);
+    CHECK(hir->aliases[HirModule::kMaxAliases - 1].target_parts[1].eq(
+        lit(last_function_name.c_str())));
+}
+
+TEST(frontend, analyze_lookup_caps_structs_and_variants_with_last_entries_used) {
+    std::string source;
+    for (i64 i = 0; i < HirModule::kMaxStructs; ++i) {
+        source += "struct S" + std::to_string(i) + " { value: i32 }\n";
+    }
+    for (i64 i = 0; i < HirModule::kMaxVariants; ++i) {
+        source += "variant V" + std::to_string(i) + " { hit, miss }\n";
+    }
+    const std::string last_struct_name = "S" + std::to_string(HirModule::kMaxStructs - 1);
+    const std::string last_variant_name = "V" + std::to_string(HirModule::kMaxVariants - 1);
+    source += "func readLastStruct(_ value: " + last_struct_name + ") -> i32 { value.value }\n";
+    source += "func readLastVariant(_ value: " + last_variant_name +
+              ") -> i32 {\n"
+              "    match value {\n"
+              "        .hit => 1\n"
+              "        _ => 0\n"
+              "    }\n"
+              "}\n";
+    source += "route GET \"/lookup\" {\n    let value = " + last_struct_name +
+              "(value: " + std::to_string(HirModule::kMaxStructs - 1) +
+              ")\n    let kind = " + last_variant_name + ".hit\n    if readLastStruct(value) == " +
+              std::to_string(HirModule::kMaxStructs - 1) +
+              " && readLastVariant(kind) == 1 {\n"
+              "        return 200\n    } else {\n        return 500\n    }\n}\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->structs.len, HirModule::kMaxStructs);
+    REQUIRE_EQ(hir->variants.len, HirModule::kMaxVariants);
+    CHECK(hir->structs[HirModule::kMaxStructs - 1].name.eq(lit(last_struct_name.c_str())));
+    CHECK(hir->variants[HirModule::kMaxVariants - 1].name.eq(lit(last_variant_name.c_str())));
+}
+
+TEST(frontend, lower_error_variant_names_reach_last_mir_variant) {
+    std::string source;
+    checked_index_range<MirModule::kMaxVariants> variant_slots;
+    REQUIRE(checked_index_range<MirModule::kMaxVariants>::try_make(MirModule::kMaxVariants,
+                                                                   &variant_slots));
+    for (const auto variant_slot : variant_slots)
+        source += "variant V" + std::to_string(variant_slot.index()) + " { hit, miss }\n";
+    source += "route GET \"/errors\" { let value = V" +
+              std::to_string(MirModule::kMaxVariants - 1) + ".hit return 200 }\n";
+    auto tokens = lex(lit(source.c_str()));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->variants.len, MirModule::kMaxVariants);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    bool saw_last_error_variant = false;
+    checked_index_range<UINT32_MAX> struct_slots;
+    REQUIRE(checked_index_range<UINT32_MAX>::try_make(rir.module.struct_count, &struct_slots));
+    for (const auto struct_slot : struct_slots) {
+        const auto* struct_def = rir.module.struct_defs[struct_slot.index()];
+        if (struct_def && struct_def->name.eq(lit_str("__error_variant_31"))) {
+            saw_last_error_variant = true;
+            break;
+        }
+    }
+    CHECK(saw_last_error_variant);
+    rir.destroy();
 }

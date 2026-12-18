@@ -31,10 +31,11 @@ struct DrainConfig {
                                              u64 drain_start,
                                              u64 now,
                                              i64 period_secs) {
-    if (period_secs <= 0 || conn_id < 0) return true;
+    range_int<1, 0x7fffffffffffffffLL> period_range;
+    if (!period_range.try_set(period_secs) || conn_id < 0) return true;
     u64 elapsed = 0;
     if (sub_overflow(now, drain_start, &elapsed)) return true;
-    const u64 period = range_int{period_secs}.max(range_constant<0>()).to_u64();
+    const u64 period = period_range.to_u64();
     if (elapsed >= period) return true;
 
     // Preserve the established u32 distribution for all CLI periods. For wider
@@ -47,7 +48,7 @@ struct DrainConfig {
         hash = wrapping_mul(hash, u64{0xBF58476D1CE4E5B9ull});
         hash ^= hash >> 32;
     }
-    const u64 threshold = hash % period;
+    const u64 threshold = hash % period_range.to_u64();
     return threshold < elapsed;
 }
 

@@ -1,0 +1,117 @@
+Range-carrying FixedVec push publication (2026-12-13)
+==================================================
+
+Replace the shared FixedVec<T,Cap>::push native len++ with an admitted physical
+slot and typed slot+1 publication into the unchanged native u32 count. Preserve
+all data/count fields, widths, alignments and external interfaces. Cap zero
+refuses through if constexpr, so no empty range is instantiated. Positive Cap
+is a u32 template value: slot in [0,Cap) proves next <=Cap<=UINT32_MAX before
+conversion, including the full u32 capacity endpoint.
+
+A generic element assignment can mutate public len through an escaped alias.
+For nontrivial assignment, re-admit the observed count after the assignment
+before deriving next. Preserve in-range callback observations; if the callback
+publishes an invalid count, refuse incrementing instead of wrapping. Assignment
+and callback effects have already occurred and are not rolled back. Arbitrary
+external mutation and unchecked begin/end/index reads remain caller concerns.
+
+For __is_trivially_assignable(T&,const T&), assignment only modifies the admitted
+array element; the separate count field cannot overlap that element. Retain the
+original range witness, avoiding an unnecessary post-assignment guard. This is
+a compiler-provided C++ type property, not a function exemption or detector
+whitelist. No new dependency, allocation, proof annotation or baseline expansion.
+DESIGN.md records the mutation/witness contract.
+
+Verification
+------------
+Clang 22 Debug rut and six related test binaries rebuilt after the common-header
+change with JIT/eBPF disabled and pinned static OpenSSL. Final complete runs:
+  types/containers:          38 tests /    163 checks
+  full frontend:         1,774 tests / 30,585 checks
+  full RIR:                104 tests /  2,562 checks
+  route ART/configuration:  47 tests /  1,517 checks
+  segment route trie:       39 tests /  4,651 checks
+  selected route/policy:   195 tests / 13,484 checks (1,540 network skipped)
+Total: 2,197 tests / 52,962 checks, zero failures. Two new native cases cover
+corrupt pre-count refusal and assignment mutation to in-range/full/u32-MAX
+states. A nonexecuted function forces native compilation of the UINT32_MAX
+capacity specialization without allocating a huge stack object. Existing cases
+exercise ordinary push, access, full refusal and iteration across compiler/
+runtime consumers. Runtime no-C++ dependency CTest, lexical, changed-region
+clang-format 20.1.8 and diff checks passed. Existing warnings are retained.
+
+An initial always-recheck implementation passed the same complete test set.
+Assembly inspection found an extra load/guard on trivial int assignment. Final
+source uses the type property above; every listed native suite and the full
+gate were repeated on the final implementation. Guarded-stage logs are archived
+separately and are not added to the final test totals.
+
+Full production integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. No new arithmetic/conversion/index/address exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  12,811 scalar equivalence/boundary cases
+   4,254 self-alias cases (pushing the vector's own count)
+     273 in-range assignment-callback equivalence cases
+      42 invalid post-assignment callback refusals
+       2 actual sparse maximum-capacity cases (old and new)
+Exact old/new FixedVec definitions execute in separate namespaces with shared
+unchanged core range types. Scalar capacities 0/1/2/4/16/128/4096 exercise count
+neighbors/full/u32 MAX and i64 extrema, comparing acceptance/count/all data.
+Callback capacities 1/4/16 enumerate each initial/observed in-range count pair,
+comparing stored values and owner-relative references; invalid callback counts
+run only the hardened code, retaining callback effects while refusing ++.
+
+For the maximum-capacity fixture, mmap a real sizeof(FixedVec<u8,UINT32_MAX>)
+object with MAP_NORESERVE, begin lifetime with the project's existing placement
+new, and touch only the last data/count pages. Start len at UINT32_MAX-1,
+append to the last valid byte, publish UINT32_MAX, then refuse another push
+without changing data or wrapping to zero. Unmap each actual >4 GiB object.
+This is not a fake small-capacity surrogate or a multi-GiB zero-initialization.
+Size/alignment assertions compare old/new layouts, including zero/max capacity.
+Zero-capacity array syntax is the pre-existing Clang extension, not a new API.
+
+Clang 22 x86_64 -O3 int/4 assembly has one capacity conditional branch and one
+count load in both old and final code; the unconditional-recheck variant had
+an added post-assignment check. Instructions differ (memory increment versus
+cached value/store), so no identical-assembly, zero-overhead or timing claim is
+made. codegen-review.json and assembly retain the exact narrow evidence.
+
+The standalone probe instruments the full old/new container bodies and links
+only existing placement-new support plus libc/sanitizer runtime. It is not a
+whole-runtime/third-party sanitizer build. Full network/integration/LLVM/cloud,
+native macOS/kqueue, enabled kernel eBPF and concurrency suites were not run.
+The goal remains active: other suitable unproved arithmetic sites remain.
+
+Inventory
+---------
+3,870 -> 3,869 native arithmetic locations = 15 existing proof annotations +
+3,854 unannotated candidates. Source/column-normalized comparison removes the
+single generic len++ source location and adds none. That source is shared by
+all instantiations; the count is not a count of call sites/types. All removals
+are in common/types.h; unchanged-file rows match exactly. That header and the
+previous route_table.cc migration have no arithmetic inventory entries now.
+This does not prove unrelated conversions/pointer extents/global math safe.
+
+Current steps: 1,094 ++ / 101 -- = 1,195. Other totals: binary +/- 2,051; +=/-=
+277; multiplication 136; division 12; remainder 24; left shifts 144; right shifts
+13; unary negation two. These remain proof candidates, not confirmed defects.
+Mapped member steps: 334 -> 333 (275 ++ / 58 --). Historical other-fixed-table/
+output/order group: 22 -> 21. Routing/auth/policy remains sixteen. Health and
+resource member groups remain zero; captured steps remain sixteen. Mapping
+reuses historical AST metadata through diff hunks, not a new complete AST
+extraction. The 499-row CSV remains historical.
+
+Reproduce
+---------
+Extract evidence with matching checkout:
+  RUT_FIXEDVEC_REPO=/path/to/checkout bash run-probe.sh
+The Linux 64-bit sparse-map probe compiles exact archived/current definitions
+and existing placement_new.cc; it needs no project runtime archive. run-tests.sh
+uses RUT_FIXEDVEC_BUILD for the native build; build rut and the six listed test
+targets first. codegen.cc/assembly/review record the compiler/flags. The gate
+driver has local absolute database/plugin paths requiring substitution.
+Manifest hashes cover sources, evidence, report and archive. Prior commit:
+a4ebabb1432796fa736efcd8e1a72571396869f7.

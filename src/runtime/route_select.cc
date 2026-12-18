@@ -31,8 +31,9 @@ bool is_strict_byte_prefix(Str a, Str b) {
 // string. Any sibling path is a new segment under root, so it is not
 // boundary-sensitive.
 bool boundary_sensitive_after_prefix(Str shorter, Str longer) {
-    if (shorter.len.value() == 0) return false;
-    return longer.ptr[shorter.len.index()] != '/';
+    range_int<1, INT64_MAX> boundary;
+    if (!boundary.try_set(shorter.len.value())) return false;
+    return longer.ptr[boundary.index()] != '/';
 }
 
 }  // namespace
@@ -53,7 +54,8 @@ bool path_has_param_segment(Str path) {
 
 [[nodiscard]] bool has_boundary_sensitive_overlap(const Str* paths, i64 n) {
     for (i64 i = 0; i < n; i++) {
-        for (i64 j = i + 1; j < n; j++) {
+        for (i64 j = 0; j < n; j++) {
+            if (j <= i) continue;
             const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len.value());
             const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len.value());
             Str shorter;

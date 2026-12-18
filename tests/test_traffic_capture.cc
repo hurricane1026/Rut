@@ -814,6 +814,91 @@ static u32 send_request(SmallLoop& loop, Connection& conn, const char* req_str) 
     return send_len;
 }
 
+#ifdef __linux__
+template <typename Loop>
+static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
+    struct Shutdown {
+        Loop& loop;
+        ~Shutdown() {
+            if (loop.connection_capacity != 0) loop.shutdown();
+        }
+    } shutdown{loop};
+    CaptureRing ring;
+    ring.init();
+
+    auto* first = loop.alloc_conn();
+    REQUIRE(first != nullptr);
+    CHECK(first->capture_buf == nullptr);
+    first->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    REQUIRE_GE(first->fd, 0);
+    const bool enabled = loop.set_capture(&ring);
+    close(first->fd);
+    first->fd = -1;
+    REQUIRE(enabled);
+    auto* const base = loop.capture_region_.data();
+    REQUIRE(base != nullptr);
+    REQUIRE_EQ(loop.capture_region_.size(), 3u);
+    CaptureSlice* const slices[] = {base, base + 1, base + 2};
+    REQUIRE_LT(first->id, 3u);
+    CHECK_EQ(first->capture_buf, slices[first->id]);
+    auto* second = loop.alloc_conn();
+    REQUIRE(second != nullptr);
+    REQUIRE_LT(second->id, 3u);
+    CHECK_NE(second->id, first->id);
+    CHECK_EQ(second->capture_buf, slices[second->id]);
+    auto* const second_capture = second->capture_buf;
+    loop.free_conn(*second);
+    CHECK(loop.set_capture(nullptr));
+    auto* reused = loop.alloc_conn();
+    REQUIRE(reused == second);
+    CHECK_EQ(reused->capture_buf, second_capture);
+    auto* last = loop.alloc_conn();
+    REQUIRE(last != nullptr);
+    REQUIRE_LT(last->id, 3u);
+    CHECK_NE(last->id, first->id);
+    CHECK_NE(last->id, reused->id);
+    CHECK_EQ(last->capture_buf, slices[last->id]);
+    CHECK(loop.set_capture(&ring));
+    CHECK_EQ(loop.capture_region_.data(), base);
+
+    const auto page_size = sysconf(_SC_PAGESIZE);
+    REQUIRE_GT(page_size, 0);
+    constexpr auto kLastByte =
+        range_constant<CaptureSlice::kSize>().scaled_by<3>() - range_constant<1>();
+    const auto last_page_offset = kLastByte.value() / page_size * page_size;
+    range_int<0, 3> last_slice;
+    range_int<0, CaptureSlice::kSize> byte_in_slice;
+    REQUIRE(last_slice.try_set(last_page_offset / CaptureSlice::kSize));
+    REQUIRE(byte_in_slice.try_set(last_page_offset % CaptureSlice::kSize));
+    auto* const first_page = base->data;
+    auto* const last_page = last_slice.at(slices)->data + byte_in_slice.index();
+    loop.free_conn(*last);
+    loop.free_conn(*reused);
+    loop.free_conn(*first);
+    loop.shutdown();
+    CHECK_FALSE(loop.capture_region_.initialized());
+    for (auto* const page : {first_page, last_page}) {
+        unsigned char residency = 0;
+        const int result = mincore(page, 1, &residency);
+        const int code = errno;
+        CHECK_EQ(result, -1);
+        CHECK_EQ(code, ENOMEM);
+    }
+}
+
+TEST(capture_transition, epoll_mapping_backfills_allocates_and_reuses_slots) {
+    EpollEventLoop loop;
+    REQUIRE(loop.init(0, -1, 0, 3));
+    check_capture_mapping_slots(_tc, loop);
+}
+
+TEST(capture_transition, iouring_mapping_backfills_allocates_and_reuses_slots) {
+    IoUringEventLoop loop;
+    if (!init_iouring_loop_with_retry(loop, "capture mapping", 3)) SKIP("io_uring unavailable");
+    check_capture_mapping_slots(_tc, loop);
+}
+#endif
+
 TEST(capture_transition, production_capture_persisted_tail_zero) {
     void* ring_mem = mmap(
         nullptr, sizeof(CaptureRing), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

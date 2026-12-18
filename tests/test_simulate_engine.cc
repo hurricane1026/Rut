@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/common/trap.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
@@ -17,9 +18,11 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1732,6 +1735,30 @@ TEST(simulate_engine, build_module_rejects_invalid_route_count_without_init) {
     CHECK_EQ(ctx.module.functions, nullptr);
 }
 
+TEST(simulate_engine, build_module_names_all_maximum_routes) {
+    Manifest manifest{};
+    checked_index_range<Manifest::kMaxRoutes> routes;
+    REQUIRE(checked_index_range<Manifest::kMaxRoutes>::try_make(Manifest::kMaxRoutes, &routes));
+    for (const auto route_index : routes) {
+        const auto i = route_index.index();
+        manifest.routes[i].method = kRouteMethodAny;
+        REQUIRE(std::snprintf(manifest.routes[i].pattern,
+                              sizeof(manifest.routes[i].pattern),
+                              "/route-%d",
+                              route_index.to<int>()) > 0);
+        manifest.routes[i].action = ManifestAction::ReturnStatus;
+        manifest.routes[i].status_code = 200;
+    }
+    manifest.route_count = Manifest::kMaxRoutes;
+
+    ModuleContext ctx{};
+    REQUIRE(build_module_from_manifest(manifest, ctx));
+    CHECK_EQ(ctx.module.func_count, Manifest::kMaxRoutes);
+    CHECK(ctx.module.functions[0].name.eq(lit_str("route_0")));
+    CHECK(ctx.module.functions[Manifest::kMaxRoutes - 1].name.eq(lit_str("route_127")));
+    ctx.destroy();
+}
+
 TEST(simulate_engine, engine_init_accepts_codegen_truncated_handler_symbol_names) {
     Manifest manifest{};
     manifest.route_count = 1;
@@ -2297,19 +2324,97 @@ TEST(simulate_engine, cli_fails_on_truncated_capture) {
     unlink(manifest_path);
 }
 
+TEST(simulate_engine, summary_overflow_traps_before_wrapping) {
+    checked_index_range<2> scenarios;
+    REQUIRE(decltype(scenarios)::try_make(2, &scenarios));
+    for (const auto scenario : scenarios) {
+        const auto child = fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            const rlimit no_core{0, 0};
+            if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
+            SimulateSummary summary{};
+            summary.failed = UINT64_MAX;
+            if (scenario == 0) {
+                accumulate_summary(summary, Verdict::Failed);
+            } else {
+                ReplayReader reader{};
+                reader.header.entry_count = 1;
+                finalize_summary(summary, reader);
+            }
+            _exit(0);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        CHECK(WIFSIGNALED(status));
+        if (WIFSIGNALED(status)) CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+    }
+}
+
+TEST(simulate_engine, summary_accumulation_preserves_full_u64_domain) {
+    SimulateSummary summary{};
+    summary.matched = UINT64_MAX - 1;
+    summary.mismatched = UINT64_MAX - 1;
+    summary.failed = UINT64_MAX - 1;
+    summary.unsupported = UINT64_MAX - 1;
+    accumulate_summary(summary, Verdict::Match);
+    accumulate_summary(summary, Verdict::Mismatch);
+    accumulate_summary(summary, Verdict::Failed);
+    accumulate_summary(summary, Verdict::Unsupported);
+    CHECK_EQ(summary.matched, UINT64_MAX);
+    CHECK_EQ(summary.mismatched, UINT64_MAX);
+    CHECK_EQ(summary.failed, UINT64_MAX);
+    CHECK_EQ(summary.unsupported, UINT64_MAX);
+
+    ReplayReader reader{};
+    reader.header.entry_count = UINT64_MAX;
+    summary.total = UINT64_MAX - 5;
+    summary.failed = UINT64_MAX - 9;
+    finalize_summary(summary, reader);
+    CHECK_EQ(summary.total, UINT64_MAX);
+    CHECK_EQ(summary.failed, UINT64_MAX - 4);
+    finalize_summary(summary, reader);
+    CHECK_EQ(summary.failed, UINT64_MAX - 4);
+}
+
 TEST(simulate_engine, format_summary_supports_u64_counters) {
     SimulateSummary summary{};
-    summary.total = (1ULL << 32) + 7;
-    summary.matched = 3;
-    summary.mismatched = 2;
-    summary.failed = (1ULL << 32) + 1;
-    summary.unsupported = 4;
+    summary.total = UINT64_MAX;
+    summary.matched = UINT64_MAX;
+    summary.mismatched = UINT64_MAX;
+    summary.failed = UINT64_MAX;
+    summary.unsupported = UINT64_MAX;
 
     char buf[256];
     const u32 len = format_summary(summary, buf, sizeof(buf));
     REQUIRE(len > 0);
-    CHECK(strstr(buf, "Total: 4294967303") != nullptr);
-    CHECK(strstr(buf, "Failed: 4294967297") != nullptr);
+    constexpr char expected[] =
+        "--- Simulate Summary ---\n"
+        "Total: 18446744073709551615\n"
+        "Matched: 18446744073709551615\n"
+        "Mismatched: 18446744073709551615\n"
+        "Failed: 18446744073709551615\n"
+        "Unsupported: 18446744073709551615\n";
+    CHECK_EQ(len, sizeof(expected) - 1);
+    CHECK_EQ(memcmp(buf, expected, sizeof(expected) - 1), 0);
+    CHECK_EQ(buf[len], '\0');
+
+    constexpr char prefix[] = "--- Simulate Summary ---\nTotal: ";
+    struct Holder {
+        u8 before;
+        char bytes[128];
+        u8 after;
+    } holder{'L', {}, 'R'};
+    memset(holder.bytes, 0x5a, sizeof(holder.bytes));
+    constexpr auto small_capacity = range_constant<sizeof(prefix) - 1 + 6>();
+    const auto small_len = format_summary(summary, holder.bytes, small_capacity.value());
+    CHECK_EQ(small_len, (small_capacity - range_constant<1>()).value());
+    CHECK_EQ(memcmp(holder.bytes, prefix, sizeof(prefix) - 1), 0);
+    CHECK_EQ(memcmp(holder.bytes + sizeof(prefix) - 1, "18446", 5), 0);
+    CHECK_EQ((small_capacity - range_constant<1>()).at(holder.bytes), '\0');
+    CHECK_EQ(byte_value(small_capacity.at(holder.bytes)), 0x5au);
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
 }
 
 int main(int argc, char** argv) {

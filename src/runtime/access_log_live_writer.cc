@@ -1,6 +1,7 @@
 #include "rut/runtime/access_log_live_writer.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/write.h"
 
@@ -353,12 +354,22 @@ void SourceLiveAccessLogSession::writer_run() {
 }
 
 bool SourceLiveAccessLogSession::service_round() {
+    range_int<1, __int128_t{kMaxRings} + 1> ring_count;
+    if (!ring_count.try_set(ring_count_)) return false;
     bool progressed = false;
-    const u32 start = next_ring_;
-    for (u32 offset = 0; offset < ring_count_; offset++) {
-        const u32 ring_index =
-            u32((range_int{start}.template to<i64>() + range_int{offset}.template to<i64>()) %
-                range_int{ring_count_}.template to<i64>());
+    range_int<0, kMaxRings> start;
+    if (!start.try_set(next_ring_)) start = {};
+    checked_index_range<kMaxRings> ring_offsets;
+    if (!checked_index_range<kMaxRings>::try_make(ring_count.value(), &ring_offsets)) return false;
+    for (const auto offset : ring_offsets) {
+        const u64 ring_slot = (start + offset).to_u64() % ring_count.to_u64();
+        range_int<0, kMaxRings> ring;
+        if (!ring.try_set(ring_slot)) {
+            publish_writer_fatal(
+                SourceLiveAccessLogFatalKind::Protocol, kSourceLiveAccessLogNoRing, 0);
+            return progressed;
+        }
+        const auto ring_index = ring.to<decltype(ring_count_)>();
         LiveAccessLogPeek peek = rings_[ring_index]->peek();
         if (!peek.valid) continue;
         if (peek.entry == nullptr) {
@@ -401,8 +412,9 @@ bool SourceLiveAccessLogSession::service_round() {
         if (!write_record(ring_index, position, line, line_length)) return progressed;
         progressed = true;
     }
-    next_ring_ =
-        u32((range_int{start}.template to<i64>() + 1) % range_int{ring_count_}.template to<i64>());
+    const u64 next_slot = (start + range_constant<1>()).to_u64() % ring_count.to_u64();
+    range_int<0, kMaxRings> next_ring;
+    next_ring_ = next_ring.try_set(next_slot) ? next_ring.to<decltype(next_ring_)>() : 0u;
     return progressed;
 }
 

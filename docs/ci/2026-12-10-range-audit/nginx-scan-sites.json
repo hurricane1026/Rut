@@ -1,0 +1,227 @@
+{
+  "base": "faf4ed4c576d162779d234f5080c53db7079a649",
+  "source": "src/nginx/parser.cc",
+  "removed": [
+    [
+      198,
+      35,
+      "-"
+    ],
+    [
+      201,
+      36,
+      "+"
+    ],
+    [
+      203,
+      27,
+      "+"
+    ],
+    [
+      223,
+      35,
+      "-"
+    ],
+    [
+      226,
+      37,
+      "+"
+    ],
+    [
+      228,
+      27,
+      "+"
+    ],
+    [
+      245,
+      35,
+      "-"
+    ],
+    [
+      248,
+      37,
+      "+"
+    ],
+    [
+      250,
+      27,
+      "+"
+    ],
+    [
+      256,
+      46,
+      "-"
+    ],
+    [
+      259,
+      87,
+      "+"
+    ],
+    [
+      270,
+      45,
+      "++"
+    ],
+    [
+      278,
+      35,
+      "-"
+    ],
+    [
+      281,
+      37,
+      "+"
+    ],
+    [
+      283,
+      27,
+      "+"
+    ],
+    [
+      1067,
+      27,
+      "+"
+    ],
+    [
+      1067,
+      52,
+      "++"
+    ],
+    [
+      1070,
+      33,
+      "+"
+    ]
+  ],
+  "remaining": [
+    [
+      117,
+      9,
+      "++",
+      "++pos_;"
+    ],
+    [
+      157,
+      21,
+      "-",
+      "if (pos - start == 3) return false;"
+    ],
+    [
+      161,
+      33,
+      "-",
+      "const i64 kDigits = pos - start;"
+    ],
+    [
+      165,
+      28,
+      "<<",
+      "address = (address << 8u) | value.to<u32>();"
+    ],
+    [
+      166,
+      12,
+      "++",
+      "pos++;"
+    ],
+    [
+      487,
+      48,
+      "+",
+      "const u32 http_end = http_origin.start + http.span.end;"
+    ],
+    [
+      543,
+      31,
+      "++",
+      "location_count++;"
+    ],
+    [
+      631,
+      35,
+      "+",
+      "Span{value.span.start + 1u, value.span.end - 1u, value.span.line, value.span.col + 1u},"
+    ],
+    [
+      631,
+      56,
+      "-",
+      "Span{value.span.start + 1u, value.span.end - 1u, value.span.line, value.span.col + 1u},"
+    ],
+    [
+      631,
+      94,
+      "+",
+      "Span{value.span.start + 1u, value.span.end - 1u, value.span.line, value.span.col + 1u},"
+    ],
+    [
+      994,
+      36,
+      "+",
+      "Span{target.span.start + kAuthorityOffset,"
+    ],
+    [
+      995,
+      36,
+      "+",
+      "target.span.start + kAuthorityOffset + kAuthorityLen,"
+    ],
+    [
+      995,
+      55,
+      "+",
+      "target.span.start + kAuthorityOffset + kAuthorityLen,"
+    ],
+    [
+      997,
+      34,
+      "+",
+      "target.span.col + kAuthorityOffset},"
+    ],
+    [
+      999,
+      36,
+      "+",
+      "Span{target.span.start + kPathOffset,"
+    ],
+    [
+      1002,
+      34,
+      "+",
+      "target.span.col + kPathOffset},"
+    ],
+    [
+      1071,
+      34,
+      "+",
+      "Span{body.span.start + 1, body.span.end - 1, body.span.line, body.span.col + 1},"
+    ],
+    [
+      1071,
+      53,
+      "-",
+      "Span{body.span.start + 1, body.span.end - 1, body.span.line, body.span.col + 1},"
+    ],
+    [
+      1071,
+      88,
+      "+",
+      "Span{body.span.start + 1, body.span.end - 1, body.span.line, body.span.col + 1},"
+    ]
+  ],
+  "project_operators": {
+    "<<": 66,
+    "-": 119,
+    "++": 247,
+    "+": 233,
+    "/": 8,
+    "+=": 38,
+    "-=": 6,
+    "*": 29,
+    "*=": 2,
+    "--": 41,
+    "%": 15,
+    "unary -": 2,
+    ">>": 6
+  }
+}

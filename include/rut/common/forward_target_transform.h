@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/types.h"
 #include "rut/common/uri_normalize.h"
@@ -26,29 +27,23 @@ inline bool forward_target_transform_clean_prefix(Str value) {
     if (value.ptr == nullptr || value.len.value() == 0 ||
         value.len.value() > kMaxForwardTargetTransformPrefixLen || value.ptr[0] != '/')
         return false;
-    range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
+    using PrefixLength = range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
+    PrefixLength length;
     if (!length.try_set(value.len.value())) return false;
-    constexpr auto kOne = range_int<1, 2>{};
-    if (value.len.value() > 1 && value.ptr[(length - kOne).index()] != '/') return false;
-    for (i64 i = 1; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
-        if (c < 0x21 || c == 0x7f || c == '%' || c == '?' || c == '#') return false;
-        if (value.ptr[i] == '/') {
-            range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> position;
-            if (!position.try_set(i) || value.ptr[(position - kOne).index()] == '/') return false;
-        }
-    }
-    i64 segment_start = 1;
-    for (i64 i = 1; i <= value.len.value(); i++) {
-        if (i != value.len.value() && value.ptr[i] != '/') continue;
-        range_int<1, __int128_t{kMaxForwardTargetTransformPrefixLen} + 2> position, start;
-        if (!position.try_set(i) || !start.try_set(segment_start)) return false;
-        const auto segment_len = position - start;
-        if (segment_len == 1 && value.ptr[segment_start] == '.') return false;
-        if (segment_len == 2 && value.ptr[segment_start] == '.' &&
-            value.ptr[(start + kOne).index()] == '.')
-            return false;
-        if (!(position + kOne).to(&segment_start)) return false;
+    constexpr auto kOne = range_constant<1>();
+    if (length > 1 && value.ptr[(length - kOne).index()] != '/') return false;
+
+    const auto* end = value.ptr + length.index();
+    const auto* segment_start = value.ptr + 1;
+    for (auto* cursor = segment_start; cursor != end; ++cursor) {
+        const u8 byte = byte_value(*cursor);
+        if (byte < 0x21 || byte == 0x7f || byte == '%' || byte == '?' || byte == '#') return false;
+        if (byte != '/') continue;
+        range_int<1, kMaxForwardTargetTransformPrefixLen> segment_length;
+        if (!segment_length.try_set(cursor - segment_start)) return false;
+        if (segment_length == 1 && *segment_start == '.') return false;
+        if (segment_length == 2 && *segment_start == '.' && segment_start[1] == '.') return false;
+        segment_start = cursor + 1;
     }
     return true;
 }
@@ -59,27 +54,38 @@ inline bool forward_target_transform_replacement_prefix(Str value) {
         value.len.value() > kMaxForwardTargetTransformPrefixLen)
         return false;
 
-    i64 query_delimiter = value.len.value();
-    for (i64 i = 0; i < value.len.value(); i++) {
-        if (value.ptr[i] != '?') continue;
-        if (query_delimiter != value.len.value()) return false;
-        query_delimiter = i;
+    using PrefixCount = range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
+    using PrefixIndex = range_int<0, kMaxForwardTargetTransformPrefixLen>;
+    range_int<2, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> length;
+    if (!length.try_set(value.len.value())) return false;
+    constexpr auto kOne = range_constant<1>();
+    PrefixCount query_delimiter = length;
+    PrefixCount cursor;
+    while (cursor < length.value()) {
+        PrefixIndex index;
+        if (!index.try_set(cursor.value())) return false;
+        if (value.ptr[index.index()] == '?') {
+            if (query_delimiter != length.value()) return false;
+            query_delimiter = index;
+        }
+        cursor = index + kOne;
     }
-    if (query_delimiter == value.len.value() ||
-        !forward_target_transform_clean_prefix({value.ptr, query_delimiter}))
+    PrefixIndex delimiter;
+    if (query_delimiter == length.value() || !delimiter.try_set(query_delimiter.value()) ||
+        !forward_target_transform_clean_prefix({value.ptr, delimiter.value()}))
         return false;
 
-    range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1> delimiter;
-    if (!delimiter.try_set(query_delimiter)) return false;
-    i64 query_begin = 0;
-    if (!(delimiter + range_int<1, 2>{}).to(&query_begin)) return false;
-    for (i64 i = query_begin; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    cursor = delimiter + kOne;
+    while (cursor < length.value()) {
+        PrefixIndex index;
+        if (!index.try_set(cursor.value())) return false;
+        const u8 c = byte_value(value.ptr[index.index()]);
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
         if (!alpha && !digit && c != '.' && c != '_' && c != '~' && c != '-' && c != '=' &&
             c != '&')
             return false;
+        cursor = index + kOne;
     }
     return true;
 }
@@ -93,8 +99,8 @@ inline bool forward_target_transform_spec_valid(const ForwardTargetTransformSpec
             spec.replace_prefix.len.value() > kMaxForwardTargetTransformPrefixLen ||
             !forward_target_valid(spec.strip_prefix) || !forward_target_valid(spec.replace_prefix))
             return false;
-        for (i64 i = 0; i < spec.strip_prefix.len.value(); i++)
-            if (spec.strip_prefix.ptr[i] == '?') return false;
+        if (__builtin_memchr(spec.strip_prefix.ptr, '?', spec.strip_prefix.len.to_u64()))
+            return false;
         if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
             char normalized[kMaxForwardTargetTransformPrefixLen];
             i64 length = 0;
@@ -127,21 +133,27 @@ inline bool forward_target_transform_spec_equal(const ForwardTargetTransformSpec
 // deduplicating an entry would change every later 1-based ID.
 inline bool forward_target_transform_table_valid(const ForwardTargetTransformSpec* specs,
                                                  u32 count) {
-    if (count > kMaxForwardTargetTransforms || (count != 0 && specs == nullptr)) return false;
+    if (count != 0 && specs == nullptr) return false;
+    using TransformSlots = checked_index_range<kMaxForwardTargetTransforms>;
+    TransformSlots entries;
+    if (!TransformSlots::try_make(count, &entries)) return false;
     range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> total;
-    for (u32 i = 0; i < count; i++) {
-        if (!forward_target_transform_spec_valid(specs[i])) return false;
+    for (const auto slot : entries) {
+        const auto& spec = specs[slot.index()];
+        if (!forward_target_transform_spec_valid(spec)) return false;
         range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> strip_len;
         range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> replacement_len;
-        if (!strip_len.try_set(specs[i].strip_prefix.len.value()) ||
-            !replacement_len.try_set(specs[i].replace_prefix.len.value()))
+        if (!strip_len.try_set(spec.strip_prefix.len.value()) ||
+            !replacement_len.try_set(spec.replace_prefix.len.value()))
             return false;
         const auto kAfterStrip = total + strip_len;
         if (!total.try_set(kAfterStrip.to<i64>())) return false;
         const auto kAfterReplacement = total + replacement_len;
         if (!total.try_set(kAfterReplacement.to<i64>())) return false;
-        for (u32 j = 0; j < i; j++) {
-            if (forward_target_transform_spec_equal(specs[i], specs[j])) return false;
+        TransformSlots previous;
+        if (!TransformSlots::try_make(slot.value(), &previous)) return false;
+        for (const auto prior : previous) {
+            if (forward_target_transform_spec_equal(spec, specs[prior.index()])) return false;
         }
     }
     return true;

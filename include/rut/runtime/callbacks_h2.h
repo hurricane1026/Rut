@@ -28,6 +28,7 @@
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/route_params.h"
 #include "rut/runtime/route_table.h"
+#include "rut/runtime/simd/simd.h"
 #include "rut/runtime/ws_handshake.h"
 
 #include <string.h>  // memmove
@@ -91,13 +92,7 @@ inline void h2_release_completed_jit_json(Connection& conn) {
         length.value() > capacity.value())
         return false;
     __builtin_memmove(out, synth, length.index());
-    i64 header_end_wide = 0;
-    for (i64 i = 0; i < (length - range_constant<3>()).value(); ++i) {
-        if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' && out[i + 3] == '\n') {
-            header_end_wide = i + 4;
-            break;
-        }
-    }
+    const i64 header_end_wide = simd::find_header_end(out, length, range_constant<0>());
     range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
     if (header_end_wide == 0 || !header_end.try_set(header_end_wide)) return false;
 
@@ -155,6 +150,26 @@ template <typename Loop>
         return nullptr;
     }
 }
+
+// Compute the new cursor from unused space so even an INT64_MAX capacity
+// never requires adding two unconstrained signed lengths.
+struct H2WriteWindow {
+    StrLength capacity;
+    StrLength room;
+
+    [[nodiscard]] bool open(i64 cap, i64 used) {
+        StrLength offset;
+        return capacity.try_set(cap) && offset.try_set(used) &&
+               room.try_set((capacity - offset).value());
+    }
+
+    [[nodiscard]] bool commit(i64 written, i64* used) const {
+        StrLength count;
+        if (!count.try_set(written) || count.value() > room.value()) return false;
+        *used = (capacity - (room - count).max(range_constant<0>())).value();
+        return true;
+    }
+};
 
 // Per-process() dispatch context, pointed at by Http2Conn::cb_ctx for the
 // duration of one process() call. Response frames produced by the on_headers
@@ -356,9 +371,8 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     if (h2.conn_send_window <= 0 || stream->send_window <= 0) return 0;
     constexpr i64 kHeader = kFrameHeaderSize;
     if (cap <= kHeader) return 0;
-    const i64 offset = h2.outbound_body_offset;
-    const i64 total = h2.outbound_body_len;
-    const i64 kRemaining = total - offset;
+    const auto offset = range_int{h2.outbound_body_offset};
+    const i64 kRemaining = (range_int{h2.outbound_body_len} - offset).value();
     i64 n = kRemaining;
     if (n > h2.peer_settings.max_frame_size) n = h2.peer_settings.max_frame_size;
     if (n > h2.conn_send_window) n = h2.conn_send_window;
@@ -367,7 +381,9 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     if (n == 0) return 0;
     range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> payload;
     u32 next_offset;
-    if (!payload.try_set(n) || !range_int{offset + n}.to(&next_offset)) {
+    range_int<0, UINT32_MAX> source_offset;
+    if (!payload.try_set(n) || !(offset + payload).to(&next_offset) ||
+        !source_offset.try_set(offset.value())) {
         *status = H2PumpStatus::Invalid;
         return 0;
     }
@@ -377,9 +393,10 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     frame.flags = (n == kRemaining) ? http2_flag::kEndStream : 0;
     frame.stream_id = h2.outbound_stream;
     if (write_frame_header(out, frame) != kFrameHeaderSize) return 0;
-    __builtin_memcpy(out + kHeader, outbound_body + offset, payload.to_u64());
+    __builtin_memcpy(out + kHeader, outbound_body + source_offset.index(), payload.to_u64());
     h2.outbound_body_offset = next_offset;
-    h2.conn_send_window -= n;
+    h2.conn_send_window =
+        (range_int{h2.conn_send_window}.max(range_constant<0>()) - payload).value();
     stream->send_window = (range_int{stream->send_window}.max(range_int<0, 1>{}) - payload)
                               .max(range_int<0, 1>{})
                               .to<i32>();
@@ -420,7 +437,8 @@ template <typename Loop>
     Http2Conn& h2 = *h2_ptr;
     if (!conn->epoch_held || h2.find_stream(stream_id) == nullptr) return false;
     const bool queued = h2.outbound_stream != 0;
-    if (d.resp_len < 0 || d.resp_len > d.resp_cap()) {
+    H2WriteWindow window;
+    if (!window.open(d.resp_cap(), d.resp_len)) {
         d.overflow = true;
         return false;
     }
@@ -444,12 +462,11 @@ template <typename Loop>
             if (body_lease) body_lease.release(*body_pool);
             return false;
         }
-        const i64 body_idx = cfg->response_body_index_of(body);
-        if (body_idx < 0) {
+        body_ref = cfg->response_body_ref_of(body);
+        if (body_ref == 0) {
             if (body_lease) body_lease.release(*body_pool);
             return false;
         }
-        body_ref = body_idx + 1;
     } else if (source == H2OutboundBodySource::JitDynamic) {
         if (body == nullptr || body_len > range_constant<SlicePool::kSliceSize>().value()) {
             if (body_lease) body_lease.release(*body_pool);
@@ -484,7 +501,7 @@ template <typename Loop>
     if (!d.owned_hpack_pending) d.owned_hpack_after = h2.hpack_enc;
     auto& enc = d.owned_hpack_after;
     const i64 n = http2_write_response_headers(d.resp() + d.resp_len,
-                                               d.resp_cap() - d.resp_len,
+                                               window.room.value(),
                                                enc,
                                                stream_id,
                                                status,
@@ -492,12 +509,11 @@ template <typename Loop>
                                                nhdrs,
                                                body_len,
                                                false);
-    if (n == 0) {
+    if (n == 0 || !window.commit(n, &d.resp_len)) {
         if (body_lease) body_lease.release(*body_pool);
         if (d.resp_len != 0) d.overflow = true;
         return false;
     }
-    d.resp_len += n;
     if (queued) {
         d.queued_resp_end = d.resp_len;
         h2.queued_stream = stream_id;
@@ -566,12 +582,13 @@ void h2_emit_response(H2Dispatch<Loop>& d,
         d.overflow = true;
         return;
     }
-    if (d.resp_len < 0 || d.resp_len > d.resp_cap()) {
+    H2WriteWindow window;
+    if (!window.open(d.resp_cap(), d.resp_len)) {
         d.overflow = true;
         return;
     }
     const i64 kN = http2_write_response(d.resp() + d.resp_len,
-                                        d.resp_cap() - d.resp_len,
+                                        window.room.value(),
                                         enc,
                                         stream_id,
                                         status,
@@ -580,11 +597,14 @@ void h2_emit_response(H2Dispatch<Loop>& d,
                                         body,
                                         body_len);
     if (kN != 0) {
+        if (!window.commit(kN, &d.resp_len)) {
+            d.overflow = true;
+            return;
+        }
         if (d.owned_hpack_pending)
             d.owned_hpack_after = enc;
         else
             h2->hpack_enc = enc;
-        d.resp_len += kN;
         h2_close_stream(h2, stream_id);
         return;
     }
@@ -626,7 +646,7 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
         return;
     }
     char retry_after[20];
-    const u32 retry_len = rate_limit_retry_after_value(decision.next_wait_us, retry_after);
+    const i64 retry_len = rate_limit_retry_after_value(decision.next_wait_us, retry_after);
     static constexpr char kRetryAfter[] = "retry-after";
     hpack::Header header{{kRetryAfter, sizeof(kRetryAfter) - 1}, {retry_after, retry_len}};
     const i64 before = d.resp_len;
@@ -714,12 +734,13 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
 // may suspend and outlive that scratch. The synthesized h1 request contains the
 // raw :path verbatim after "METHOD "; point immediate-dispatch params at that
 // copy so h2_stash_synth can re-anchor them when a handler yields.
+template <size_t Capacity, typename Output>
 [[nodiscard]] inline i64 h2_reanchor_route_params(const hpack::Header* headers,
                                                   i64 nheaders,
                                                   const RouteParam* params,
                                                   i64 param_count,
-                                                  const u8* synth,
-                                                  RouteParam* out) {
+                                                  const u8 (&synth)[Capacity],
+                                                  Output (&out)[kMaxRouteParams]) {
     Str method{nullptr, 0};
     Str path{nullptr, 0};
     for (i64 i = 0; i < nheaders; i++) {
@@ -730,27 +751,27 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     }
     constexpr i64 kMaxParams = range_constant<kMaxRouteParams>().value();
     const i64 kCapped = param_count > kMaxParams ? kMaxParams : param_count;
-    range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
-    u32 path_start = 0;
-    if (!method_length.try_set(method.len.value()) ||
-        !(method_length + range_int<1, 2>{}).to(&path_start))
+    using Extent = range_int<0, __int128_t{Capacity} + 1>;
+    Extent method_length, path_length, path_end;
+    if (!method_length.try_set(method.len.value()) || !path_length.try_set(path.len.value()))
         return 0;
-    RouteParam* cursor = out;
+    const auto path_start = method_length + range_constant<1>();
+    if (!path_end.try_set((path_start + path_length).value())) return 0;
+    Output* cursor = out;
     for (i64 i = 0; i < kCapped; i++) {
         const RouteParam& p = params[i];
         i64 relative_offset = 0;
         if (!byte_span_offset_within(
                 path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
             continue;
-        range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
-        u32 offset = 0;
-        if (!value_offset.try_set(relative_offset) ||
-            !(range_int{path_start} + value_offset).to(&offset))
+        Extent value_offset, value_length, offset;
+        if (!value_offset.try_set(relative_offset) || !value_length.try_set(p.value_len) ||
+            !offset.try_set_at_most(path_start + value_offset, path_end - value_length))
             continue;
-        *cursor = {p.name,
-                   p.name_len,
-                   reinterpret_cast<const char*>(synth + range_int{offset}.template to<i64>()),
-                   p.value_len};
+        range_int<0, Capacity> slot;
+        const u8* const origin =
+            slot.try_set(offset.value()) ? synth + slot.index() : synth + offset.index();
+        *cursor = {p.name, p.name_len, reinterpret_cast<const char*>(origin), p.value_len};
         cursor += range_constant<1>().index();
     }
     const i64 stored = cursor - out;
@@ -877,12 +898,13 @@ template <typename Loop>
     h2.pending_local_mutation_overflow =
         conn->resp_header_mutation_overflow || conn->resp_header_mutation_pending_overflow;
     h2.pending_local_mutation_bytes = 0;
-    for (i64 i = 0; i < range_int{conn->resp_header_mutation_count}.value(); i++) {
-        if (i >= 16) {
-            h2.pending_local_mutation_overflow = true;
-            break;
-        }
-        const auto& src = conn->resp_header_mutations[i];
+    const i64 mutation_count = conn->resp_header_mutation_count;
+    static_assert(sizeof(h2.pending_local_mutations) ==
+                  Connection::kMaxRespHeaderMutations * sizeof(Http2Conn::PendingRespMutation));
+    if (mutation_count > range_constant<Connection::kMaxRespHeaderMutations>().value())
+        h2.pending_local_mutation_overflow = true;
+    for (range_int<0, Connection::kMaxRespHeaderMutations> slot; slot.value() < mutation_count;) {
+        const auto& src = conn->resp_header_mutations[slot.index()];
         if (h2.pending_local_mutation_bytes > Http2Conn::kBodySynthCap) {
             h2.pending_local_mutation_overflow = true;
             break;
@@ -913,17 +935,24 @@ template <typename Loop>
         if (!range_int{h2.pending_local_mutation_bytes}.to(&name_offset) || !nlen.to(&name_len) ||
             !range_int{name_end}.to(&value_offset) || !vlen.to(&value_len))
             return false;
-        auto& dst = h2.pending_local_mutations[h2.pending_local_mutation_count++];
-        u8* storage = h2.pending_synth + range_int{h2.pending_local_mutation_bytes}.index();
+        auto& dst = h2.pending_local_mutations[slot.index()];
+        h2.pending_local_mutation_count = (slot + range_constant<1>()).to<u8>();
+        constexpr auto last_byte = range_constant<__int128_t{Http2Conn::kBodySynthCap} - 1>();
         dst.name_offset = name_offset;
         dst.name_len = name_len;
-        __builtin_memcpy(storage, src.name.ptr, nlen.to<u32>());
-        storage += nlen.index();
+        if (nlen != 0) {
+            const auto start = range_int{name_offset}.min(last_byte);
+            __builtin_memcpy(h2.pending_synth + start.index(), src.name.ptr, nlen.to_u64());
+        }
         dst.value_offset = value_offset;
         dst.value_len = value_len;
-        __builtin_memcpy(storage, src.value.ptr, vlen.to<u32>());
+        if (vlen != 0) {
+            const auto start = range_int{value_offset}.min(last_byte);
+            __builtin_memcpy(h2.pending_synth + start.index(), src.value.ptr, vlen.to_u64());
+        }
         h2.pending_local_mutation_bytes = value_end;
         dst.mode = static_cast<u8>(src.mode);
+        if (!slot.try_set((slot + range_constant<1>()).value())) break;
     }
     if (replace_owned_async) h2_clear_async(h2);
     return true;
@@ -949,31 +978,23 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
     if (!len || cap < 0 || !bounded_body.try_set(body_len) || !bounded_len.try_set(*len) ||
         bounded_len.value() > cap || body_start < 4 || body_start > *len || !buf)
         return false;
-    char digits[10];
-    i64 nd = 0;
-    if (body_len == 0) {
-        digits[nd++] = '0';
-    } else {
-        char tmp[10];
-        i64 t = 0;
-        for (u64 v = bounded_body.to_u64(); v > 0; v /= 10) tmp[t++] = last_decimal_digit(v);
-        while (t > 0) digits[nd++] = tmp[--t];
-    }
-    static const char kKey[] = "content-length: ";
-    constexpr i64 kKeyLen = 16;  // strlen("content-length: ")
-    range_int<0, 32> ins;
-    if (!ins.try_set(kKeyLen + nd + 2)) return false;
+    char scratch[kFormatIntegerBufferSize];
+    const Str digits = format_integer(bounded_body.value(), scratch);
+    range_int<1, 11> digit_count;
+    range_int<4, UINT32_MAX + 1LL> start;
+    if (!digit_count.try_set(digits.len.value()) || !start.try_set(body_start)) return false;
+    constexpr auto kKey = lit_str("content-length: ");
+    constexpr auto kKeyLen = range_constant<kKey.len.value()>();
+    constexpr auto kCRLF = range_constant<2>();
+    const auto ins = kKeyLen + digit_count + kCRLF;
     const auto new_len = bounded_len + ins;
     if (new_len.value() > cap) return false;
-    const i64 kAt = body_start - 2;
-    range_int<0, __int128_t{UINT32_MAX} + 1> tail_len;
-    if (!tail_len.try_set(*len - kAt)) return false;
-    __builtin_memmove(buf + kAt + ins.index(), buf + kAt, tail_len.to_u64());
-    i64 o = kAt;
-    for (i64 i = 0; i < kKeyLen; i++) buf[o++] = byte_value(kKey[i]);
-    for (i64 i = 0; i < nd; i++) buf[o++] = byte_value(digits[i]);
-    buf[o++] = '\r';
-    buf[o++] = '\n';
+    const auto at = start - kCRLF;
+    const auto tail = (bounded_len - at).max(range_constant<0>());
+    __builtin_memmove(buf + (at + ins).index(), buf + at.index(), tail.to_u64());
+    __builtin_memcpy(buf + at.index(), kKey.ptr, kKeyLen.index());
+    __builtin_memcpy(buf + (at + kKeyLen).index(), digits.ptr, digit_count.index());
+    __builtin_memcpy(buf + (at + kKeyLen + digit_count).index(), "\r\n", kCRLF.index());
     *len = new_len.value();
     return true;
 }
@@ -1027,7 +1048,7 @@ template <typename Loop>
     h2->pending_overflow = false;
     h2->pending_route_config = PinnedConfigSlot::borrowed(route_config);
     h2->pending_route_ref =
-        (route_config != nullptr && route != nullptr) ? route_config->route_index_of(route) + 1 : 0;
+        (route_config != nullptr && route != nullptr) ? route_config->route_ref_of(route) : 0;
     h2->pending_route_action = action;
     h2->pending_static_status = static_status;
     h2->pending_load_balance = {};
@@ -1039,45 +1060,18 @@ template <typename Loop>
     // source, which the next decoded header block reuses. Param values are
     // substrings of the raw :path, which h2_synth_h1_request copied verbatim into
     // pending_synth right after "METHOD ".
-    u32 stored = 0;
-    if (action == RouteAction::JitHandler) {
-        Str method{nullptr, 0};
-        Str path{nullptr, 0};
-        for (i64 i = 0; i < nheaders; i++) {
-            if (headers[i].name.eq(Str{":method", 7}))
-                method = headers[i].value;
-            else if (headers[i].name.eq(Str{":path", 5}))
-                path = headers[i].value;
-        }
-        const i64 kCapped = param_count > kMaxRouteParams ? kMaxRouteParams : param_count;
-        range_int<0, __int128_t{UINT32_MAX} + 1> method_length;
-        u32 path_start = 0;
-        if (!method_length.try_set(method.len.value()) ||
-            !(method_length + range_int<1, 2>{}).to(&path_start))
-            return false;
-        for (i64 i = 0; i < kCapped; i++) {
-            const RouteParam& p = params[i];
-            // Defensive: a trie-matched value is always within the raw path, so
-            // this skip is unreachable in practice (no silent truncation).
-            i64 relative_offset = 0;
-            if (!byte_span_offset_within(
-                    path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
-                continue;
-            range_int<0, __int128_t{UINT32_MAX} + 1> value_offset;
-            u32 offset = 0;
-            if (!value_offset.try_set(relative_offset) ||
-                !(range_int{path_start} + value_offset).to(&offset))
-                continue;
-            h2->pending_route_params[stored] = {
-                p.name,
-                p.name_len,
-                reinterpret_cast<const char*>(h2->pending_synth +
-                                              range_int{offset}.template to<i64>()),
-                p.value_len};
-            stored = wrapping_add(range_int{stored}.template to<u32>(), u32{1});
-        }
-    }
-    h2->pending_route_param_count = stored;
+    const i64 stored = action == RouteAction::JitHandler
+                           ? h2_reanchor_route_params(headers,
+                                                      nheaders,
+                                                      params,
+                                                      param_count,
+                                                      h2->pending_synth,
+                                                      h2->pending_route_params)
+                           : 0;
+    h2->pending_route_param_count = range_int{stored}
+                                        .max(range_constant<0>())
+                                        .min(range_constant<kMaxRouteParams>())
+                                        .to<decltype(h2->pending_route_param_count)>();
     h2->pending_stream = stream_id;
     h2->pending_is_head = req.method == HttpMethod::HEAD;
     return true;
@@ -1175,11 +1169,19 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         body = reinterpret_cast<const u8*>(b.data);
         body_len = b.len;
     }
-    constexpr u32 kMaxEffectiveHeaders =
-        wrapping_add(range_int{RouteConfig::kMaxHeadersPerSet}.template to<u32>(),
-                     range_int{Connection::kMaxRespHeaderMutations}.template to<u32>());
+    constexpr i64 kMaxEffectiveHeaders = (range_constant<RouteConfig::kMaxHeadersPerSet>() +
+                                          range_constant<Connection::kMaxRespHeaderMutations>())
+                                             .value();
     hpack::Header hdrs[kMaxEffectiveHeaders];
-    u32 nhdrs = 0;
+    range_int<0, kMaxEffectiveHeaders + 1> nhdrs;
+    auto append_header = [&](Str name, Str value) {
+        range_int<0, kMaxEffectiveHeaders> slot;
+        if (!slot.try_set(nhdrs.value())) return false;
+        hdrs[slot.index()].name = name;
+        hdrs[slot.index()].value = value;
+        nhdrs = slot + range_constant<1>();
+        return true;
+    };
     if (o.response_headers_idx != 0 && cfg != nullptr &&
         o.response_headers_idx <= cfg->response_header_set_count) {
         const auto& ref = cfg->response_header_sets[wrapping_sub(
@@ -1195,18 +1197,22 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             // Content-Length, so keep-alive/proxy-connection/upgrade/te can still
             // reach here from a route's response(headers:) set — drop them.
             if (h2_is_prohibited_response_header(kn, kl)) continue;
-            hdrs[nhdrs].name = {kn, kl};
-            hdrs[nhdrs].value = {cfg->header_values[key_index].data,
-                                 cfg->header_values[key_index].len};
-            nhdrs = wrapping_add(range_int{nhdrs}.template to<u32>(), u32{1});
+            if (!append_header(
+                    {kn, kl},
+                    {cfg->header_values[key_index].data, cfg->header_values[key_index].len})) {
+                h2_emit_status(d, stream_id, 500);
+                return;
+            }
         }
     }
-    if (conn->resp_header_mutation_overflow) {
+    const i64 mutation_count = conn->resp_header_mutation_count;
+    if (conn->resp_header_mutation_overflow ||
+        mutation_count > range_constant<Connection::kMaxRespHeaderMutations>().value()) {
         h2_emit_status(d, stream_id, 500);
         return;
     }
-    for (i64 mi = 0; mi < range_int{conn->resp_header_mutation_count}.value(); mi++) {
-        const auto& mutation = conn->resp_header_mutations[mi];
+    for (range_int<0, Connection::kMaxRespHeaderMutations> mi; mi.value() < mutation_count;) {
+        const auto& mutation = conn->resp_header_mutations[mi.index()];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
                                      mutation.name.len,
@@ -1217,30 +1223,28 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             return;
         }
         if (mutation.mode != Connection::RespHeaderMutationMode::Add) {
-            for (u32 i = 0; i < nhdrs;) {
-                if (!http_header_name_eq_ci(hdrs[i].name.ptr,
-                                            hdrs[i].name.len.value(),
-                                            mutation.name.ptr,
-                                            mutation.name.len.value())) {
-                    i++;
-                    continue;
+            const auto previous = nhdrs;
+            nhdrs = {};
+            for (range_int<0, kMaxEffectiveHeaders> i; i.value() < previous.value();) {
+                const auto& header = i.at(hdrs);
+                const bool matched = http_header_name_eq_ci(header.name.ptr,
+                                                            header.name.len.value(),
+                                                            mutation.name.ptr,
+                                                            mutation.name.len.value());
+                if (!matched && !append_header(header.name, header.value)) {
+                    h2_emit_status(d, stream_id, 500);
+                    return;
                 }
-                for (u32 move = wrapping_add(range_int{i}.template to<u32>(), u32{1}); move < nhdrs;
-                     move++)
-                    hdrs[wrapping_sub(range_int{move}.template to<u32>(), u32{1})] = hdrs[move];
-                nhdrs = wrapping_sub(range_int{nhdrs}.template to<u32>(), u32{1});
+                if (!i.try_set((i + range_constant<1>()).value())) break;
             }
         }
         if (!remove &&
-            !h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len.value())) {
-            if (nhdrs >= kMaxEffectiveHeaders) {
-                h2_emit_status(d, stream_id, 500);
-                return;
-            }
-            hdrs[nhdrs].name = mutation.name;
-            hdrs[nhdrs].value = mutation.value;
-            nhdrs++;
+            !h2_is_prohibited_response_header(mutation.name.ptr, mutation.name.len.value()) &&
+            !append_header(mutation.name, mutation.value)) {
+            h2_emit_status(d, stream_id, 500);
+            return;
         }
+        if (!mi.try_set((mi + range_constant<1>()).value())) break;
     }
     // Statuses that cannot carry a representation body are serialized without
     // one over HTTP/2 too, matching the ordinary HTTP/1 formatter.
@@ -1248,19 +1252,20 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         o.status_code < 200 || o.status_code == 204 || o.status_code == 205 || o.status_code == 304;
     if (body_len != 0 && !bodyless_status && is_head) {
         hpack::Encoder staged = d.owned_hpack_pending ? d.owned_hpack_after : h2->hpack_enc;
-        if (d.resp_len < 0 || d.resp_len > d.resp_cap()) {
+        H2WriteWindow window;
+        if (!window.open(d.resp_cap(), d.resp_len)) {
             d.overflow = true;
             return;
         }
         const i64 n = http2_write_head_response_headers(d.resp() + d.resp_len,
-                                                        d.resp_cap() - d.resp_len,
+                                                        window.room.value(),
                                                         staged,
                                                         stream_id,
                                                         o.status_code,
                                                         hdrs,
-                                                        nhdrs,
+                                                        nhdrs.value(),
                                                         body_len);
-        if (n == 0) {
+        if (n == 0 || !window.commit(n, &d.resp_len)) {
             if (d.resp_len != 0)
                 d.overflow = true;
             else
@@ -1271,14 +1276,13 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             d.owned_hpack_after = staged;
         else
             h2->hpack_enc = staged;
-        d.resp_len += n;
         h2_close_stream(h2, stream_id);
     } else if (body_len != 0 && !bodyless_status) {
         if (!h2_stage_owned_response(d,
                                      stream_id,
                                      o.status_code,
                                      hdrs,
-                                     nhdrs,
+                                     nhdrs.value(),
                                      body,
                                      body_len,
                                      o.response_body_idx == 0xffffu
@@ -1288,7 +1292,7 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             if (!d.overflow) h2_emit_status(d, stream_id, 500);
         }
     } else {
-        h2_emit_response(d, stream_id, o.status_code, hdrs, nhdrs, nullptr, 0);
+        h2_emit_response(d, stream_id, o.status_code, hdrs, nhdrs.value(), nullptr, 0);
     }
 }
 
@@ -1388,6 +1392,9 @@ template <typename Loop>
     if (h2->async_stream != 0 || h2->pending_stream != 0 || h2->grpc.active != 0 ||
         conn->h2_proxy_synth_quarantined)
         return false;
+    auto* ctx = conn->jit_ctx();
+    const i64 param_count = ctx->route_param_count;
+    if (param_count > range_constant<kMaxRouteParams>().value()) return false;
     // Pin the config epoch BEFORE storing cfg/route — a backpressured flush of the
     // suspending batch could otherwise let a hot reload reclaim them while parked.
     h2_async_epoch_enter(d.loop, *conn);
@@ -1398,15 +1405,15 @@ template <typename Loop>
         synth, length.to<decltype(h2->async_synth_len)>(), h2->pending_synth);
     conn->reanchor_response_mutations(
         synth, length.to<decltype(h2->async_synth_len)>(), h2->pending_synth);
-    auto* ctx = conn->jit_ctx();
-    for (u32 i = 0; i < ctx->route_param_count; i++) {
-        auto& value = ctx->route_params[i].value;
-        if (value == nullptr) continue;
+    for (range_int<0, kMaxRouteParams> i; i.value() < param_count;) {
+        auto& param = ctx->route_params[i.index()];
+        auto& value = param.value;
+
         i64 offset = 0;
-        if (!byte_span_offset_within(
-                synth, length.value(), value, ctx->route_params[i].value_len, &offset))
-            continue;
-        value = reinterpret_cast<const char*>(h2->pending_synth + offset);
+        if (value &&
+            byte_span_offset_within(synth, length.value(), value, param.value_len, &offset))
+            value = reinterpret_cast<const char*>(h2->pending_synth + offset);
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     h2->async_stream = stream_id;
     if (auto* stream = h2->find_stream(stream_id))
@@ -1768,28 +1775,56 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         const bool is_head = h2->pending_local_is_head;
         const ForwardLoadBalance load_balance = h2->pending_load_balance;
         const RouteConfig* cfg = h2->pending_local_cfg.config_ptr();
-        const bool mutation_overflow = h2->pending_local_mutation_overflow;
-        const u8 mutation_count = h2->pending_local_mutation_count;
-        Http2Conn::PendingRespMutation mutations[16];
-        for (u32 i = 0; i < mutation_count; i++) mutations[i] = h2->pending_local_mutations[i];
+        bool mutation_overflow =
+            h2->pending_local_mutation_overflow ||
+            h2->pending_local_mutation_count > Connection::kMaxRespHeaderMutations;
+        const u8 saved_mutation_count = h2->pending_local_mutation_count;
+        range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> mutation_count;
+        if (!mutation_overflow && !mutation_count.try_set(saved_mutation_count))
+            RUT_TRAP("HTTP/2 pending mutation count exceeds capacity");
+        using MutationExtent = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;
+        MutationExtent mutation_bytes;
+        if (!mutation_bytes.try_set(h2->pending_local_mutation_bytes)) {
+            mutation_overflow = true;
+            mutation_count = {};
+        }
+        Http2Conn::PendingRespMutation mutations[Connection::kMaxRespHeaderMutations];
+        for (range_int<0, Connection::kMaxRespHeaderMutations> i;
+             i.value() < mutation_count.value();) {
+            i.at(mutations) = i.at(h2->pending_local_mutations);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
         h2_clear_pending(*h2);
         // The parked outcome may own a dynamic JSON body; keep its arena alive
         // until h2_emit_outcome has staged the bytes.
         h2_reset_request_mutations(*conn, false);
         conn->forward_load_balance = load_balance;
-        for (u32 i = 0; i < mutation_count; i++) {
-            auto& dst = conn->resp_header_mutations[i];
-            dst.name = {
-                reinterpret_cast<const char*>(
-                    h2->pending_synth + range_int{mutations[i].name_offset}.template to<i64>()),
-                mutations[i].name_len};
-            dst.value = {
-                reinterpret_cast<const char*>(
-                    h2->pending_synth + range_int{mutations[i].value_offset}.template to<i64>()),
-                mutations[i].value_len};
-            dst.mode = static_cast<Connection::RespHeaderMutationMode>(mutations[i].mode);
+        for (range_int<0, Connection::kMaxRespHeaderMutations> i;
+             i.value() < mutation_count.value();) {
+            const auto& saved = i.at(mutations);
+            auto anchor = [&](auto start, auto length) -> const char* {
+                MutationExtent offset;
+                if (!offset.try_set_at_most(range_int{start}, mutation_bytes - range_int{length}))
+                    return nullptr;
+                range_int<0, Http2Conn::kBodySynthCap> slot;
+                const u8* const data = slot.try_set(offset.value())
+                                           ? h2->pending_synth + slot.index()
+                                           : h2->pending_synth + offset.index();
+                return reinterpret_cast<const char*>(data);
+            };
+            const char* const name = anchor(saved.name_offset, saved.name_len);
+            const char* const value = anchor(saved.value_offset, saved.value_len);
+            if (name == nullptr || value == nullptr) {
+                mutation_overflow = true;
+                break;
+            }
+            auto& dst = i.at(conn->resp_header_mutations);
+            dst.name = {name, saved.name_len};
+            dst.value = {value, saved.value_len};
+            dst.mode = Connection::RespHeaderMutationMode{saved.mode};
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
-        conn->resp_header_mutation_count = mutation_count;
+        conn->resp_header_mutation_count = mutation_overflow ? 0 : saved_mutation_count;
         conn->resp_header_mutation_overflow = mutation_overflow;
         JitDispatchOutcome outcome{};
         outcome.kind = JitDispatchOutcome::Kind::ReturnStatus;
@@ -2200,7 +2235,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
 
     if (kWebsocket) {
         h2_ptr->find_stream(stream_id)->websocket_route_ref =
-            (config != nullptr && route != nullptr) ? config->route_index_of(route) + 1 : 0;
+            (config != nullptr && route != nullptr) ? config->route_ref_of(route) : 0;
     }
     switch (route->action) {
         case RouteAction::Static:
@@ -2393,21 +2428,27 @@ void h2_on_data_cb(void* ctx,
         }
     }
     if (c.pending_stream != stream_id) return;
-    if (length.value() > INT64_MAX - c.pending_body_len) {
+    StrLength accumulated;
+    StrLength remaining;
+    constexpr auto kLimit = range_constant<INT64_MAX>();
+    if (!accumulated.try_set(c.pending_body_len) ||
+        !remaining.try_set((kLimit - accumulated - length).value())) {
         c.pending_overflow = true;
     } else {
-        c.pending_body_len += length.value();
+        c.pending_body_len = (kLimit - remaining).value();
     }
     if (c.pending_buffer_body) {
-        range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> offset;
-        if (!offset.try_set(c.pending_synth_len)) {
+        using BodyLength = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;
+        BodyLength offset;
+        BodyLength next;
+        if (!offset.try_set(c.pending_synth_len) || !next.try_set((offset + length).value())) {
             c.pending_overflow = true;
-        } else {
-            const auto next = offset + length;
-            if (next.value() > Http2Conn::kBodySynthCap) {
+        } else if (length != 0) {
+            range_int<0, Http2Conn::kBodySynthCap> start;
+            if (!start.try_set(offset.value())) {
                 c.pending_overflow = true;
             } else {
-                for (i64 i = 0; i < len; i++) *(c.pending_synth + offset.index() + i) = data[i];
+                __builtin_memcpy(c.pending_synth + start.index(), data, length.to_u64());
                 c.pending_synth_len = next.value();
             }
         }
@@ -2689,15 +2730,24 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
             h2->goaway_sent = true;
         }
     }
+    range_int<0, sizeof(ctrl) + 1> control;
+    if (!control.try_set(ctrl_len)) {
+        loop->close_conn(conn);
+        return;
+    }
     i64 engine_written = 0;
+    const auto available = range_constant<sizeof(ctrl)>() - control;
+    const auto slot = control.min(range_constant<sizeof(ctrl) - 1>());
+    u8* const output = available == 0 ? ctrl + control.index() : ctrl + slot.index();
     Http2Result r = h2->process(
-        conn.recv_buf.data(),
-        conn.recv_buf.len(),
-        ctrl + ctrl_len,
-        (range_int<(sizeof(ctrl)), __int128_t{(sizeof(ctrl))} + 1>{}.value() - ctrl_len),
-        &engine_written,
-        &d);
-    ctrl_len += engine_written;
+        conn.recv_buf.data(), conn.recv_buf.len(), output, available.value(), &engine_written, &d);
+    range_int<0, sizeof(ctrl) + 1> engine;
+    if (!engine.try_set(engine_written) || !control.try_set((control + engine).value())) {
+        h2_clear_outbound(*h2);
+        loop->close_conn(conn);
+        return;
+    }
+    ctrl_len = control.value();
 
     if (d.close_after_process) {
         h2_clear_outbound(*h2);
@@ -2728,25 +2778,38 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
 
     const bool kClose = r.close || d.overflow;
 
+    // Both pumps share the send slice with control frames. Recompute the
+    // remaining space after gRPC has consumed its part.
+    range_int<0, sizeof(resp) + 1> stored;
+    auto output_start = [&]() {
+        range_int<0, sizeof(resp)> origin;
+        return origin.try_set(stored.value()) ? resp + origin.index() : resp + stored.index();
+    };
+    auto pump_room = [&]() {
+        const auto wire =
+            (range_int{conn.send_buf.capacity()}.max(range_constant<0>()) - control - stored)
+                .max(range_constant<0>());
+        return (range_constant<sizeof(resp)>() - stored).min(wire);
+    };
+    auto advance = [&](i64 bytes, i64 room) {
+        range_int<0, sizeof(resp) + 1> produced;
+        if (!produced.try_set(bytes) || bytes > room ||
+            !stored.try_set((stored + produced).value()))
+            return false;
+        d.resp_len = stored.value();
+        return true;
+    };
     if (!kClose && h2->grpc.active) {
-        const i64 kStored = d.resp_len;
-        const i64 kStorageCapacity = kRespStorageCap;
-        if (kStored < 0 || kStored > kStorageCapacity) {
+        if (!stored.try_set(d.resp_len)) {
             loop->close_conn(conn);
             return;
         }
-        const i64 kControl = ctrl_len;
-        const i64 kUsed = kControl + kStored;
-        const i64 kSendCapacity = conn.send_buf.capacity();
-        const i64 kWireRoom = kSendCapacity > kUsed ? kSendCapacity - kUsed : 0;
-        const i64 kStorageRoom = kStorageCapacity - kStored;
-        const i64 kRoom = kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom;
-        const i64 kProduced = grpc_pump_downstream(loop, conn, resp + kStored, kRoom);
-        if (kProduced < 0 || kProduced > kRoom) {
+        const auto room = pump_room();
+        const i64 produced = grpc_pump_downstream(loop, conn, output_start(), room.value());
+        if (!advance(produced, room.value())) {
             loop->close_conn(conn);
             return;
         }
-        d.resp_len += kProduced;
     }
     h2->grpc.busy = false;
     if constexpr (requires {
@@ -2761,27 +2824,19 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
         }
     }
     if (!kClose && h2->outbound_stream != 0) {
-        const i64 kStored = d.resp_len;
-        const i64 kStorageCapacity = kRespStorageCap;
-        if (kStored < 0 || kStored > kStorageCapacity) {
+        if (!stored.try_set(d.resp_len)) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
-        const i64 kControl = ctrl_len;
-        const i64 kUsed = kControl + kStored;
-        const i64 kSendCapacity = conn.send_buf.capacity();
-        const i64 kWireRoom = kSendCapacity > kUsed ? kSendCapacity - kUsed : 0;
-        const i64 kStorageRoom = kStorageCapacity - kStored;
+        const auto room = pump_room();
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
-        const i64 kN = h2_pump_outbound(
-            *h2, resp + kStored, kStorageRoom < kWireRoom ? kStorageRoom : kWireRoom, &pump_status);
-        if (pump_status == H2PumpStatus::Invalid || kN > kStorageRoom) {
+        const i64 written = h2_pump_outbound(*h2, output_start(), room.value(), &pump_status);
+        if (pump_status == H2PumpStatus::Invalid || !advance(written, room.value())) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
-        d.resp_len += kN;
     }
 
     // A handler suspended on wait() during this batch. Flush whatever queued
@@ -3209,21 +3264,18 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     }
     if (h2->outbound_stream != 0) {
         H2PumpStatus pump_status = H2PumpStatus::Blocked;
-        if (d.resp_len < 0 || d.resp_len > range_constant<sizeof(resp)>().value()) {
+        H2WriteWindow window;
+        if (!window.open(sizeof(resp), d.resp_len)) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
-        const i64 kN = h2_pump_outbound(*h2,
-                                        resp + d.resp_len,
-                                        range_constant<sizeof(resp)>().value() - d.resp_len,
-                                        &pump_status);
-        if (pump_status == H2PumpStatus::Invalid) {
+        const i64 kN = h2_pump_outbound(*h2, resp + d.resp_len, window.room.value(), &pump_status);
+        if (pump_status == H2PumpStatus::Invalid || !window.commit(kN, &d.resp_len)) {
             h2_clear_outbound(*h2);
             loop->close_conn(conn);
             return;
         }
-        d.resp_len += kN;
     }
     h2_commit_owned_hpack(d);
 

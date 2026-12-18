@@ -227,7 +227,8 @@ NetReply NetClientWorker::call(u32 owner,
             return reply;
         }
     } else {
-        if (!opening || !endpoint || next_token == 0xffffffffu) {
+        range_int<0, 0xffffffffLL> current_token;
+        if (!opening || !endpoint || !current_token.try_set(next_token)) {
             reply.status = -4;
             return reply;
         }
@@ -243,7 +244,8 @@ NetReply NetClientWorker::call(u32 owner,
         found->endpoint = *endpoint;
         found->owner = owner;
         found->generation = generation;
-        found->token = ++next_token;
+        next_token = (current_token + range_constant<1>()).to<decltype(next_token)>();
+        found->token = next_token;
         found->datagram = operation == NetOp::Udp;
         found->pool_epoch = reinterpret_cast<uintptr_t>(config) == pool_config_token
                                 ? __atomic_load_n(&pool_epoch, __ATOMIC_ACQUIRE)
@@ -466,8 +468,16 @@ bool NetClientWorker::resolve(Slot& s) {
 bool NetClientWorker::retry_connect(Slot& s) {
     if (s.fd >= 0) ::close(s.fd);
     s.fd = -1;
-    if (++s.address_index >= s.dns.result.count) return failed(s);
-    s.resolved = s.dns.result.addresses[s.address_index];
+    constexpr auto kMaxAddresses =
+        sizeof(s.dns.result.addresses) / sizeof(s.dns.result.addresses[0]);
+    range_int<0, kMaxAddresses> current_index;
+    if (!current_index.try_set(s.address_index)) return failed(s);
+    const auto next_index = current_index + range_constant<1>();
+    s.address_index = next_index.to<decltype(s.address_index)>();
+    if (next_index.to<decltype(s.dns.result.count)>() >= s.dns.result.count) return failed(s);
+    range_int<0, kMaxAddresses> valid_index;
+    if (!valid_index.try_set(next_index.value())) return failed(s);
+    s.resolved = valid_index.at(s.dns.result.addresses);
     s.step = begin_connect;
     return false;
 }
@@ -524,7 +534,9 @@ bool NetClientWorker::write(Slot& s) {
     const i64 remaining_value = (length - cursor).value();
     if (remaining_value < 0 || remaining_value > length || !remaining.try_set(remaining_value))
         return failed(s);
-    const char* const pending = s.pending + cursor.index();
+    range_int<0, kMaxBytes> start;
+    const char* const pending =
+        start.try_set(cursor.value()) ? s.pending + start.index() : s.pending + cursor.index();
     i64 result;
     if (s.ssl) {
         ERR_clear_error();
@@ -569,11 +581,15 @@ bool NetClientWorker::read(Slot& s) {
     i64 wanted = requested.value();
     if (s.operation == NetOp::ReadLine) {
         wanted = 0;
-        for (i64 i = 0; i < count && i < requested.value(); ++i)
-            if (s.buffer[i] == '\n') {
-                wanted = i + 1;
+        const auto limit = buffered.min(requested);
+        for (i64 i = 0; i < limit.value(); ++i) {
+            range_int<0, kMaxBytes> pos;
+            if (!pos.try_set(i)) break;
+            if (pos.at(s.buffer) == '\n') {
+                wanted = (pos + range_constant<1>()).value();
                 break;
             }
+        }
         if (!wanted && count >= requested.value()) return failed(s);
     }
     const bool ready = s.operation == NetOp::Receive    ? count != 0 || s.eof
@@ -591,14 +607,17 @@ bool NetClientWorker::read(Slot& s) {
         if (delivered.value() != 0) __builtin_memcpy(s.reply.bytes, s.buffer, delivered.to_u64());
         s.reply.length = delivered.to<decltype(s.reply.length)>();
         s.buffered = remaining;
-        if (remaining.value() != 0)
-            __builtin_memmove(s.buffer, s.buffer + delivered.index(), remaining.to_u64());
+        if (remaining.value() != 0) {
+            const auto start = delivered.min(range_constant<__int128_t{kMaxBytes} - 1>());
+            __builtin_memmove(s.buffer, s.buffer + start.index(), remaining.to_u64());
+        }
         return success(s, 0);
     }
     if (s.eof || count == kMaxBytes) return failed(s);
     constexpr auto kCapacity = range_int<kMaxBytes, __int128_t{kMaxBytes} + 1>{};
     const auto available = kCapacity - buffered;
-    char* const tail = s.buffer + buffered.index();
+    const auto start = buffered.min(range_constant<__int128_t{kMaxBytes} - 1>());
+    char* const tail = s.buffer + start.index();
     i64 result;
     if (s.ssl) {
         ERR_clear_error();

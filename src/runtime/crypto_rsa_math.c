@@ -108,6 +108,20 @@ void rut_crypto_rsa_workspace_reset_internal(EVP_PKEY** key,
     *bytes = 0;
 }
 
+__attribute__((warn_unused_result)) static rut_crypto_flag_v1 rsa_workspace_fail(
+    EVP_PKEY** key,
+    const BIGNUM** modulus,
+    const BIGNUM** exponent,
+    BIGNUM** input,
+    BIGNUM** output,
+    BN_CTX** scratch,
+    BN_MONT_CTX** mont,
+    rut_crypto_size_v1* bytes) {
+    rut_crypto_rsa_workspace_reset_internal(
+        key, modulus, exponent, input, output, scratch, mont, bytes);
+    return 0;
+}
+
 uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
                                                 EVP_PKEY** key,
                                                 const BIGNUM** modulus,
@@ -126,21 +140,19 @@ uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
     *scratch = BN_CTX_new();
     *mont = BN_MONT_CTX_new();
     if (!*input || !*output || !*scratch || !*mont || !BN_MONT_CTX_set(*mont, *modulus, *scratch))
-        goto fail;
+        return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     const int bits = BN_num_bits(*modulus);
+    if (bits < 2048 || bits > 4096)
+        return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     if (!BN_set_bit(*input, bits + 64) || !BN_set_bit(*output, bits + 64) ||
         !BN_copy(*input, *modulus) || !BN_sub_word(*input, 1) ||
         !BN_mod_exp_mont(*output, *input, *exponent, *modulus, *scratch, *mont))
-        goto fail;
+        return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     BN_zero(*input);
     BN_zero(*output);
     /* The loaded RSA modulus has between 2048 and 4096 bits. */
     *bytes = (bits + 7) / 8;
     return 1;
-fail:
-    rut_crypto_rsa_workspace_reset_internal(
-        key, modulus, exponent, input, output, scratch, mont, bytes);
-    return 0;
 }
 
 uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
@@ -192,7 +204,9 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
     expected[1] = 1;
     for (int i = 2; i < padding_end; ++i) expected[i] = 0xff;
     expected[padding_end] = 0;
-    for (int i = 0; i < digest_info_size; ++i) expected[padding_end + 1 + i] = digest_info[i];
+    const int digest_info_offset = padding_end + 1;
+    uint8_t* dst_digest = expected + digest_info_offset;
+    for (int64_t i = 0; i < digest_info_size; ++i) dst_digest[i] = digest_info[i];
     uint32_t digest_len = 0;
     if (!rut_crypto_digest_v1(RUT_CRYPTO_SHA256_V1,
                               message,

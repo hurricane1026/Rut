@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
 namespace rut {
@@ -7,10 +8,14 @@ namespace rut {
 // Percent spelling, plus signs, non-ASCII bytes and case are not normalized.
 inline bool http_query_name_valid(Str name) {
     if (!name.ptr || name.len.value() <= 0) return false;
-    for (i64 i = 0; i < name.len.value(); ++i) {
-        const auto kByte = byte_value(name.ptr[i]);
+    range_int<0, INT64_MAX> index;
+    while (index < name.len.value()) {
+        const auto kByte = byte_value(name.ptr[index.index()]);
         if (kByte <= 0x20 || kByte == 0x7f || kByte == '&' || kByte == '=' || kByte == '#')
             return false;
+        const auto next_index = index + range_constant<1>();
+        if (next_index.value() == name.len.value()) break;
+        if (!index.try_set(next_index.value())) return false;
     }
     return true;
 }

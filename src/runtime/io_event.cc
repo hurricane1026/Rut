@@ -1,5 +1,6 @@
 #include "rut/runtime/io_event.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 
 #include <stdint.h>
@@ -48,13 +49,17 @@ consteval bool upstream_wire_contract() {
         if (!upstream_token_matches(type, 0xffffff, 0xffffff, 0xff) ||
             !upstream_token_matches(type, 0x123456, 0, kUpstreamCloseCancelAux))
             return false;
-        for (unsigned bit = 0; bit < 24; ++bit) {
-            if (!upstream_token_matches(type, 1u << bit, 1, 0) ||
-                !upstream_token_matches(type, 0, 1u << bit, 0))
+        for (const auto bit : checked_index_range<24>::constant<24>()) {
+            if (!upstream_token_matches(type, 1u << bit.value(), 1, 0) ||
+                !upstream_token_matches(type, 0, 1u << bit.value(), 0))
                 return false;
         }
-        for (unsigned bit = 0; bit < 8; ++bit)
-            if (!upstream_token_matches(type, 0, 1, static_cast<u8>(1u << bit))) return false;
+        for (const auto bit : checked_index_range<8>::constant<8>()) {
+            range_int<0, 256> flag;
+            if (!flag.try_set(1u << bit.value()) ||
+                !upstream_token_matches(type, 0, 1, flag.to<u8>()))
+                return false;
+        }
     }
     // Every wire tag is either an episode event or must be rejected by this codec.
     for (unsigned tag = 0; tag <= 255; ++tag) {

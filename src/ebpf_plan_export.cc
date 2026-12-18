@@ -3,6 +3,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/native_program.h"
+#include "rut/runtime/format_integer.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,37 +17,33 @@ struct Writer {
     int fd;
     bool ok = true;
     void bytes(const char* data, size_t length) {
-        while (ok && length) {
-            const ssize_t kN = write(fd, data, length);
+        StrLength remaining;
+        if (!remaining.try_set(length)) {
+            ok = false;
+            return;
+        }
+        while (ok && remaining != 0) {
+            const ssize_t kN = write(fd, data, remaining.to_u64());
             if (kN < 0 && errno == EINTR) continue;
-            if (kN <= 0) {
+            range_int<1> written;
+            if (!written.try_set(kN) || written > remaining.value()) {
                 ok = false;
                 return;
             }
-            data += kN;
-            range_int<0> written;
-            if (!written.try_set(kN)) {
-                ok = false;
-                return;
-            }
-            length -= written.to_u64();
+            data += written.index();
+            remaining = (remaining - written).max(range_constant<0>());
         }
     }
     void text(const char* data) { bytes(data, strlen(data)); }
     void number(u64 value) {
-        char data[20];
-        i64 position = sizeof(data);
-        do {
-            data[--position] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
-            value /= 10;
-        } while (value);
-        const i64 kCapacity = sizeof(data);
-        range_int<0, sizeof(data) + 1> length;
-        if (!length.try_set(kCapacity - position)) {
+        char data[kFormatIntegerBufferSize];
+        const Str formatted = format_unsigned_integer(value, data);
+        range_int<1, kFormatIntegerBufferSize + 1> length;
+        if (!length.try_set(formatted.len.value())) {
             ok = false;
             return;
         }
-        bytes(data + position, length.to_u64());
+        bytes(formatted.ptr, length.to_u64());
     }
     void string(const char* data, i64 length) {
         text("\"");
@@ -163,11 +160,19 @@ bool export_ebpf_bytecode(const NativeProgram& program,
         "parser.bpf", "verdict.bpf", "packet-verdict.bpf", "handoff-commit.bpf", "json"};
     const auto& code = program.ebpf_plan.bytecode;
     const auto& handoff = program.ebpf_plan.handoff;
+    constexpr i64 kInstructionBytes = sizeof(ebpf::Instruction);
+    range_int<0, sizeof(handoff.verdict) / kInstructionBytes + 1> verdict_count;
+    range_int<0, sizeof(handoff.commit) / kInstructionBytes + 1> commit_count;
+    if (!verdict_count.try_set(handoff.verdict_count) ||
+        !commit_count.try_set(handoff.commit_count)) {
+        snprintf(error, error_size, "eBPF output bytecode exceeds its storage");
+        return false;
+    }
     const void* const kData[] = {code.parser, code.verdict, handoff.verdict, handoff.commit};
-    const u32 kLengths[] = {sizeof(code.parser),
+    const u64 kLengths[] = {sizeof(code.parser),
                             sizeof(code.verdict),
-                            handoff.verdict_count * u32{sizeof(ebpf::Instruction)},
-                            handoff.commit_count * u32{sizeof(ebpf::Instruction)}};
+                            verdict_count.scaled_by<kInstructionBytes>().to_u64(),
+                            commit_count.scaled_by<kInstructionBytes>().to_u64()};
     for (u32 i = 0; i < 5; ++i) {
         const int kLength =
             snprintf(outputs.paths[i], sizeof(outputs.paths[i]), "%s.%s", prefix, kSuffixes[i]);

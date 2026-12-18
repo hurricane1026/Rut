@@ -1,6 +1,8 @@
 #include "rut/compiler/rir_printer.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/route_method.h"
 
 #include <errno.h>
@@ -55,16 +57,45 @@ void PrintBuf::put(char c) {
             return;
         }
     }
-    const auto index = range_int{len};
-    if (!(index + range_constant<1>()).to(&len)) {
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(len)) {
         overflow = true;
         return;
     }
+    len = (index + range_constant<1>()).to<decltype(len)>();
     data[index.index()] = c;
 }
 
 void PrintBuf::put_str(const char* s, i64 n) {
-    for (i64 i = 0; i < n; i++) put(s[i]);
+    if (n <= 0) return;
+    using Length = range_int<0, kI64ExclusiveEnd>;
+    Length total;
+    if (!total.try_set(n)) {
+        overflow = true;
+        return;
+    }
+    Length remaining = total;
+    while (remaining > 0) {
+        range_int<1, kI64ExclusiveEnd> body;
+        if (!body.try_set(remaining.value())) {
+            overflow = true;
+            return;
+        }
+        const auto next = body - range_constant<1>();
+        Length next_remaining;
+        if (!next_remaining.try_set(next.value())) {
+            overflow = true;
+            return;
+        }
+        const auto offset_wide = total - remaining;
+        range_int<0, INT64_MAX> offset;
+        if (!offset.try_set(offset_wide.value())) {
+            overflow = true;
+            return;
+        }
+        put(s[offset.index()]);
+        remaining = next_remaining;
+    }
 }
 
 void PrintBuf::put_cstr(const char* s) {
@@ -72,63 +103,34 @@ void PrintBuf::put_cstr(const char* s) {
 }
 
 void PrintBuf::put_u32(u32 val) {
-    if (val == 0) {
-        put('0');
-        return;
-    }
-    char tmp[10];
-    i32 i = 0;
-    while (val > 0) {
-        tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(val)).to<char>();
-        val /= 10;
-    }
-    while (i > 0) put(tmp[--i]);
+    char tmp[kFormatIntegerBufferSize];
+    put_str(format_unsigned_integer(val, tmp));
 }
 
 void PrintBuf::put_i32(i32 val) {
-    if (val < 0) {
-        put('-');
-        // Handle INT_MIN safely.
-        put_u32(static_cast<u32>(-(val + 1)) + 1);
-    } else {
-        put_u32(static_cast<u32>(val));
-    }
+    put_i64(range_int{val}.to<i64>());
 }
 
 void PrintBuf::put_i64(i64 val) {
-    if (val < 0) {
-        put('-');
-        u64 abs = static_cast<u64>(-(val + 1)) + 1;
-        // Recursively print u64.
-        if (abs == 0) {
-            put('0');
-            return;
-        }
-        char tmp[20];
-        i32 i = 0;
-        while (abs > 0) {
-            tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(abs)).to<char>();
-            abs /= 10;
-        }
-        while (i > 0) put(tmp[--i]);
-    } else {
-        u64 v = static_cast<u64>(val);
-        if (v == 0) {
-            put('0');
-            return;
-        }
-        char tmp[20];
-        i32 i = 0;
-        while (v > 0) {
-            tmp[i++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-            v /= 10;
-        }
-        while (i > 0) put(tmp[--i]);
-    }
+    char tmp[kFormatIntegerBufferSize];
+    put_str(format_integer(val, tmp));
 }
 
 void PrintBuf::indent(u32 level) {
-    for (u32 i = 0; i < level * 2; i++) put(' ');
+    using Count = range_int<0, __int128_t{1} << 32>;
+    Count count;
+    if (!count.try_set(range_int{level}.scaled_by<2>().value())) {
+        overflow = true;
+        return;
+    }
+    if (fd < 0) {
+        const auto available = (range_int{cap} - range_int{len}).max(range_constant<0>());
+        if (count > available.value()) {
+            count = available;
+            overflow = true;
+        }
+    }
+    while (count.try_decrement()) put(' ');
 }
 
 // ── Opcode names ────────────────────────────────────────────────────
@@ -605,58 +607,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
 
 // ── Type printing ───────────────────────────────────────────────────
 
-[[nodiscard]] static char digit_char_from_remainder(__int128 r) {
-    switch (r) {
-        case 1:
-        case -1:
-            return '1';
-        case 2:
-        case -2:
-            return '2';
-        case 3:
-        case -3:
-            return '3';
-        case 4:
-        case -4:
-            return '4';
-        case 5:
-        case -5:
-            return '5';
-        case 6:
-        case -6:
-            return '6';
-        case 7:
-        case -7:
-            return '7';
-        case 8:
-        case -8:
-            return '8';
-        case 9:
-        case -9:
-            return '9';
-        default:
-            return '0';
-    }
-}
-
 static void print_int128(PrintBuf& buf, __int128 value) {
-    if (value < 0) buf.put('-');
-    char digits[40];
-    i64 count = 0;
-    __int128 cur = value;
-    do {
-        range_int<0, 40> checked_count{};
-        if (!checked_count.try_set(count)) break;
-        digits[checked_count.index()] = digit_char_from_remainder(cur % 10);
-        if (!(checked_count + range_constant<1>()).to(&count)) break;
-        cur /= 10;
-    } while (cur != 0);
-    while (count > 0) {
-        range_int<1, 41> checked_count{};
-        if (!checked_count.try_set(count)) break;
-        if (!(checked_count - range_constant<1>()).to(&count)) break;
-        buf.put(digits[count]);
-    }
+    char tmp[kWideFormatIntegerBufferSize];
+    buf.put_str(format_integer_wide(value, tmp));
 }
 
 void print_type(PrintBuf& buf, const Type* type) {
@@ -1487,7 +1440,9 @@ void print_function(PrintBuf& buf, const Function& fn) {
 
     buf.indent(1);
     buf.put_cstr("states: ");
-    buf.put_u32(fn.yield_count + 1);
+    char count_bytes[kFormatIntegerBufferSize];
+    const auto states = range_int{fn.yield_count} + range_constant<1>();
+    buf.put_str(format_unsigned_integer(states.to_u64(), count_bytes));
     buf.newline();
 
     buf.indent(1);
@@ -1495,14 +1450,21 @@ void print_function(PrintBuf& buf, const Function& fn) {
     buf.put_u32(fn.block_count);
     buf.newline();
 
-    // Count total instructions.
-    u32 total_insts = 0;
-    for (u32 i = 0; i < fn.block_count; i++) {
-        total_insts += fn.blocks[i].inst_count;
+    // A u32 block count bounds the number of u32 instruction counts.
+    // The sum fits u64 even at the maximum of both native fields.
+    u64 total_insts = 0;
+    constexpr auto kLastBlock = range_constant<UINT32_MAX - 1>();
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> cursor; cursor < fn.block_count;) {
+        const auto i = cursor.min(kLastBlock);
+        if (!try_add_to(&total_insts, fn.blocks[i.index()].inst_count)) {
+            buf.overflow = true;
+            return;
+        }
+        cursor = i + range_constant<1>();
     }
     buf.indent(1);
     buf.put_cstr("instructions: ");
-    buf.put_u32(total_insts);
+    buf.put_str(format_unsigned_integer(total_insts, count_bytes));
     buf.newline();
     buf.newline();
 
@@ -1721,10 +1683,11 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             buf.put_cstr("response_policies: ");
             buf.put_u32(mod.response_policy_count);
             buf.newline();
-            for (u32 i = 0; i < mod.response_policy_count; i++) {
-                const auto& policy = mod.response_policies[i];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < mod.response_policy_count; ++i) {
+                const auto& policy = mod.response_policies[i.index()];
                 buf.put_cstr("  response_policy#");
-                buf.put_u32(i + 1);
+                const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+                buf.put_i64((slot + range_constant<1>()).value());
                 buf.put_cstr(": head_mode=");
                 buf.put_cstr(response_policy_head_mode_name(policy.head_mode));
                 buf.put_cstr(", header_order=");
@@ -1754,10 +1717,11 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             buf.put_cstr("failure_policies: ");
             buf.put_u32(mod.failure_policy_count);
             buf.newline();
-            for (u32 i = 0; i < mod.failure_policy_count; i++) {
-                const auto& policy = mod.failure_policies[i];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < mod.failure_policy_count; ++i) {
+                const auto& policy = mod.failure_policies[i.index()];
                 buf.put_cstr("  failure_policy#");
-                buf.put_u32(i + 1);
+                const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+                buf.put_i64((slot + range_constant<1>()).value());
                 buf.put_cstr(": version=");
                 buf.put_cstr(forward_failure_policy_version_name(policy.version));
                 buf.put_cstr(", status=");
@@ -1794,10 +1758,13 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             buf.put_cstr("strict_local_response_policies: ");
             buf.put_u32(mod.strict_local_response_policy_count);
             buf.newline();
-            for (u32 i = 0; i < mod.strict_local_response_policy_count; i++) {
-                const auto& policy = mod.strict_local_response_policies[i];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i;
+                 i < mod.strict_local_response_policy_count;
+                 ++i) {
+                const auto& policy = mod.strict_local_response_policies[i.index()];
                 buf.put_cstr("  local_response#");
-                buf.put_u32(i + 1);
+                const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+                buf.put_i64((slot + range_constant<1>()).value());
                 buf.put_cstr(": version=");
                 buf.put_cstr(strict_local_response_version_name(policy.version));
                 buf.put_cstr(", status=");
@@ -1870,10 +1837,11 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
         buf.put_cstr("redirect_policies: ");
         buf.put_u32(mod.redirect_policy_count);
         buf.newline();
-        for (u32 i = 0; i < mod.redirect_policy_count; i++) {
-            const auto& policy = mod.redirect_policies[i];
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < mod.redirect_policy_count; ++i) {
+            const auto& policy = mod.redirect_policies[i.index()];
             buf.put_cstr("  redirect_policy#");
-            buf.put_u32(i + 1);
+            const auto slot = i.min(range_constant<UINT32_MAX - 1>());
+            buf.put_i64((slot + range_constant<1>()).value());
             buf.put_cstr(": scheme=");
             print_redirect_scheme(buf, policy.scheme);
             buf.put_cstr(", authority=");

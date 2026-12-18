@@ -11,6 +11,7 @@
 #include "fixtures/string_split.h"
 #include "fixtures/string_trim.h"
 #include "framing_selection_preflight_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/analyze.h"
@@ -97,7 +98,9 @@ Box impl Bounded {
         REQUIRE(tokens);
         auto ast = parse_file(tokens.value());
         REQUIRE(ast);
-        auto hir = analyze_file(*ast.value());
+        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto hir = analyze_file(*ast_owned);
+        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         if (source == matching)
             REQUIRE(hir);
         else
@@ -132,7 +135,9 @@ Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
         if (!tokens) return false;
         auto ast = parse_file(tokens.value());
         if (!ast) return false;
-        auto hir = analyze_file(*ast.value());
+        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto hir = analyze_file(*ast_owned);
+        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         return hir.has_value();
     };
     CHECK(parses_and_analyzes(matching));
@@ -597,9 +602,41 @@ TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
     REQUIRE(pool.init(32));
     SliceArena arena;
     REQUIRE(arena.init(&pool));
-    for (i64 count : {i64{0}, i64{-1}, i64{4097}}) {
+    const auto expect_rejection = [&](i64 count) {
+        const auto before = arena.space_used();
+        has = 1;
+        ptr = "stale";
+        len = 99;
         rut_helper_random_bytes(nullptr, &arena, count, &has, &ptr, &len);
         CHECK_EQ(has, 0);
+        CHECK(ptr == nullptr);
+        CHECK_EQ(len, 0);
+        CHECK_EQ(arena.space_used(), before);
+    };
+    for (i64 count : {i64{0}, i64{-1}, i64{4097}, i64{INT64_MIN}, i64{INT64_MAX}})
+        expect_rejection(count);
+
+    const struct {
+        i64 count;
+        u64 charged;
+    } cases[] = {
+        {1, 8},
+        {7, 8},
+        {8, 8},
+        {9, 16},
+        {255, 256},
+        {256, 256},
+        {257, 264},
+        {4095, 4096},
+        {4096, 4096},
+    };
+    for (const auto& test : cases) {
+        const auto before = arena.space_used();
+        rut_helper_random_bytes(nullptr, &arena, test.count, &has, &ptr, &len);
+        REQUIRE_EQ(has, 1);
+        CHECK(ptr != nullptr);
+        CHECK_EQ(len, test.count);
+        CHECK_EQ(arena.space_used(), before + test.charged);
     }
     rut_helper_random_bytes(nullptr, &arena, 32, &has, &ptr, &len);
     REQUIRE_EQ(has, 1);
@@ -611,9 +648,31 @@ TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
     REQUIRE_EQ(has, 1);
     REQUIRE_EQ(len, 32);
     CHECK(__builtin_memcmp(first, ptr, sizeof(first)) != 0);
-    rut_helper_random_bytes(nullptr, &arena, 4096, &has, &ptr, &len);
-    CHECK_EQ(has, 1);
-    CHECK_EQ(len, 4096);
+    arena.reset();
+    for (i64 i = 4096; i < range_int{kUuidRequestBudget}.value(); i += 4096)
+        REQUIRE(arena.alloc(range_constant<4096>()) != nullptr);
+    REQUIRE(arena.alloc(range_constant<4088>()) != nullptr);
+    REQUIRE_EQ(arena.space_used(), kUuidRequestBudget - 8);
+    expect_rejection(9);
+    rut_helper_random_bytes(nullptr, &arena, 8, &has, &ptr, &len);
+    REQUIRE_EQ(has, 1);
+    CHECK_EQ(len, 8);
+    CHECK_EQ(arena.space_used(), kUuidRequestBudget);
+    expect_rejection(1);
+
+    auto* block = arena.current;
+    const auto used = block->used;
+    block->used = block->size;
+    CHECK_EQ(arena.space_used(), SliceArena::kInvalidSpaceUsed);
+    expect_rejection(1);
+    block->used = used;
+
+    arena.destroy();
+    pool.destroy();
+    REQUIRE(pool.init(1));
+    REQUIRE(arena.init(&pool));
+    REQUIRE(arena.alloc(arena.current->remaining()) != nullptr);
+    expect_rejection(1);
     arena.destroy();
     pool.destroy();
 }
@@ -2026,18 +2085,21 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
     struct Reader {
         json::Op operation;
         bool wide;
-        i64 expected;
+        i64 all_ff;
+        i64 asymmetric;
     };
-    const Reader readers[] = {{json::Op::BytesReadU16BE, false, 65535},
-                              {json::Op::BytesReadU16LE, false, 65535},
-                              {json::Op::BytesReadI16BE, false, -1},
-                              {json::Op::BytesReadI16LE, false, -1},
-                              {json::Op::BytesReadU32BE, true, 4294967295},
-                              {json::Op::BytesReadU32LE, true, 4294967295},
-                              {json::Op::BytesReadI32BE, false, -1},
-                              {json::Op::BytesReadI32LE, false, -1},
-                              {json::Op::BytesReadI64BE, true, -1},
-                              {json::Op::BytesReadI64LE, true, -1}};
+    const Reader readers[] = {
+        {json::Op::BytesReadU16BE, false, 65535, 0x0123},
+        {json::Op::BytesReadU16LE, false, 65535, 0x2301},
+        {json::Op::BytesReadI16BE, false, -1, 0x0123},
+        {json::Op::BytesReadI16LE, false, -1, 0x2301},
+        {json::Op::BytesReadU32BE, true, 4294967295, 0x01234567},
+        {json::Op::BytesReadU32LE, true, 4294967295, 0x67452301},
+        {json::Op::BytesReadI32BE, false, -1, 0x01234567},
+        {json::Op::BytesReadI32LE, false, -1, 0x67452301},
+        {json::Op::BytesReadI64BE, true, -1, 0x0123456789abcdef},
+        {json::Op::BytesReadI64LE, true, -1, signed_wrapping_value(u64{0xefcdab8967452301})},
+    };
     for (const auto& reader : readers) {
         TestContext tc;
         REQUIRE(tc.init());
@@ -2057,13 +2119,21 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
         const auto result = V(builder.emit_json(op, kind, true, args, 2));
         const auto type = V(builder.make_type(kind));
         const auto value = V(builder.emit_opt_unwrap(result, type));
-        const auto expected = reader.wide
-                                  ? V(builder.emit_const_i64(reader.expected))
-                                  : V(builder.emit_const_i32(static_cast<i32>(reader.expected)));
-        const auto equal = V(builder.emit_cmp(Opcode::CmpEq, value, expected));
-        const auto ok = V(builder.emit_const_i32(204));
+        const auto emit_constant = [&](i64 expected) -> Result<ValueId> {
+            if (reader.wide) return builder.emit_const_i64(expected);
+            range_int<INT32_MIN, INT32_MAX + 1LL> narrow;
+            if (!narrow.try_set(expected)) return err(RirError::InvalidState);
+            return builder.emit_const_i32(narrow.to<Instruction::Immediate::RirImmediateI32>());
+        };
+        const auto expected_ff = V(emit_constant(reader.all_ff));
+        const auto expected_asymmetric = V(emit_constant(reader.asymmetric));
+        const auto all_ff = V(builder.emit_cmp(Opcode::CmpEq, value, expected_ff));
+        const auto asymmetric = V(builder.emit_cmp(Opcode::CmpEq, value, expected_asymmetric));
+        const auto ff_status = V(builder.emit_const_i32(204));
+        const auto asymmetric_status = V(builder.emit_const_i32(205));
         const auto bad = V(builder.emit_const_i32(500));
-        VOK(builder.emit_ret_status(V(builder.emit_select(equal, ok, bad))));
+        const auto other = V(builder.emit_select(asymmetric, asymmetric_status, bad));
+        VOK(builder.emit_ret_status(V(builder.emit_select(all_ff, ff_status, other))));
         CHECK(verify_module(tc.mod).ok);
         auto cg = codegen(tc.mod);
         REQUIRE(cg.ok);
@@ -2072,15 +2142,22 @@ TEST(jit, builtin_bytes_integer_reads_execute_and_validate_scalar_shapes) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         const auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_bytes_integer"));
         REQUIRE(handler);
-        const char wire[] =
+        const auto ff_wire = lit_str(
             "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\n"
-            "\xff\xff\xff\xff\xff\xff\xff\xff";
-        CHECK_EQ(
-            HandlerResult::unpack(
-                handler(
-                    nullptr, nullptr, reinterpret_cast<const u8*>(wire), sizeof(wire) - 1, nullptr))
-                .status_code,
-            204u);
+            "\xff\xff\xff\xff\xff\xff\xff\xff");
+        const auto asymmetric_wire = lit_str(
+            "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\n"
+            "\x01\x23\x45\x67\x89\xab\xcd\xef");
+        const auto status_for = [&](Str wire) {
+            return HandlerResult::unpack(handler(nullptr,
+                                                 nullptr,
+                                                 reinterpret_cast<const u8*>(wire.ptr),
+                                                 wire.len.value(),
+                                                 nullptr))
+                .status_code;
+        };
+        CHECK_EQ(status_for(ff_wire), 204u);
+        CHECK_EQ(status_for(asymmetric_wire), 205u);
         auto& instruction = fn->blocks[entry.id].insts[2];
         instruction.operands[1] = body;
         CHECK_FALSE(verify_module(tc.mod).ok);
@@ -10898,6 +10975,7 @@ TEST(jit, frontend_guard_match_routes_fail_and_success_paths) {
 
 TEST(jit, runtime_error_kind_match_from_mir) {
     auto* mir = new MirModule{};
+    std::unique_ptr<MirModule> mir_owned(mir);
     MirVariant err_variant{};
     err_variant.span = {1, 1, 1, 1};
     err_variant.name = lit("AuthError");
@@ -10998,6 +11076,7 @@ TEST(jit, runtime_error_kind_match_from_mir) {
 
 TEST(jit, runtime_error_code_field_from_mir) {
     auto* hir = new HirModule{};
+    std::unique_ptr<HirModule> hir_owned(hir);
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -11058,6 +11137,7 @@ TEST(jit, runtime_error_code_field_from_mir) {
 
     auto mir = build_mir(*hir);
     REQUIRE(mir);
+    std::unique_ptr<MirModule> mir_owned(mir.value());
 
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir.value(), rir);
@@ -11323,6 +11403,90 @@ TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
     tc.destroy();
 }
 
+TEST(jit, duplicate_regex_literal_reuses_original_symbol_after_codegen_growth) {
+    if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("grown_regex_guard"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto path = V(b.emit_req_path());
+    REQUIRE(b.emit_str_regex_match(path, lit("^/r0$")));
+
+    constexpr i64 kAdditionalPatterns = 64;
+    char patterns[kAdditionalPatterns][16]{};
+    checked_index_range<kAdditionalPatterns> slots;
+    REQUIRE(decltype(slots)::try_make(kAdditionalPatterns, &slots));
+    auto last = kNoValue;
+    for (auto slot : slots) {
+        auto& pattern = slot.at(patterns);
+        const auto number = slot + range_constant<1>();
+        const auto written = snprintf(pattern, sizeof(pattern), "^/r%lld$", number.to<long long>());
+        range_int<1, sizeof(pattern)> length;
+        REQUIRE(length.try_set(written));
+        last = V(b.emit_str_regex_match(path, {pattern, length.value()}));
+    }
+    char duplicate_pattern[] = "^/r0$";
+    auto duplicate = V(b.emit_str_regex_match(path, lit(duplicate_pattern)));
+    auto accepted = V(b.emit_const_i32(202));
+    auto no_content = V(b.emit_const_i32(204));
+    auto not_found = V(b.emit_const_i32(404));
+    auto other_status = V(b.emit_select(last, accepted, not_found));
+    auto status = V(b.emit_select(duplicate, no_content, other_status));
+    VOK(b.emit_ret_status(status));
+    REQUIRE(rir::verify_module(tc.mod).ok);
+    auto cg = codegen(tc.mod);
+    REQUIRE(cg.ok);
+
+    const auto kDbPrefix = lit_str("__rut_regex_db_");
+    LLVMValueRef first_db = nullptr;
+    for (auto global = LLVMGetFirstGlobal(cg.mod); global; global = LLVMGetNextGlobal(global)) {
+        size_t length = 0;
+        const char* name = LLVMGetValueName2(global, &length);
+        if (length >= kDbPrefix.len.to_u64() &&
+            memcmp(name, kDbPrefix.ptr, kDbPrefix.len.to_u64()) == 0) {
+            first_db = global;
+            break;
+        }
+    }
+    REQUIRE(first_db != nullptr);
+    auto first_use = LLVMGetFirstUse(first_db);
+    REQUIRE(first_use != nullptr);
+    auto second_use = LLVMGetNextUse(first_use);
+    REQUIRE(second_use != nullptr);
+    CHECK(LLVMIsALoadInst(LLVMGetUser(first_use)) != nullptr);
+    CHECK(LLVMIsALoadInst(LLVMGetUser(second_use)) != nullptr);
+    CHECK(LLVMGetNextUse(second_use) == nullptr);
+
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    CHECK_EQ(engine.regex_slot_count, 65u);
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_grown_regex_guard"));
+    REQUIRE(handler);
+    const struct {
+        Str wire;
+        u16 status;
+    } requests[] = {
+        {lit("GET /r0 HTTP/1.1\r\nHost: test\r\n\r\n"), 204},
+        {lit("GET /r64 HTTP/1.1\r\nHost: test\r\n\r\n"), 202},
+        {lit("GET /other HTTP/1.1\r\nHost: test\r\n\r\n"), 404},
+    };
+    for (const auto& request : requests) {
+        const auto result =
+            HandlerResult::unpack(handler(nullptr,
+                                          nullptr,
+                                          reinterpret_cast<const u8*>(request.wire.ptr),
+                                          request.wire.len.value(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, request.status);
+    }
+    engine.shutdown();
+    tc.destroy();
+}
+
 TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     TestContext tc;
     REQUIRE(tc.init());
@@ -11380,6 +11544,41 @@ TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     engine.shutdown();
     tc_valid.destroy();
     tc.destroy();
+}
+
+TEST(jit, regex_non_string_globals_reject_and_release_prepared_slots) {
+    JitEngine engine;
+    REQUIRE(engine.init());
+    for (i64 kind = 0; kind < 3; ++kind) {
+        LLVMContextRef context = LLVMContextCreate();
+        LLVMModuleRef module = LLVMModuleCreateWithNameInContext("bad_regex_global", context);
+        auto pattern = LLVMConstStringInContext(context, "a", 1, 1);
+        auto good = LLVMAddGlobal(module, LLVMTypeOf(pattern), "__rut_regex_pattern_good");
+        LLVMSetInitializer(good, pattern);
+        auto pointer = LLVMPointerTypeInContext(context, 0);
+        auto database = LLVMAddGlobal(module, pointer, "__rut_regex_db_good");
+        LLVMSetInitializer(database, LLVMConstNull(pointer));
+        auto type = kind == 1 ? LLVMInt64TypeInContext(context)
+                              : LLVMArrayType(LLVMInt8TypeInContext(context), 1);
+        auto bad = LLVMAddGlobal(module, type, "__rut_regex_pattern_bad");
+        if (kind != 2) LLVMSetInitializer(bad, LLVMConstNull(type));
+        // compile consumes module/context on every path. The preceding valid
+        // pattern must also be released when the later global is rejected.
+        CHECK(!engine.compile(module, context));
+        CHECK_EQ(engine.regex_slot_count, 0);
+        CHECK_EQ(engine.ctx_count, 0);
+    }
+    LLVMContextRef context = LLVMContextCreate();
+    LLVMModuleRef module = LLVMModuleCreateWithNameInContext("regex_recovery", context);
+    auto pattern = LLVMConstStringInContext(context, "a", 1, 1);
+    auto good = LLVMAddGlobal(module, LLVMTypeOf(pattern), "__rut_regex_pattern_recovery");
+    LLVMSetInitializer(good, pattern);
+    auto pointer = LLVMPointerTypeInContext(context, 0);
+    auto database = LLVMAddGlobal(module, pointer, "__rut_regex_db_recovery");
+    LLVMSetInitializer(database, LLVMConstNull(pointer));
+    REQUIRE(engine.compile(module, context));
+    CHECK_EQ(engine.regex_slot_count, 1);
+    engine.shutdown();
 }
 
 // Test: Handler that reads a header.
@@ -12328,39 +12527,60 @@ TEST(helpers, str_regex_match) {
 TEST(helpers, str_regex_scratch_cache_grows_and_reuses_entries) {
     if (!rut_helper_regex_backend_available()) SKIP("vectorscan backend not available");
 
-    static constexpr u32 kRegexCount = 40;
+    constexpr i64 kRegexCount = 65;
     char patterns[kRegexCount][16]{};
-    u32 lens[kRegexCount]{};
     void* dbs[kRegexCount]{};
+    checked_index_range<kRegexCount> slots;
+    REQUIRE(decltype(slots)::try_make(kRegexCount, &slots));
 
-    for (u32 i = 0; i < kRegexCount; i++) {
-        int n = snprintf(patterns[i], sizeof(patterns[i]), "^/r%u$", i);
-        REQUIRE(n > 0);
-        lens[i] = static_cast<u32>(n);
-        dbs[i] = rut_helper_regex_compile(patterns[i], lens[i]);
-        REQUIRE(dbs[i] != nullptr);
+    for (const auto slot : slots) {
+        auto& pattern = slot.at(patterns);
+        const int n = snprintf(pattern, sizeof(pattern), "^/r%lld$", slot.to<long long>());
+        range_int<1, sizeof(pattern)> length;
+        REQUIRE(length.try_set(n));
+        slot.at(dbs) = rut_helper_regex_compile(pattern, length.value());
+        REQUIRE(slot.at(dbs) != nullptr);
     }
 
     u32 before_count = rut_helper_regex_scratch_cache_entry_count_for_test();
-    for (u32 i = 0; i < kRegexCount; i++) {
+    for (const auto slot : slots) {
         char value[16]{};
-        int n = snprintf(value, sizeof(value), "/r%u", i);
-        REQUIRE(n > 0);
-        CHECK(rut_helper_str_regex_match(value, static_cast<u32>(n), dbs[i]) == 1);
+        const int n = snprintf(value, sizeof(value), "/r%lld", slot.to<long long>());
+        range_int<1, sizeof(value)> length;
+        REQUIRE(length.try_set(n));
+        CHECK(rut_helper_str_regex_match(value, length.value(), slot.at(dbs)) == 1);
     }
     u32 warmed_count = rut_helper_regex_scratch_cache_entry_count_for_test();
-    CHECK(warmed_count == before_count + kRegexCount);
+    CHECK(range_int{warmed_count}.value() ==
+          (range_int{before_count} + range_constant<kRegexCount>()).value());
 
-    for (u32 i = 0; i < kRegexCount; i++) {
+    for (const auto slot : slots) {
         char value[16]{};
-        int n = snprintf(value, sizeof(value), "/r%u", i);
-        REQUIRE(n > 0);
-        CHECK(rut_helper_str_regex_match(value, static_cast<u32>(n), dbs[i]) == 1);
+        const int n = snprintf(value, sizeof(value), "/r%lld", slot.to<long long>());
+        range_int<1, sizeof(value)> length;
+        REQUIRE(length.try_set(n));
+        CHECK(rut_helper_str_regex_match(value, length.value(), slot.at(dbs)) == 1);
     }
     CHECK(rut_helper_regex_scratch_cache_entry_count_for_test() == warmed_count);
 
-    for (u32 i = 0; i < kRegexCount; i++) {
-        rut_helper_regex_free(dbs[i]);
+    constexpr auto kRemoved = range_constant<17>();
+    constexpr auto kLast = range_constant<kRegexCount - 1>();
+    auto& replaced = kRemoved.at(dbs);
+    rut_helper_regex_free(replaced);
+    CHECK_EQ(rut_helper_regex_scratch_cache_entry_count_for_test(),
+             (range_int{before_count} + kLast).value());
+    CHECK_EQ(rut_helper_str_regex_match("/r64", 4, kLast.at(dbs)), 1u);
+
+    constexpr auto kPattern = lit_str("^/replacement$");
+    constexpr auto kSubject = lit_str("/replacement");
+    replaced = rut_helper_regex_compile(kPattern.ptr, kPattern.len.value());
+    REQUIRE(replaced != nullptr);
+    CHECK_EQ(rut_helper_str_regex_match(kSubject.ptr, kSubject.len.value(), replaced), 1u);
+    CHECK_EQ(rut_helper_str_regex_match("/r17", 4, replaced), 0u);
+    CHECK_EQ(rut_helper_regex_scratch_cache_entry_count_for_test(), warmed_count);
+
+    for (const auto slot : slots) {
+        rut_helper_regex_free(slot.at(dbs));
     }
     CHECK(rut_helper_regex_scratch_cache_entry_count_for_test() == before_count);
 }
@@ -23943,7 +24163,7 @@ TEST(jit, frontend_route_wait_result_store_skips_missing_frame_slots) {
     const auto src = R"rut(
 route GET "/x" {
     let ev = wait(downstream.recv())
-    if ev.recv { return 204 } else { return 500 }
+    if ev.recv && ev.eof { return 204 } else { return 500 }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -23965,33 +24185,120 @@ route GET "/x" {
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler != nullptr);
 
-    struct NoSlotCtx {
-        HandlerCtx ctx{};
-        u64 canary0 = 0x1122334455667788ull;
-        u64 canary1 = 0x8877665544332211ull;
-    } frame;
-
-    auto first = HandlerResult::unpack(handler(nullptr,
-                                               &frame.ctx,
-                                               reinterpret_cast<const u8*>(kGetRootRequest),
-                                               sizeof(kGetRootRequest) - 1,
-                                               nullptr));
-    REQUIRE_EQ(static_cast<u8>(first.action), static_cast<u8>(HandlerAction::Yield));
-    frame.ctx.state = first.next_state;
-    frame.ctx.resume_event_kind = static_cast<u32>(YieldKind::Recv);
-    frame.ctx.resume_event_result = 8;
-    auto done = HandlerResult::unpack(handler(nullptr,
-                                              &frame.ctx,
-                                              reinterpret_cast<const u8*>(kGetRootRequest),
-                                              sizeof(kGetRootRequest) - 1,
-                                              nullptr));
-    CHECK_EQ(static_cast<u8>(done.action), static_cast<u8>(HandlerAction::ReturnStatus));
-    CHECK_EQ(done.status_code, 204);
-    CHECK_EQ(frame.canary0, 0x1122334455667788ull);
-    CHECK_EQ(frame.canary1, 0x8877665544332211ull);
+    constexpr u64 kFirstCanary = 0x1122334455667788ull;
+    constexpr u64 kSecondCanary = 0x8877665544332211ull;
+    using ResumeKind = decltype(HandlerCtx::resume_event_kind);
+    constexpr ResumeKind kRecv = 5;
+    static_assert(YieldKind{kRecv} == YieldKind::Recv);
+    using SlotCount = decltype(HandlerCtx::slot_count);
+    for (SlotCount slot_count : {SlotCount{0}, SlotCount{1}}) {
+        struct {
+            HandlerCtx ctx{};
+            u64 first_slot = kFirstCanary;
+            u64 second_canary = kSecondCanary;
+        } frame;
+        frame.ctx.slot_count = slot_count;
+        auto first = HandlerResult::unpack(handler(nullptr,
+                                                   &frame.ctx,
+                                                   reinterpret_cast<const u8*>(kGetRootRequest),
+                                                   sizeof(kGetRootRequest) - 1,
+                                                   nullptr));
+        REQUIRE_EQ(first.action, HandlerAction::Yield);
+        frame.ctx.state = first.next_state;
+        frame.ctx.resume_event_kind = kRecv;
+        frame.ctx.resume_event_result = 0;
+        auto done = HandlerResult::unpack(handler(nullptr,
+                                                  &frame.ctx,
+                                                  reinterpret_cast<const u8*>(kGetRootRequest),
+                                                  sizeof(kGetRootRequest) - 1,
+                                                  nullptr));
+        CHECK_EQ(done.action, HandlerAction::ReturnStatus);
+        CHECK_EQ(done.status_code, 204);
+        CHECK_EQ(frame.first_slot, slot_count == 0 ? kFirstCanary : kRecv);
+        CHECK_EQ(frame.second_canary, kSecondCanary);
+    }
 
     engine.shutdown();
     rir.destroy();
+}
+
+TEST(jit, persistent_scalars_use_the_last_physical_frame_slots) {
+    constexpr auto kLastBoolSlot = range_constant<kMaxJitHandlerSlots>() - range_constant<1>();
+    constexpr auto kLastIntSlot = range_constant<kMaxJitHandlerSlots>() - range_constant<2>();
+    constexpr u64 kWideLow = 42;
+    constexpr u64 kWideHigh = 64;
+    constexpr __int128_t kWide = (__int128_t{kWideHigh} << 64) | kWideLow;
+    using SlotCount = decltype(HandlerCtx::slot_count);
+    const struct {
+        const char* name;
+        const char* path;
+        const char* handler;
+        TypeKind kind;
+        SlotCount slot;
+    } cases[] = {
+        {"last_bool_slot",
+         "/bool",
+         "handler_last_bool_slot",
+         TypeKind::Bool,
+         kLastBoolSlot.to<SlotCount>()},
+        {"last_int_slot",
+         "/int",
+         "handler_last_int_slot",
+         TypeKind::Int,
+         kLastIntSlot.to<SlotCount>()},
+    };
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    for (const auto& scenario : cases) {
+        auto* fn = V(b.create_function(lit(scenario.name), lit(scenario.path), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto written = scenario.kind == TypeKind::Bool
+                           ? V(b.emit_const_bool(true))
+                           : V(b.emit_integer(TypeKind::Int, kWide, {}));
+        VOK(b.emit_ctx_store_scalar(scenario.slot, written));
+        auto loaded = V(b.emit_ctx_load_scalar(scenario.slot, scenario.kind));
+        auto matched = V(b.emit_cmp(Opcode::CmpEq, loaded, written));
+        auto success = V(b.emit_const_i32(204));
+        auto missing = V(b.emit_const_i32(503));
+        auto status = V(b.emit_select(matched, success, missing));
+        VOK(b.emit_ret_status(status));
+    }
+    REQUIRE(rir::verify_module(tc.mod).ok);
+    auto cg = codegen(tc.mod);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    constexpr u64 kCanary = 0x1122334455667788ull;
+    for (const auto& scenario : cases) {
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup(scenario.handler));
+        REQUIRE(handler != nullptr);
+        for (SlotCount slot_count : {kLastBoolSlot.to<SlotCount>(), kMaxJitHandlerSlots}) {
+            struct {
+                TestHandlerCtxFrame frame{};
+                u64 tail_canary = kCanary;
+            } guarded;
+            auto& frame = guarded.frame;
+            frame.ctx.slot_count = slot_count;
+            auto& low = kLastIntSlot.at(frame.slots);
+            auto& high = kLastBoolSlot.at(frame.slots);
+            low = high = kCanary;
+            const auto result =
+                HandlerResult::unpack(handler(nullptr, &frame.ctx, nullptr, 0, nullptr));
+            const bool available = slot_count == kMaxJitHandlerSlots;
+            const bool wide = scenario.kind == TypeKind::Int;
+            CHECK_EQ(result.action, HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, available ? 204 : 503);
+            CHECK_EQ(low, available && wide ? kWideLow : kCanary);
+            CHECK_EQ(high, available ? (wide ? kWideHigh : 1u) : kCanary);
+            CHECK_EQ(guarded.tail_canary, kCanary);
+        }
+    }
+    engine.shutdown();
+    tc.destroy();
 }
 
 TEST(jit, frontend_route_parameterized_event_waits_emit_payloads) {
@@ -24599,6 +24906,52 @@ TEST(jit_dispatch, null_handler_returns_error_outcome) {
     CHECK_EQ(static_cast<u8>(o.kind), static_cast<u8>(JitDispatchOutcome::Kind::Error));
 }
 
+TEST(jit, format_ws_handler_symbol_covers_u32_and_output_boundaries) {
+    char exact_storage[24];
+    __builtin_memset(exact_storage, 0xa5, sizeof(exact_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, exact_storage + 1, 22), 21u);
+    CHECK((Str{exact_storage + 1, 21}.eq(lit_str("ws_handler_4294967295"))));
+    CHECK_EQ(exact_storage[22], '\0');
+    CHECK_EQ(byte_value(exact_storage[0]), 0xa5u);
+    CHECK_EQ(byte_value(exact_storage[23]), 0xa5u);
+
+    char zero_storage[15];
+    __builtin_memset(zero_storage, 0xa5, sizeof(zero_storage));
+    CHECK_EQ(format_ws_handler_symbol(0, zero_storage + 1, 13), 12u);
+    CHECK((Str{zero_storage + 1, 12}.eq(lit_str("ws_handler_0"))));
+    CHECK_EQ(zero_storage[13], '\0');
+    CHECK_EQ(byte_value(zero_storage[0]), 0xa5u);
+    CHECK_EQ(byte_value(zero_storage[14]), 0xa5u);
+
+    char short_storage[4];
+    __builtin_memset(short_storage, 0xa5, sizeof(short_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, short_storage + 1, 1), 0u);
+    CHECK_EQ(short_storage[1], '\0');
+    CHECK_EQ(byte_value(short_storage[0]), 0xa5u);
+    CHECK_EQ(byte_value(short_storage[2]), 0xa5u);
+
+    char prefix_storage[32];
+    __builtin_memset(prefix_storage, 0xa5, sizeof(prefix_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, prefix_storage + 1, 12), 11u);
+    CHECK((Str{prefix_storage + 1, 11}.eq(lit_str("ws_handler_"))));
+    CHECK_EQ(prefix_storage[12], '\0');
+    CHECK_EQ(byte_value(prefix_storage[13]), 0xa5u);
+    __builtin_memset(prefix_storage, 0xa5, sizeof(prefix_storage));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, prefix_storage + 1, 13), 12u);
+    CHECK((Str{prefix_storage + 1, 12}.eq(lit_str("ws_handler_4"))));
+    CHECK_EQ(prefix_storage[13], '\0');
+    CHECK_EQ(byte_value(prefix_storage[0]), 0xa5u);
+    CHECK_EQ(byte_value(prefix_storage[14]), 0xa5u);
+    CHECK_EQ(byte_value(prefix_storage[31]), 0xa5u);
+
+    char untouched[2];
+    __builtin_memset(untouched, 0xa5, sizeof(untouched));
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, nullptr, 22), 0u);
+    CHECK_EQ(format_ws_handler_symbol(UINT32_MAX, untouched + 1, 0), 0u);
+    CHECK_EQ(byte_value(untouched[0]), 0xa5u);
+    CHECK_EQ(byte_value(untouched[1]), 0xa5u);
+}
+
 #if RUT_ENABLE_WEBSOCKET
 TEST(jit, websocket_bool_select_evaluates_selector_and_one_arm_once) {
     for (u8 negate : {0, 1}) {
@@ -24805,6 +25158,7 @@ TEST(jit, websocket_explicit_control_graphs_use_the_condition_node_budget) {
     CHECK_FALSE(codegen_ws_handler(0, nodes, WsLenGuardSpec::kMaxConditions, 0).ok);
     WsLenGuardSpec legacy[5]{};
     CHECK_FALSE(codegen_ws_handler(0, legacy, 5, 0).ok);
+    engine.shutdown();
 }
 
 TEST(jit, websocket_forward_control_targets_keep_nested_conditions_lazy) {
@@ -24850,6 +25204,7 @@ TEST(jit, websocket_forward_control_targets_keep_nested_conditions_lazy) {
     const char* invalid = "broken";
     CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(invalid), 6, true) ==
           WsFrameAction::Close);  // reached decode errors cannot become a policy branch
+    engine.shutdown();
 }
 
 TEST(jit, websocket_control_targets_reject_cycles_operands_and_unknown_actions) {
@@ -33800,13 +34155,58 @@ TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_tex
     CHECK_EQ(pool.in_use(), 8u);
     CHECK(output == nullptr);
     CHECK_EQ(size, 0u);
-    parts[0] = {"", 0};
+    parts[0] = {nullptr, 0};
     parts[1] = {"", 0};
     CHECK_EQ(rut_helper_str_concat(conn.get(), nullptr, parts, 2, &output, &size), 1u);
     CHECK(output != nullptr);
     CHECK_EQ(size, 0u);
     for (auto* slice : held) pool.free(slice);
     conn->json_arena.destroy();
+    pool.destroy();
+}
+
+TEST(helpers, string_concat_traverses_all_parts_and_checks_budget_before_arena_use) {
+    SlicePool pool;
+    REQUIRE(pool.init(8));
+    SliceArena storage;
+    storage.backend.pool = &pool;
+    constexpr char kBytes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+";
+    constexpr i64 kPartCount = 64;
+    static_assert(sizeof(kBytes) == kPartCount);
+    RawStr parts[kPartCount]{};
+    checked_index_range<kPartCount> slots;
+    REQUIRE(decltype(slots)::try_make(kPartCount, &slots));
+    for (auto slot : slots) slot.at(parts) = {&slot.at(kBytes), 1};
+    const char* output = nullptr;
+    i64 size = 0;
+    REQUIRE(rut_helper_str_concat(nullptr, &storage, parts, kPartCount, &output, &size));
+    CHECK((Str{output, size}.eq({kBytes, sizeof(kBytes)})));
+    storage.destroy();
+
+    SliceArena budget_storage;
+    budget_storage.backend.pool = &pool;
+    char backing[4097]{};
+    for (auto& part : parts) part = {backing, 4096};
+    auto& last = range_constant<kPartCount - 1>().at(parts);
+    last.len = sizeof(backing);
+    output = kBytes;
+    size = sizeof(kBytes);
+    CHECK_EQ(rut_helper_str_concat(nullptr, &budget_storage, parts, kPartCount, &output, &size),
+             0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0);
+    CHECK(budget_storage.current == nullptr);
+    CHECK_EQ(pool.in_use(), 0u);
+
+    // The raw budget admits exactly 256 KiB. The ordinary slice cannot store it.
+    last.len = 4096;
+    CHECK_EQ(rut_helper_str_concat(nullptr, &budget_storage, parts, kPartCount, &output, &size),
+             0u);
+    CHECK(output == nullptr);
+    CHECK_EQ(size, 0);
+    CHECK(budget_storage.current != nullptr);
+    CHECK_EQ(budget_storage.space_used(), 0u);
+    budget_storage.destroy();
     pool.destroy();
 }
 
@@ -34499,7 +34899,20 @@ TEST(jit, http_call_frame_excludes_dead_values_before_and_after_call) {
     // More than 8 KiB if every SSA string receives a frame slot. These values
     // cannot span a later call and should not prevent this handler from running.
     for (u32 i = 0; i < 600; ++i) V(b.emit_const_str(lit("post-call validation")));
-    VOK(b.emit_ret_status(204));
+    auto http10 = V(b.create_block(fn, lit("http10")));
+    auto http11 = V(b.create_block(fn, lit("http11")));
+    auto join = V(b.create_block(fn, lit("join")));
+    auto is_http11 = V(b.emit_req_http11());
+    VOK(b.emit_br(is_http11, http11, http10));
+    b.set_insert_point(fn, http10);
+    auto no_content = V(b.emit_const_i32(204));
+    VOK(b.emit_jmp(join));
+    b.set_insert_point(fn, http11);
+    auto accepted = V(b.emit_const_i32(202));
+    VOK(b.emit_jmp(join));
+    b.set_insert_point(fn, join);
+    auto status = V(b.emit_phi(no_content, http10, accepted, http11));
+    VOK(b.emit_ret_status(status));
     REQUIRE(rir::verify_module(tc.mod).ok);
     auto cg = codegen(tc.mod);
     REQUIRE(cg.ok);
@@ -34510,15 +34923,27 @@ TEST(jit, http_call_frame_excludes_dead_values_before_and_after_call) {
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = std::make_unique<Connection>();
-    conn->json_arena.backend.pool = &pool;
-    auto* ctx = conn->reset_jit_ctx();
-    const auto wire = lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
-    const auto result = HandlerResult::unpack(
-        handler(conn.get(), ctx, reinterpret_cast<const u8*>(wire.ptr), wire.len.value(), nullptr));
-    CHECK_EQ(result.status_code, 204u);
-    CHECK(ctx->load_slot<u64>(0) != 0);
-    conn->json_arena.destroy();
+    const struct {
+        Str wire;
+        u16 status;
+    } requests[] = {
+        {lit("GET /call HTTP/1.0\r\nHost: test\r\n\r\n"), 204},
+        {lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n"), 202},
+    };
+    for (const auto& request : requests) {
+        auto conn = std::make_unique<Connection>();
+        conn->json_arena.backend.pool = &pool;
+        auto* ctx = conn->reset_jit_ctx();
+        const auto result =
+            HandlerResult::unpack(handler(conn.get(),
+                                          ctx,
+                                          reinterpret_cast<const u8*>(request.wire.ptr),
+                                          request.wire.len.value(),
+                                          nullptr));
+        CHECK_EQ(result.status_code, request.status);
+        CHECK(ctx->load_slot<u64>(0) != 0);
+        conn->json_arena.destroy();
+    }
     engine.shutdown();
     pool.destroy();
     tc.destroy();
@@ -34892,6 +35317,7 @@ TEST(jit, jwt_certificate_binding_uses_canonical_thumbprint_metadata) {
     check(R"({"cnf":{"x5t#S256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","jkt":"other"}})",
           "0000000000000000000000000000000000000000000000000000000000000000",
           401);
+    engine.shutdown();
     rir.destroy();
 }
 
@@ -35195,6 +35621,7 @@ TEST(jit, jwt_all_scopes_checks_exact_membership_of_every_required_token) {
     check(R"({"scope":"read write admin"})", "", 401);
     check(R"({"scope":["read","write"]})", "read write", 401);
     check(R"({"sc\u006fpe":"r\u0065ad write"})", "write read", 204);
+    engine.shutdown();
     rir.destroy();
 }
 

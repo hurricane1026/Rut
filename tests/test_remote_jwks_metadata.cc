@@ -217,6 +217,67 @@ TEST(remote_jwks_metadata, rejects_invalid_configuration_issuer_uris) {
     CHECK(valid("https://issuer.example:0000065535"));
 }
 
+TEST(remote_jwks_metadata, issuer_cursor_boundaries_and_failure_reset) {
+    char bytes[2048];
+    char host[256];
+    char issuer[512];
+    json::Document document;
+    RemoteJwks configuration = policy();
+    const auto load = [&](const char* value) {
+        const int length =
+            snprintf(bytes,
+                     sizeof(bytes),
+                     "{\"address\":\"192.0.2.1\",\"port\":443,\"serverName\":\"issuer.example\","
+                     "\"ca\":\"ca.pem\",\"path\":\"/keys\",\"refreshSeconds\":1,"
+                     "\"maxAgeSeconds\":3,\"timeoutSeconds\":1,\"discoveryPath\":\"/metadata\","
+                     "\"discoveryIssuer\":\"%s\"}",
+                     value);
+        return length > 0 && length < range_constant<sizeof(bytes)>().value() &&
+               document.parse({bytes, length}) && configuration.load(document, 0);
+    };
+
+    CHECK_FALSE(load("https://"));
+    CHECK(load("https://a"));
+    CHECK(load("https://a.example"));
+    CHECK_FALSE(load("https://.example"));
+    CHECK_FALSE(load("https://a..example"));
+    CHECK_FALSE(load("https://example."));
+    CHECK_FALSE(load("https://a.-example"));
+    CHECK_FALSE(load("https://a-.example"));
+    CHECK(load("https://a.example:65535"));
+    CHECK_FALSE(load("https://a.example:"));
+    CHECK_FALSE(load("https://a.example:0"));
+    CHECK_FALSE(load("https://a.example:65536"));
+    CHECK(load("https://a.example/%AA"));
+    CHECK_FALSE(load("https://a.example/%"));
+    CHECK_FALSE(load("https://a.example/%A"));
+    CHECK_FALSE(load("https://a.example/%AA%"));
+
+    memset(host, 'a', 63);
+    host[63] = '.';
+    memset(host + 64, 'b', 63);
+    host[127] = '.';
+    memset(host + 128, 'c', 63);
+    host[191] = '.';
+    memset(host + 192, 'd', 61);
+    host[253] = 0;
+    snprintf(issuer, sizeof(issuer), "https://%s", host);
+    CHECK(load(issuer));
+    host[253] = 'e';
+    host[254] = 0;
+    snprintf(issuer, sizeof(issuer), "https://%s", host);
+    CHECK_FALSE(load(issuer));
+    host[62] = 'e';
+    host[63] = 'a';
+    host[64] = 0;
+    snprintf(issuer, sizeof(issuer), "https://%s", host);
+    CHECK_FALSE(load(issuer));
+
+    CHECK(load("https://sentinel.example/keep"));
+    CHECK_FALSE(load("https://sentinel.example/%A"));
+    CHECK(configuration.discovery_issuer[0] == 0);
+}
+
 TEST(remote_jwks_metadata, separate_discovery_origin_is_explicit_and_bounded) {
     const char* base =
         R"("address":"192.0.2.1","port":443,"serverName":"issuer.example","ca":"ca.pem",)"
@@ -439,6 +500,50 @@ void rejected(rut::test::TestCase* _tc, const DnsPacket& packet, RemoteJwks& con
     CHECK(strcmp(addresses.values[0], "unchanged") == 0);
 }
 }  // namespace
+
+TEST(remote_jwks_metadata, dns_allowlist_terminal_slot_and_count_boundaries) {
+    constexpr auto kLastSlot = range_constant<RemoteJwks::kMaxDnsAddresses - 1>();
+    const char* const base =
+        R"({"address":"192.0.2.1","port":443,"serverName":"issuer.example","ca":"ca.pem",)"
+        R"("path":"/keys","refreshSeconds":1,"maxAgeSeconds":3,"timeoutSeconds":1,)"
+        R"("dnsAddress":"192.0.2.53")";
+    json::Document document;
+    char input[1024];
+    const auto prepare = [&](const char* allowlist) {
+        const i64 size =
+            snprintf(input, sizeof(input), "%s,\"allowedAddresses\":%s}", base, allowlist);
+        return size > 0 && size < range_constant<sizeof(input)>().value() &&
+               document.parse({input, size});
+    };
+
+    RemoteJwks configuration;
+    REQUIRE(prepare(
+        R"(["192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.5","192.0.2.6","192.0.2.7","192.0.2.8"])"));
+    REQUIRE(configuration.load(document, 0));
+    CHECK_EQ(configuration.allowed_count, RemoteJwks::kMaxDnsAddresses);
+    CHECK_EQ(strcmp(kLastSlot.at(configuration.allowed_addresses), "192.0.2.8"), 0);
+
+    DnsPacket packet;
+    packet.a(nullptr, 8);
+    JwksDnsAddresses addresses;
+    REQUIRE(accepts(packet, configuration, addresses));
+    CHECK_EQ(addresses.count, 1u);
+    CHECK_EQ(strcmp(addresses.values[0], "192.0.2.8"), 0);
+
+    configuration.allowed_count = kLastSlot.to<decltype(configuration.allowed_count)>();
+    rejected(_tc, packet, configuration);
+    configuration.allowed_count = RemoteJwks::kMaxDnsAddresses + 1;
+    addresses = {{"unchanged"}, 1, 60};
+    CHECK_FALSE(accepts(packet, configuration, addresses));
+    CHECK_EQ(addresses.count, 1u);
+    CHECK_EQ(strcmp(addresses.values[0], "unchanged"), 0);
+    CHECK_EQ(addresses.ttl_seconds, 60u);
+
+    REQUIRE(prepare(
+        R"(["192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.5","192.0.2.6","192.0.2.7","192.0.2.8","192.0.2.9"])"));
+    CHECK_FALSE(configuration.load(document, 0));
+    CHECK_EQ(configuration.allowed_count, 0u);
+}
 
 TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) {
     auto configuration = policy();
@@ -767,6 +872,10 @@ TEST(remote_jwks_metadata, retry_after_requires_one_bounded_decimal_on_throttle_
                    8),
              0u);
     CHECK_EQ(parse(lit_str("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n"
+                           "Retry-After: 10000000000\r\n\r\n"),
+                   8),
+             0u);
+    CHECK_EQ(parse(lit_str("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n"
                            "Retry-After: 4\r\nRetry-After: 5\r\n\r\n"),
                    8),
              0u);
@@ -987,6 +1096,29 @@ TEST(remote_jwks_metadata, conditional_response_etag_is_unique_and_strong) {
     CHECK(!tag.len.value());
 }
 
+TEST(remote_jwks_metadata, response_header_scans_enforce_stored_slot_count) {
+    ParsedResponse response{};
+    response.status_code = 503;
+    response.header_count = kMaxHeaders;
+    constexpr auto kLast = range_constant<kMaxHeaders - 1>();
+    constexpr auto kBeforeLast = kLast - range_constant<1>();
+    kLast.at(response.headers) = {lit_str("eTaG"), lit_str("\"last\""), {}};
+    kBeforeLast.at(response.headers) = {lit_str("Retry-After"), lit_str("4000000000"), {}};
+    Str tag{};
+    CHECK(jwks_response_etag(response, tag));
+    CHECK(tag.eq(lit_str("\"last\"")));
+    CHECK_EQ(jwks_response_retry_after(response, UINT32_MAX), 4000000000u);
+
+    response.headers[0] = {lit_str("ETag"), lit_str("\"first\""), {}};
+    CHECK_FALSE(jwks_response_etag(response, tag));
+    CHECK(tag.eq(lit_str("\"first\"")));
+
+    response.header_count = kMaxHeaders + 1;
+    CHECK_FALSE(jwks_response_etag(response, tag));
+    CHECK(tag.ptr == nullptr && tag.empty());
+    CHECK_EQ(jwks_response_retry_after(response, UINT32_MAX), 0u);
+}
+
 TEST(remote_jwks_metadata, ipv6_configuration_is_bounded_to_one_family) {
     const auto load = [](const char* address, const char* dns_fields, RemoteJwks& policy) {
         char input[1024];
@@ -1054,4 +1186,8 @@ TEST(remote_jwks_metadata, dual_stack_allowlist_requires_both_families) {
     CHECK(!load(R"(["::1"])", policy));
     CHECK(!load(R"(["192.0.2.1","::ffff:192.0.2.2"])", policy));
     CHECK(!load(R"(["192.0.2.1","::1","0:0:0:0:0:0:0:1"])", policy));
+    CHECK_FALSE(load(
+        R"(["::1","192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4","192.0.2.5","192.0.2.6","0:0:0:0:0:0:0:1"])",
+        policy));
+    CHECK_EQ(policy.allowed_count, 0u);
 }

@@ -24,9 +24,11 @@ namespace rut::hpack {
 
 // --- Huffman (§5.2 / App. B) ---
 
-// Number of octets needed for bits code bits; bits must be in [0, INT64_MAX - 7].
+// Return the padded octet count, or -1 outside [0, INT64_MAX - 7].
 [[nodiscard]] constexpr i64 huffman_encoded_bytes_from_bits(i64 bits) {
-    return (bits + 7) / 8;
+    range_int<0, INT64_MAX - 6> count;
+    if (!count.try_set(bits)) return -1;
+    return (count + range_constant<7>()).divided_by<8>().value();
 }
 
 // Reject negative lengths and lengths whose worst-case 30-bit codes cannot

@@ -1,4 +1,5 @@
 #include "concurrency_reference.h"
+#include "rut/common/range_int.h"
 #include "rut/compiler/concurrency_verifier.h"
 #include "test.h"
 
@@ -538,6 +539,199 @@ TEST(ConcurrencyVerifier, SynchronizationReferenceCasesHaveExpectedVerdicts) {
         CHECK_EQ(result.issue, expected[i]);
         if (!result.ok) replay(_tc, fixture.model, result);
     }
+}
+
+TEST(ConcurrencyVerifier, WorkBudgetIncludesFailedCheckAndAcceptsFullUnsignedDomain) {
+    Action actions[] = {step(0, 0, 1), step(0, 1, 2)};
+    Invariant invariant{};
+    Model model{};
+    model.actor_count = 1;
+    model.actors[0] = {3, 0, 2};
+    model.actions = actions;
+    model.action_count = 2;
+    model.invariants = &invariant;
+    model.invariant_count = 1;
+    for (i64 budget = 0; budget <= 5; ++budget) {
+        Limits limits{3, 2};
+        range_int<0, 6> admitted;
+        REQUIRE(admitted.try_set(budget));
+        limits.action_checks = admitted.to_u64();
+        const auto result = check(model, limits);
+        CHECK_EQ(result.ok, budget == 5);
+        CHECK_EQ(result.issue, budget == 5 ? Issue::None : Issue::WorkLimit);
+        CHECK_EQ(result.work_count, budget == 5 ? 5u : admitted.to_u64() + 1);
+        if (!result.ok) replay(_tc, model, result);
+    }
+    const decltype(Limits::action_checks) large[] = {INT64_MAX, u64{1} << 63, UINT64_MAX};
+    for (auto budget : large) {
+        Limits limits{3, 2};
+        limits.action_checks = budget;
+        const auto result = check(model, limits);
+        CHECK(result.ok);
+        CHECK_EQ(result.work_count, 5u);
+        CHECK_EQ(result.state_count, 3u);
+        CHECK_EQ(result.edge_count, 2u);
+    }
+}
+
+TEST(ConcurrencyVerifier, FullStateTableStillDeduplicatesExistingTargets) {
+    Action actions[1024]{};
+    for (auto& action : actions) action = step(0, 0, 1);
+    Model model{};
+    model.actor_count = 1;
+    model.actors[0] = {2, 0, 1};
+    model.actions = actions;
+    model.action_count = 1024;
+    auto result = check(model, {2, 1024, UINT64_MAX});
+    CHECK(result.ok);
+    CHECK_EQ(result.state_count, 2u);
+    CHECK_EQ(result.edge_count, 1024u);
+    CHECK_EQ(result.work_count, 1024u);
+    result = check(model, {2, 1023, UINT64_MAX});
+    CHECK_EQ(result.issue, Issue::EdgeLimit);
+    CHECK_EQ(result.state_count, 2u);
+    CHECK_EQ(result.edge_count, 1023u);
+    CHECK_EQ(result.work_count, 1024u);
+    replay(_tc, model, result);
+}
+
+TEST(ConcurrencyVerifier, MaximumActorLocationSumKeepsLastBucketReachable) {
+    Model model{};
+    model.actor_count = kMaxActors;
+    for (auto& actor : model.actors) actor = {UINT16_MAX, UINT16_MAX - 1, UINT16_MAX - 1};
+    model.actors[kMaxActors - 1].initial = UINT16_MAX - 2;
+    Action action = step(kMaxActors - 1, UINT16_MAX - 2, UINT16_MAX - 1);
+    action.fairness = 63;
+    model.actions = &action;
+    model.action_count = 1;
+    model.weak_fairness = u64{1} << 63;
+    const auto result = check(model, {2, 1, UINT64_MAX});
+    CHECK(result.ok);
+    CHECK_EQ(result.state_count, 2u);
+    CHECK_EQ(result.edge_count, 1u);
+    CHECK_EQ(result.work_count, 1u);
+}
+
+TEST(ConcurrencyVerifier, HighestFairnessBitRetainsExecutableLasso) {
+    Action actions[] = {step(0, 0, 1), step(0, 1, 0), step(0, 1, 2)};
+    for (auto& action : actions) action.fairness = 63;
+    Model model{};
+    model.actor_count = 1;
+    model.actors[0] = {3, 0, 2};
+    model.actions = actions;
+    model.action_count = 3;
+    model.weak_fairness = u64{1} << 63;
+    const auto result = check(model, {3, 3, UINT64_MAX});
+    CHECK_EQ(result.issue, Issue::Livelock);
+    CHECK_FALSE(result.trace_truncated);
+    CHECK(result.cycle_start != kNoIndex);
+    replay(_tc, model, result);
+}
+
+TEST(ConcurrencyVerifier, CounterexampleBoundaryKeepsTerminalCountAndTruncation) {
+    Action actions[128]{};
+    range_int<0, 128> i;
+    for (;;) {
+        actions[i.index()] = step(0,
+                                  i.to<decltype(Action::from)>(),
+                                  (i + range_constant<1>()).to<decltype(Action::to)>());
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    for (i64 length = 127; length <= 128; ++length) {
+        Model model{};
+        model.actor_count = 1;
+        model.actors[0] = {130, 0, 129};
+        model.actions = actions;
+        range_int<127, 129> count;
+        REQUIRE(count.try_set(length));
+        model.action_count = count.to<decltype(model.action_count)>();
+        const auto result = check(model, {130, 128, UINT64_MAX});
+        CHECK_EQ(result.issue, Issue::Deadlock);
+        CHECK_EQ(result.trace_count, Result::kMaxTrace);
+        CHECK_EQ(result.trace_truncated, length == 128);
+        CHECK_EQ(result.cycle_start, kNoIndex);
+        replay(_tc, model, result);
+    }
+}
+
+TEST(ConcurrencyVerifier, OversizedModelAndLimitsRefuseBeforeArrayTraversal) {
+    Action action = step(0, 0, 1);
+    Invariant invariant{};
+    Model model{};
+    model.actor_count = 1;
+    model.actors[0] = {2, 0, 1};
+    model.actions = &action;
+    model.action_count = 1;
+    model.invariants = &invariant;
+    model.invariant_count = 1;
+    CHECK_EQ(check(model, {(1u << 20) + 1, 1}).issue, Issue::InvalidModel);
+    CHECK_EQ(check(model, {1, (1u << 24) + 1}).issue, Issue::InvalidModel);
+    model.action_count = (1u << 20) + 1;
+    CHECK_EQ(check(model, {2, 1}).issue, Issue::InvalidModel);
+    model.action_count = 1;
+    model.invariant_count = 1025;
+    CHECK_EQ(check(model, {2, 1}).issue, Issue::InvalidModel);
+}
+
+TEST(ConcurrencyVerifier, WaitBuilderKeepsDerivedBoundsAndOperationIds) {
+    const u8 masks[] = {1, 3};
+    for (auto first : masks) {
+        for (auto second : masks) {
+            WaitProtocolModel protocol{};
+            REQUIRE(build_wait_protocol_model(first, second, protocol));
+            range_int<2, 5> operations;
+            REQUIRE(operations.try_set(protocol.operation_count));
+            CHECK_EQ(protocol.model.action_count,
+                     (operations.scaled_by<9>() + range_constant<9>())
+                         .to<decltype(Model::action_count)>());
+            CHECK_EQ(protocol.model.invariant_count,
+                     (operations + range_constant<1>()).to<decltype(Model::invariant_count)>());
+            CHECK_EQ(protocol.model.actor_count,
+                     (operations + range_constant<1>()).to<decltype(Model::actor_count)>());
+            CHECK_EQ(protocol.model.actors[0].location_count,
+                     (operations + range_constant<6>()).to<decltype(Actor::location_count)>());
+            CHECK_EQ(protocol.model.actors[0].terminal,
+                     (operations + range_constant<5>()).to<decltype(Actor::terminal)>());
+            CHECK_EQ(protocol.reclaim_action + 1, protocol.model.action_count);
+            for (range_int<0, 4> operation;;) {
+                if (operation < operations.value()) {
+                    CHECK(protocol.win_actions[operation.index()] < protocol.model.action_count);
+                    CHECK(protocol.drain_actions[operation.index()] < protocol.model.action_count);
+                    CHECK(protocol.cancel_ack_actions[operation.index()] <
+                          protocol.model.action_count);
+                    CHECK_EQ(protocol.actions[protocol.win_actions[operation.index()]].actor,
+                             (operation + range_constant<1>()).to<decltype(Action::actor)>());
+                    CHECK_EQ(protocol.actions[protocol.win_actions[operation.index()]].fairness,
+                             operation.to<decltype(Action::fairness)>());
+                } else {
+                    CHECK_EQ(protocol.win_actions[operation.index()], kNoIndex);
+                    CHECK_EQ(protocol.drain_actions[operation.index()], kNoIndex);
+                    CHECK_EQ(protocol.cancel_ack_actions[operation.index()], kNoIndex);
+                }
+                if (!operation.try_set((operation + range_constant<1>()).value())) break;
+            }
+        }
+    }
+}
+
+TEST(ConcurrencyVerifier, WaitBuilderInvalidReuseResetsPublishedStateAndKeepsBacking) {
+    WaitProtocolModel protocol{};
+    REQUIRE(build_wait_protocol_model(3, 3, protocol));
+    const auto saved = protocol.actions[0];
+    CHECK_FALSE(build_wait_protocol_model(7, 1, protocol));
+    CHECK_EQ(protocol.model.actor_count, 0u);
+    CHECK_EQ(protocol.model.action_count, 0u);
+    CHECK_EQ(protocol.model.invariant_count, 0u);
+    CHECK(protocol.model.actions == nullptr);
+    CHECK_EQ(protocol.operation_count, 0u);
+    CHECK_EQ(protocol.reclaim_action, kNoIndex);
+    for (auto id : protocol.win_actions) CHECK_EQ(id, kNoIndex);
+    for (auto id : protocol.drain_actions) CHECK_EQ(id, kNoIndex);
+    for (auto id : protocol.cancel_ack_actions) CHECK_EQ(id, kNoIndex);
+    CHECK_EQ(protocol.actions[0].from, saved.from);
+    CHECK_EQ(protocol.actions[0].to, saved.to);
+    CHECK_EQ(protocol.actions[0].set, saved.set);
+    CHECK_EQ(protocol.actions[0].assert_clear, saved.assert_clear);
 }
 
 int export_reference(const char* name) {

@@ -171,17 +171,37 @@ inline bool collected_element_layout(const Type* type, CollectedElementLayout* o
     if (type->kind != TypeKind::Struct || !type->struct_def || !type->struct_def->field_count ||
         type->struct_def->field_count > 8)
         return false;
+    const auto aligned_width =
+        [](range_int<0, 513> width, range_int<1, 17> alignment, range_int<0, 528>* result) {
+            const auto mask = alignment - range_constant<1>();
+            const auto padded = width + mask;
+            return result->try_set(padded.to_u64() & ~mask.to_u64());
+        };
     for (u32 i = 0; i < type->struct_def->field_count; ++i) {
         CollectedElementLayout field{};
         if (!collected_element_layout(type->struct_def->fields()[i].type, &field, depth + 1))
             return false;
-        if (field.alignment > out->alignment) out->alignment = field.alignment;
-        out->width = (out->width + field.alignment - 1) & ~(field.alignment - 1);
-        out->width += field.width;
-        out->strings += field.strings;
+        range_int<0, 513> width, field_width;
+        range_int<0, 17> strings, field_strings;
+        range_int<1, 17> alignment, field_alignment;
+        if (!width.try_set(out->width) || !field_width.try_set(field.width) ||
+            !strings.try_set(out->strings) || !field_strings.try_set(field.strings) ||
+            !alignment.try_set(out->alignment) || !field_alignment.try_set(field.alignment))
+            return false;
+        alignment = alignment.max(field_alignment);
+        out->alignment = alignment.to<decltype(out->alignment)>();
+        range_int<0, 528> padded;
+        if (!aligned_width(width, field_alignment, &padded)) return false;
+        out->width = (padded + field_width).to<decltype(out->width)>();
+        out->strings = (strings + field_strings).to<decltype(out->strings)>();
         if (out->width > 512 || out->strings > 16) return false;
     }
-    out->width = (out->width + out->alignment - 1) & ~(out->alignment - 1);
+    range_int<0, 513> width;
+    range_int<1, 17> alignment;
+    if (!width.try_set(out->width) || !alignment.try_set(out->alignment)) return false;
+    range_int<0, 528> padded;
+    if (!aligned_width(width, alignment, &padded)) return false;
+    out->width = padded.to<decltype(out->width)>();
     return out->width <= 512;
 }
 inline bool collected_element_type(const Type* type) {
@@ -544,8 +564,9 @@ struct Block {
 
     // Returns the terminator if the block is properly terminated, nullptr otherwise.
     const Instruction* terminator() const {
-        if (inst_count == 0) return nullptr;
-        const Instruction* last = &insts[inst_count - 1];
+        range_int<1, __int128_t{UINT32_MAX} + 1> count;
+        if (!count.try_set(inst_count)) return nullptr;
+        const Instruction* last = &insts[(count - range_constant<1>()).index()];
         return last->is_terminator() ? last : nullptr;
     }
 };

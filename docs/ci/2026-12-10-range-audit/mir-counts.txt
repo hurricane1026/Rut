@@ -1,0 +1,53 @@
+MIR block planning, match arms and static loop positions
+
+Base 4c28b5bebf05e524b93f31ef3de6ce023a24bad7
+Scope src/compiler/mir_build.cc and tests/test_frontend.cc
+
+Block planning
+A range_int count admits zero through MirFunction::kMaxBlocks (32). A
+reservation validates the requested size before forming the sum. An
+out-of-capacity reservation leaves the count unchanged, records the failing
+span, and prevents consumption of an incomplete plan. Static loop failures
+retain the block-budget diagnostic. Four route layouts now share test,
+guard, failure, body and fallback block assignment. Nested terminal
+decisions contribute to the same bounded total.
+
+The match layout requires a nonempty arm list within its declared capacity.
+Guard-match storage validates the offset plus count in a widened range
+before forming a view. Two guard binding paths share a checked FixedVec.
+The two-arm HTTP race check validates each arm and requires an HTTP arm.
+The ordinal used for resume dispatch cannot exceed the wait capacity.
+
+Loop positions
+A stable insertion sort replaces three separate scans. Equal source
+positions preserve emission order, with the existing bind/guard exception.
+The sorted steps no longer require a separate sequence counter. Unrolled
+iterations remember their assigned slots, validate relative positions
+before storing them, and widen the base plus relative offset before
+selecting a control-flow target. Loop-local array resolution keeps a
+bounded depth and the existing cycle cutoff.
+
+Verification
+The new frontend tests exercise a full 32-block function and one extra
+wait. They check the final guard edge, return status and resume target.
+They also reject empty and oversized route matches, a wrapped guard start,
+zero and oversized guard counts and a range crossing the end of storage.
+All eight frontend shards passed
+(1,776 tests and 30,637 checks).
+The RIR, compiler node pool and runtime dependency CTest targets passed.
+The sanitizer run instrumented mir_build.cc with address, undefined
+behavior and bounds checks. Other translation units used the Debug build.
+The instrumented run passed 36 selected tests and 360 checks.
+Linux Debug, JIT and eBPF disabled. Remote CI is outside this report.
+
+Inventory
+2,269 -> 2,056 positions. 213 removed, zero added.
+Removed operations were 59 ++, 21 -, 113 +, 20 +=.
+2,049 positions are unannotated.
+The Clang arithmetic inventory for src/compiler/mir_build.cc is empty.
+The gate used the existing proof base and plugin, 103,308 guard cases,
+144 production compilation commands and 321 commands for cast coverage.
+The fixed-width type and changed-region format checks passed.
+categories.py rechecks the unannotated inventory using rg and diagnostic
+byte columns. The 250 remaining historical member steps are unchanged.
+These counts describe diagnostic locations. Other files remain under review.

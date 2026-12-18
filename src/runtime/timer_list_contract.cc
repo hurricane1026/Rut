@@ -65,12 +65,17 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
 [[nodiscard]] consteval bool timer_list_contract() {
     constexpr Action kActions[] = {
         Action::ArmFirst, Action::ArmSecond, Action::Detach, Action::Rotate};
-    for (u16 first = 0; first <= 3; ++first)
-        for (u16 second = 0; (range_int(first) + range_int(second)).value() <= 3; ++second)
+    range_int<0, 121> cases;
+    for (range_int<0, 5> first; first <= 3; ++first)
+        for (range_int<0, 5> second; (first + second).value() <= 3; ++second)
             for (i64 selected = 0; selected < 3; ++selected)
-                for (const Action kAction : kActions)
-                    if (!timer_list_transition(first, second, selected, kAction)) return false;
-    return true;
+                for (const Action kAction : kActions) {
+                    ++cases;
+                    if (!timer_list_transition(
+                            first.to<u16>(), second.to<u16>(), selected, kAction))
+                        return false;
+                }
+    return cases == 120;
 }
 
 static_assert(timer_list_contract(), "Timer list transition broke slot membership or link order");

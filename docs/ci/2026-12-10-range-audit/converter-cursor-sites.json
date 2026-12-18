@@ -1,0 +1,461 @@
+{
+  "base": "1b58aaef7274055bbd0c2184f7759a5d8afc60de",
+  "source": "src/nginx/converter.cc",
+  "source_sha256": "8eecf09a9099061a35d3021359b134eac32ea12582da7ac871e66a9f4e7e8521",
+  "removed_input_line_column_operator": [
+    [
+      175,
+      98,
+      "++"
+    ],
+    [
+      177,
+      78,
+      "++"
+    ],
+    [
+      277,
+      16,
+      "++"
+    ],
+    [
+      283,
+      16,
+      "++"
+    ],
+    [
+      369,
+      52,
+      "-"
+    ],
+    [
+      496,
+      51,
+      "-"
+    ],
+    [
+      497,
+      54,
+      "-"
+    ],
+    [
+      543,
+      15,
+      "++"
+    ],
+    [
+      589,
+      21,
+      "-"
+    ],
+    [
+      596,
+      32,
+      "-"
+    ],
+    [
+      602,
+      28,
+      "<<"
+    ],
+    [
+      603,
+      12,
+      "++"
+    ],
+    [
+      1098,
+      62,
+      "-"
+    ],
+    [
+      1119,
+      11,
+      "++"
+    ],
+    [
+      1139,
+      11,
+      "++"
+    ],
+    [
+      1147,
+      16,
+      "+"
+    ],
+    [
+      1452,
+      50,
+      "-"
+    ],
+    [
+      1457,
+      50,
+      "+"
+    ],
+    [
+      1457,
+      84,
+      "++"
+    ]
+  ],
+  "remaining_line_column_operator_source": [
+    [
+      146,
+      65,
+      "+",
+      "return reinterpret_cast<uintptr_t>(text.ptr) == source_base + span.start;"
+    ],
+    [
+      155,
+      21,
+      "+",
+      "source_base + offset);"
+    ],
+    [
+      327,
+      52,
+      "-",
+      "const uintptr_t source_base = listener_address - listener.value_span.start;"
+    ],
+    [
+      499,
+      48,
+      "-",
+      "const uintptr_t source_base = path_address - location.path_span.start;"
+    ],
+    [
+      522,
+      59,
+      "-",
+      "*trusted_source_at(source_base, location.span.end - 1u) != '}' ||"
+    ],
+    [
+      524,
+      46,
+      "+",
+      "source_base, location.span.start + 8u, location.path_span.start))"
+    ],
+    [
+      537,
+      69,
+      "-",
+      "source_base, cursor, hide_inventory ? location.span.end - 1u : first_directive_start) ||"
+    ],
+    [
+      538,
+      37,
+      "-",
+      "cursor >= location.span.end - 1u || *trusted_source_at(source_base, cursor) != '{' ||"
+    ],
+    [
+      540,
+      60,
+      "+",
+      "(!trusted_source_gap_is_exact(source_base, cursor + 1u, first_directive_start) ||"
+    ],
+    [
+      541,
+      87,
+      "-",
+      "!trusted_source_gap_is_exact(source_base, proxy.span.end, location.span.end - 1u))))"
+    ],
+    [
+      545,
+      56,
+      "-",
+      "*trusted_source_at(source_base, proxy.span.end - 1u) != ';')"
+    ],
+    [
+      547,
+      31,
+      "+",
+      "cursor = proxy.span.start + 10u;"
+    ],
+    [
+      548,
+      73,
+      "-",
+      "if (!advance_trusted_source_gap(source_base, cursor, proxy.span.end - 1u) ||"
+    ],
+    [
+      549,
+      34,
+      "-",
+      "cursor >= proxy.span.end - 1u)"
+    ],
+    [
+      552,
+      36,
+      "-",
+      "while (cursor < proxy.span.end - 1u &&"
+    ],
+    [
+      558,
+      80,
+      "-",
+      "if (!trusted_source_gap_is_exact(source_base, endpoint_end, proxy.span.end - 1u))"
+    ],
+    [
+      639,
+      56,
+      "-",
+      "*trusted_source_at(source_base, proxy.span.end - 1u) != ';')"
+    ],
+    [
+      641,
+      43,
+      "+",
+      "u32 endpoint_start = proxy.span.start + 10u;"
+    ],
+    [
+      645,
+      86,
+      "-",
+      "!trusted_source_gap_is_exact(source_base, proxy.uri_span.end, proxy.span.end - 1u))"
+    ],
+    [
+      676,
+      58,
+      "+",
+      "listener.value_span.start <= listener.span.start + 6u ||"
+    ],
+    [
+      687,
+      49,
+      "-",
+      "const uintptr_t source_base = value_address - listener.value_span.start;"
+    ],
+    [
+      697,
+      59,
+      "-",
+      "*trusted_source_at(source_base, listener.span.end - 1u) != ';' ||"
+    ],
+    [
+      699,
+      46,
+      "+",
+      "source_base, listener.span.start + 6u, listener.value_span.start) ||"
+    ],
+    [
+      700,
+      94,
+      "-",
+      "!trusted_source_gap_is_exact(source_base, listener.value_span.end, listener.span.end - 1u))"
+    ],
+    [
+      851,
+      48,
+      "-",
+      "const uintptr_t source_base = path_address - location.path_span.start;"
+    ],
+    [
+      949,
+      57,
+      "-",
+      "const uintptr_t source_base = fallback_path_address - fallback.path_span.start;"
+    ],
+    [
+      979,
+      62,
+      "+",
+      "reinterpret_cast<uintptr_t>(response.target.ptr) + kAuthorityOffset ||"
+    ],
+    [
+      985,
+      62,
+      "+",
+      "reinterpret_cast<uintptr_t>(response.target.ptr) + kPathOffset ||"
+    ],
+    [
+      1058,
+      66,
+      "-",
+      "const uintptr_t fallback_source_base = fallback_path_address - fallback.path_span.start;"
+    ],
+    [
+      1059,
+      53,
+      "-",
+      "const uintptr_t path_source_base = path_address - location.path_span.start;"
+    ],
+    [
+      1121,
+      38,
+      "+",
+      "u32 cursor = location.span.start + 8u;"
+    ],
+    [
+      1178,
+      84,
+      "+",
+      "const char after_keyword = *trusted_source_at(source_base, response.span.start + 6u);"
+    ],
+    [
+      1179,
+      91,
+      "-",
+      "const char before_status = *trusted_source_at(source_base, response.status_span.start - 1u);"
+    ],
+    [
+      1180,
+      79,
+      "-",
+      "const char terminator = *trusted_source_at(source_base, response.span.end - 1u);"
+    ],
+    [
+      1185,
+      53,
+      "-",
+      "const u32 before_terminator = response.span.end - 1u;"
+    ],
+    [
+      1191,
+      46,
+      "+",
+      "source_base, response.span.start + 6u, response.status_span.start) ||"
+    ],
+    [
+      1210,
+      29,
+      "+",
+      "if (i == 0 || i + 1 == body.len.value()) return false;"
+    ],
+    [
+      1301,
+      66,
+      "-",
+      "const uintptr_t fallback_source_base = fallback_path_address - fallback.path_span.start;"
+    ],
+    [
+      1302,
+      53,
+      "-",
+      "const uintptr_t path_source_base = path_address - location.path_span.start;"
+    ],
+    [
+      1303,
+      53,
+      "-",
+      "const uintptr_t body_source_base = body_address - response.body_span.start;"
+    ],
+    [
+      1344,
+      89,
+      "-",
+      "const char opening_quote = *trusted_source_at(source_base, response.body_span.start - 1u);"
+    ],
+    [
+      1436,
+      56,
+      "-",
+      "*trusted_source_at(source_base, proxy.span.end - 1u) != ';')"
+    ],
+    [
+      1439,
+      43,
+      "+",
+      "u32 argument_start = proxy.span.start + 10u;"
+    ],
+    [
+      1440,
+      84,
+      "-",
+      "const u32 argument_end = proxy.has_uri ? proxy.uri_span.start : proxy.span.end - 1u;"
+    ],
+    [
+      1449,
+      46,
+      "-",
+      "while (endpoint_end < proxy.span.end - 1u &&"
+    ],
+    [
+      1458,
+      82,
+      "-",
+      "return trusted_source_gap_is_exact(source_base, suffix_start, proxy.span.end - 1u);"
+    ],
+    [
+      1464,
+      58,
+      "-",
+      "*trusted_source_at(source_base, timeout.span.end - 1u) != ';' ||"
+    ],
+    [
+      1466,
+      45,
+      "+",
+      "source_base, timeout.span.start + 18u, timeout.value_span.start) ||"
+    ],
+    [
+      1467,
+      92,
+      "-",
+      "!trusted_source_gap_is_exact(source_base, timeout.value_span.end, timeout.span.end - 1u))"
+    ],
+    [
+      1472,
+      64,
+      "-",
+      "*trusted_source_at(source_base, timeout.value_span.end - 1u) != 's')"
+    ],
+    [
+      1520,
+      16,
+      "+",
+      "19 + header.name.len.value() ||"
+    ],
+    [
+      1567,
+      52,
+      "-",
+      "const uintptr_t source_base = listener_address - listener.value_span.start;"
+    ],
+    [
+      1629,
+      59,
+      "-",
+      "*trusted_source_at(source_base, location.span.end - 1u) != '}' ||"
+    ],
+    [
+      1631,
+      46,
+      "+",
+      "source_base, location.span.start + 8u, location.path_span.start))"
+    ],
+    [
+      1664,
+      57,
+      "-",
+      "*trusted_source_at(source_base, header.span.end - 1u) != ';' ||"
+    ],
+    [
+      1666,
+      44,
+      "+",
+      "source_base, header.span.start + 17u, header.name_span.start) ||"
+    ],
+    [
+      1667,
+      89,
+      "-",
+      "!trusted_source_gap_is_exact(source_base, header.name_span.end, header.span.end - 1u) ||"
+    ]
+  ],
+  "project_operators": {
+    "<<": 66,
+    "-": 190,
+    "++": 270,
+    "+": 270,
+    "/": 8,
+    "+=": 40,
+    "-=": 6,
+    "*": 29,
+    "*=": 2,
+    "--": 42,
+    "%": 15,
+    "unary -": 2,
+    ">>": 6
+  }
+}

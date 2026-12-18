@@ -1046,6 +1046,8 @@ TEST(websocket, iouring_deadline_reuses_precise_throttle_owner_until_cancel_reti
     conn->throttle_down_bps = 1;
     conn->throttle_tat_ns = monotonic_ns() + 60'000'000'000ull;
     REQUIRE(loop->arm_throttle_timer(*conn, 60'000'000'000ull));
+    CHECK_EQ(conn->yield_timespec.tv_sec, 60);
+    CHECK_EQ(conn->yield_timespec.tv_nsec, 0);
     ws_arm_shutdown_deadline(loop, *conn);
     const u32 kOwnerGeneration = conn->yield_timer_gen;
     const u32 kOwnerCount = conn->pending_ops;

@@ -1,0 +1,77 @@
+Bounded ++/-- proof and wider loop counters (follow-up to 113851fea)
+
+The detector now checks the direction-specific storage margin for local ++/--.
+Strict upper/lower comparisons, inclusive bounds inside the carrier type,
+range_int comparisons/getters, stable aliases, and one-time bounded initializers
+are recognized. for and while guards are rechecked for each iteration. The final
+step must fit even when its value is used only to fail the next condition.
+
+A proper subrange alone is insufficient: decrementing a u8 in [0,254] may
+underflow, and incrementing a u8 in [1,255] may overflow. Inclusive INT64_MAX or
+INT64_MIN and unsigned decrement at zero remain diagnosed. Escaped counters,
+multiple writes, mutable aliases, postconditions, opaque comparisons, and jumps
+that can bypass or repeat a guard remain conservative.
+
+Runtime migration
+- HPACK trie/FSM/static/dynamic lookup counters use i64. Compact node fields and
+  protocol indices retain bounded range_int conversions; dynamic entry offsets
+  derive from one bounded position instead of an additional narrow counter.
+- WebSocket length-byte loops and mask clearing use i64; byte indices and shifts
+  retain their actual [0,8) range at conversion boundaries.
+- HTTP token construction uses an i64 counter with a [0,8) bounded index/shift.
+- SlabPool initialization uses i64 against its unsigned 32-bit capacity, with a
+  bounded conversion back to the existing index layout.
+- AGENTS.md records the wider-counter rule, including the terminal step.
+
+Regression and native validation
+- 12,288 exhaustive signed/unsigned byte comparison cases: 6,144 unsafe endpoint
+  cases diagnosed, 6,144 safe cases accepted (independent endpoint oracle).
+- Fixed fixtures cover for/while, range_int bounds, both directions, templates,
+  default parameters, mutation, alias/capture/reference escape, goto, computed
+  goto, asm goto, and switch dispatch across guards.
+- Four real-driver probes, 29 CI control unit tests, lexical 32-bit gate,
+  clang-format 20.1.8, Python syntax, and git diff --check passed.
+- Fresh Debug runtime build with Clang 22.1.8 and pinned static OpenSSL passed.
+  Five runtime tests (HPACK, HPACK differential, HTTP parser, WebSocket, arena),
+  no-C++ dependency check, and two CLI backend/capacity tests passed (8 CTests).
+  ELF NEEDED entries are libc and libgcc_s only. Static-runtime mode was not
+  enabled, so the static-runtime no-dynamic-dependency test was not run.
+
+Scope and evidence
+The original 5,284-site classification is preserved as a historical snapshot in
+step-results.tar.gz, including every row's operator, function and AST context.
+Its overlapping context tags are review aids, not safety proofs. Line numbers
+refer to 113851fea before the follow-up runtime migration.
+
+The current rg loop candidate list has 2,253 lines, including range-for bindings,
+small bounded counters, and while-condition steps. It is a broad text search,
+not an exact count of unsafe counters or outstanding migrations. This patch
+migrates the named runtime paths; it does not mechanically widen every match.
+Other legacy arithmetic remains an explicit review backlog, not a safety waiver.
+
+Full cloud CI, Docker oracles, native macOS, LLVM 20 plugin compilation, release,
+and sanitizer runtime builds were not executed for this follow-up. The complete
+policy scan uses Clang 22 and remapped existing generated dependency headers;
+the separate fresh native build validates the changed runtime implementation.
+The initial review.txt/results.tar.gz remain historical results for 113851fea.
+
+Final policy results
+The full policy audit passed: 144 production / 321 total compile commands,
+covering all 352 tracked Linux production files (three kqueue files excluded).
+Inventories for unsigned-buffer arithmetic, unproven u64-to-i64 conversions,
+explicit-i64 conversions, and unchecked range narrowing remain empty. The
+runtime matcher audit passed all 76 TUs: 3,848 arithmetic inventory locations,
+zero findings.
+
+On the SAME migrated source, the old detector reports 5,291 first-party native
+arithmetic sites; the new detector reports 4,864. It proves 432 previously
+reported steps and conservatively re-exposes five C crypto loops containing
+outgoing goto paths. These five were not introduced arithmetic defects; this
+analysis does not infer that their jumps only leave the guarded scope.
+
+The final 4,864 inventory rows include 14 local proof annotations and 4,850
+unannotated legacy entries requiring further review or migration. Relative to
+the initial 5,284 unannotated snapshot the decrease is 434, including source
+migration, added local proof, and detector changes; use the same-source delta
+above to assess the detector alone. None of these inventories proves every
+remaining operation safe, and the migration gate is not a blanket waiver.

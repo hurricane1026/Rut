@@ -19,44 +19,60 @@ namespace prom_detail {
 struct Writer {
     char* buf;
     i64 cap;
-    i64 len = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> len;
     bool ok = true;
 
     void ch(char c) {
-        if (len < cap)
-            buf[len] = c;
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set((len + range_constant<1>()).value())) {
+            ok = false;
+            return;
+        }
+        const auto slot = next - range_constant<1>();
+        if (slot < cap)
+            buf[slot.index()] = c;
         else
             ok = false;
-        len++;
+        len = next;
     }
     void str(const char* s) {
         while (*s != '\0') ch(*s++);
     }
     void u64v(u64 v) {
         char tmp[20];
-        i64 n = 0;
-        if (v == 0) {
-            ch('0');
-            return;
+        const Str digits = format_unsigned_integer(v, tmp);
+        range_int<1, 21> length;
+        if (!length.try_set(digits.len.value()))
+            RUT_TRAP("prometheus u64 formatter length escaped its range");
+        range_int<0, kFormatIntegerBufferSize> index;
+        while (index.value() < length.value()) {
+            ch(digits.ptr[index.index()]);
+            const auto next = index + range_constant<1>();
+            if (next.value() == length.value()) break;
+            if (!index.try_set(next.value())) {
+                RUT_TRAP("prometheus u64 formatter cursor escaped its range");
+            }
         }
-        while (v > 0) {
-            tmp[n++] = last_decimal_digit(v);
-            v /= 10;
-        }
-        while (n > 0) ch(tmp[--n]);
     }
     // Append microseconds as a fixed-point seconds value: <int>.<6-digit frac>.
     void seconds_from_us(u64 us) {
-        u64v(us / 1'000'000ull);
+        u64v(bounded_quotient<1'000'000>(us).to_u64());
         ch('.');
-        u32 frac = static_cast<u32>(us % 1'000'000ull);
+        auto frac = bounded_remainder<1'000'000>(us);
         // Zero-pad to 6 digits.
         char d[6];
-        for (i32 i = 5; i >= 0; i--) {
-            d[i] = last_decimal_digit(frac);
-            frac /= 10;
+        range_int<0, 7> remaining = range_constant<6>();
+        while (remaining > 0) {
+            const auto index = remaining.max(range_constant<1>()) - range_constant<1>();
+            index.at(d) = last_decimal_digit(frac.to_u64());
+            const auto next = frac.divided_by<10>();
+            if (!frac.try_set(next.value())) RUT_TRAP("prometheus fraction escaped its range");
+            remaining = index;
         }
-        for (i64 i = 0; i < 6; i++) ch(d[i]);
+        range_int<0, 6> index;
+        do {
+            ch(index.at(d));
+        } while (index.try_set((index + range_constant<1>()).value()));
     }
 };
 
@@ -231,7 +247,7 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
                 m.memory_connections_used);
 
     decltype(cap) written = 0;
-    return w.ok && range_int{w.len}.to(&written) ? written : 0;
+    return w.ok && w.len.to(&written) ? written : 0;
 }
 
 }  // namespace rut

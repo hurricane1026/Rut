@@ -58,6 +58,7 @@ TEST(auth, basic_canonical_encoding_and_password_colons) {
                                        lit_str("u:p\0"),
                                        lit_str("u:p\x7f")};
     for (Str value : invalid_credentials) CHECK(!basic_credentials_valid(value));
+    CHECK(basic_credentials_valid({"u:\x80", 3}));
     CHECK(!basic_matches({nullptr, 99}, lit_str("user:pass")));
 }
 
@@ -82,6 +83,21 @@ TEST(auth, credential_capacity_boundaries) {
     for (char& c : key) c = 'a';
     CHECK(bearer_key_valid({key, kMaxBearerKeyBytes}));
     CHECK(!bearer_key_valid({key, kMaxBearerKeyBytes + 1}));
+    static char token_authorization[kMaxBearerTokenBytes + 8];
+    const char bearer_prefix[] = "Bearer ";
+    __builtin_memcpy(token_authorization, bearer_prefix, sizeof(bearer_prefix) - 1);
+    __builtin_memset(
+        token_authorization + sizeof(bearer_prefix) - 1, 'a', kMaxBearerTokenBytes + 1);
+    CHECK_EQ(bearer_token({token_authorization, 7 + kMaxBearerTokenBytes}).len,
+             kMaxBearerTokenBytes);
+    CHECK(bearer_token({token_authorization, 7 + kMaxBearerTokenBytes + 1}).ptr == nullptr);
+    __builtin_memcpy(token_authorization, bearer_prefix, sizeof(bearer_prefix) - 1);
+    __builtin_memset(token_authorization + sizeof(bearer_prefix) - 1, ' ', kMaxBearerTokenBytes);
+    token_authorization[7 + kMaxBearerTokenBytes] = 'a';
+    CHECK(bearer_token({token_authorization, 7 + kMaxBearerTokenBytes + 1}).eq(lit_str("a")));
+    CHECK(!bearer_key_valid(lit_str("==")));
+    CHECK(!bearer_key_valid(lit_str("=a")));
+    CHECK(bearer_key_valid(lit_str("a==")));
 }
 
 TEST(auth, bearer_token_is_a_bounded_borrowed_view) {
@@ -172,6 +188,31 @@ TEST(auth, hmac_sha256_prefix_is_an_exact_trusted_marker) {
     CHECK(!hmac_sha256_matches(message, key, signature, lit_str("SHA256=")));
     CHECK(!hmac_sha256_matches(message, key, signature, {nullptr, 7}));
     CHECK(!hmac_sha256_matches(message, key, signature, {"x", 65}));
+}
+
+TEST(auth, sha256_hex_boundaries_and_hmac_prefix_capacity) {
+    char digest[64];
+    __builtin_memset(digest, 'a', sizeof(digest));
+    CHECK(sha256_hex_format_valid({digest, sizeof(digest)}));
+    digest[0] = 'A';
+    CHECK(!sha256_hex_format_valid({digest, sizeof(digest)}));
+    digest[0] = 'a';
+    digest[63] = 'G';
+    CHECK(!sha256_hex_format_valid({digest, sizeof(digest)}));
+
+    const Str message = lit_str("Hello, World!");
+    const Str key = lit_str("It's a Secret to Everybody");
+    const char digest_hex[] = "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
+    char prefix[64];
+    char signature[128];
+    __builtin_memset(prefix, 'p', sizeof(prefix));
+    __builtin_memcpy(signature, prefix, sizeof(prefix));
+    __builtin_memcpy(signature + sizeof(prefix), digest_hex, 64);
+    CHECK(hmac_sha256_matches(
+        message, key, {signature, sizeof(signature)}, {prefix, sizeof(prefix)}));
+    CHECK(!hmac_sha256_matches(
+        message, key, {signature, sizeof(signature)}, {prefix, sizeof(prefix) + 1}));
+    CHECK(!hmac_sha256_matches(message, key, {signature, 127}, {prefix, sizeof(prefix)}));
 }
 
 int main(int argc, char** argv) {

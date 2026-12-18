@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/http_parser.h"
 
@@ -55,12 +56,11 @@ namespace rut {
     } else {  // len7 == 127
         if (len < 10) return ParseStatus::Incomplete;
         // §5.2: the most significant bit of a 64-bit length MUST be 0.
-        u64 wire_length = 0;
-        for (u8 i = 0; i < 8; ++i) {
-            const auto kPosition = range_int<2, 3>{} + range_int(i);
-            // RUT_INTEGER_RANGE: each iteration appends one of exactly eight wire bytes.
-            wire_length = (wire_length << 8) | buf[kPosition.index()];
-        }
+        u64 wire_length;
+        __builtin_memcpy(&wire_length, buf + 2, sizeof(wire_length));
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        wire_length = __builtin_bswap64(wire_length);
+#endif
         range_int<0> length;
         if (!length.try_set(wire_length)) return ParseStatus::Error;
         payload_len = length.to<i64>();
@@ -76,7 +76,10 @@ namespace rut {
         header_length = kMaskedLength.to<u32>();
         __builtin_memmove(out->mask_key, buf + range_int{offset}.index(), sizeof(out->mask_key));
     } else {
-        for (i32 i = 0; i < 4; ++i) out->mask_key[i] = 0;
+        for (range_int<0, 4> i;;) {
+            i.at(out->mask_key) = 0;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
     }
 
     out->fin = fin;
@@ -136,12 +139,11 @@ u32 ws_write_header(u8* out,
         offset = 4;
     } else {
         out[1] = bounded_remainder<256>(mask_bit | 127).to<u8>();
-        for (u8 i = 0; i < 8; ++i) {
-            const auto kPosition = range_int<2, 3>{} + range_int(i);
-            const auto kShift = (range_int<7, 8>{} - range_int(i)).scaled_by<8>();
-            // RUT_INTEGER_RANGE: the loop bounds the shift count to [0, 56].
-            out[kPosition.index()] = bounded_remainder<256>(payload_len >> kShift.value()).to<u8>();
-        }
+        u64 wire_length = payload_len;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        wire_length = __builtin_bswap64(wire_length);
+#endif
+        __builtin_memcpy(out + 2, &wire_length, sizeof(wire_length));
         offset = 10;
     }
     if (masked) {

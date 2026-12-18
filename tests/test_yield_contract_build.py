@@ -81,8 +81,8 @@ def main():
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("(node == chain.tail && tail_pinned)", "false"),
-            ('chain.size -= kUsed;',
-             "chain.size = 0;"),
+            ("chain.size = next_size;",
+             "chain.size = {};"),
             ("chain.head = node->next;", "chain.head = nullptr;"),
         ]:
             probe = mutate(root, overlay, source, before, after)
@@ -91,11 +91,12 @@ def main():
             probe.unlink()
         for before, after in [
             ("completed > received ||", ""),
-            ("buffered > INT64_MAX - completed ||", "buffered >= INT64_MAX - completed ||"),
-            ("header > INT64_MAX - received ||", "header >= INT64_MAX - received ||"),
-            ("header + received > INT64_MAX - newly_copied", "header + received >= INT64_MAX - newly_copied"),
-            ("buffered + completed == header + received + newly_copied",
-             "buffered + completed != header + received + newly_copied"),
+            ("buffered > (range_constant<INT64_MAX>() - prior).value()",
+             "buffered >= (range_constant<INT64_MAX>() - prior).value()"),
+            ("buffered < header", "buffered <= header"),
+            ("range_int{received}.max(zero) - prior", "range_int{received}.max(zero) - zero"),
+            ("(present - retained).value() == newly_copied",
+             "(present - retained).value() != newly_copied"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Buffered response violates retained byte accounting", source=source)
@@ -103,8 +104,8 @@ def main():
         for before, after in [
             ("tail->len = tail_size.to<detail::PhysicalExtent>();",
              "tail->len = received.to<detail::PhysicalExtent>();"),
-            ("size = next.value();",
-             "size = tail->len - tail->offset;"),
+            ("size = next;",
+             "(void)size.try_set((range_int{tail->len} - range_int{tail->offset}).value());"),
             ("if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;",
              "tail->dirty_end = tail->len;"),
             ("tail->len = tail_size.to<detail::PhysicalExtent>();",
@@ -134,23 +135,32 @@ def main():
                   source=source)
             probe.unlink()
         for before, after in [
-            ("received < 0 || declared < 0 || result <= 0", "received <= 0 || declared < 0 || result <= 0"),
-            ("result <= 0", "result < 0"),
-            ("received <= kLimit", "received <= kLimit && declared <= kLimit"),
-            ("declared < kMaxBodyI64 ? declared : kMaxBodyI64", "declared"),
-            ("declared < kMaxBodyI64 ? declared : kMaxBodyI64", "kMaxBodyI64"),
-            ("kPositiveResult <= kLimit - received", "kPositiveResult < kLimit - received"),
+            ("if (bounded_received.value() > limit.value()) return false;",
+             "if (bounded_received.value() > limit.value() || bounded_received.value() == 0) return false;"),
+            ("using PositiveResult = range_int<1, __int128_t{INT32_MAX} + 1>;",
+             "using PositiveResult = range_int<0, __int128_t{INT32_MAX} + 1>;"),
+            ("const auto limit = bounded_declared.min(range_constant<kMaxBody>());",
+             "const auto limit = bounded_declared;"),
+            ("const auto limit = bounded_declared.min(range_constant<kMaxBody>());",
+             "const auto limit = range_constant<kMaxBody>();"),
+            ("if (bounded_received.value() > limit.value()) return false;",
+             "if (bounded_received.value() > limit.value() || bounded_declared.value() > limit.value()) return false;"),
+            ("return bounded_result.value() <= remaining.value();",
+             "return bounded_result.value() < remaining.value();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive violates logical body bounds", source=source)
             probe.unlink()
         for before, after in [
-            ("if (received < 0 || received > kMaxBodyI64) return 0;",
-             "if (received <= 0 || received > kMaxBodyI64) return 0;"),
-            ("received > kMaxBodyI64", "received >= kMaxBodyI64"),
-            ("kMaxBodyI64 - received + 1", "kMaxBodyI64 - received"),
-            ("kMaxBodyI64 - received + 1", "kMaxBodyI64 - received + 2"),
-            ("if (!kRoom.try_set", "if (kRoom.try_set"),
+            ("if (!bounded_received.try_set(received)) return 0;",
+             "if (!bounded_received.try_set(received) || received <= 0) return 0;"),
+            ("if (!bounded_received.try_set(received)) return 0;",
+             "if (!bounded_received.try_set(received) || received == kMaxBody) return 0;"),
+            ("if (!bounded_received.try_set(received)) return 0;",
+             "if (bounded_received.try_set(received)) return 0;"),
+            ("remaining + range_constant<1>()", "remaining + range_constant<2>()"),
+            ("return (remaining + range_constant<1>()).template to<decltype(Node::len)>();",
+             "return remaining.template to<decltype(Node::len)>();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/response_body_chain.h", before, after)
             check(compiler, root, overlay, "Direct receive reservation violates body limit", source=source)
@@ -193,7 +203,8 @@ def main():
             ("event.copy_begin == expected_begin &&", ""),
             ("event.result > 0 &&", "event.result >= 0 &&"),
             ("event.copy_witness == IoEventCopyWitness::Full &&", ""),
-            ("event.copy_end - event.copy_begin ==", "event.copy_end - event.copy_begin !="),
+            ("nonnegative_interval_has_size(event.copy_begin, event.copy_end, event.result)",
+             "!nonnegative_interval_has_size(event.copy_begin, event.copy_end, event.result)"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/io_event.h", before, after)
             check(compiler, root, overlay, "Response copy violates positive span contract", source=source)
@@ -216,10 +227,12 @@ def main():
         source = "src/runtime/buffered_send_vector.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
-            ("source + position.index()", "source + kStep"),
+            ("next.iov_base = const_cast<u8*>(part_pointer(source, position));",
+             "next.iov_base = const_cast<u8*>(part_pointer(source, kStep));"),
             ("if (after == 0) next_index = cursor + range_constant<1>();",
              "/* leave the previous span selected */"),
-            ("unsent -= kStep;", "unsent = 0;"),
+            ("unsent = (unsent - kStep).max(range_constant<0>());",
+             "unsent = range_constant<0>();"),
         ]:
             probe = mutate(root / "include", overlay, "rut/runtime/buffered_send_vector.h",
                            before, after)

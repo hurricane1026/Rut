@@ -148,20 +148,23 @@ struct CompleteContentLengthResponseClassification {
         *position >= value.len.value())
         return false;
     u64 parsed = 0;
-    i64 cursor = *position;
-    const i64 first_digit = cursor;
+    StrLength cursor;
+    if (!cursor.try_set(*position)) return false;
+    const auto first_digit = cursor;
     while (cursor < value.len.value()) {
-        const u8 byte = byte_value(value.ptr[cursor]);
+        range_int<0, INT64_MAX> digit_position;
+        if (!digit_position.try_set(cursor.value())) return false;
+        const u8 byte = byte_value(value.ptr[digit_position.index()]);
         if (byte < '0' || byte > '9') break;
         const u64 digit =
             (range_int{byte} - range_int<'0', '0' + 1>{}).max(range_int<0, 1>{}).to_u64();
         u64 scaled = 0;
         if (mul_overflow(parsed, u64{10}, &scaled) || add_overflow(scaled, digit, &parsed))
             return false;
-        ++cursor;
+        cursor = digit_position + range_constant<1>();
     }
-    if (cursor == first_digit) return false;
-    *position = cursor;
+    if (cursor == first_digit.value()) return false;
+    *position = cursor.value();
     *out = parsed;
     return true;
 }
@@ -180,9 +183,12 @@ classify_complete_content_length_response(const ParsedResponse& response) {
     if (response.status_code != 206) return classification;
 
     Str content_range{};
-    u32 content_range_count = 0;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const Header& header = response.headers[i];
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
+    if (!header_count.try_set(response.header_count)) return classification;
+    range_int<0, __int128_t{kMaxHeaders} + 1> content_range_count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(response.headers);
         if (http_header_name_eq_ci(
                 header.name.ptr, header.name.len.value(), "transfer-encoding", 17))
             return classification;
@@ -190,10 +196,13 @@ classify_complete_content_length_response(const ParsedResponse& response) {
             header.value.len.value() >= 10 &&
             http_header_name_eq_ci(header.value.ptr, 10, "multipart/", 10))
             return classification;
-        if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "content-range", 13))
-            continue;
-        if (++content_range_count > 1) return classification;
-        content_range = header.value;
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "content-range", 13)) {
+            if (!content_range_count.try_set((content_range_count + range_constant<1>()).value()) ||
+                content_range_count > 1)
+                return classification;
+            content_range = header.value;
+        }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     if (content_range_count != 1 || content_range.ptr == nullptr ||
         content_range.len.value() < 10 ||
@@ -201,14 +210,17 @@ classify_complete_content_length_response(const ParsedResponse& response) {
         return classification;
 
     i64 position = 6;
+    range_int<0, INT64_MAX> separator;
     if (!complete_content_length_parse_u64(content_range, &position, &classification.first) ||
-        position >= content_range.len.value() || content_range.ptr[position] != '-')
+        !separator.try_set(position) || separator >= content_range.len.value() ||
+        content_range.ptr[separator.index()] != '-')
         return {};
-    ++position;
+    position = (separator + range_constant<1>()).value();
     if (!complete_content_length_parse_u64(content_range, &position, &classification.last) ||
-        position >= content_range.len.value() || content_range.ptr[position] != '/')
+        !separator.try_set(position) || separator >= content_range.len.value() ||
+        content_range.ptr[separator.index()] != '/')
         return {};
-    ++position;
+    position = (separator + range_constant<1>()).value();
     if (!complete_content_length_parse_u64(content_range, &position, &classification.total) ||
         position != content_range.len.value() || classification.first > classification.last ||
         classification.last >= classification.total)
@@ -240,21 +252,27 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     if (out == nullptr) return false;
     *out = {};
     static constexpr char kName[] = "Content-Type";
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const Header& header = response.headers[i];
-        if (!http_header_name_eq_ci(
-                header.name.ptr, header.name.len.value(), kName, sizeof(kName) - 1u))
-            continue;
-        if (++out->count > 1 || !response_policy_safe_content_type(header.value)) return false;
-        if (require_canonical &&
-            (header.name.len.value() != sizeof(kName) - 1u ||
-             __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
-             header.raw_value.len.value() != header.value.len.value() + 1L ||
-             header.raw_value.ptr[0] != ' ' ||
-             __builtin_memcmp(
-                 header.raw_value.ptr + 1, header.value.ptr, header.value.len.value()) != 0))
-            return false;
-        out->value = header.value;
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
+    if (!header_count.try_set(response.header_count)) return false;
+    range_int<0, 3> count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(response.headers);
+        if (http_header_name_eq_ci(
+                header.name.ptr, header.name.len.value(), kName, sizeof(kName) - 1u)) {
+            if (!count.try_set((count + range_constant<1>()).value())) return false;
+            out->count = count.to<decltype(CompleteContentLengthContentTypeView::count)>();
+            if (count > 1 || !response_policy_safe_content_type(header.value)) return false;
+            if (require_canonical &&
+                (header.name.len != range_constant<sizeof(kName) - 1>().value() ||
+                 __builtin_memcmp(header.name.ptr, kName, sizeof(kName) - 1u) != 0 ||
+                 header.raw_value.len - header.value.len != 1 || header.raw_value.ptr[0] != ' ' ||
+                 __builtin_memcmp(
+                     header.raw_value.ptr + 1, header.value.ptr, header.value.len.to_u64()) != 0))
+                return false;
+            out->value = header.value;
+        }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     return true;
 }
@@ -287,12 +305,15 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     static constexpr Str kContentTypeName{"Content-Type", 12};
     if (response_policy_hides_header(policy, kContentTypeName) && content_type.count != 0)
         return false;
-    u32 server_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
+    if (!header_count.try_set(parsed.header_count)) return false;
+    range_int<0, __int128_t{kMaxHeaders} + 1> server_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> connection_count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(parsed.headers);
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
-            ++server_count;
+            if (!server_count.try_set((server_count + range_constant<1>()).value())) return false;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
@@ -300,7 +321,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            ++connection_count;
+            if (!connection_count.try_set((connection_count + range_constant<1>()).value()))
+                return false;
             static constexpr char kKeepAlive[] = "keep-alive";
             static constexpr char kClose[] = "close";
             const char* expected =
@@ -312,6 +334,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     if (server_count != 1 || connection_count != 1) return false;
     if (out_classification != nullptr) *out_classification = classification;
@@ -841,25 +864,29 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         parsed.chunked || parsed.headers_truncated ||
         parser.header_end != c.response_header_buf.len())
         return false;
-    u32 server_count = 0;
-    u32 date_count = 0;
-    u32 content_type_count = 0;
-    u32 connection_count = 0;
-    for (u32 i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    range_int<0, __int128_t{kMaxHeaders} + 1> header_count;
+    if (!header_count.try_set(parsed.header_count)) return false;
+    range_int<0, __int128_t{kMaxHeaders} + 1> server_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> date_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> content_type_count;
+    range_int<0, __int128_t{kMaxHeaders} + 1> connection_count;
+    range_int<0, kMaxHeaders> index;
+    while (index < header_count.value()) {
+        const Header& header = index.at(parsed.headers);
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
-            ++server_count;
+            if (!server_count.try_set((server_count + range_constant<1>()).value())) return false;
             if (header.value.len.value() != timeout.server.len.value() ||
                 (timeout.server.len.value() != 0 &&
                  __builtin_memcmp(
                      header.value.ptr, timeout.server.ptr, timeout.server.len.value()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
-            ++date_count;
+            if (!date_count.try_set((date_count + range_constant<1>()).value())) return false;
             if (!response_read_deadline_http_date_is_normalized(header.value)) return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "content-type", 12)) {
-            ++content_type_count;
+            if (!content_type_count.try_set((content_type_count + range_constant<1>()).value()))
+                return false;
             if (header.value.len.value() != timeout.content_type.len.value() ||
                 (timeout.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
@@ -868,13 +895,15 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
-            ++connection_count;
+            if (!connection_count.try_set((connection_count + range_constant<1>()).value()))
+                return false;
             const char* expected = c.keep_alive && c.req_client_keep_alive ? "keep-alive" : "close";
             const u32 expected_len = c.keep_alive && c.req_client_keep_alive ? 10u : 5u;
             if (header.value.len.value() != expected_len ||
                 __builtin_memcmp(header.value.ptr, expected, expected_len) != 0)
                 return false;
         }
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
     if (parsed.header_count != 5 || server_count != 1 || date_count != 1 ||
         content_type_count != 1 || connection_count != 1)
@@ -1393,8 +1422,8 @@ inline bool response_read_deadline_coalesced_get_phase1_prebuilt_stash_is_stable
                method,
                route_method) &&
            c.pipeline_stash_len != 0 && c.send_buf.len() == c.pipeline_stash_len &&
-           range_int{c.recv_buf.len()}.template to<i64>() <=
-               c.recv_buf.capacity() - range_int{c.pipeline_stash_len}.template to<i64>();
+           (range_int{c.recv_buf.capacity_u32()} - range_int{c.pipeline_stash_len}) >=
+               c.recv_buf.len();
 }
 
 inline bool response_read_deadline_coalesced_get_phase1_stash_is_stable(
@@ -1404,8 +1433,7 @@ inline bool response_read_deadline_coalesced_get_phase1_stash_is_stable(
     if (!response_read_deadline_coalesced_get_phase1_proof_is_stable(
             c, proof, allow_retired_episode) ||
         c.pipeline_stash_len == 0 || c.send_buf.len() != c.pipeline_stash_len ||
-        range_int{c.recv_buf.len()}.template to<i64>() >
-            c.recv_buf.capacity() - range_int{c.pipeline_stash_len}.template to<i64>())
+        (range_int{c.recv_buf.capacity_u32()} - range_int{c.pipeline_stash_len}) < c.recv_buf.len())
         return false;
     return true;
 }
@@ -1835,12 +1863,14 @@ inline bool response_read_deadline_tls_output_is_settled(const Connection& c) {
 inline bool response_read_deadline_owner_is_stable(const Connection& c,
                                                    Connection::Callback expected_upstream_recv,
                                                    ResponseReadDeadlineOwnerPhase phase) {
+    StrLength downstream_submitted;
+    StrLength downstream_completed;
     if (c.response_read_deadline_progress_bytes < 0 ||
         c.response_read_deadline_post_commit_raw_header_end < 0 ||
         c.response_read_deadline_post_commit_declared_body < 0 ||
         c.response_read_deadline_post_commit_origin_received < 0 ||
-        c.response_read_deadline_post_commit_downstream_submitted < 0 ||
-        c.response_read_deadline_post_commit_downstream_completed < 0 ||
+        !downstream_submitted.try_set(c.response_read_deadline_post_commit_downstream_submitted) ||
+        !downstream_completed.try_set(c.response_read_deadline_post_commit_downstream_completed) ||
         c.response_read_deadline_post_commit_inflight_body < 0 ||
         c.response_read_deadline_post_commit_release_target < 0 ||
         c.response_read_deadline_post_commit_send_body < 0)
@@ -2036,9 +2066,8 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
         c.response_read_deadline_post_commit_inflight_body >= 0 &&
         c.response_read_deadline_post_commit_downstream_completed >= 0 &&
         c.response_read_deadline_post_commit_downstream_submitted >= 0 &&
-        c.response_read_deadline_post_commit_inflight_body <=
-            c.response_read_deadline_post_commit_downstream_submitted -
-                c.response_read_deadline_post_commit_downstream_completed;
+        (downstream_submitted - downstream_completed) >=
+            c.response_read_deadline_post_commit_inflight_body;
     if (post_commit && !post_commit_owner) return false;
     if (complete_buffering && !bodyless_post_commit && !fixed_upload_post_commit) return false;
     if (complete_buffering) {
@@ -2325,8 +2354,9 @@ inline bool fixed_upload_head_after_host_precise_progress_is_stable(
 // retained origin body; the Buffer length intentionally remains header-only.
 inline bool response_read_deadline_combined_send_frame_is_stable(const Connection& c) {
     const auto header_len = range_int{c.response_header_buf.len()};
-    const i64 body_len = c.response_read_deadline_post_commit_declared_body;
-    const i64 raw_header_end = c.response_read_deadline_post_commit_raw_header_end;
+    using Count = BufferLength<decltype(c.response_header_buf.len())>;
+    range_int<1, __int128_t{UINT32_MAX} + 1> body_len;
+    range_int<1, __int128_t{UINT32_MAX} + 1> raw_header_end;
     if (c.response_read_deadline_post_commit_phase !=
             ResponseReadDeadlinePostCommitPhase::CombinedSend ||
         !forward_response_buffering_uses_content_length_machinery(
@@ -2334,23 +2364,22 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
         c.response_read_deadline_state != ResponseReadDeadlineState::BodyComplete ||
         c.response_read_deadline_post_commit_response_class !=
             CompleteContentLengthResponseClass::BoundedPositiveBody ||
-        header_len == 0 || body_len <= 0 || raw_header_end <= 0 ||
-        c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr ||
-        header_len > c.response_header_buf.capacity() ||
-        body_len > c.response_header_buf.capacity() - header_len.value() || raw_header_end == 0 ||
-        raw_header_end > c.upstream_recv_buf.capacity() ||
-        body_len > c.upstream_recv_buf.capacity() - (raw_header_end))
+        header_len == 0 || !body_len.try_set(c.response_read_deadline_post_commit_declared_body) ||
+        !raw_header_end.try_set(c.response_read_deadline_post_commit_raw_header_end) ||
+        c.response_header_buf.data() == nullptr || c.upstream_recv_buf.data() == nullptr)
         return false;
 
-    const i64 send_len_i64 = header_len.value() + body_len;
-    const i64 retained_len_i64 = raw_header_end + body_len;
-    if (send_len_i64 > UINT32_MAX || retained_len_i64 > UINT32_MAX) return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> send_len_bounded;
-    range_int<0, __int128_t{UINT32_MAX} + 1> retained_len_bounded;
-    if (!send_len_bounded.try_set(send_len_i64) || !retained_len_bounded.try_set(retained_len_i64))
+    Count send_len_bounded;
+    Count retained_len_bounded;
+    if (!send_len_bounded.try_set_at_most(header_len + body_len,
+                                          range_int{c.response_header_buf.capacity_u32()}) ||
+        !retained_len_bounded.try_set_at_most(raw_header_end + body_len,
+                                              range_int{c.upstream_recv_buf.capacity_u32()}))
         return false;
-    const u32 send_len = send_len_bounded.to<u32>();
-    const u32 retained_len = retained_len_bounded.to<u32>();
+    const auto send_len = send_len_bounded.to<decltype(c.response_header_buf.len())>();
+    const auto retained_len = retained_len_bounded.to<decltype(c.upstream_recv_buf.len())>();
+    range_int<0, UINT32_MAX> header_slot;
+    range_int<0, UINT32_MAX> raw_slot;
     return c.response_read_deadline_post_commit_origin_received == body_len &&
            c.response_read_deadline_post_commit_send_body == body_len &&
            c.response_read_deadline_post_commit_downstream_submitted == body_len &&
@@ -2368,18 +2397,21 @@ inline bool response_read_deadline_combined_send_frame_is_stable(const Connectio
            c.response_read_deadline_send_upstream_episode ==
                c.response_read_deadline_post_commit_episode &&
            c.response_read_deadline_send_owner_generation != 0 &&
-           __builtin_memcmp(c.response_header_buf.data() + header_len.index(),
-                            c.upstream_recv_buf.data() + static_cast<i64>(raw_header_end),
-                            body_len) == 0;
+           header_slot.try_set(header_len.value()) && raw_slot.try_set(raw_header_end.value()) &&
+           __builtin_memcmp(c.response_header_buf.data() + header_slot.index(),
+                            c.upstream_recv_buf.data() + raw_slot.index(),
+                            body_len.to_u64()) == 0;
 }
 
 inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
+    StrLength downstream_submitted;
+    StrLength downstream_completed;
     if (c.response_read_deadline_progress_bytes < 0 ||
         c.response_read_deadline_post_commit_raw_header_end < 0 ||
         c.response_read_deadline_post_commit_declared_body < 0 ||
         c.response_read_deadline_post_commit_origin_received < 0 ||
-        c.response_read_deadline_post_commit_downstream_submitted < 0 ||
-        c.response_read_deadline_post_commit_downstream_completed < 0 ||
+        !downstream_submitted.try_set(c.response_read_deadline_post_commit_downstream_submitted) ||
+        !downstream_completed.try_set(c.response_read_deadline_post_commit_downstream_completed) ||
         c.response_read_deadline_post_commit_inflight_body < 0 ||
         c.response_read_deadline_post_commit_release_target < 0 ||
         c.response_read_deadline_post_commit_send_body < 0)
@@ -2445,9 +2477,8 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
             c.response_read_deadline_post_commit_downstream_submitted ||
         c.response_read_deadline_post_commit_downstream_submitted >
             c.response_read_deadline_post_commit_origin_received ||
-        c.response_read_deadline_post_commit_inflight_body >
-            c.response_read_deadline_post_commit_downstream_submitted -
-                c.response_read_deadline_post_commit_downstream_completed ||
+        (downstream_submitted - downstream_completed) <
+            c.response_read_deadline_post_commit_inflight_body ||
         c.protocol != ConnProtocol::Http11 ||
         (c.tls_active && !response_read_deadline_tls_complete_get_profile_is_stable(c)) ||
         !c.h2.empty() || c.req_http_version != u8(HttpVersion::Http11) ||
@@ -2571,24 +2602,28 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
     // mutating only the terminal selector.  Keep these checks active after
     // raw-header consumption as well as at HeaderSend.
     if (!collecting && complete_buffering) {
-        const i64 selected = c.response_read_deadline_post_commit_send_body;
-        const i64 submitted = c.response_read_deadline_post_commit_downstream_submitted;
-        const i64 completed = c.response_read_deadline_post_commit_downstream_completed;
+        StrLength selected;
+        StrLength declared;
+        StrLength sent;
+        const auto submitted = downstream_submitted;
+        const auto completed = downstream_completed;
         const i64 inflight = c.response_read_deadline_post_commit_inflight_body;
-        const i64 declared = c.response_read_deadline_post_commit_declared_body;
-        const i64 header_len = c.response_header_buf.len();
-        if (selected < 0 || submitted < 0 || completed < 0 || inflight < 0 || declared < 0 ||
-            completed > submitted || submitted > selected || submitted > declared ||
-            selected > declared || inflight > submitted - completed ||
+        const auto header_len = range_int{c.response_header_buf.len()};
+        if (!selected.try_set(c.response_read_deadline_post_commit_send_body) ||
+            !declared.try_set(c.response_read_deadline_post_commit_declared_body) ||
+            !sent.try_set(c.resp_body_sent) || completed > submitted.value() ||
+            submitted > selected.value() || submitted > declared.value() ||
+            selected > declared.value() || (submitted - completed) < inflight ||
             selected > c.response_read_deadline_post_commit_origin_received ||
-            c.resp_body_mode != BodyMode::ContentLength || c.resp_body_sent < header_len ||
-            c.resp_body_sent - header_len != submitted)
+            c.resp_body_mode != BodyMode::ContentLength || sent < header_len.value() ||
+            (sent - header_len) != submitted.value())
             return false;
-        const i64 remaining =
-            c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
-                ? declared - submitted
-                : selected - submitted;
-        if (c.resp_body_remaining != remaining) return false;
+        const auto remaining =
+            (c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded
+                 ? declared
+                 : selected) -
+            submitted;
+        if (remaining != c.resp_body_remaining) return false;
         if (selected == 0 &&
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded) {
             if (submitted != 0 || completed != 0 || inflight != 0 ||

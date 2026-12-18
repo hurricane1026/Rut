@@ -1,11 +1,12 @@
 #include "char_tables.h"
+#include "scan_bounds.h"
 #include "simd.h"
 
 #include <arm_neon.h>
 
 namespace rut::simd {
 
-static inline bool neon_any(uint8x16_t v) {
+[[nodiscard]] static inline bool neon_any(uint8x16_t v) {
     return vmaxvq_u8(v) != 0;
 }
 
@@ -27,51 +28,55 @@ static inline bool neon_any(uint8x16_t v) {
 // _mm_movemask_epi8 + tzcnt on x86, but ARM doesn't have a direct
 // movemask; this shrn-trick is the canonical replacement, used by
 // simdjson and others.)
-static inline u64 neon_movemask(uint8x16_t v) {
+[[nodiscard]] static inline u64 neon_movemask(uint8x16_t v) {
     uint16x8_t v16 = vreinterpretq_u16_u8(v);
     uint8x8_t narrowed = vshrn_n_u16(v16, 4);
     return vget_lane_u64(vreinterpret_u64_u8(narrowed), 0);
 }
 
 [[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
-    const i64 len = length.value();
-    const i64 from = from_offset.value();
-    i64 start = from > 3 ? from - 3 : 0;
-    i64 pos = start;
+    const auto len = scan_bound(length);
+    const auto from = scan_bound(from_offset);
+    const auto start = (range_int{from} - range_constant<3>()).max(range_constant<0>());
+    ScanCursor pos = start;
     const uint8x16_t vcr = vdupq_n_u8('\r');
 
-    while (pos + 16 <= len) {
-        uint8x16_t chunk = vld1q_u8(buf + pos);
+    while (pos + range_constant<16>() <= len) {
+        uint8x16_t chunk = vld1q_u8(buf + pos.index());
         uint8x16_t cmp = vceqq_u8(chunk, vcr);
         if (neon_any(cmp)) {
             // Found at least one \r — check each position
-            for (i64 i = 0; i < 16 && pos + i + 3 < len; i++) {
-                if (buf[pos + i] == '\r' && buf[pos + i + 1] == '\n' && buf[pos + i + 2] == '\r' &&
-                    buf[pos + i + 3] == '\n') {
-                    return pos + i + 4;
+            for (const auto i : scan_lanes<16>()) {
+                const auto idx = pos + i;
+                if (idx + range_constant<3>() >= len) break;
+                if (buf[idx.index()] == '\r' && buf[(idx + range_constant<1>()).index()] == '\n' &&
+                    buf[(idx + range_constant<2>()).index()] == '\r' &&
+                    buf[(idx + range_constant<3>()).index()] == '\n') {
+                    return (idx + range_constant<4>()).value();
                 }
             }
         }
-        pos += 16;
+        advance_scan<16>(pos);
     }
-    for (; pos + 3 < len; pos++) {
-        if (buf[pos] == '\r' && buf[pos + 1] == '\n' && buf[pos + 2] == '\r' &&
-            buf[pos + 3] == '\n')
-            return pos + 4;
+    for (; pos + range_constant<3>() < len; advance_scan<1>(pos)) {
+        if (buf[pos.index()] == '\r' && buf[(pos + range_constant<1>()).index()] == '\n' &&
+            buf[(pos + range_constant<2>()).index()] == '\r' &&
+            buf[(pos + range_constant<3>()).index()] == '\n')
+            return (pos + range_constant<4>()).value();
     }
     return 0;
 }
 
 [[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
-    const i64 end = limit.value();
-    i64 pos = position.value();
+    const auto end = scan_bound(limit);
+    ScanCursor pos{scan_bound(position)};
     const uint8x16_t vcr = vdupq_n_u8('\r');
     const uint8x16_t v20 = vdupq_n_u8(0x20);
     const uint8x16_t vht = vdupq_n_u8(0x09);
     const uint8x16_t vdel = vdupq_n_u8(0x7F);
 
-    while (pos + 16 <= end) {
-        uint8x16_t chunk = vld1q_u8(buf + pos);
+    while (pos + range_constant<16>() <= end) {
+        uint8x16_t chunk = vld1q_u8(buf + pos.index());
         uint8x16_t cr_match = vceqq_u8(chunk, vcr);
         // vcltq_u8 is unsigned < (NEON advantage over SSE2)
         uint8x16_t lt20 = vcltq_u8(chunk, v20);
@@ -84,19 +89,19 @@ static inline u64 neon_movemask(uint8x16_t v) {
         const u64 bad_mask = neon_movemask(bad);
 
         if (cr_mask) {
-            const u32 cr_byte = static_cast<u32>(__builtin_ctzll(cr_mask)) >> 2;
-            const u64 pre_cr_nibbles = cr_byte == 0 ? 0 : ~(~0ULL << (cr_byte * 4));
+            const auto cr_byte = first_scan_lane<64>(cr_mask).divided_by<4>();
+            const u64 pre_cr_nibbles = scan_prefix_mask(cr_byte.scaled_by<4>());
             const u64 real_bad = bad_mask & pre_cr_nibbles & ~cr_mask;
             if (real_bad) return -1;
-            return pos + range_int{cr_byte}.to<i64>();
+            return (pos + cr_byte).value();
         }
         if (bad_mask) return -1;
-        pos += 16;
+        advance_scan<16>(pos);
     }
     while (pos < end) {
-        if (buf[pos] == '\r') return pos;
-        if (!kHeaderValueTable[buf[pos]]) return -1;
-        pos++;
+        if (buf[pos.index()] == '\r') return pos.value();
+        if (!kHeaderValueTable[buf[pos.index()]]) return -1;
+        advance_scan<1>(pos);
     }
     return end;
 }
@@ -105,8 +110,8 @@ static inline u64 neon_movemask(uint8x16_t v) {
                            ScanExtent position,
                            ScanExtent limit,
                            i64* canon_end_out) {
-    const i64 end = limit.value();
-    i64 pos = position.value();
+    const auto end = scan_bound(limit);
+    ScanCursor pos{scan_bound(position)};
     const uint8x16_t vsp = vdupq_n_u8(' ');
     const uint8x16_t v21 = vdupq_n_u8(0x21);
     const uint8x16_t v7f = vdupq_n_u8(0x7F);
@@ -114,10 +119,10 @@ static inline u64 neon_movemask(uint8x16_t v) {
     const uint8x16_t vq = vdupq_n_u8('?');
     const uint8x16_t vh = vdupq_n_u8('#');
 
-    i64 canon_end = end;  // sentinel: '?'/'#' not yet found
+    ScanMarker canon_end{end};  // sentinel: '?'/'#' not yet found
 
-    while (pos + 16 <= end) {
-        uint8x16_t chunk = vld1q_u8(buf + pos);
+    while (pos + range_constant<16>() <= end) {
+        uint8x16_t chunk = vld1q_u8(buf + pos.index());
         uint8x16_t sp_match = vceqq_u8(chunk, vsp);
         uint8x16_t high = vcgeq_u8(chunk, v80);
         uint8x16_t bad = vorrq_u8(vorrq_u8(vcltq_u8(chunk, v21), vceqq_u8(chunk, v7f)), high);
@@ -131,62 +136,66 @@ static inline u64 neon_movemask(uint8x16_t v) {
         // all set if matched. To compare positions we use the
         // first-set-bit (ctzll) and divide by 4 to get the byte index.
         if (sp_mask) {
-            const u32 sp_byte = static_cast<u32>(__builtin_ctzll(sp_mask)) >> 2;
-            const u64 pre_sp_nibbles = sp_byte == 0 ? 0 : ~(~0ULL << (sp_byte * 4));
+            const auto sp_byte = first_scan_lane<64>(sp_mask).divided_by<4>();
+            const u64 pre_sp_nibbles = scan_prefix_mask(sp_byte.scaled_by<4>());
             const u64 real_bad = bad_mask & pre_sp_nibbles & ~sp_mask;
             if (real_bad) return -1;
             if (canon_end == end) {
                 const u64 qf_before_sp = qf_mask & pre_sp_nibbles;
-                canon_end = qf_before_sp
-                                ? (pos + range_int{__builtin_ctzll(qf_before_sp) >> 2}.to<i64>())
-                                : (pos + range_int{sp_byte}.to<i64>());
+                canon_end =
+                    qf_before_sp
+                        ? ScanMarker{pos + first_scan_lane<64>(qf_before_sp).divided_by<4>()}
+                        : ScanMarker{pos + sp_byte};
             }
-            *canon_end_out = canon_end;
-            return (pos + range_int{sp_byte}.to<i64>());
+            *canon_end_out = canon_end.value();
+            return (pos + sp_byte).value();
         }
         if (bad_mask) return -1;
         if (qf_mask && canon_end == end) {
-            canon_end = (pos + range_int{__builtin_ctzll(qf_mask) >> 2}.to<i64>());
+            canon_end = (pos + first_scan_lane<64>(qf_mask).divided_by<4>());
         }
-        pos += 16;
+        advance_scan<16>(pos);
     }
     while (pos < end) {
-        u8 b = buf[pos];
+        u8 b = buf[pos.index()];
         if (b == ' ') {
-            *canon_end_out = (canon_end != end) ? canon_end : pos;
-            return pos;
+            *canon_end_out = ((canon_end != end) ? canon_end : ScanMarker{pos}).value();
+            return pos.value();
         }
         if (!kUriTable[b]) return -1;
         if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
-        pos++;
+        advance_scan<1>(pos);
     }
-    *canon_end_out = canon_end;
+    *canon_end_out = canon_end.value();
     return end;
 }
 
 [[nodiscard]] i64 scan_header_name(const u8* buf, ScanExtent position, ScanExtent limit) {
-    const i64 end = limit.value();
-    i64 pos = position.value();
+    const auto end = scan_bound(limit);
+    ScanCursor pos{scan_bound(position)};
     const uint8x16_t vcolon = vdupq_n_u8(':');
 
-    while (pos + 16 <= end) {
-        uint8x16_t chunk = vld1q_u8(buf + pos);
+    while (pos + range_constant<16>() <= end) {
+        uint8x16_t chunk = vld1q_u8(buf + pos.index());
         uint8x16_t cmp = vceqq_u8(chunk, vcolon);
         if (neon_any(cmp)) {
-            for (i64 i = 0; i < 16 && pos + i < end; i++) {
-                if (buf[pos + i] == ':') return pos + i;
-                if (!kTokenTable[buf[pos + i]]) return -1;
+            for (const auto i : scan_lanes<16>()) {
+                const auto idx = pos + i;
+                if (idx >= end) break;
+                if (buf[idx.index()] == ':') return idx.value();
+                if (!kTokenTable[buf[idx.index()]]) return -1;
             }
         }
-        for (i64 j = pos; j < pos + 16; j++) {
-            if (!kTokenTable[buf[j]]) return -1;
+        for (const auto lane : scan_lanes<16>()) {
+            const auto j = pos + lane;
+            if (!kTokenTable[buf[j.index()]]) return -1;
         }
-        pos += 16;
+        advance_scan<16>(pos);
     }
     while (pos < end) {
-        if (buf[pos] == ':') return pos;
-        if (!kTokenTable[buf[pos]]) return -1;
-        pos++;
+        if (buf[pos.index()] == ':') return pos.value();
+        if (!kTokenTable[buf[pos.index()]]) return -1;
+        advance_scan<1>(pos);
     }
     return -1;
 }

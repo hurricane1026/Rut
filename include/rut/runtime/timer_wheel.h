@@ -104,7 +104,8 @@ struct TimerWheel {
         u32 count = 0;
         advance([&](Connection* conn) {
             on_expire(conn);
-            ++count;
+            // Keep draining if the count no longer fits the return type.
+            if (!try_add_to(&count, decltype(count){1})) count = UINT32_MAX;
         });
         return count;
     }

@@ -5,6 +5,7 @@
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/connection.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/route_table.h"
@@ -60,7 +61,11 @@ struct SimSummary {
     u64 requests_total;
 
     u32 latency_avg() const {
-        return succeeded > 0 ? static_cast<u32>(latency_sum / succeeded) : 0;
+        range_int<1, 0x100000000LL> count;
+        if (!count.try_set(succeeded)) return 0;
+        const u64 avg = latency_sum / count.to_u64();
+        range_int<0, 0x100000000LL> bounded;
+        return bounded.try_set(avg) ? bounded.to<decltype(total)>() : UINT32_MAX;
     }
 };
 
@@ -75,9 +80,10 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
     constexpr i64 kUpCopy = kUpstreamCap < kEntryUpstreamCap ? kUpstreamCap : kEntryUpstreamCap;
     i64 up_len = 0;
     for (i64 i = 0; i < kUpCopy; i++) {
-        if (entry.upstream_name[i] == '\0') break;
-        result.upstream[i] = entry.upstream_name[i];
-        up_len = i + 1;
+        range_int<0, kUpCopy> idx;
+        if (!idx.try_set(i) || entry.upstream_name[idx.index()] == '\0') break;
+        result.upstream[idx.index()] = entry.upstream_name[idx.index()];
+        up_len = (idx + range_constant<1>()).value();
     }
     if (up_len < kUpstreamCap)
         result.upstream[up_len] = '\0';
@@ -85,36 +91,78 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
         result.upstream[kUpstreamCap - 1] = '\0';
 
     // Extract path from raw headers: skip "METHOD " → read until ' ' or '\r'
+    result.path[0] = '\0';
     const char* h = reinterpret_cast<const char*>(entry.raw_headers);
-    const i64 len = entry.raw_header_len;
-    i64 pos = 0;
+    using HeaderCursor = range_int<0, __int128_t{CaptureEntry::kMaxHeaderLen} + 1>;
+    using HeaderIndex = range_int<0, CaptureEntry::kMaxHeaderLen>;
+    HeaderCursor len;
+    if (!len.try_set(entry.raw_header_len)) return;
+    const auto header_last = len - range_constant<1>();
+    HeaderCursor pos;
+    HeaderIndex byte_idx;
 
     // Skip method
-    while (pos < len && h[pos] != ' ') pos++;
-    if (pos < len) pos++;  // skip space
+    while (byte_idx.try_set_at_most(pos, header_last) && h[byte_idx.index()] != ' ')
+        pos = byte_idx + range_constant<1>();
+    if (!byte_idx.try_set_at_most(pos, header_last)) return;
+    pos = byte_idx + range_constant<1>();
 
     // Read path
-    const i64 path_start = pos;
-    while (pos < len && h[pos] != ' ' && h[pos] != '\r' && h[pos] != '?') pos++;
+    const auto path_start = pos;
+    while (byte_idx.try_set_at_most(pos, header_last)) {
+        const char ch = h[byte_idx.index()];
+        if (ch == ' ' || ch == '\r' || ch == '?') break;
+        pos = byte_idx + range_constant<1>();
+    }
     constexpr i64 kPathCap = sizeof(result.path);
     constexpr i64 kMaxPathLen = kPathCap - 1;
-    i64 path_len = pos - path_start;
-    if (path_len > kMaxPathLen) path_len = kMaxPathLen;
-    for (i64 i = 0; i < path_len; i++) result.path[i] = h[path_start + i];
-    result.path[path_len] = '\0';
+    range_int<0, kPathCap> path_len;
+    const i64 raw_path_len = (pos - path_start).value();
+    if (!path_len.try_set(raw_path_len < 0             ? 0
+                          : raw_path_len > kMaxPathLen ? kMaxPathLen
+                                                       : raw_path_len))
+        path_len = {};
+    for (i64 i = 0; i < path_len.value(); i++) {
+        range_int<0, kPathCap> idx;
+        HeaderIndex src_idx;
+        if (!idx.try_set(i) || !src_idx.try_set_at_most(path_start + idx, header_last)) {
+            path_len = idx;
+            break;
+        }
+        idx.at(result.path) = h[src_idx.index()];
+    }
+    path_len.at(result.path) = '\0';
 }
 
 // Elapsed microseconds between two CLOCK_MONOTONIC timespecs.
 inline u32 elapsed_us(const struct timespec& t0, const struct timespec& t1) {
-    i64 sec_diff = static_cast<i64>(t1.tv_sec) - static_cast<i64>(t0.tv_sec);
-    i64 nsec_diff = static_cast<i64>(t1.tv_nsec) - static_cast<i64>(t0.tv_nsec);
-    if (nsec_diff < 0) {
-        sec_diff -= 1;
-        nsec_diff += 1000000000LL;
+    constexpr i64 kNanosPerSecond = 1'000'000'000;
+    using Nanos = range_int<0, kNanosPerSecond>;
+    range_int<0> start_seconds, end_seconds;
+    Nanos start_nanos, end_nanos;
+    if (!start_seconds.try_set(t0.tv_sec) || !end_seconds.try_set(t1.tv_sec) ||
+        !start_nanos.try_set(t0.tv_nsec) || !end_nanos.try_set(t1.tv_nsec))
+        return 0;
+
+    range_int<0> seconds;
+    if (!seconds.try_set((end_seconds - start_seconds).value())) return 0;
+    const auto nano_delta = end_nanos - start_nanos;
+    Nanos nanos;
+    if (nano_delta < 0) {
+        if (!seconds.try_set((seconds - range_constant<1>()).value()) ||
+            !nanos.try_set((nano_delta + range_constant<kNanosPerSecond>()).value()))
+            return 0;
+    } else if (!nanos.try_set(nano_delta.value())) {
+        return 0;
     }
-    if (sec_diff < 0) return 0;
-    u64 total_us = static_cast<u64>(sec_diff) * 1000000ULL + static_cast<u64>(nsec_diff) / 1000ULL;
-    return static_cast<u32>(total_us);
+
+    // Preserve the u32 latency field's wrap even for a very large second count.
+    constexpr u64 kLatencyModulus = u64{UINT32_MAX} + 1;
+    const auto micros =
+        bounded_remainder<kLatencyModulus>(seconds.to_u64()).scaled_by<1'000'000>() +
+        nanos.divided_by<1'000>();
+    return bounded_remainder<kLatencyModulus>(micros.to_u64())
+        .to<decltype(SimResult::latency_us)>();
 }
 
 // Synthetic resume values used when replaying JIT waits in the simulator.
@@ -180,11 +228,12 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
             close(fd);
             return result;
         }
-        p += n;
-        if (!remaining.try_set(remaining.value() - n)) {
+        range_int<1, kI64ExclusiveEnd> sent;
+        if (!sent.try_set(n) || !remaining.try_set((remaining - sent).value())) {
             close(fd);
             return result;
         }
+        p += sent.index();
     }
 
     // Recv response (retry on EINTR)
@@ -227,49 +276,30 @@ inline SimResult sim_one(u16 server_port, const CaptureEntry& entry) {
 // Format: "MATCH  GET  /path          200 → 200  0.12ms"
 //    or:  "MISS   POST /api/users     200 → 404  0.15ms  upstream: api-v1"
 inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
-    const i64 cap = buf_size;
-    const i64 limit = cap > 0 ? cap - 1 : 0;
-    i64 pos = 0;
-    auto put = [&](const char* s) {
-        while (*s && pos < limit) buf[pos++] = *s++;
+    constexpr auto kOne = range_constant<1>();
+    const auto cap = range_int{buf_size};
+    const auto limit = (cap - kOne).max(range_constant<0>());
+    range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+    const auto append = [&](char byte, auto bound) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set_at_most(pos + kOne, bound)) return false;
+        buf[(next - kOne).index()] = byte;
+        pos = next;
+        return true;
     };
-    auto put_u16 = [&](u16 v) {
-        char tmp[6];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u16 d = 10000;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put = [&](const char* text) {
+        while (*text) {
+            if (!append(*text++, limit)) break;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
-    auto put_u32 = [&](u32 v) {
-        char tmp[11];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u32 d = 1000000000;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put_unsigned = [&](u64 value) {
+        char scratch[kWideFormatIntegerBufferSize];
+        const auto digits = format_integer_wide(value, scratch);
+        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();) {
+            range_int<0, kWideFormatIntegerBufferSize> slot;
+            if (!slot.try_set(i.value()) || !append(digits.ptr[slot.index()], limit)) break;
+            i = slot + kOne;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
 
     // Verdict
@@ -297,18 +327,19 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
 
     // Path (padded to 20 chars for alignment)
     put(r.path);
-    i64 plen = 0;
-    while (r.path[plen]) plen++;
-    for (i64 i = plen; i < 20 && pos < limit; i++) buf[pos++] = ' ';
+    range_int<0, 21> plen;
+    while (plen < 20 && r.path[plen.index()]) plen = plen.min(range_constant<19>()) + kOne;
+    for (range_int<0, 21> i = plen; i < 20; i = i.min(range_constant<19>()) + kOne)
+        if (!append(' ', limit)) break;
 
     // Status: expected → actual
-    put_u16(r.expected_status);
+    put_unsigned(r.expected_status);
     put(" -> ");
-    put_u16(r.actual_status);
+    put_unsigned(r.actual_status);
 
     // Latency
     put("  ");
-    put_u32(r.latency_us);
+    put_unsigned(r.latency_us);
     put("us");
 
     // Upstream (if set)
@@ -317,96 +348,75 @@ inline u32 sim_format_result(const SimResult& r, char* buf, u32 buf_size) {
         put(r.upstream);
     }
 
-    if (pos < cap) buf[pos++] = '\n';
-    if (pos < cap) buf[pos] = '\0';
-    decltype(buf_size) out_pos = 0;
-    if (!range_int{pos}.to(&out_pos)) return 0;
-    return out_pos;
+    if (!append('\n', cap)) return pos.to<decltype(buf_size)>();
+    range_int<0, UINT32_MAX> terminator;
+    if (pos < cap.value() && terminator.try_set(pos.value())) buf[terminator.index()] = '\0';
+    return pos.to<decltype(buf_size)>();
 }
 
 // Format a SimSummary as a text block.
 inline u32 sim_format_summary(const SimSummary& s, char* buf, u32 buf_size) {
-    const i64 cap = buf_size;
-    const i64 limit = cap > 0 ? cap - 1 : 0;
-    i64 pos = 0;
-    auto put = [&](const char* str) {
-        while (*str && pos < limit) buf[pos++] = *str++;
+    constexpr auto kOne = range_constant<1>();
+    const auto cap = range_int{buf_size};
+    const auto limit = (cap - kOne).max(range_constant<0>());
+    range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+    const auto append = [&](char byte, auto bound) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next;
+        if (!next.try_set_at_most(pos + kOne, bound)) return false;
+        buf[(next - kOne).index()] = byte;
+        pos = next;
+        return true;
     };
-    auto put_u32 = [&](u32 v) {
-        char tmp[11];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u32 d = 1000000000;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put = [&](const char* text) {
+        while (*text) {
+            if (!append(*text++, limit)) break;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
-    auto put_u64 = [&](u64 v) {
-        char tmp[21];
-        i64 n = 0;
-        if (v == 0) {
-            tmp[n++] = '0';
-        } else {
-            u64 d = 10000000000000000000ULL;
-            bool started = false;
-            while (d > 0) {
-                char c = (range_constant<'0'>() + bounded_remainder<10>(v / d)).to<char>();
-                if (c != '0' || started) {
-                    tmp[n++] = c;
-                    started = true;
-                }
-                d /= 10;
-            }
+    const auto put_unsigned = [&](u64 value) {
+        char scratch[kWideFormatIntegerBufferSize];
+        const auto digits = format_integer_wide(value, scratch);
+        for (range_int<0, kWideFormatIntegerBufferSize + 1> i; i < digits.len.value();) {
+            range_int<0, kWideFormatIntegerBufferSize> slot;
+            if (!slot.try_set(i.value()) || !append(digits.ptr[slot.index()], limit)) break;
+            i = slot + kOne;
         }
-        for (i64 i = 0; i < n && pos < limit; i++) buf[pos++] = tmp[i];
     };
 
     put("--- Simulation Summary ---\n");
     put("Total:      ");
-    put_u32(s.total);
+    put_unsigned(s.total);
     put("\n");
     put("Succeeded:  ");
-    put_u32(s.succeeded);
+    put_unsigned(s.succeeded);
     put("\n");
     put("Matched:    ");
-    put_u32(s.matched);
+    put_unsigned(s.matched);
     put("\n");
     put("Mismatched: ");
-    put_u32(s.mismatched);
+    put_unsigned(s.mismatched);
     put("\n");
     put("Failed:     ");
-    put_u32(s.failed);
+    put_unsigned(s.failed);
     put("\n");
     put("Latency avg: ");
-    put_u32(s.latency_avg());
+    put_unsigned(s.latency_avg());
     put("us\n");
     put("Latency min: ");
-    put_u32(s.latency_min);
+    put_unsigned(s.latency_min);
     put("us\n");
     put("Latency max: ");
-    put_u32(s.latency_max);
+    put_unsigned(s.latency_max);
     put("us\n");
     put("Connections: ");
-    put_u64(s.connections_total);
+    put_unsigned(s.connections_total);
     put("\n");
     put("Requests:   ");
-    put_u64(s.requests_total);
+    put_unsigned(s.requests_total);
     put("\n");
 
-    if (pos < cap) buf[pos] = '\0';
-    decltype(buf_size) out_pos = 0;
-    if (!range_int{pos}.to(&out_pos)) return 0;
-    return out_pos;
+    range_int<0, UINT32_MAX> terminator;
+    if (pos < cap.value() && terminator.try_set(pos.value())) buf[terminator.index()] = '\0';
+    return pos.to<decltype(buf_size)>();
 }
 
 }  // namespace rut

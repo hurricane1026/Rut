@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'u64 to i64 conversion requires a range proof'
@@ -237,6 +238,21 @@ def command_flags(entry):
     del flags[output:output + 2]
     flags.remove('-c')
     return tuple(flag for flag in flags if flag != '-w')
+
+
+def header_command(entry, path):
+    # Standalone headers need the same dependency headers, definitions, and
+    # include search order as the production runtime. In particular, a fresh
+    # machine must not fall back to a host OpenSSL installation.
+    flags = list(command_flags(entry))
+    source = (Path(entry['directory']) / entry['file']).resolve()
+    inputs = [index for index, flag in enumerate(flags)
+              if not flag.startswith('-') and (Path(entry['directory']) / flag).resolve() == source]
+    if not inputs:
+        raise RuntimeError(f'no compilation input for standalone header context: {source}')
+    del flags[inputs[-1]]
+    return (Path(entry['directory']), path,
+            (*flags, '-x', 'c++-header', '-std=c++23', str(path)), True)
 
 
 def included_parameter_files(cwd, source, stderr, paths, names):
@@ -627,11 +643,15 @@ def main():
     parser.add_argument('plugin', type=Path)
     parser.add_argument('--clang', default='clang')
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--skip-self-tests', action='store_true',
+                        help='reuse a separately validated plugin when testing the production driver')
     parser.add_argument('--inventory', type=Path)
     parser.add_argument('--arithmetic-inventory', type=Path,
                         help='write native arithmetic sites that need a proof')
     parser.add_argument('--require-arithmetic-proofs', action='store_true',
                         help='fail on unannotated native arithmetic in the audit scope')
+    parser.add_argument('--arithmetic-proof-base',
+                        help='enforce native arithmetic proofs on lines changed since this snapshot')
     parser.add_argument('--arithmetic-narrowing-base',
                         help='reject arithmetic results narrowed on lines changed since this commit')
     parser.add_argument('--u32-parameter-base',
@@ -815,34 +835,38 @@ def main():
                        allowed_uaf_files | allowed_escape_files | allowed_heap_files |
                        allowed_cfg_files | tracked_parameter_files)
     parameter_file_names = {path.name for path in parameter_files}
-    subprocess.run([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
+    def verify_fixture(command, **kwargs):
+        if not args.skip_self_tests:
+            subprocess.run(command, **kwargs)
+
+    verify_fixture([args.clang, '--target=arm64-apple-darwin', '-ffreestanding',
                     '-std=c++23', '-fsyntax-only', '-I', ROOT / 'include',
                     ROOT / 'scripts/clang/native_size_range_cases.cc'], check=True)
     check = [*load_plugin, '-Xclang', '-add-plugin', '-Xclang', 'rut-u64-to-i64']
     for char_flags in ((), ('-funsigned-char',)):
-        subprocess.run([args.clang, *char_flags, *check, '-Xclang', '-verify',
+        verify_fixture([args.clang, *char_flags, *check, '-Xclang', '-verify',
                         '-I', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/u64_to_i64_cases.cc'], check=True)
 
     str_bound_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-str-bound']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *str_bound_check, '-Xclang', '-verify',
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/str_bound_cases.cc'], check=True)
 
     numeric_accumulator_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-numeric-accumulator']
     for char_flags in ((), ('-funsigned-char',)):
-        subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+        verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                         str(args.plugin.resolve()), *numeric_accumulator_check, *char_flags,
                         '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/numeric_accumulator_cases.cc'], check=True)
 
     signed_buffer_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-signed-buffer-arithmetic']
     for char_flags in ((), ('-funsigned-char',)):
-        subprocess.run([args.clang, *char_flags, *load_plugin, *signed_buffer_check,
+        verify_fixture([args.clang, *char_flags, *load_plugin, *signed_buffer_check,
                         '-Xclang', '-verify', '-I', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/signed_buffer_arithmetic_cases.cc'], check=True)
-    subprocess.run([args.clang, *load_plugin, *signed_buffer_check,
+    verify_fixture([args.clang, *load_plugin, *signed_buffer_check,
                     '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
                     'rut::strict_target_extent',
                     '-Xclang', '-plugin-arg-rut-signed-buffer-arithmetic', '-Xclang',
@@ -853,55 +877,60 @@ def main():
                                 '-Xclang', function]
 
     overflow_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-overflow-result']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *overflow_check, '-Xclang', '-verify',
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/overflow_result_cases.cc'], check=True)
     address_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-address-addition']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *address_check, '-Xclang', '-verify',
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/address_addition_cases.cc'], check=True)
     arithmetic_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-integer-arithmetic']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/integer_arithmetic_cases.cc'], check=True)
-    subprocess.run([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
+                    '-std=c11', ROOT / 'scripts/clang/integer_arithmetic_c_cases.c'], check=True)
+    verify_fixture([sys.executable, str(ROOT / 'scripts/test_integer_step_gate.py'),
+                    str(args.plugin.resolve()), '--clang', args.clang], check=True)
+    verify_fixture([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/u32_parameter_cases.cc'], check=True)
     nodiscard_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-nodiscard']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *nodiscard_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/nodiscard_cases.cc'], check=True)
     mixed_sign_compare_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-mixed-sign-compare']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *mixed_sign_compare_check, '-Xclang', '-verify',
                     '-I', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/mixed_sign_compare_cases.cc'], check=True)
     uaf_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-pointer-gate']
     for char_flags in ((), ('-funsigned-char',)):
-        subprocess.run([args.clang, *char_flags, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+        verify_fixture([args.clang, *char_flags, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                         str(args.plugin.resolve()), *uaf_verify_check, '-Xclang', '-verify',
                         '-isystem', ROOT / 'include', '-std=c++23',
                         ROOT / 'scripts/clang/uaf_pointer_gate_cases.cc'], check=True)
     uaf_allocator_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-allocator-gate']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *uaf_allocator_verify_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/uaf_allocator_gate_cases.cc'], check=True)
     uaf_heap_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-heap-gate']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *uaf_heap_verify_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/uaf_heap_gate_cases.cc'], check=True)
     uaf_cfg_verify_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-cfg-gate']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *uaf_cfg_verify_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/uaf_cfg_gate_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
-    subprocess.run([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/explicit_cast_style_cases.cc'], check=True)
     cast_changed = changed_source_lines(args.cast_base, path_filter=in_cast_scope) if args.cast_base else {}
@@ -926,15 +955,26 @@ def main():
                                     cwd=ROOT, text=True).strip() if args.overflow_base else None)
     changed = changed_source_lines(base) if base else {}
 
+    proof_base = args.arithmetic_proof_base or base
+    proof_changed = (changed_source_lines(args.arithmetic_proof_base)
+                     if args.arithmetic_proof_base else changed)
+
     commands = set()
     benchmark_sources = set()
     has_integer_parser = False
     entries = json.loads((args.build / 'compile_commands.json').read_text())
+    header_context = None
+    header_is_runtime = False
     for entry in entries:
         cwd = Path(entry['directory'])
         path = (cwd / entry['file']).resolve()
         if not in_cast_scope(path) or path.suffix not in TU_EXTENSIONS:
             continue
+        is_runtime = path.is_relative_to(ROOT / 'src/runtime')
+        if path.is_relative_to(ROOT / 'src') and path.suffix != '.c':
+            if header_context is None or (is_runtime and not header_is_runtime):
+                header_context = entry
+                header_is_runtime = is_runtime
         if path.is_relative_to(ROOT / 'bench'):
             benchmark_sources.add(path)
         commands.add((cwd, path, command_flags(entry), path.is_relative_to(ROOT / 'src')))
@@ -945,9 +985,9 @@ def main():
         if (not first_party(path) or not path.is_file() or
                 path.suffix not in SOURCE_EXTENSIONS - TU_EXTENSIONS):
             parser.error(f'invalid standalone C++ header {path}')
-        flags = ('-x', 'c++-header', '-std=c++23', f'-I{ROOT / "include"}',
-                 f'-I{ROOT / "src"}', str(path))
-        commands.add((ROOT, path, flags, True))
+        if header_context is None:
+            parser.error('standalone headers require a production C++ compilation command')
+        commands.add(header_command(header_context, path))
     if has_integer_parser:
         # The ordinary database selects only one parser kernel. Compile every
         # ISA branch without executing target code or requiring a target sysroot.
@@ -1381,11 +1421,14 @@ def main():
             f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
             for path, line, column, _, message in range_casts
         ))
+    range_int_header = (ROOT / 'include/rut/common/range_int.h').resolve()
     rows = []
     for path, line, col, span, message in arithmetic:
         lines = source_lines(path)
-        note = next((entry.strip().decode() for entry in lines[max(0, line - 2):line]
-                     if RANGE_COMMENT.search(entry)), None)
+        note = None
+        if path.resolve() == range_int_header:
+            note = next((entry.strip().decode() for entry in lines[max(0, line - 2):line]
+                         if RANGE_COMMENT.search(entry)), None)
         rows.append(f'{path.relative_to(ROOT)}:{line}:{col}: {note or message}\n')
         first, last = (span[0], span[2]) if span else (line, line)
         enforce_narrowing = message == NARROWING_MESSAGE and (
@@ -1395,7 +1438,10 @@ def main():
             )
         )
         if enforce_narrowing or (args.require_arithmetic_proofs and not note and (
-            not base or any(line in interval for interval in changed.get(path, ()))
+            not proof_base or any(
+                interval and interval.start <= last and first < interval.stop
+                for interval in proof_changed.get(path, ())
+            )
         )):
             failures.append((path, line, col, span, message))
     if args.arithmetic_inventory:

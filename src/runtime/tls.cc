@@ -59,24 +59,25 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     u32 length = 0;
     bool ok = true;
     while (length < sizeof(pem)) {
-        range_int<0, __int128_t{sizeof(pem)} + 1> current;
+        range_int<0, sizeof(pem)> current;
         if (!current.try_set(length)) {
             ok = false;
             break;
         }
-        const auto room = range_int<sizeof(pem), __int128_t{sizeof(pem)} + 1>{} - current;
-        const ssize_t kRead = read(kFd, pem + current.to<i64>(), room.to<u32>());
+        constexpr auto capacity = range_constant<sizeof(pem)>();
+        const auto room = capacity - current;
+        const ssize_t kRead = read(kFd, pem + current.index(), room.to_u64());
         if (kRead < 0 && errno == EINTR) continue;
         if (kRead < 0) ok = false;
         if (kRead <= 0) break;
         range_int<1, __int128_t{sizeof(pem)} + 1> received;
-        u32 next_length = 0;
-        if (!received.try_set(kRead) || !(current + received).to(&next_length) ||
-            next_length > sizeof(pem)) {
+        range_int<0, __int128_t{sizeof(pem)} + 1> next_length;
+        if (!received.try_set(kRead) ||
+            !next_length.try_set_at_most(current + received, capacity)) {
             ok = false;
             break;
         }
-        length = next_length;
+        length = next_length.to<decltype(length)>();
     }
     char extra;
     ssize_t remaining;
@@ -110,7 +111,7 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     }
     if (ok && verify_issuer) {
         X509* issuer = nullptr;
-        int matches = 0;
+        range_int<0, __int128_t{INT_MAX} + 1> matches;
         const X509_NAME* name = X509_CRL_get_issuer(crl);
         for (int i = 0; i < sk_X509_OBJECT_num(objects); ++i) {
             X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);
@@ -211,15 +212,23 @@ constexpr u8 kAlpnHttp11[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
 
 // Does the client's ALPN list contain `name` (length `nlen`, no prefix)?
 bool client_offers(const u8* in, u32 len, const char* name, u8 nlen) {
-    i64 i = 0;
-    const i64 kLen = range_int{len}.value();
-    const i64 kNameLen = range_int{nlen}.value();
-    while (i < kLen) {
-        const i64 kEntryLen = in[i];
-        const i64 next = i + 1 + kEntryLen;
-        if (next > kLen) break;  // truncated entry
-        if (kEntryLen == kNameLen && __builtin_memcmp(in + i + 1, name, nlen) == 0) return true;
-        i = next;
+    using Cursor = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    const Cursor limit{len};
+    Cursor cursor;
+    while (cursor < limit.value()) {
+        range_int<0, UINT32_MAX> prefix;
+        if (!prefix.try_set(cursor.value())) break;
+        const auto entry_length = range_int{in[prefix.index()]};
+        const auto payload_start = prefix + range_constant<1>();
+        Cursor next;
+        if (!next.try_set_at_most(payload_start + entry_length, limit)) break;  // truncated entry
+        if (entry_length == nlen) {
+            if (entry_length == 0) return true;
+            range_int<0, UINT32_MAX> payload_slot;
+            if (!payload_slot.try_set(payload_start.value())) break;
+            if (__builtin_memcmp(in + payload_slot.index(), name, nlen) == 0) return true;
+        }
+        cursor = next;
     }
     return false;
 }
@@ -275,10 +284,11 @@ void tls_capture_server_name(SSL* ssl, char out[254], u16& length) {
     while (size.value() < 254 && name[size.index()]) {
         if (!size.try_set((size + range_constant<1>()).value())) return;
     }
-    if (size.value() == 0 || size.value() >= 254) return;
-    __builtin_memcpy(out, name, size.to_u64());
-    out[size.index()] = '\0';
-    length = size.to<u16>();
+    range_int<1, 254> name_end;
+    if (!name_end.try_set(size.value())) return;
+    __builtin_memcpy(out, name, name_end.to_u64());
+    out[name_end.index()] = '\0';
+    length = name_end.to<u16>();
 }
 
 bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& out_valid) {
@@ -297,11 +307,13 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     if (!kOk) return false;
     static constexpr char kHex[] = "0123456789abcdef";
     constexpr auto kNext = range_int<1, 2>::constant<1>();
-    for (u8 i = 0; i < 32; ++i) {
-        const auto offset = range_int(i).scaled_by<2>();
-        out_hex[offset.index()] = kHex[digest[i] >> 4];
-        out_hex[(offset + kNext).index()] = kHex[digest[i] & 0x0f];
-    }
+    range_int<0, 32> i;
+    do {
+        const auto offset = i.scaled_by<2>();
+        const auto byte = i.at(digest);
+        out_hex[offset.index()] = kHex[byte >> 4];
+        out_hex[(offset + kNext).index()] = kHex[byte & 0x0f];
+    } while (i.try_set((i + kNext).value()));
     out_valid = true;
     return true;
 }

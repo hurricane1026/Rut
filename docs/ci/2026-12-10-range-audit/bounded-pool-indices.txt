@@ -1,0 +1,135 @@
+Bounded ART, yield-heap and epoll-ready indices (2026-12-12)
+=========================================================
+
+Continue the resource-pool proof work with fixed-capacity tables, bounded heap
+counts and syscall-bounded ready batches. No new range_int API, dependency,
+gate rule, arithmetic annotation or exemption. Native stored fields and public
+runtime/JIT layouts are unchanged. DESIGN.md records the boundary rules.
+
+ART
+---
+A pure checked_art_slot<Capacity>(i64) admits the current native count into
+[0,Capacity). The caller derives slot+1 with range arithmetic, publishes the
+native count at its existing field boundary, and indexes the fixed array with
+.at(). Apply this to the four node pools (256/64/32/8) and child tables (4/16/48/
+256); packed references use the existing ArtChildRef type. Preserve allocation
+refusal when a pool is full and insert's complete transactional rollback.
+Node256's existing unseen-byte caller invariant implies at most 255 preceding
+children; invalid internal child counts now trap at admission instead of being
+incremented. Node16-to-Node48 promotion keeps its copy index and one-based slot
+witness typed, including the terminal 16 endpoint. Existing pool arrays, packed
+child references, node layouts and native count fields stay unchanged.
+
+Yield heap
+----------
+The epoll owner keeps native size/capacity fields. Admit size against both the
+maximum connection capacity plus 256 and the actual mapped entry count. Push
+computes and admits the next typed count; pop derives a positive predecessor;
+sift-up retains typed parent and current indices. Shared remove_by_conn keeps
+its native i64* interface for epoll/kqueue compatibility and converts at its
+entry/output boundary. Its loop position, kept/removed counts and reverse
+rebuild index remain typed. Shared sift_down computes left/right children in
+wider range results, admits each candidate before access, and compares only
+children below the actual endpoint. Existing compaction-before-rebuild order
+and removal of every matching owner are preserved. The full global count bound
+is 0xFFFFFC+256, covering every validated dynamic connection capacity; it is not
+restricted to the default-sized heap. Zero-length/null-storage filtering remains
+valid, including constexpr use. Invalid internal count domains trap.
+
+Epoll ready batch
+-----------------
+Retain native ready_head/ready_count fields. After existing error/zero-result
+handling, admit a positive epoll_wait harvest into [1,17). Preprocessing uses a
+[0,16) index and typed next value. Admission rejects invalid kernel/mock counts
+before preprocessing any ready-array entry. Before consumption admit ready_head
+into [0,16), require it below ready_count, access the fixed tables with .at(),
+and publish its typed +1 result, including the terminal count. Preserve
+pending-event arbitration, finite/infinite EINTR handling, timeout returns and
+stale fd-interest generation skipping. No kernel/user buffer ownership change.
+
+Verification
+------------
+Native Clang 22 Debug rut, test_route_art, test_timer_model and test_network
+builds passed, with pinned static OpenSSL and JIT/eBPF disabled. Final native
+executions passed:
+  ART/route-config: 47 tests /     1,517 checks
+  timer models:    26 tests / 7,854,941 checks
+  selected network:77 tests /   141,953 checks (1,656 skipped)
+Total: 150 passes / 7,998,411 checks. Network filters cover epoll, yield and
+connection-capacity behavior, including stale harvested interest and episode
+lifecycle cases. Full network/frontend/integration suites were not repeated.
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8 and
+diff checks passed.
+
+Final full integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed (55,158 unsafe diagnosed / 48,150
+safe accepted). Changed arithmetic/conversions/indices pass without exemptions.
+
+Clang 22 ASan/UBSan/bounds differential passed in both default-char and
+unsigned-char configurations. Each mode covers:
+- 1,620 ART capacity/promotion/insertion cases, including every current count
+  at each allocation cap, all 256 byte-child additions and promotion boundaries,
+  and 500 insert/query sequences in each byte/segment mode. Non-owning key
+  buffers remain alive. Compare refusals, references, counts and query results;
+  existing native tests independently verify route semantics and rollback.
+- 25,576 heap operations with before/after comparison and an independent live
+  entry/deadline/removal oracle, plus full mapped capacity and refusal/drain.
+  Check heap entry facts after each operation. Size/alignment assertions compare
+  the extracted old/new owners; all production data declarations are unchanged.
+- 2,097,177 epoll ready-block cases: every stale-bit mask and starting cursor for
+  batch lengths 1..16, fresh/empty harvests and EIO/EINTR/pending/infinite-wait
+  combinations. Independent expected first live entry agrees; published cursor,
+  count and syscall-call count agree between old/new implementations.
+
+ART compiles both complete translation units with renamed classes; private
+access is exposed only in probe headers. Heap probes extract complete old/new
+shared helpers and epoll owner definitions into separate namespaces. Epoll
+probes extract the actual batch preprocessing/consumption block and supply
+controlled decode/interest/kernel fixtures; two decltype conversions name the
+fixture's scalar field types because the fixture accesses fields through local
+references. This is a block-level sanitizer test, not an instrumented whole
+epoll backend or kernel integration. Existing runtime archives are not a whole-
+runtime sanitizer build. Cloud/macOS, native LLVM/JIT execution, enabled eBPF
+and complete cancellation/shutdown suites were not repeated. Shared kqueue
+helpers were refactored, but native macOS execution is unverified. No timing,
+whole-CI speed or zero-overhead claim.
+
+Inventory
+---------
+4,017 -> 3,997 native arithmetic locations = 15 existing proof annotations +
+3,982 unannotated candidates. Source/column-normalized comparison removes
+exactly 20 rows and adds none: twelve ++, one --, three binary +, two binary -,
+and two multiplications. Other loop steps already accepted by the gate are
+not counted as removed unresolved positions. Unchanged-file rows are identical.
+Current steps: 1,162 ++ / 107 -- = 1,269. Other totals: binary +/- 2,088; +=/-=
+290; multiplication 139; division 12; remainder 24; left shifts 145; right shifts
+13; unary negation two. These are proof candidates, not confirmed bugs. A
+passing migration gate does not prove all legacy arithmetic safe.
+
+Mapped member steps: 395 -> 384 (321 ++ / 63 --). Eleven removed: four ART pool
+lengths, four ART child counts, two YieldHeap size updates and one ready_head.
+The resource/cache/ready-heap purpose category drops 19 -> 12: four ART pool
+lengths, two heap size updates and one ready cursor disappear from that category.
+Four child counts were classified under routing structures. Mapping uses
+historical metadata joined to current diagnostics through diff hunks, not a new
+whole-AST extraction; the historical 499-row CSV stays unchanged. Separate
+captured-step obligations remain 16.
+
+The 12 remaining resource-category members are six connection-slot free-stack
+updates across epoll/io_uring, four NodePool chunk/length updates, and two regex
+scratch-cache count updates. Their numerical/lifetime/allocation invariants
+remain as reviewed in resource-pool-counts.txt; this follow-up does not approve
+them. Raw shared EventLoop/kqueue source occurrences are outside this Linux
+member snapshot. Individual current positions are archived in
+remaining-resource-members.json.
+
+Reproduce
+---------
+Build the native runtime archive and extract evidence, then set:
+  RUT_BOUND_REPO=/path/to/checkout RUT_BOUND_BUILD=/path/to/native-build \
+    bash run-probe.sh
+Probe definitions are regenerated from the archived prior sources and current
+checkout, which must match manifest hashes. run-tests.sh records final native
+commands. Production gate driver database/plugin paths require substitution
+on another machine. Archive, report, source and every evidence file are hashed.

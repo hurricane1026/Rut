@@ -4,6 +4,7 @@
 #include "core/expected.h"
 #include "io_uring_send_target.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/callbacks.h"
@@ -43,6 +44,31 @@ static constexpr u64 provided_buffer_ring_size(u32 count) {
     constexpr i64 kHeaderSize = sizeof(io_uring_buf_ring);
     constexpr auto kHeader = range_int<kHeaderSize, kHeaderSize + 1>{};
     return (kHeader + range_int(count).scaled_by<sizeof(io_uring_buf)>()).to_u64();
+}
+
+using IoUringRingWord =
+    decltype(io_sqring_offsets::head);  // RUT_32BIT: ABI Linux io_uring ring word and offset.
+template <typename T, i64 Begin, __int128_t End>
+[[nodiscard]] static T* checked_ring_field(u8* base,
+                                           IoUringRingWord offset,
+                                           range_int<Begin, End> extent) {
+    constexpr auto kFieldWidth = range_constant<sizeof(T)>().value();
+    static_assert(End > kFieldWidth);
+    using FieldStart = range_int<0, End - kFieldWidth>;
+    const auto position = range_int{offset};
+    FieldStart start;
+    if (bounded_remainder<alignof(T)>(position.to_u64()) != 0 ||
+        !start.try_set_at_most(position, extent - range_constant<kFieldWidth>()))
+        return nullptr;
+    return reinterpret_cast<T*>(base + start.index());
+}
+
+[[nodiscard]] static constexpr IoEvent::Result signed_completion_word(
+    range_int<0, UINT32_MAX + 1LL> bits) {
+    using RingWord = decltype(IoUringPosition::value);
+    constexpr auto kSign = range_constant<1LL << 31>();
+    const auto biased = wrapping_sub(bits.to<RingWord>(), kSign.to<RingWord>());
+    return (range_int{biased} - kSign).to<IoEvent::Result>();
 }
 
 static_assert([] {
@@ -103,8 +129,8 @@ static constexpr u32 kBackgroundTimerWakeId = 0xFFFFFC;
 
 // --- Syscall wrappers (no liburing) ---
 
-using IoUringEnterFd = i32;      // RUT_32BIT: ABI POSIX file descriptor passed to io_uring_enter.
-using IoUringEnterResult = i32;  // RUT_32BIT: ABI Linux io_uring_enter int return, with -errno.
+using IoUringEnterFd = i32;  // RUT_32BIT: ABI POSIX file descriptor passed to io_uring_enter.
+using IoUringEnterResult = core::Expected<decltype(io_uring_sqe::fd), Error>;
 using IoUringEnterCount = u32;  // RUT_32BIT: ABI Linux io_uring_enter submission/completion counts.
 using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
 
@@ -113,11 +139,14 @@ using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
     return completed.try_set(submitted) && (range_int{*pending} - completed).to(pending);
 }
 
-static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
+[[nodiscard]] static IoUringEnterResult io_uring_setup(IoUringEnterCount entries,
+                                                       struct io_uring_params* p) {
     const long result = syscall(__NR_io_uring_setup, range_int{entries}.template to<long>(), p);
-    if (result < 0) return -errno;
+    if (result < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
     i32 fd = 0;
-    return range_int{result}.to(&fd) ? fd : -EOVERFLOW;
+    if (!range_int{result}.to(&fd))
+        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+    return fd;
 }
 
 [[nodiscard]] static IoUringEnterResult io_uring_enter(IoUringEnterFd fd,
@@ -126,7 +155,8 @@ static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
                                                        IoUringEnterFlags flags) {
     i32 ret = static_cast<i32>(
         syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, nullptr, 0));
-    return ret >= 0 ? ret : -errno;
+    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    return ret;
 }
 
 // Extended enter arguments are supported on kernels with the ring features
@@ -140,24 +170,25 @@ static i32 io_uring_setup(u32 entries, struct io_uring_params* p) {
     u64 ns = 0;
     if (sub_overflow(deadline_ns, now, &ns)) return io_uring_enter(fd, to_submit, 0, flags);
     IoTimespec timeout{};
-    const u64 seconds = ns / 1'000'000'000;
-    range_int<0, __int128_t{INT64_MAX} + 1> bounded_seconds;
-    if (!bounded_seconds.try_set(seconds))
-        timeout.tv_sec = INT64_MAX;
-    else
-        timeout.tv_sec = bounded_seconds.to<i64>();
-    const i32 nanoseconds = static_cast<i32>(ns % 1'000'000'000);
-    timeout.tv_nsec = nanoseconds;
+    const auto seconds = bounded_quotient<1'000'000'000>(ns);
+    const auto nanoseconds = bounded_remainder<1'000'000'000>(ns);
+    timeout.tv_sec = seconds.template to<decltype(IoTimespec::tv_sec)>();
+    timeout.tv_nsec = nanoseconds.template to<decltype(IoTimespec::tv_nsec)>();
     io_uring_getevents_arg args{};
     args.ts = static_cast<decltype(args.ts)>(reinterpret_cast<uintptr_t>(&timeout));
     const i32 ret = static_cast<i32>(syscall(
         __NR_io_uring_enter, fd, to_submit, 1u, flags | IORING_ENTER_EXT_ARG, &args, sizeof(args)));
-    return ret >= 0 ? ret : -errno;
+    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    return ret;
 }
 
-static i32 io_uring_register(i32 fd, u32 opcode, const void* arg, u32 nr_args) {
+[[nodiscard]] static IoUringEnterResult io_uring_register(IoUringEnterFd fd,
+                                                          IoUringEnterFlags opcode,
+                                                          const void* arg,
+                                                          IoUringEnterCount nr_args) {
     i32 ret = static_cast<i32>(syscall(__NR_io_uring_register, fd, opcode, arg, nr_args));
-    return ret >= 0 ? ret : -errno;
+    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    return ret;
 }
 
 // --- user_data encoding ---
@@ -237,16 +268,16 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
     if (disable_full_sq_flush) return nullptr;
     if (ring_fd >= 0 && pending > 0) {
         for (;;) {
-            const i32 flushed = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-            if (flushed >= 0) {
-                if (!consume_submissions(&pending, flushed)) {
-                    record_enter_error(-EPROTO);
+            const auto flushed = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+            if (flushed) {
+                if (!consume_submissions(&pending, flushed.value())) {
+                    record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
                     return nullptr;
                 }
                 break;
             }
-            if (flushed == -EINTR) continue;
-            record_enter_error(flushed);
+            if (flushed.error().code == EINTR) continue;
+            record_enter_error(flushed.error());
             break;
         }
     }
@@ -256,6 +287,17 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
 static void sqe_advance_tail(u32* sq_tail) {
     const IoUringPosition tail{__atomic_load_n(sq_tail, __ATOMIC_RELAXED)};
     __atomic_store_n(sq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+}
+
+void IoUringBackend::commit_sqe() {
+    range_int<1, __int128_t{UINT32_MAX} + 1> entries;
+    range_int<0, UINT32_MAX> queued;
+    if (!entries.try_set(sq_ring_entries) || !queued.try_set(pending) ||
+        queued.value() >= entries.value())
+        RUT_TRAP("io_uring SQE accounting invariant violated");
+    const auto next = queued + range_constant<1>();
+    sqe_advance_tail(sq_tail);
+    pending = next.to<decltype(pending)>();
 }
 
 // --- Init ---
@@ -296,6 +338,7 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         last_init_failure_detail = IoUringInitFailureDetail::SendStateStorage;
         return core::make_unexpected(storage.error());
     }
+    pending = 0;
     listen_fd = lfd;
     // Explicitly init fds to -1: mmap-zeroed memory skips default member initializers,
     // so timer_fd/ring_fd could be 0. If init fails early and calls shutdown(), closing
@@ -331,32 +374,33 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     // Note: SQPOLL requires CAP_SYS_NICE or io_uring_register credentials.
     // Omit for now, add as optimization later.
 
-    ring_fd = io_uring_setup(sizes.sq_entries, &params);
-    if (ring_fd < 0) {
-        i32 err = -ring_fd;
+    const auto setup = io_uring_setup(sizes.sq_entries, &params);
+    if (!setup) {
+        const auto error = setup.error();
         last_init_failure_detail = IoUringInitFailureDetail::QueueSetup;
-        if (err == EINVAL) {
+        if (error.code == EINVAL) {
             struct io_uring_params baseline_params;
             memset(&baseline_params, 0, sizeof(baseline_params));
             baseline_params.cq_entries = sizes.cq_entries;
             baseline_params.flags =
                 params.flags & ~(IORING_SETUP_COOP_TASKRUN | IORING_SETUP_TASKRUN_FLAG);
-            const i32 baseline_fd = io_uring_setup(sizes.sq_entries, &baseline_params);
-            if (baseline_fd >= 0 && close(baseline_fd) == 0)
+            const auto baseline_fd = io_uring_setup(sizes.sq_entries, &baseline_params);
+            if (baseline_fd && close(baseline_fd.value()) == 0)
                 last_init_failure_detail =
                     IoUringInitFailureDetail::QueueSetupFeatureFlagsUnsupported;
         }
         shutdown();
-        return core::make_unexpected(Error::make(err, Error::Source::IoUring));
+        return core::make_unexpected(error);
     }
+    ring_fd = setup.value();
 
     sq_ring_entries = params.sq_entries;
     cq_ring_entries = params.cq_entries;
 
     // Map SQ ring
-    sq_ring_sz =
-        (range_int(params.sq_off.array) + range_int(params.sq_entries).scaled_by<sizeof(u32)>())
-            .to_u64();
+    const auto sq_extent = range_int(params.sq_off.array) +
+                           range_int(params.sq_entries).scaled_by<sizeof(IoUringRingWord)>();
+    sq_ring_sz = sq_extent.to_u64();
     if (sq_ring_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -376,15 +420,19 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     sq_ring_ptr = reinterpret_cast<char*>(sq_mem);
 
     auto* sq_base = reinterpret_cast<u8*>(sq_ring_ptr);
-    sq_head = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.head}.template to<i64>());
-    sq_tail = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.tail}.template to<i64>());
-    sq_flags = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.flags}.template to<i64>());
-    sq_ring_mask =
-        reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.ring_mask}.template to<i64>());
-    sq_array = reinterpret_cast<u32*>(sq_base + range_int{params.sq_off.array}.template to<i64>());
+    sq_head = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.head, sq_extent);
+    sq_tail = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.tail, sq_extent);
+    sq_flags = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.flags, sq_extent);
+    sq_ring_mask = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.ring_mask, sq_extent);
+    sq_array = checked_ring_field<IoUringRingWord>(sq_base, params.sq_off.array, sq_extent);
+    if (!sq_head || !sq_tail || !sq_flags || !sq_ring_mask || !sq_array) {
+        last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
+        shutdown();
+        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+    }
 
     // Map SQEs
-    sqes_sz = static_cast<u64>(params.sq_entries) * sizeof(io_uring_sqe);
+    sqes_sz = range_int{params.sq_entries}.scaled_by<sizeof(io_uring_sqe)>().to_u64();
     if (sqes_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -405,9 +453,9 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     sq_entries = sqes_ptr;
 
     // Map CQ ring
-    cq_ring_sz = (range_int(params.cq_off.cqes) +
-                  range_int(params.cq_entries).scaled_by<sizeof(io_uring_cqe)>())
-                     .to_u64();
+    const auto cq_extent = range_int(params.cq_off.cqes) +
+                           range_int(params.cq_entries).scaled_by<sizeof(io_uring_cqe)>();
+    cq_ring_sz = cq_extent.to_u64();
     if (cq_ring_sz > SIZE_MAX) {
         shutdown();
         return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
@@ -427,12 +475,15 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     cq_ring_ptr = reinterpret_cast<char*>(cq_mem);
 
     auto* cq_base = reinterpret_cast<u8*>(cq_ring_ptr);
-    cq_head = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.head}.template to<i64>());
-    cq_tail = reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.tail}.template to<i64>());
-    cq_ring_mask =
-        reinterpret_cast<u32*>(cq_base + range_int{params.cq_off.ring_mask}.template to<i64>());
-    cq_entries =
-        reinterpret_cast<io_uring_cqe*>(cq_base + range_int{params.cq_off.cqes}.template to<i64>());
+    cq_head = checked_ring_field<IoUringRingWord>(cq_base, params.cq_off.head, cq_extent);
+    cq_tail = checked_ring_field<IoUringRingWord>(cq_base, params.cq_off.tail, cq_extent);
+    cq_ring_mask = checked_ring_field<IoUringRingWord>(cq_base, params.cq_off.ring_mask, cq_extent);
+    cq_entries = checked_ring_field<io_uring_cqe>(cq_base, params.cq_off.cqes, cq_extent);
+    if (!cq_head || !cq_tail || !cq_ring_mask || !cq_entries) {
+        last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
+        shutdown();
+        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+    }
 
     // Terminal-recv quarantine inventory (see the header): a FIFO ring sized for
     // the worst case of one window per CQ slot, plus an 8-byte-per-connection
@@ -444,7 +495,8 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
         shutdown();
         return core::make_unexpected(Error::make(EINVAL, Error::Source::IoUring));
     }
-    const u64 windows_sz = static_cast<u64>(cq_ring_entries) * sizeof(DownstreamRecvTerminalWindow);
+    const u64 windows_sz =
+        range_int{cq_ring_entries}.scaled_by<sizeof(DownstreamRecvTerminalWindow)>().to_u64();
     void* windows_mem =
         mmap(nullptr, windows_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (windows_mem == MAP_FAILED) {
@@ -455,7 +507,8 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
     }
     downstream_recv_terminal_windows = static_cast<DownstreamRecvTerminalWindow*>(windows_mem);
     downstream_recv_terminal_window_capacity = cq_ring_entries;
-    const u64 slots_sz = static_cast<u64>(connection_capacity) * sizeof(DownstreamRecvTerminalSlot);
+    const u64 slots_sz =
+        range_int{connection_capacity}.scaled_by<sizeof(DownstreamRecvTerminalSlot)>().to_u64();
     void* slots_mem =
         mmap(nullptr, slots_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (slots_mem == MAP_FAILED) {
@@ -499,9 +552,15 @@ core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 
 // --- Provided buffer ring ---
 
 core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
-    // Allocate buffer memory: kProvidedBufCount * kProvidedBufSize
-    const i64 total_buf_sz = range_int{kProvidedBufCount}.scaled_by<kProvidedBufSize>().value();
-    auto mapped_bufs = buf_base.init_populated(total_buf_sz);
+    checked_index_range<kProvidedBufCount> slots;
+    if (!checked_index_range<kProvidedBufCount>::try_make(kProvidedBufCount, &slots)) {
+        last_init_failure_detail = IoUringInitFailureDetail::RingSizeInvariant;
+        shutdown();
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::IoUring));
+    }
+    constexpr auto kTotalBufBytes =
+        range_constant<kProvidedBufCount>().scaled_by<kProvidedBufSize>();
+    auto mapped_bufs = buf_base.init_populated(kTotalBufBytes.value());
     if (!mapped_bufs) {
         last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferMapping;
         shutdown();
@@ -531,31 +590,31 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
     reg.ring_entries = kProvidedBufCount;
     reg.bgid = kBufGroupId;
 
-    i32 rc = io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1);
-    if (rc < 0) {
+    const auto registration = io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1);
+    if (!registration) {
         last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingRegistration;
         const long page_size = sysconf(_SC_PAGESIZE);
+        range_int<1, 0x7fffffffffffffffLL> page_bytes;
         bool registration_is_valid =
-            page_size > 0 && reg.ring_addr != 0 &&
-            (reg.ring_addr % static_cast<u64>(page_size)) == 0 &&
-            reg.ring_entries == kProvidedBufCount && reg.ring_entries != 0 &&
+            page_bytes.try_set(page_size) && reg.ring_addr != 0 &&
+            (reg.ring_addr % page_bytes.to_u64()) == 0 && reg.ring_entries == kProvidedBufCount &&
+            reg.ring_entries != 0 &&
             (reg.ring_entries &
              wrapping_sub(range_int{reg.ring_entries}.template to<u32>(), u32{1})) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
-        if (rc == -EINVAL && registration_is_valid)
+        if (registration.error().code == EINVAL && registration_is_valid)
             last_init_failure_detail = IoUringInitFailureDetail::ProvidedBufferRingUnsupported;
         shutdown();
-        return core::make_unexpected(Error::make(-rc, Error::Source::IoUring));
+        return core::make_unexpected(registration.error());
     }
 
     // Fill the ring with buffer entries
-    for (u32 i = 0; i < kProvidedBufCount; i++) {
-        io_uring_buf* buf = &buf_ring->bufs[i];
-        buf->addr = reinterpret_cast<u64>(buf_base.data() +
-                                          range_int{i}.template to<i64>() *
-                                              range_int{kProvidedBufSize}.template to<i64>());
+    for (const auto slot : slots) {
+        io_uring_buf* buf = &buf_ring->bufs[slot.index()];
+        buf->addr =
+            reinterpret_cast<u64>(buf_base.data() + slot.scaled_by<kProvidedBufSize>().value());
         buf->len = kProvidedBufSize;
-        buf->bid = static_cast<u16>(i);
+        buf->bid = slot.to<u16>();
     }
     // Advance the ring tail to make all buffers available
     __atomic_store_n(&buf_ring->tail, static_cast<u16>(kProvidedBufCount), __ATOMIC_RELEASE);
@@ -585,6 +644,8 @@ void IoUringBackend::setup_extra_buf_ring(i64 count,
     if (!bounded_count.try_set(count) || !bounded_size.try_set(size) ||
         !bounded_id_base.try_set(id_base) || (bounded_id_base + bounded_count).value() > 65536)
         return;
+    checked_index_range<65536> slots;
+    if (!decltype(slots)::try_make(bounded_count.value(), &slots)) return;
     const auto total_buf_sz = bounded_count * bounded_size;
     decltype(SendState::remaining) total_bytes = 0;
     if (!total_buf_sz.to(&total_bytes)) return;
@@ -611,18 +672,17 @@ void IoUringBackend::setup_extra_buf_ring(i64 count,
     reg.bgid = group;
     u8* const data = base_out.data();
     const auto buf_len = bounded_size.to<decltype(io_uring_buf::len)>();
-    for (i64 i = 0; i < bounded_count.value(); i++) {
-        io_uring_buf* buf = &ring->bufs[i];
-        range_int<0, 65536> bounded_index;
-        if (!bounded_index.try_set(i) || !(bounded_id_base + bounded_index).to(&buf->bid)) {
+    for (const auto slot : slots) {
+        io_uring_buf* buf = &ring->bufs[slot.index()];
+        if (!(bounded_id_base + slot).to(&buf->bid)) {
             munmap(ring_mem, kRingSize);
             base_out.destroy();
             return;
         }
-        buf->addr = reinterpret_cast<u64>(data + (bounded_index * bounded_size).index());
+        buf->addr = reinterpret_cast<u64>(data + (slot * bounded_size).index());
         buf->len = buf_len;
     }
-    if (io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1) < 0) {
+    if (!io_uring_register(ring_fd, IORING_REGISTER_PBUF_RING, &reg, 1)) {
         munmap(ring_mem, kRingSize);
         base_out.destroy();
         return;
@@ -637,7 +697,11 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         if (!provided_buffer_id_valid(buf_id)) return;
         const u16 tail = __atomic_load_n(&large_buf_ring->tail, __ATOMIC_RELAXED);
         static_assert(kLargeProvidedBufCount == 1024);
-        io_uring_buf* buf = &large_buf_ring->bufs[tail & 1023u];
+        range_int<0, kLargeProvidedBufCount> slot;
+        constexpr auto kSlotMask = range_constant<__int128_t{kLargeProvidedBufCount} - 1>();
+        if (!slot.try_set(tail & kSlotMask.to<decltype(io_uring_buf_ring::tail)>()))
+            RUT_TRAP("large provided buffer ring slot invariant violated");
+        io_uring_buf* buf = &large_buf_ring->bufs[slot.index()];
         buf->addr = reinterpret_cast<u64>(provided_buffer_data(buf_id));
         buf->len = kLargeProvidedBufSize;
         buf->bid = buf_id;
@@ -647,15 +711,16 @@ void IoUringBackend::return_buffer(u16 buf_id) {
         return;
     }
     // Add buffer back to the provided ring
+    if (buf_id >= kProvidedBufCount) return;
     u16 tail = __atomic_load_n(&buf_ring->tail, __ATOMIC_RELAXED);
     constexpr u16 mask =
         (range_int<kProvidedBufCount, __int128_t{kProvidedBufCount} + 1>{} - range_int<1, 2>{})
             .template to<u16>();  // power of 2
 
-    io_uring_buf* buf = &buf_ring->bufs[tail & mask];
-    buf->addr =
-        reinterpret_cast<u64>(buf_base.data() + range_int{buf_id}.template to<i64>() *
-                                                    range_int{kProvidedBufSize}.template to<i64>());
+    range_int<0, kProvidedBufCount> slot;
+    if (!slot.try_set(tail & mask)) RUT_TRAP("provided buffer ring slot invariant violated");
+    io_uring_buf* buf = &buf_ring->bufs[slot.index()];
+    buf->addr = reinterpret_cast<u64>(provided_buffer_data(buf_id));
     buf->len = kProvidedBufSize;
     buf->bid = buf_id;
 
@@ -676,8 +741,7 @@ void IoUringBackend::submit_timer_read() {
     sqe->len = sizeof(timer_ticks_buf);
     sqe->user_data = encode_user_data(kTimerConnId, IoEventType::Timeout);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     timer_read_armed = true;
 }
 
@@ -700,8 +764,7 @@ void IoUringBackend::submit_background_timer_poll() {
     sqe->fd = background_timer_wake_fd;
     sqe->poll32_events = POLLIN;
     sqe->user_data = encode_user_data(kBackgroundTimerWakeId, IoEventType::Timeout);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     background_timer_poll_armed = true;
 }
 
@@ -721,8 +784,7 @@ bool IoUringBackend::add_accept() {
     sqe->ioprio = IORING_ACCEPT_MULTISHOT;  // multishot: one SQE, continuous accept
     sqe->user_data = encode_user_data(0, IoEventType::Accept);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -740,8 +802,7 @@ bool IoUringBackend::add_recv(i32 fd, u32 conn_id) {
     sqe->ioprio = IORING_RECV_MULTISHOT;  // multishot: continuous recv
     sqe->user_data = encode_user_data(conn_id, IoEventType::Recv);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -758,8 +819,7 @@ bool IoUringBackend::add_recv_once(i32 fd, u32 conn_id, u32 max_len) {
     sqe->buf_group = kBufGroupId;
     sqe->flags = IOSQE_BUFFER_SELECT;
     sqe->user_data = encode_user_data(conn_id, IoEventType::Recv);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -778,8 +838,7 @@ bool IoUringBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -802,8 +861,7 @@ bool IoUringBackend::add_recv_upstream_once(i32 fd,
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -827,8 +885,7 @@ bool IoUringBackend::add_recv_upstream_direct(
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -844,8 +901,7 @@ bool IoUringBackend::add_relay_poll(i32 fd, u32 conn_id, IoEventType type, u32 u
     sqe->fd = fd;
     sqe->poll32_events = type == IoEventType::RelayRead ? POLLIN : POLLOUT;
     sqe->user_data = encode_upstream_user_data(conn_id, type, upstream_episode);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -867,8 +923,7 @@ bool IoUringBackend::add_first_response_recv(
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -949,8 +1004,7 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     sqe->len = vector ? 1u : len;
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -981,7 +1035,10 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
     const ssize_t n = ::sendfile(fd, file_fd, &pos, len);
     // get_sqe() only reserves the slot; leaving it unsubmitted needs no undo.
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
-    const u32 written = n > 0 ? static_cast<u32>(n) : 0;
+    range_int<0, __int128_t{INT32_MAX} + 1> bounded_written;
+    if (!bounded_written.try_set_at_most(range_int{n}.max(range_constant<0>()), bounded_length))
+        return false;
+    const auto written = bounded_written.to<decltype(SendState::offset)>();
     if (written == len) {
         if (shutdown_when_done) (void)::shutdown(fd, SHUT_WR);
         if (wrote_all) *wrote_all = true;
@@ -1005,25 +1062,24 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
         sqe->rw_flags = static_cast<decltype(sqe->rw_flags)>(IORING_NOP_INJECT_RESULT);
         sqe->len = len;
     } else {
-        send_state[conn_id] = {
-            {},
-            fd,
-            written,
-            wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
-            IoEventType::Send,
-            0,
-            generation,
-            0,
-            file_fd,
-            file_off,
-            shutdown_when_done && written != len};
+        const auto remaining = (bounded_length - bounded_written).max(range_constant<0>());
+        send_state[conn_id] = {{},
+                               fd,
+                               written,
+                               remaining.to<decltype(SendState::remaining)>(),
+                               IoEventType::Send,
+                               0,
+                               generation,
+                               0,
+                               file_fd,
+                               file_off,
+                               shutdown_when_done && written != len};
         sqe->opcode = IORING_OP_POLL_ADD;
         sqe->fd = fd;
         sqe->poll32_events = POLLOUT;
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1043,11 +1099,11 @@ void IoUringBackend::probe_nop_inject_result() {
     sqe_advance_tail(sq_tail);
     // -EINTR means nothing was submitted. A probe the kernel did not accept
     // is withdrawn, so the next submission starts with the runtime's own SQEs.
-    i32 rc = 0;
+    IoUringEnterResult rc;
     do {
         rc = io_uring_enter(ring_fd, 1, 1, IORING_ENTER_GETEVENTS);
-    } while (rc == -EINTR);
-    if (rc < 1) {
+    } while (!rc && rc.error().code == EINTR);
+    if (!rc || rc.value() < 1) {
         __atomic_store_n(sq_tail, tail_before, __ATOMIC_RELEASE);
         return;
     }
@@ -1055,7 +1111,7 @@ void IoUringBackend::probe_nop_inject_result() {
     const IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_RELAXED)};
     while (head.value == __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE)) {
         rc = io_uring_enter(ring_fd, 0, 1, IORING_ENTER_GETEVENTS);
-        if (rc < 0 && rc != -EINTR) return;  // wait() drops the sentinel completion
+        if (!rc && rc.error().code != EINTR) return;  // wait() drops the sentinel completion
     }
     nop_inject_result = cq_entries[head.slot(*cq_ring_mask)].res == static_cast<i32>(kProbeResult);
     __atomic_store_n(cq_head, head.advanced_by(1).value, __ATOMIC_RELEASE);
@@ -1080,6 +1136,7 @@ void IoUringBackend::probe_nop_inject_result() {
     const auto conn_id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
     const auto len = bounded_length.to<decltype(SendState::remaining)>();
     const auto written = bounded_written.to<decltype(SendState::offset)>();
+    const auto remaining = (bounded_length - bounded_written).max(range_constant<0>());
     const auto generation = bounded_generation.to<decltype(SendState::generation)>();
     const auto extra_flags = bounded_flags.to<decltype(SendState::msg_flags)>();
     io_uring_sqe* sqe = get_sqe();
@@ -1087,15 +1144,14 @@ void IoUringBackend::probe_nop_inject_result() {
     if (vector && written != len && !vector->advance(written)) return false;
     // Same send state as add_send, advanced past the bytes the caller already
     // wrote directly; the Send completion still reports the whole length.
-    send_state[conn_id] = {
-        View::Borrowed::from(buf, len),
-        fd,
-        written,
-        wrapping_sub(range_int{len}.template to<u32>(), range_int{written}.template to<u32>()),
-        IoEventType::Send,
-        0,
-        generation,
-        extra_flags};
+    send_state[conn_id] = {View::Borrowed::from(buf, len),
+                           fd,
+                           written,
+                           remaining.to<decltype(SendState::remaining)>(),
+                           IoEventType::Send,
+                           0,
+                           generation,
+                           extra_flags};
     send_state[conn_id].vector = vector;
     memset(sqe, 0, sizeof(*sqe));
     if (written == len) {
@@ -1108,22 +1164,22 @@ void IoUringBackend::probe_nop_inject_result() {
         sqe->opcode = vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
         sqe->msg_flags = MSG_NOSIGNAL | extra_flags;
         sqe->fd = fd;
+        const auto origin = bounded_written.min(range_constant<INT32_MAX - 1>());
         sqe->addr = vector ? reinterpret_cast<u64>(&vector->message)
-                           : reinterpret_cast<u64>(buf + range_int{written}.template to<i64>());
-        sqe->len = vector ? 1u
-                          : wrapping_sub(range_int{len}.template to<u32>(),
-                                         range_int{written}.template to<u32>());
+                           : reinterpret_cast<u64>(buf + origin.index());
+        sqe->len = vector ? 1u : remaining.to<decltype(sqe->len)>();
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
 bool IoUringBackend::flush_pending_nonblocking() {
-    return flush_pending_nonblocking_impl([](i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
-        return io_uring_enter(fd, to_submit, min_complete, flags);
-    });
+    return flush_pending_nonblocking_impl(
+        [](IoUringEnterFd fd,
+           IoUringEnterCount to_submit,
+           IoUringEnterCount min_complete,
+           IoUringEnterFlags flags) { return io_uring_enter(fd, to_submit, min_complete, flags); });
 }
 
 [[nodiscard]] bool IoUringBackend::add_send_upstream(
@@ -1159,8 +1215,7 @@ bool IoUringBackend::flush_pending_nonblocking() {
     sqe->user_data =
         encode_upstream_user_data(conn_id, IoEventType::UpstreamSend, upstream_episode);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1187,13 +1242,16 @@ bool IoUringBackend::flush_pending_nonblocking() {
                                   IoEventType::UpstreamConnect,
                                   bounded_episode.to<decltype(UpstreamEventToken::episode)>());
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
 bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
     if (connection_capacity == 0 || conn_id >= connection_capacity || conn.id != conn_id)
+        return false;
+    // Keep UINT32_MAX out of user_data so it can invalidate the last token.
+    range_int<1, UINT32_MAX> next_generation;
+    if (!next_generation.try_set((range_int{conn.yield_timer_gen} + range_constant<1>()).value()))
         return false;
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;
@@ -1208,11 +1266,11 @@ bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
     sqe->addr = reinterpret_cast<u64>(&conn.yield_timespec);
     sqe->len = 1;  // one timespec
     sqe->off = 0;  // count=0 → plain relative timeout (no "wait for N events" semantics)
-    conn.yield_timer_gen++;
-    sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, conn.yield_timer_gen);
+    const auto generation = next_generation.to<decltype(conn.yield_timer_gen)>();
+    sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, generation);
+    conn.yield_timer_gen = generation;
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1249,8 +1307,7 @@ bool IoUringBackend::add_response_read_timer(u32 conn_id,
     sqe->off = 0;
     sqe->user_data = encode_user_data(
         conn_id, IoEventType::ResponseReadTimer, conn.response_read_timer_owner_generation);
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1278,8 +1335,7 @@ bool IoUringBackend::cancel_response_read_timer(u32 conn_id, Connection& conn) {
     // immutable identity key changes while the two owners drain independently.
     conn.response_read_timer_phase = ResponseReadTimerPhase::CancelPending;
     conn.response_read_timer_cancel_owned = true;
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1296,18 +1352,18 @@ void IoUringBackend::cancel_accept() {
     sqe->cancel_flags = IORING_ASYNC_CANCEL_ALL;
     sqe->user_data = encode_user_data(kCancelConnId, IoEventType::Accept);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
 
     // Submit immediately so the cancel takes effect before close_listen()
     // closes the fd. Without this, the cancel SQE sits in the SQ until
     // the next wait(), by which time the fd may already be closed/reused.
     if (pending > 0) {
-        i32 ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (ret > 0) {
-            if (!consume_submissions(&pending, ret)) record_enter_error(-EPROTO);
-        } else if (ret < 0)
-            record_enter_error(ret);
+        const auto ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        if (ret && ret.value() > 0) {
+            if (!consume_submissions(&pending, ret.value()))
+                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
+        } else if (!ret)
+            record_enter_error(ret.error());
     }
 }
 
@@ -1336,8 +1392,7 @@ bool IoUringBackend::cancel_by_user_data(
             ? encode_upstream_user_data(conn_id, type, upstream_episode, static_cast<u8>(aux))
             : encode_user_data(conn_id, type, aux);
 
-    sqe_advance_tail(sq_tail);
-    pending++;
+    commit_sqe();
     return true;
 }
 
@@ -1371,13 +1426,18 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
         return 0;
     // Only cancel op types that are actually in flight to avoid wasting
     // SQ/CQ capacity with no-op cancels that produce -ENOENT completions.
-    u32 submitted = 0;
+    range_int<0, 7> submitted;
+    const auto record_submission = [&]() {
+        const auto next = submitted + range_constant<1>();
+        if (!submitted.try_set(next.value()))
+            RUT_TRAP("cancel submission count exceeded its fixed bound");
+    };
     if (recv_armed) {
         if (cancel_by_user_data(encode_user_data(conn_id, IoEventType::Recv),
                                 conn_id,
                                 IoEventType::Recv,
                                 kDownstreamCloseCancelAux))
-            submitted++;
+            record_submission();
     }
     if (send_armed) {
         const u32 generation = conn_id < connection_capacity ? send_state[conn_id].generation : 0;
@@ -1385,7 +1445,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                                 conn_id,
                                 IoEventType::Send,
                                 generation == 0 ? 0 : generation | kNonUpstreamSendCancelBit)) {
-            submitted++;
+            record_submission();
             if (send_cancel_owned) *send_cancel_owned = generation != 0;
         }
     }
@@ -1398,7 +1458,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                     IoEventType::UpstreamRecv,
                     kUpstreamCloseCancelAux,
                     upstream_episode)) {
-                submitted++;
+                record_submission();
                 if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpRecv;
             }
         }
@@ -1409,7 +1469,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                     IoEventType::UpstreamSend,
                     kUpstreamCloseCancelAux,
                     upstream_episode)) {
-                submitted++;
+                record_submission();
                 if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpSend;
             }
         }
@@ -1420,7 +1480,7 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                 IoEventType::UpstreamConnect,
                 kUpstreamCloseCancelAux,
                 upstream_episode)) {
-            submitted++;
+            record_submission();
             if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpConnect;
         }
     }
@@ -1433,22 +1493,23 @@ u32 IoUringBackend::cancel(i32 /*fd*/,
                 conn_id,
                 IoEventType::HandlerTimer,
                 yield_timer_gen))
-            submitted++;
+            record_submission();
     }
 
     // Submit immediately so cancels take effect before close_conn_impl()
     // closes the fd. Retry on EINTR; subtract actually submitted count.
     for (;;) {
-        i32 ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (ret >= 0) {
-            if (!consume_submissions(&pending, ret)) record_enter_error(-EPROTO);
+        const auto ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        if (ret) {
+            if (!consume_submissions(&pending, ret.value()))
+                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
             break;
         }
-        if (ret == -EINTR) continue;
-        record_enter_error(ret);
+        if (ret.error().code == EINTR) continue;
+        record_enter_error(ret.error());
         break;  // other error — event loop will stop instead of retrying forever
     }
-    return submitted;
+    return submitted.to<decltype(pending)>();
 }
 
 // --- Wait (submit + harvest) ---
@@ -1478,19 +1539,19 @@ u32 IoUringBackend::wait(IoEvent* events,
     constexpr u32 flags = IORING_ENTER_GETEVENTS;
     const bool timed_wait = wait_for_event && !ready && deadline_ns != 0;
     while (pending != 0 || (wait_for_event && !ready) || kernel_work) {
-        const i32 ret = timed_wait
-                            ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
-                            : io_uring_enter(ring_fd, pending, wait_for_event ? 1u : 0u, flags);
-        if (ret >= 0) {
-            if (!consume_submissions(&pending, ret)) {
-                record_enter_error(-EPROTO);
+        const auto ret = timed_wait
+                             ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
+                             : io_uring_enter(ring_fd, pending, wait_for_event ? 1u : 0u, flags);
+        if (ret) {
+            if (!consume_submissions(&pending, ret.value())) {
+                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
                 return 0;
             }
             break;
         }
-        if (ret == -ETIME && timed_wait) break;
-        if (ret == -EINTR) continue;
-        record_enter_error(ret);
+        if (ret.error().code == ETIME && timed_wait) break;
+        if (ret.error().code == EINTR) continue;
+        record_enter_error(ret.error());
         return 0;
     }
 
@@ -1498,7 +1559,7 @@ u32 IoUringBackend::wait(IoEvent* events,
     IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_ACQUIRE)};
     const IoUringPosition end{__atomic_load_n(cq_tail, __ATOMIC_ACQUIRE)};
     u32 mask = *cq_ring_mask;
-    u32 count = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> count;
     u64 last_read_owner_token = 0;
     IoUringPosition last_read_owner_head{};
     bool last_read_owner_valid = false;
@@ -1517,17 +1578,31 @@ u32 IoUringBackend::wait(IoEvent* events,
     // Only an aux-0 downstream Recv token can own a window, so every other CQE
     // skips the table.  A window whose tail equals head has reached its
     // boundary and no longer quarantines anything.
-    const u32 ring_mask =
-        downstream_recv_terminal_window_capacity == 0
-            ? 0
-            : wrapping_sub(range_int{downstream_recv_terminal_window_capacity}.template to<u32>(),
-                           u32{1});
+    range_int<0, __int128_t{UINT32_MAX} + 1> window_capacity;
+    if (!window_capacity.try_set(downstream_recv_terminal_window_capacity)) {
+        protocol_failure();
+        return 0;
+    }
+    using WindowIndex = decltype(downstream_recv_terminal_window_start);
+    const auto ring_mask = window_capacity.value() == 0
+                               ? WindowIndex{0}
+                               : wrapping_sub(window_capacity.to<WindowIndex>(), WindowIndex{1});
     auto terminal_window_lookup = [&](CompletionUserData user_data, u32& window_tail) -> i32 {
         // Steady state: no live window, so never touch the side table.
         if (downstream_recv_terminal_window_count == 0) return -1;
-        if (downstream_recv_terminal_window_count != 0 &&
-            head.distance_to(downstream_recv_terminal_windows[downstream_recv_terminal_window_start]
-                                 .tail_exclusive) > cq_ring_entries)
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
+        range_int<0, UINT32_MAX> window_start;
+        range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+        if (!window_count.try_set(downstream_recv_terminal_window_count) ||
+            !window_start.try_set(downstream_recv_terminal_window_start) ||
+            !out_count.try_set(downstream_recv_terminal_out_of_range_windows) ||
+            window_count.value() > window_capacity.value() ||
+            window_start.value() >= window_capacity.value() ||
+            out_count.value() > window_count.value())
+            return -2;
+        if (head.distance_to(
+                downstream_recv_terminal_windows[window_start.index()].tail_exclusive) >
+            cq_ring_entries)
             return -2;
         u32 token_conn = 0;
         IoEventType token_type = IoEventType::Count;
@@ -1540,38 +1615,83 @@ u32 IoUringBackend::wait(IoEvent* events,
             window_tail = slot.tail_exclusive;
             return 0;
         }
-        if (downstream_recv_terminal_out_of_range_windows == 0) return -1;
-        for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
-            const auto& window =
-                downstream_recv_terminal_windows[(range_int{downstream_recv_terminal_window_start}
-                                                      .template to<i64>() +
-                                                  range_int{i}.template to<i64>()) &
-                                                 ring_mask];
+        if (out_count.value() == 0) return -1;
+        range_int<0, UINT32_MAX> offset;
+        while (offset.value() < window_count.value()) {
+            const auto masked_slot =
+                wrapping_add(window_start.to<WindowIndex>(), offset.to<WindowIndex>()) & ring_mask;
+            range_int<0, UINT32_MAX> slot;
+            if (!slot.try_set(masked_slot) || slot.value() >= window_capacity.value()) return -2;
+            const auto& window = downstream_recv_terminal_windows[slot.index()];
             if (window.user_data == user_data && window.tail_exclusive != head.value) {
                 window_tail = window.tail_exclusive;
                 return 0;
             }
+            const auto next_offset = offset + range_constant<1>();
+            if (next_offset.value() == window_count.value()) break;
+            if (!offset.try_set(next_offset.value())) return -2;
         }
         return -1;
     };
     auto expire_terminal_windows = [&]() {
         bool expired = false;
-        while (downstream_recv_terminal_window_count != 0) {
-            auto& window = downstream_recv_terminal_windows[downstream_recv_terminal_window_start];
+        if (downstream_recv_terminal_window_count == 0) return true;
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
+        range_int<0, UINT32_MAX> window_start;
+        range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+        if (!window_count.try_set(downstream_recv_terminal_window_count) ||
+            !window_start.try_set(downstream_recv_terminal_window_start) ||
+            !out_count.try_set(downstream_recv_terminal_out_of_range_windows) ||
+            window_capacity.value() == 0 || window_count.value() > window_capacity.value() ||
+            window_start.value() >= window_capacity.value() ||
+            out_count.value() > window_count.value()) {
+            protocol_failure();
+            return false;
+        }
+        while (window_count.value() != 0) {
+            auto& window = downstream_recv_terminal_windows[window_start.index()];
             if (head.distance_to(window.tail_exclusive) > cq_ring_entries) {
                 protocol_failure();
                 return false;
             }
             if (window.tail_exclusive != head.value) break;
             const u32 conn_id = terminal_window_conn_id(window.user_data);
+            range_int<0, __int128_t{UINT32_MAX} + 1> next_window_count;
+            range_int<1, __int128_t{UINT32_MAX} + 1> live_count;
+            if (!live_count.try_set(window_count.value())) {
+                protocol_failure();
+                return false;
+            }
+            next_window_count = live_count - range_constant<1>();
+            range_int<0, UINT32_MAX> next_start;
+            const auto next_start_value =
+                wrapping_add(window_start.to<WindowIndex>(), WindowIndex{1}) & ring_mask;
+            if (!next_start.try_set(next_start_value) ||
+                next_start.value() >= window_capacity.value()) {
+                protocol_failure();
+                return false;
+            }
+            range_int<0, __int128_t{UINT32_MAX} + 1> next_out_count = out_count;
             if (conn_id < downstream_recv_terminal_slot_capacity)
                 downstream_recv_terminal_slots[conn_id] = {};
-            else if (downstream_recv_terminal_out_of_range_windows != 0)
-                downstream_recv_terminal_out_of_range_windows--;
+            else if (out_count.value() != 0) {
+                range_int<1, __int128_t{UINT32_MAX} + 1> live_out_count;
+                if (!live_out_count.try_set(out_count.value())) {
+                    protocol_failure();
+                    return false;
+                }
+                next_out_count = live_out_count - range_constant<1>();
+            }
             window = {};
+            window_start = next_start;
+            window_count = next_window_count;
+            out_count = next_out_count;
             downstream_recv_terminal_window_start =
-                wrapping_add(downstream_recv_terminal_window_start, u32{1}) & ring_mask;
-            downstream_recv_terminal_window_count--;
+                window_start.to<decltype(downstream_recv_terminal_window_start)>();
+            downstream_recv_terminal_window_count =
+                window_count.to<decltype(downstream_recv_terminal_window_count)>();
+            downstream_recv_terminal_out_of_range_windows =
+                out_count.to<decltype(downstream_recv_terminal_out_of_range_windows)>();
             expired = true;
         }
         // Reaching a frozen tail is an event-loop boundary.  Never classify a
@@ -1585,11 +1705,35 @@ u32 IoUringBackend::wait(IoEvent* events,
         return buf_id < kProvidedBufCount;
     };
     auto add_terminal_window = [&](CompletionUserData user_data, u32 tail_exclusive) {
-        if (head.distance_to(tail_exclusive) > cq_ring_entries ||
-            downstream_recv_terminal_window_count >= downstream_recv_terminal_window_capacity) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
+        range_int<0, UINT32_MAX> window_start;
+        range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+        if (!window_count.try_set(downstream_recv_terminal_window_count) ||
+            !window_start.try_set(downstream_recv_terminal_window_start) ||
+            !out_count.try_set(downstream_recv_terminal_out_of_range_windows) ||
+            window_capacity.value() == 0 || window_count.value() >= window_capacity.value() ||
+            window_start.value() >= window_capacity.value() ||
+            out_count.value() > window_count.value() ||
+            head.distance_to(tail_exclusive) > cq_ring_entries) {
             protocol_failure();
             return false;
         }
+        range_int<0, UINT32_MAX> current_count;
+        if (!current_count.try_set(window_count.value())) {
+            protocol_failure();
+            return false;
+        }
+        const auto raw_window_index =
+            wrapping_add(window_start.to<WindowIndex>(), current_count.to<WindowIndex>()) &
+            ring_mask;
+        range_int<0, UINT32_MAX> window_slot;
+        if (!window_slot.try_set(raw_window_index) ||
+            window_slot.value() >= window_capacity.value()) {
+            protocol_failure();
+            return false;
+        }
+        const auto next_count = current_count + range_constant<1>();
+        range_int<0, __int128_t{UINT32_MAX} + 1> next_out_count = out_count;
         const u32 conn_id = terminal_window_conn_id(user_data);
         if (conn_id < downstream_recv_terminal_slot_capacity) {
             auto& slot = downstream_recv_terminal_slots[conn_id];
@@ -1601,12 +1745,18 @@ u32 IoUringBackend::wait(IoEvent* events,
             }
             slot = {tail_exclusive, 1};
         } else {
-            downstream_recv_terminal_out_of_range_windows++;
+            range_int<0, UINT32_MAX> current_out_count;
+            if (!current_out_count.try_set(out_count.value())) {
+                protocol_failure();
+                return false;
+            }
+            next_out_count = current_out_count + range_constant<1>();
         }
-        const u32 window_index = wrapping_add(downstream_recv_terminal_window_start,
-                                              downstream_recv_terminal_window_count++) &
-                                 ring_mask;
-        downstream_recv_terminal_windows[window_index] = {user_data, tail_exclusive};
+        downstream_recv_terminal_windows[window_slot.index()] = {user_data, tail_exclusive};
+        downstream_recv_terminal_window_count =
+            next_count.to<decltype(downstream_recv_terminal_window_count)>();
+        downstream_recv_terminal_out_of_range_windows =
+            next_out_count.to<decltype(downstream_recv_terminal_out_of_range_windows)>();
         return true;
     };
 
@@ -1614,7 +1764,7 @@ u32 IoUringBackend::wait(IoEvent* events,
     // array is left uninitialized: zeroing 2 KiB on every wait() call showed up
     // as ~8% of userspace CPU in body-streaming proxy profiles.
     u64 positive_downstream_tokens[kMaxEventsPerWait];
-    u32 positive_downstream_token_count = 0;
+    range_int<0, __int128_t{kMaxEventsPerWait} + 1> positive_downstream_token_count;
 
     if (deferred_downstream_recv.active) {
         if (head == end || deferred_downstream_recv.head != head.value ||
@@ -1644,10 +1794,18 @@ u32 IoUringBackend::wait(IoEvent* events,
         if (!expire_terminal_windows()) break;
         io_uring_cqe* cqe = &cq_entries[head.slot(mask)];
 
+        range_int<0, UINT32_MAX> event_slot;
+        if (!event_slot.try_set(count.value())) {
+            protocol_failure();
+            break;
+        }
+        auto& event = events[event_slot.index()];
+        const auto next_count = event_slot + range_constant<1>();
+
         // The destination array is reused across waits.  Clear the complete
         // slot before decoding so metadata from a prior CQE can never become
         // evidence for the current one.
-        events[count] = {};
+        event = {};
 
         u32 conn_id;
         IoEventType type;
@@ -1669,12 +1827,17 @@ u32 IoUringBackend::wait(IoEvent* events,
             (conns == nullptr || conn_id >= max_conns ||
              conns[conn_id].http1_prebuilt_disposition == Http1RequestBufferDisposition::None)) {
             bool prior_send = false;
-            for (u32 i = 0; i < count; ++i)
-                prior_send |= events[i].conn_id == conn_id && events[i].type == IoEventType::Send &&
-                              (events[i].non_upstream_generation == 0 ||
+            checked_index_range<UINT32_MAX> prior_slots;
+            if (!checked_index_range<UINT32_MAX>::try_make(count.value(), &prior_slots))
+                RUT_TRAP("io_uring event count invariant violated");
+            for (const auto slot : prior_slots) {
+                const auto& prior = events[slot.index()];
+                prior_send |= prior.conn_id == conn_id && prior.type == IoEventType::Send &&
+                              (prior.non_upstream_generation == 0 ||
                                (conns != nullptr && conn_id < max_conns &&
                                 conns[conn_id].response_read_deadline_state ==
                                     ResponseReadDeadlineState::BodyComplete));
+            }
             if (prior_send) break;
         }
 
@@ -1745,8 +1908,13 @@ u32 IoUringBackend::wait(IoEvent* events,
         }
         bool positive_downstream_already_seen = false;
         if (positive_downstream_recv) {
-            for (u32 i = 0; i < positive_downstream_token_count; i++)
-                positive_downstream_already_seen |= positive_downstream_tokens[i] == cqe->user_data;
+            checked_index_range<kMaxEventsPerWait> token_slots;
+            if (!checked_index_range<kMaxEventsPerWait>::try_make(
+                    positive_downstream_token_count.value(), &token_slots))
+                RUT_TRAP("io_uring positive downstream token count invariant violated");
+            for (const auto slot : token_slots)
+                positive_downstream_already_seen |=
+                    slot.at(positive_downstream_tokens) == cqe->user_data;
             if (positive_downstream_already_seen) {
                 deferred_downstream_recv = {cqe->user_data,
                                             head.value,
@@ -1774,11 +1942,13 @@ u32 IoUringBackend::wait(IoEvent* events,
         }
 
         if (positive_downstream_recv) {
-            if (positive_downstream_token_count >= kMaxEventsPerWait) {
+            range_int<0, kMaxEventsPerWait> token_slot;
+            if (!token_slot.try_set(positive_downstream_token_count.value())) {
                 protocol_failure();
                 break;
             }
-            positive_downstream_tokens[positive_downstream_token_count++] = cqe->user_data;
+            token_slot.at(positive_downstream_tokens) = cqe->user_data;
+            positive_downstream_token_count = token_slot + range_constant<1>();
         }
         if (deferred_downstream_recv.active) deferred_downstream_recv = {};
 
@@ -1789,15 +1959,15 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // Clamp tick count to avoid i32 overflow after long stalls
                 i32 ticks =
                     (timer_ticks_buf > 0x7FFFFFFF) ? 0x7FFFFFFF : static_cast<i32>(timer_ticks_buf);
-                events[count].conn_id = 0;
-                events[count].type = IoEventType::Timeout;
-                events[count].result = ticks;
-                events[count].buf_id = 0;
-                events[count].has_buf = 0;
-                events[count].more = 0;
-                events[count].aux = 0;
-                events[count].upstream_episode = 0;
-                count++;
+                event.conn_id = 0;
+                event.type = IoEventType::Timeout;
+                event.result = ticks;
+                event.buf_id = 0;
+                event.has_buf = 0;
+                event.more = 0;
+                event.aux = 0;
+                event.upstream_episode = 0;
+                count = next_count;
             }
             // Re-submit read on timerfd for next tick
             submit_timer_read();
@@ -1926,54 +2096,51 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // Report actual bytes copied, not kernel bytes (may differ if buf full)
                 buf_result = (to_copy < nbytes) ? -ENOBUFS : cqe->res;
                 if (deadline_owner) {
-                    events[count].copy_witness = deadline_copy_eligible && to_copy == nbytes
-                                                     ? IoEventCopyWitness::Full
-                                                     : IoEventCopyWitness::Invalid;
-                    events[count].copy_deadline_generation =
+                    event.copy_witness = deadline_copy_eligible && to_copy == nbytes
+                                             ? IoEventCopyWitness::Full
+                                             : IoEventCopyWitness::Invalid;
+                    event.copy_deadline_generation =
                         conns[conn_id].response_read_deadline_generation;
-                    events[count].copy_deadline_profile =
+                    event.copy_deadline_profile =
                         static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-                    events[count].copy_deadline_method =
-                        conns[conn_id].response_read_deadline_method;
-                    if (events[count].copy_witness == IoEventCopyWitness::Full) {
-                        events[count].copy_begin = copy_begin;
-                        events[count].copy_end = conn.buffered_response_len();
+                    event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
+                    if (event.copy_witness == IoEventCopyWitness::Full) {
+                        event.copy_begin = copy_begin;
+                        event.copy_end = conn.buffered_response_len();
                     }
                 }
             } else if (cqe->res > 0 && deadline_active) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation =
-                    conns[conn_id].response_read_deadline_generation;
-                events[count].copy_deadline_profile =
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conns[conn_id].response_read_deadline_generation;
+                event.copy_deadline_profile =
                     static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-                events[count].copy_deadline_method = conns[conn_id].response_read_deadline_method;
+                event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
                 if (!stale_upstream) buf_result = -ENOBUFS;
             } else if (cqe->res > 0 && !valid_buffer_id) {
                 buf_result = -ENOBUFS;
             }
             if (deadline_active && (stale_upstream || cqe->res == -ECANCELED || aux != 0)) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation =
-                    conns[conn_id].response_read_deadline_generation;
-                events[count].copy_deadline_profile =
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conns[conn_id].response_read_deadline_generation;
+                event.copy_deadline_profile =
                     static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-                events[count].copy_deadline_method = conns[conn_id].response_read_deadline_method;
+                event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
             }
 
             // Always return the buffer, even on error
             if (valid_buffer_id) return_buffer(buf_id);
 
             // Emit event (buffer already returned, clear has_buf)
-            events[count].conn_id = conn_id;
-            events[count].type = type;
-            events[count].result = buf_result;
-            events[count].buf_id = 0;
-            events[count].has_buf = 0;
-            events[count].more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
-            events[count].aux = static_cast<u8>(aux);  // 0 for recv data
-            events[count].upstream_episode = upstream_episode;
+            event.conn_id = conn_id;
+            event.type = type;
+            event.result = buf_result;
+            event.buf_id = 0;
+            event.has_buf = 0;
+            event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
+            event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();  // 0 for recv data
+            event.upstream_episode = upstream_episode;
             ++head;
-            count++;
+            count = next_count;
             if (downstream_recv_target && (cqe->flags & IORING_CQE_F_MORE) == 0 &&
                 !add_terminal_window(cqe->user_data, end.value))
                 break;
@@ -2038,22 +2205,20 @@ u32 IoUringBackend::wait(IoEvent* events,
             auto direct_result = range_int{cqe->res};
             if (logical_commit && !committed) direct_result = range_constant<-EOVERFLOW>();
             if (committed) {
-                events[count].copy_witness =
+                event.copy_witness =
                     deadline_copy_eligible ? IoEventCopyWitness::Full : IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
-                if (events[count].copy_witness == IoEventCopyWitness::Full) {
-                    events[count].copy_begin = copy_begin;
-                    events[count].copy_end = conn.buffered_response_len();
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
+                if (event.copy_witness == IoEventCopyWitness::Full) {
+                    event.copy_begin = copy_begin;
+                    event.copy_end = conn.buffered_response_len();
                 }
             } else if (cqe->res > 0 && deadline_active) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
             }
 
             // A canceled bounded target can complete with bytes already written
@@ -2062,20 +2227,20 @@ u32 IoUringBackend::wait(IoEvent* events,
             if (cqe->res > 0 && conn.response_read_deadline_post_commit_terminal_pending &&
                 conn.upstream_recv_cancel_inflight && conn.upstream_recv_terminal_stale) {
                 direct_result = range_constant<-ECANCELED>();
-                events[count].copy_witness = IoEventCopyWitness::None;
+                event.copy_witness = IoEventCopyWitness::None;
             }
             conn.chain_direct_recv_owner = {};
             conn.upstream_recv_direct_armed = false;
-            events[count].conn_id = conn_id;
-            events[count].type = type;
-            events[count].result = direct_result.to<decltype(events[count].result)>();
-            events[count].buf_id = 0;
-            events[count].has_buf = 0;
-            events[count].more = 0;
-            events[count].aux = static_cast<u8>(aux);
-            events[count].upstream_episode = upstream_episode;
+            event.conn_id = conn_id;
+            event.type = type;
+            event.result = direct_result.to<decltype(event.result)>();
+            event.buf_id = 0;
+            event.has_buf = 0;
+            event.more = 0;
+            event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
+            event.upstream_episode = upstream_episode;
             ++head;
-            count++;
+            count = next_count;
             continue;
         }
 
@@ -2152,16 +2317,15 @@ u32 IoUringBackend::wait(IoEvent* events,
                 conn.upstream_recv_buf.commit(nbytes);
                 direct_result = static_cast<i32>(nbytes);
                 if (deadline_owner) {
-                    events[count].copy_witness = deadline_copy_eligible
-                                                     ? IoEventCopyWitness::Full
-                                                     : IoEventCopyWitness::Invalid;
-                    events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                    events[count].copy_deadline_profile =
+                    event.copy_witness = deadline_copy_eligible ? IoEventCopyWitness::Full
+                                                                : IoEventCopyWitness::Invalid;
+                    event.copy_deadline_generation = conn.response_read_deadline_generation;
+                    event.copy_deadline_profile =
                         static_cast<u8>(conn.response_read_deadline_profile);
-                    events[count].copy_deadline_method = conn.response_read_deadline_method;
-                    if (events[count].copy_witness == IoEventCopyWitness::Full) {
-                        events[count].copy_begin = copy_begin;
-                        events[count].copy_end = conn.buffered_response_len();
+                    event.copy_deadline_method = conn.response_read_deadline_method;
+                    if (event.copy_witness == IoEventCopyWitness::Full) {
+                        event.copy_begin = copy_begin;
+                        event.copy_end = conn.buffered_response_len();
                     }
                 }
                 // Adjacent fragments only append bytes: dispatch has not run, so
@@ -2178,30 +2342,28 @@ u32 IoUringBackend::wait(IoEvent* events,
                     last_read_owner_head = head;
                 }
             } else if (cqe->res > 0 && deadline_active) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
             }
             if (deadline_active && (stale_direct || cqe->res == -ECANCELED || aux != 0)) {
-                events[count].copy_witness = IoEventCopyWitness::Invalid;
-                events[count].copy_deadline_generation = conn.response_read_deadline_generation;
-                events[count].copy_deadline_profile =
-                    static_cast<u8>(conn.response_read_deadline_profile);
-                events[count].copy_deadline_method = conn.response_read_deadline_method;
+                event.copy_witness = IoEventCopyWitness::Invalid;
+                event.copy_deadline_generation = conn.response_read_deadline_generation;
+                event.copy_deadline_profile = u8(conn.response_read_deadline_profile);
+                event.copy_deadline_method = conn.response_read_deadline_method;
             }
 
-            events[count].conn_id = conn_id;
-            events[count].type = type;
-            events[count].result = direct_result;
-            events[count].buf_id = 0;
-            events[count].has_buf = 0;
-            events[count].more = 0;  // direct recv is always one-shot
-            events[count].aux = static_cast<u8>(aux);
-            events[count].upstream_episode = upstream_episode;
+            event.conn_id = conn_id;
+            event.type = type;
+            event.result = direct_result;
+            event.buf_id = 0;
+            event.has_buf = 0;
+            event.more = 0;  // direct recv is always one-shot
+            event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
+            event.upstream_episode = upstream_episode;
             ++head;
-            count++;
+            count = next_count;
             continue;
         }
 
@@ -2253,18 +2415,17 @@ u32 IoUringBackend::wait(IoEvent* events,
                 // Emit a tagged terminal event so the common async pending-op
                 // accounting can retire the old operation.
                 if (cqe->res > 0 && ss.remaining > 0) {
-                    events[count].conn_id = conn_id;
-                    events[count].type = type;
-                    events[count].result = -ESTALE;
-                    events[count].buf_id = 0;
-                    events[count].has_buf = 0;
-                    events[count].more = 0;
-                    events[count].aux = static_cast<u8>(aux);
-                    events[count].upstream_episode = upstream_episode;
-                    events[count].non_upstream_generation =
-                        type == IoEventType::Send ? ss.generation : 0;
+                    event.conn_id = conn_id;
+                    event.type = type;
+                    event.result = -ESTALE;
+                    event.buf_id = 0;
+                    event.has_buf = 0;
+                    event.more = 0;
+                    event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
+                    event.upstream_episode = upstream_episode;
+                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
-                    count++;
+                    count = next_count;
                     continue;
                 }
             }
@@ -2306,7 +2467,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                                 !advance_send_bytes(&ss.offset, &ss.remaining, completed.to<u32>()))
                                 result = -EOVERFLOW;
                         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-                            result = -errno;
+                            result = Error::from_errno(Error::Source::Socket).negative_result();
                         }
                     }
                 }
@@ -2318,8 +2479,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->fd = ss.fd;
                         sqe->poll32_events = POLLOUT;
                         sqe->user_data = encode_user_data(conn_id, type, ss.generation);
-                        sqe_advance_tail(sq_tail);
-                        pending++;
+                        commit_sqe();
                         ++head;
                         continue;  // don't emit event yet
                     }
@@ -2329,17 +2489,17 @@ u32 IoUringBackend::wait(IoEvent* events,
                 ss.remaining = 0;
                 ss.file_fd = -1;
                 ss.shutdown_when_done = false;
-                events[count].conn_id = conn_id;
-                events[count].type = type;
-                events[count].result = result < 0 ? result : static_cast<i32>(ss.offset);
-                events[count].buf_id = 0;
-                events[count].has_buf = 0;
-                events[count].more = 0;
-                events[count].aux = 0;
-                events[count].upstream_episode = upstream_episode;
-                events[count].non_upstream_generation = ss.generation;
+                event.conn_id = conn_id;
+                event.type = type;
+                event.result = result < 0 ? result : signed_completion_word(range_int{ss.offset});
+                event.buf_id = 0;
+                event.has_buf = 0;
+                event.more = 0;
+                event.aux = 0;
+                event.upstream_episode = upstream_episode;
+                event.non_upstream_generation = ss.generation;
                 ++head;
-                count++;
+                count = next_count;
                 continue;
             }
             if (cqe->res > 0 && ss.remaining > 0) {
@@ -2353,18 +2513,17 @@ u32 IoUringBackend::wait(IoEvent* events,
                     // wrapping remaining would otherwise manufacture a complete
                     // fixed request upload (and can also address past src).
                     ss.remaining = 0;
-                    events[count].conn_id = conn_id;
-                    events[count].type = type;
-                    events[count].result = -EOVERFLOW;
-                    events[count].buf_id = 0;
-                    events[count].has_buf = 0;
-                    events[count].more = 0;
-                    events[count].aux = static_cast<u8>(aux);
-                    events[count].upstream_episode = upstream_episode;
-                    events[count].non_upstream_generation =
-                        type == IoEventType::Send ? ss.generation : 0;
+                    event.conn_id = conn_id;
+                    event.type = type;
+                    event.result = -EOVERFLOW;
+                    event.buf_id = 0;
+                    event.has_buf = 0;
+                    event.more = 0;
+                    event.aux = bounded_remainder<256>(aux).to<decltype(event.aux)>();
+                    event.upstream_episode = upstream_episode;
+                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
-                    count++;
+                    count = next_count;
                     continue;
                 }
                 ss.offset = next_offset;
@@ -2385,76 +2544,74 @@ u32 IoUringBackend::wait(IoEvent* events,
                         sqe->opcode = ss.vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
                         sqe->msg_flags = MSG_NOSIGNAL | ss.msg_flags;
                         sqe->fd = ss.fd;
-                        sqe->addr =
-                            ss.vector
-                                ? reinterpret_cast<u64>(&ss.vector->message)
-                                : reinterpret_cast<u64>(ss.src.data() +
-                                                        range_int{ss.offset}.template to<i64>());
+                        const auto origin =
+                            range_int{ss.offset}.min(range_constant<INT32_MAX - 1>());
+                        sqe->addr = ss.vector
+                                        ? reinterpret_cast<u64>(&ss.vector->message)
+                                        : reinterpret_cast<u64>(ss.src.data() + origin.index());
                         sqe->len = ss.vector ? 1u : ss.remaining;
                         sqe->user_data =
                             type == IoEventType::UpstreamSend
                                 ? encode_upstream_user_data(conn_id, type, ss.upstream_episode)
                                 : encode_user_data(conn_id, type, ss.generation);
-                        sqe_advance_tail(sq_tail);
-                        pending++;
+                        commit_sqe();
                         ++head;
                         continue;  // don't emit event yet
                     }
                     // SQ full — can't re-submit. Emit error to prevent deadlock.
                     ss.remaining = 0;
-                    events[count].conn_id = conn_id;
-                    events[count].type = type;
-                    events[count].result = -ENOSPC;
-                    events[count].buf_id = 0;
-                    events[count].has_buf = 0;
-                    events[count].more = 0;
-                    events[count].aux = 0;
-                    events[count].upstream_episode = upstream_episode;
-                    events[count].non_upstream_generation =
-                        type == IoEventType::Send ? ss.generation : 0;
+                    event.conn_id = conn_id;
+                    event.type = type;
+                    event.result = -ENOSPC;
+                    event.buf_id = 0;
+                    event.has_buf = 0;
+                    event.more = 0;
+                    event.aux = 0;
+                    event.upstream_episode = upstream_episode;
+                    event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                     ++head;
-                    count++;
+                    count = next_count;
                     continue;
                 }
                 // All bytes sent — emit completion with total
-                events[count].conn_id = conn_id;
-                events[count].type = type;
-                events[count].result = static_cast<i32>(ss.offset);
-                events[count].buf_id = 0;
-                events[count].has_buf = 0;
-                events[count].more = 0;
-                events[count].aux = 0;
-                events[count].upstream_episode = upstream_episode;
-                events[count].non_upstream_generation =
-                    type == IoEventType::Send ? ss.generation : 0;
+                event.conn_id = conn_id;
+                event.type = type;
+                if (!range_int{ss.offset}.to(&event.result)) event.result = -EOVERFLOW;
+                event.buf_id = 0;
+                event.has_buf = 0;
+                event.more = 0;
+                event.aux = 0;
+                event.upstream_episode = upstream_episode;
+                event.non_upstream_generation = type == IoEventType::Send ? ss.generation : 0;
                 ++head;
-                count++;
+                count = next_count;
                 continue;
             }
             // Error or no send_state — fall through to default emit
         }
 
         // --- Default: non-buffer events (Accept, Connect, error Send/Recv) ---
-        events[count].conn_id = conn_id;
-        events[count].type = type;
-        events[count].result = type == IoEventType::HandlerTimer ? static_cast<i32>(aux) : cqe->res;
-        events[count].buf_id = 0;
-        events[count].has_buf = 0;
-        events[count].more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
+        event.conn_id = conn_id;
+        event.type = type;
+        event.result =
+            type == IoEventType::HandlerTimer ? signed_completion_word(range_int{aux}) : cqe->res;
+        event.buf_id = 0;
+        event.has_buf = 0;
+        event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;
         // Forward the decoded aux so dispatch can recognize a pause cancel's own
         // completion (UpstreamRecv + kPauseCancelAux); 0 for every normal op.
-        events[count].aux = (type == IoEventType::Send || type == IoEventType::ResponseReadTimer)
-                                ? 0
-                                : static_cast<u8>(aux);
-        events[count].upstream_episode = upstream_episode;
-        events[count].non_upstream_generation =
+        event.aux = (type == IoEventType::Send || type == IoEventType::ResponseReadTimer)
+                        ? 0
+                        : bounded_remainder<256>(aux).to<decltype(event.aux)>();
+        event.upstream_episode = upstream_episode;
+        event.non_upstream_generation =
             (type == IoEventType::Send || type == IoEventType::ResponseReadTimer) ? aux : 0;
         // Selected-buffer completions were handled above, so a recv -ENOBUFS
         // here is the kernel reporting an empty provided ring. The downstream
         // target (aux 0) is flagged too when the multishot ended (no F_MORE):
         // its request bytes are still in the socket, so the loop must re-arm it
         // rather than treat it as fatal.
-        events[count].provided_ring_empty =
+        event.provided_ring_empty =
             cqe->res == -ENOBUFS &&
                     (type == IoEventType::UpstreamRecv || (type == IoEventType::Recv && aux == 0))
                 ? 1
@@ -2465,18 +2622,17 @@ u32 IoUringBackend::wait(IoEvent* events,
             conns[conn_id].response_read_deadline_owner_generation ==
                 conns[conn_id].response_read_deadline_generation &&
             (cqe->res > 0 || cqe->res == -ECANCELED || aux != 0)) {
-            events[count].copy_witness = IoEventCopyWitness::Invalid;
-            events[count].copy_deadline_generation =
-                conns[conn_id].response_read_deadline_generation;
-            events[count].copy_deadline_profile =
+            event.copy_witness = IoEventCopyWitness::Invalid;
+            event.copy_deadline_generation = conns[conn_id].response_read_deadline_generation;
+            event.copy_deadline_profile =
                 static_cast<u8>(conns[conn_id].response_read_deadline_profile);
-            events[count].copy_deadline_method = conns[conn_id].response_read_deadline_method;
+            event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
             if (cqe->res > 0 && upstream_episode == conns[conn_id].upstream_episode)
-                events[count].result = -ENOBUFS;
+                event.result = -ENOBUFS;
         }
 
         ++head;
-        count++;
+        count = next_count;
         if (downstream_recv_target && (cqe->flags & IORING_CQE_F_MORE) == 0 &&
             !add_terminal_window(cqe->user_data, end.value))
             break;
@@ -2490,7 +2646,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         downstream_recv_progress_head = 0;
         downstream_recv_progress_valid = false;
     }
-    return count;
+    return count.to<decltype(max_events)>();
 }
 
 // --- Shutdown ---
@@ -2517,16 +2673,18 @@ void IoUringBackend::shutdown() {
         large_buf_ring = nullptr;
     }
     if (downstream_recv_terminal_windows != nullptr) {
-        munmap(downstream_recv_terminal_windows,
-               static_cast<u64>(downstream_recv_terminal_window_capacity) *
-                   sizeof(DownstreamRecvTerminalWindow));
+        const u64 windows_sz = range_int{downstream_recv_terminal_window_capacity}
+                                   .scaled_by<sizeof(DownstreamRecvTerminalWindow)>()
+                                   .to_u64();
+        munmap(downstream_recv_terminal_windows, windows_sz);
         downstream_recv_terminal_windows = nullptr;
         downstream_recv_terminal_window_capacity = 0;
     }
     if (downstream_recv_terminal_slots != nullptr) {
-        munmap(downstream_recv_terminal_slots,
-               static_cast<u64>(downstream_recv_terminal_slot_capacity) *
-                   sizeof(DownstreamRecvTerminalSlot));
+        const u64 slots_sz = range_int{downstream_recv_terminal_slot_capacity}
+                                 .scaled_by<sizeof(DownstreamRecvTerminalSlot)>()
+                                 .to_u64();
+        munmap(downstream_recv_terminal_slots, slots_sz);
         downstream_recv_terminal_slots = nullptr;
         downstream_recv_terminal_slot_capacity = 0;
     }

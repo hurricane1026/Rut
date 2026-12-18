@@ -1,0 +1,73 @@
+{
+  "production_source_commit": "8e55125c63d688f9f82c0a34a5a751046aeaee62",
+  "scope": "Only detector/fixtures/property generator changed; production source unchanged.",
+  "archive": {
+    "path": "compound-step-results.tar.gz",
+    "bytes": 32089,
+    "sha256": "b54f58937b166726d10b5114169348f517f92bdc966cc5b9f7a534ea11c01879"
+  },
+  "files": {
+    "integer-policy.log": {
+      "bytes": 3377,
+      "sha256": "46d2aa11b001f0ea2796ec762998ef73901ebf9a467b2ab80d626727c9ac2270"
+    },
+    "property-tests.log": {
+      "bytes": 103,
+      "sha256": "e87da1b5f31dd194cb305e4c6d6c59b07659d78b33673bcf61e9b48137b78c2e"
+    },
+    "newly-proved.txt": {
+      "bytes": 758,
+      "sha256": "4a2791985b80b00bc400491eaa1f0f6f3c4950879aa936cd6682c8c44d4fd459"
+    },
+    "newly-diagnosed.txt": {
+      "bytes": 693,
+      "sha256": "441aa52efb628b041214425f0a68b45d79b5c98d4d2535570de87790762b857b"
+    },
+    "comparison.json": {
+      "bytes": 214,
+      "sha256": "769c27d53d090f64024187c114d49260e0ae89d2f79f6556f5d7612d06635ff8"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 370055,
+      "sha256": "5e81489d06b2f98f10bfeb31a94f280965bd692705c5599d4a3adaf3ae689775"
+    },
+    "run-policy.sh": {
+      "bytes": 5621,
+      "sha256": "a7621e5fcb3ebc3c56c17b27bb7249362a1529edb5ceafa36c4821f192a43277"
+    },
+    "compound-step-gate.txt": {
+      "bytes": 5987,
+      "sha256": "cbd74c8ed7d85c777f95d8b50242e114949a69e0a941c177407975c5a18fa7c5"
+    },
+    "str_bound.log": {
+      "bytes": 67,
+      "sha256": "47eec9682a9e5042a8d6a7c2924af25ebb7138af13778a9cc14b1358522ea5d5"
+    },
+    "numeric_storage.log": {
+      "bytes": 94,
+      "sha256": "a503c00f08a2a22e17986fd239ec6cdc24a47fe393ad362a697e12ee1a1dca5a"
+    },
+    "functional_cast.log": {
+      "bytes": 97,
+      "sha256": "f2439bb91b45a74ed4878ffc6032eed0437b77782f0d1b3cf816ef81514d9dbb"
+    },
+    "mixed_sign_compare.log": {
+      "bytes": 88,
+      "sha256": "30212bb9c5079c1c9484fa4a82d56817ae317b33418bfdf342b072b06af7d499"
+    }
+  },
+  "sources": {
+    "scripts/clang/check_u64_to_i64.cc": {
+      "bytes": 157937,
+      "sha256": "41a6fb1ba4258c57f521f6629d5721461a7a2481c7ae2675b9c5b91bc5aa3e1a"
+    },
+    "scripts/clang/integer_arithmetic_cases.cc": {
+      "bytes": 21180,
+      "sha256": "61384a80ea2a2fbb3541b2d61f5b8629e8dc93d42be5ae015f5dda8e2c166984"
+    },
+    "scripts/test_integer_step_gate.py": {
+      "bytes": 4395,
+      "sha256": "ab0abc61566e6c3a97f2146a15c9f1a42ae3e4f50119f91505c5a22d31add626"
+    }
+  }
+}

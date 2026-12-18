@@ -135,30 +135,46 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
     return static_cast<u8>(LogHttpMethod::Other);
 }
 
-[[nodiscard]] static bool connect_authority_target_is_valid(const u8* data, i64 start, i64 end) {
-    if (!data || start < 0 || end <= start) return false;
-    i64 host_end = start;
-    if (data[start] == '[') {
-        host_end++;
-        while (host_end < end && data[host_end] != ']') host_end++;
-        if (host_end == start + 1 || host_end >= end || data[host_end] != ']') return false;
-        i64 ipv_future = start + 1;
-        if (data[ipv_future] == 'v' || data[ipv_future] == 'V') {
-            ipv_future++;
-            const i64 version_start = ipv_future;
-            while (ipv_future < host_end) {
-                const u8 c = data[ipv_future];
+using RequestMetadataIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+using RequestMetadataByteIndex = range_int<0, UINT32_MAX>;
+
+[[nodiscard]] static bool connect_authority_target_is_valid(const u8* data,
+                                                            RequestMetadataIndex start,
+                                                            RequestMetadataIndex end) {
+    const auto last = end - range_constant<1>();
+    RequestMetadataByteIndex start_byte;
+    if (!data || !start_byte.try_set_at_most(start, last)) return false;
+    auto host_end = start;
+    RequestMetadataByteIndex host_end_byte;
+    if (data[start_byte.index()] == '[') {
+        host_end = start_byte + range_constant<1>();
+        while (host_end_byte.try_set_at_most(host_end, last) && data[host_end_byte.index()] != ']')
+            host_end = host_end_byte + range_constant<1>();
+        if (host_end == (start_byte + range_constant<1>()).value() ||
+            !host_end_byte.try_set_at_most(host_end, last) || data[host_end_byte.index()] != ']')
+            return false;
+        const auto host_last = host_end_byte - range_constant<1>();
+        auto ipv_future = start_byte + range_constant<1>();
+        RequestMetadataByteIndex ipv_future_byte;
+        if (!ipv_future_byte.try_set_at_most(ipv_future, host_last)) return false;
+        if (data[ipv_future_byte.index()] == 'v' || data[ipv_future_byte.index()] == 'V') {
+            ipv_future = ipv_future_byte + range_constant<1>();
+            const auto version_start = ipv_future;
+            while (ipv_future_byte.try_set_at_most(ipv_future, host_last)) {
+                const u8 c = data[ipv_future_byte.index()];
                 const bool hex =
                     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
                 if (!hex) break;
-                ipv_future++;
+                ipv_future = ipv_future_byte + range_constant<1>();
             }
-            if (ipv_future == version_start || ipv_future >= host_end || data[ipv_future] != '.')
+            if (ipv_future == version_start.value() ||
+                !ipv_future_byte.try_set_at_most(ipv_future, host_last) ||
+                data[ipv_future_byte.index()] != '.')
                 return false;
-            ipv_future++;
-            const i64 payload_start = ipv_future;
-            for (; ipv_future < host_end; ipv_future++) {
-                const u8 c = data[ipv_future];
+            ipv_future = ipv_future_byte + range_constant<1>();
+            const auto payload_start = ipv_future;
+            while (ipv_future_byte.try_set_at_most(ipv_future, host_last)) {
+                const u8 c = data[ipv_future_byte.index()];
                 const bool alpha_num =
                     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
                 const bool unreserved = alpha_num || c == '-' || c == '.' || c == '_' || c == '~';
@@ -166,24 +182,29 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
                                       c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
                                       c == '=';
                 if (!unreserved && !subdelim && c != ':') return false;
+                ipv_future = ipv_future_byte + range_constant<1>();
             }
-            if (ipv_future == payload_start) return false;
-            host_end++;
+            if (ipv_future == payload_start.value()) return false;
+            host_end = host_end_byte + range_constant<1>();
         } else {
             range_int<0, 128> host_len;
             char host[128];
-            if (!host_len.try_set(host_end - start - 1)) return false;
-            __builtin_memcpy(host, data + start + 1, host_len.to_u64());
+            if (!host_len.try_set((host_end_byte - ipv_future_byte).value())) return false;
+            __builtin_memcpy(host, data + ipv_future_byte.index(), host_len.to_u64());
             host[host_len.index()] = '\0';
             in6_addr address{};
             if (inet_pton(AF_INET6, host, &address) != 1) return false;
-            host_end++;
+            host_end = host_end_byte + range_constant<1>();
         }
     } else {
-        while (host_end < end && data[host_end] != ':') host_end++;
-        if (host_end == start) return false;
-        for (i64 i = start; i < host_end; i++) {
-            const u8 c = data[i];
+        while (host_end_byte.try_set_at_most(host_end, last) && data[host_end_byte.index()] != ':')
+            host_end = host_end_byte + range_constant<1>();
+        if (host_end == start_byte.value()) return false;
+        const auto host_last = host_end - range_constant<1>();
+        auto cursor = start;
+        RequestMetadataByteIndex body;
+        while (body.try_set_at_most(cursor, host_last)) {
+            const u8 c = data[body.index()];
             const bool alpha_num =
                 (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
             const bool unreserved = alpha_num || c == '-' || c == '.' || c == '_' || c == '~';
@@ -191,30 +212,38 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
                                   c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
                                   c == '=';
             if (c == '%') {
-                if (i + 2 >= host_end) return false;
-                const u8 h = data[i + 1], l = data[i + 2];
+                RequestMetadataByteIndex h_idx;
+                RequestMetadataByteIndex l_idx;
+                if (!h_idx.try_set_at_most(body + range_constant<1>(), host_last) ||
+                    !l_idx.try_set_at_most(body + range_constant<2>(), host_last))
+                    return false;
+                const u8 h = data[h_idx.index()], l = data[l_idx.index()];
                 const bool hex_h =
                     (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
                 const bool hex_l =
                     (l >= '0' && l <= '9') || (l >= 'a' && l <= 'f') || (l >= 'A' && l <= 'F');
                 if (!hex_h || !hex_l) return false;
-                i += 2;
+                cursor = l_idx + range_constant<1>();
             } else if (!unreserved && !subdelim) {
                 return false;
+            } else {
+                cursor = body + range_constant<1>();
             }
         }
     }
-    if (host_end >= end || data[host_end] != ':') return false;
-    host_end++;
-    if (host_end == end) return false;
+    if (!host_end_byte.try_set_at_most(host_end, last) || data[host_end_byte.index()] != ':')
+        return false;
+    host_end = host_end_byte + range_constant<1>();
+    if (host_end == end.value()) return false;
     range_int<0, 65536> port;
-    for (; host_end < end; host_end++) {
-        const u8 c = data[host_end];
+    while (host_end_byte.try_set_at_most(host_end, last)) {
+        const u8 c = data[host_end_byte.index()];
         if (c < '0' || c > '9') return false;
         range_int<0, 10> digit;
-        if (!digit.try_set(range_int{c}.value() - '0') ||
+        if (!digit.try_set((range_int{c} - range_constant<'0'>()).value()) ||
             !port.try_set((port.scaled_by<10>() + digit).value()))
             return false;
+        host_end = host_end_byte + range_constant<1>();
     }
     return port.value() != 0;
 }
@@ -280,20 +309,26 @@ void capture_request_metadata(Connection& conn) {
     // extension or malformed method can make HttpParser return before it
     // reaches the target, but a fragment is still invalid request-target
     // input and must never reach an any-method route or upstream.
-    const i64 header_len = range_int{kLen}.value();
-    i64 target_start = 0;
-    while (target_start < header_len && data[target_start] != ' ' && data[target_start] != '\r' &&
-           data[target_start] != '\n')
-        target_start++;
-    if (target_start < header_len && data[target_start] == ' ') {
-        target_start++;
-        i64 target_end = target_start;
+    const auto header_len = range_int{kLen};
+    const auto header_last = header_len - range_constant<1>();
+    RequestMetadataIndex target_start;
+    RequestMetadataByteIndex target_start_byte;
+    while (target_start_byte.try_set_at_most(target_start, header_last) &&
+           data[target_start_byte.index()] != ' ' && data[target_start_byte.index()] != '\r' &&
+           data[target_start_byte.index()] != '\n')
+        target_start = target_start_byte + range_constant<1>();
+    if (target_start_byte.try_set_at_most(target_start, header_last) &&
+        data[target_start_byte.index()] == ' ') {
+        target_start = target_start_byte + range_constant<1>();
+        auto target_end = target_start;
+        RequestMetadataByteIndex target_end_byte;
         bool target_has_slash = false;
-        while (target_end < header_len && data[target_end] != ' ' && data[target_end] != '\r' &&
-               data[target_end] != '\n') {
-            conn.req_target_has_fragment |= data[target_end] == '#';
-            target_has_slash |= data[target_end] == '/';
-            target_end++;
+        while (target_end_byte.try_set_at_most(target_end, header_last) &&
+               data[target_end_byte.index()] != ' ' && data[target_end_byte.index()] != '\r' &&
+               data[target_end_byte.index()] != '\n') {
+            conn.req_target_has_fragment |= data[target_end_byte.index()] == '#';
+            target_has_slash |= data[target_end_byte.index()] == '/';
+            target_end = target_end_byte + range_constant<1>();
         }
         // Ordinary routing supports origin-form, plus the existing asterisk
         // responder and CONNECT authority handling. Absolute-form is not
@@ -301,9 +336,10 @@ void capture_request_metadata(Connection& conn) {
         // an extension method bypasses the strict parser. A leading "//" is
         // still origin-form path data, not an absolute URI.
         const bool connect = target_start == 8 && __builtin_memcmp(data, "CONNECT ", 8) == 0;
-        if (target_end > target_start) {
-            const bool origin = data[target_start] == '/';
-            const bool asterisk = target_end == target_start + 1 && data[target_start] == '*';
+        if (target_start_byte.try_set_at_most(target_start, target_end - range_constant<1>())) {
+            const bool origin = data[target_start_byte.index()] == '/';
+            const bool asterisk = target_end == (target_start_byte + range_constant<1>()).value() &&
+                                  data[target_start_byte.index()] == '*';
             const bool connect_authority_valid =
                 !connect || connect_authority_target_is_valid(data, target_start, target_end);
             conn.req_target_form_unsupported =
@@ -358,7 +394,14 @@ void capture_request_metadata(Connection& conn) {
                 http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7);
             if (http_header_name_eq_ci(
                     req.headers[i].name.ptr, req.headers[i].name.len.value(), "connection", 10)) {
-                if (conn.req_client_connection_count < 255) conn.req_client_connection_count++;
+                if (conn.req_client_connection_count < 255) {
+                    range_int<0, 255> previous;
+                    if (!previous.try_set(conn.req_client_connection_count))
+                        RUT_TRAP("request connection-header count exceeds byte domain");
+                    conn.req_client_connection_count =
+                        (previous + range_constant<1>())
+                            .to<decltype(conn.req_client_connection_count)>();
+                }
             }
         }
         if (conn.req_client_connection_count == 1) {
@@ -411,32 +454,33 @@ void capture_request_metadata(Connection& conn) {
         } else {
             conn.req_path_canon = {nullptr, 0};
         }
+        const auto length = range_int{kLen};
+        const auto header_end = range_int{parser.header_end};
+        constexpr auto one = range_constant<1>();
+        constexpr auto zero = range_constant<0>();
+        const auto body_in_buffer = (length - header_end).max(zero);
         u32 chunk_consumed = 0;
         if (req.chunked) {
             conn.req_body_mode = BodyMode::Chunked;
             conn.req_body_remaining = 0;
             conn.req_chunk_parser.reset();
-            const u32 kBodyInBuf =
-                kLen > parser.header_end
-                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
-                                   range_int{parser.header_end}.template to<u32>())
-                    : 0;
-            chunk_consumed = kBodyInBuf;
-            if (kBodyInBuf > 0) {
-                const u8* body_start = data + range_int{parser.header_end}.template to<i64>();
-                u32 pos = 0;
-                while (pos < kBodyInBuf) {
+            range_int<0, UINT32_MAX> header_slot;
+            if (header_slot.try_set_at_most(header_end, length - one)) {
+                const u8* body_start = data + header_slot.index();
+                range_int<0, __int128_t{UINT32_MAX} + 1> pos;
+                range_int<0, UINT32_MAX> body_slot;
+                while (body_slot.try_set_at_most(pos, body_in_buffer - one)) {
                     i64 consumed = 0, out_start = 0, out_len = 0;
-                    const ChunkStatus kChunkStatus = conn.req_chunk_parser.feed(
-                        body_start + range_int{pos}.template to<i64>(),
-                        wrapping_sub(range_int{kBodyInBuf}.template to<u32>(),
-                                     range_int{pos}.template to<u32>()),
-                        &consumed,
-                        &out_start,
-                        &out_len);
+                    const auto remaining = (body_in_buffer - body_slot).max(zero);
+                    const ChunkStatus kChunkStatus =
+                        conn.req_chunk_parser.feed(body_start + body_slot.index(),
+                                                   remaining.value(),
+                                                   &consumed,
+                                                   &out_start,
+                                                   &out_len);
                     range_int<0, __int128_t{UINT32_MAX} + 1> consumed_bytes;
                     if (!consumed_bytes.try_set(consumed) ||
-                        !(range_int{pos} + consumed_bytes).to(&pos)) {
+                        !pos.try_set_at_most(body_slot + consumed_bytes, body_in_buffer)) {
                         conn.req_malformed = true;
                         break;
                     }
@@ -448,7 +492,7 @@ void capture_request_metadata(Connection& conn) {
                         break;
                     }
                 }
-                chunk_consumed = pos;
+                chunk_consumed = pos.to<decltype(chunk_consumed)>();
             }
             if (conn.req_malformed) {
                 conn.req_initial_send_len = 0;
@@ -459,16 +503,8 @@ void capture_request_metadata(Connection& conn) {
         } else if (req.has_content_length && req.content_length > 0) {
             conn.req_body_mode = BodyMode::ContentLength;
             conn.req_content_length = req.content_length;
-            conn.req_body_remaining = req.content_length;
-            const u32 kBodyInBuf =
-                kLen > parser.header_end
-                    ? wrapping_sub(range_int{kLen}.template to<u32>(),
-                                   range_int{parser.header_end}.template to<u32>())
-                    : 0;
-            if (range_int{kBodyInBuf}.template to<i64>() >= conn.req_body_remaining)
-                conn.req_body_remaining = 0;
-            else
-                conn.req_body_remaining -= range_int{kBodyInBuf}.template to<i64>();
+            const auto declared = range_int{req.content_length}.max(zero);
+            conn.req_body_remaining = (declared - body_in_buffer).max(zero).value();
         }
         if (conn.req_body_mode == BodyMode::None) {
             conn.req_initial_send_len = parser.header_end;
@@ -506,17 +542,20 @@ void capture_request_metadata(Connection& conn) {
     }
 
     LogMethodLength method_len;
-    const i64 kLength = range_int{kLen}.value();
-    conn.req_method = parse_log_method_fallback(data, kLength, &method_len);
+    const auto kLength = range_int{kLen};
+    const auto kLast = kLength - range_constant<1>();
+    conn.req_method = parse_log_method_fallback(data, kLength.value(), &method_len);
     const auto kPathStart = method_len + range_constant<1>();
-    if (method_len.value() == 0 || kPathStart.value() >= kLength || data[method_len.index()] != ' ')
+    if (method_len.value() == 0 || kPathStart.value() >= kLength.value() ||
+        data[method_len.index()] != ' ')
         return;
 
-    i64 path_end = kPathStart.value();
-    while (path_end < kLength) {
-        const u8 byte = data[path_end];
+    RequestMetadataIndex path_end = kPathStart;
+    RequestMetadataByteIndex path_byte;
+    while (path_byte.try_set_at_most(path_end, kLast)) {
+        const u8 byte = data[path_byte.index()];
         if (byte == ' ' || byte == '\r' || byte == '\n') break;
-        ++path_end;
+        path_end = path_byte + range_constant<1>();
     }
 
     if (path_end == kPathStart.value() || data[kPathStart.index()] != '/') {
@@ -534,10 +573,9 @@ void capture_request_metadata(Connection& conn) {
         return;
     }
 
-    const i64 kPathLength = path_end - kPathStart.value();
-    const auto kCopyLength = range_int{kPathLength}
-                                 .max(range_constant<0>())
-                                 .min(range_constant<sizeof(conn.req_path) - 1>());
+    const auto kPathLength = path_end - kPathStart;
+    const auto kCopyLength =
+        kPathLength.max(range_constant<0>()).min(range_constant<sizeof(conn.req_path) - 1>());
     __builtin_memmove(conn.req_path, data + kPathStart.index(), kCopyLength.to_u64());
     conn.req_path[kCopyLength.index()] = '\0';
     // The strict parser failed (no path_canon emitted), but we recovered
@@ -549,10 +587,11 @@ void capture_request_metadata(Connection& conn) {
 }
 
 [[nodiscard]] i64 pipeline_leftover(const Connection& conn) {
-    const i64 kReqEnd = conn.req_initial_send_len;
-    const i64 kBufLen = conn.recv_buf.len();
-    if (kReqEnd <= 0 || kReqEnd >= kBufLen) return 0;
-    return kBufLen - kReqEnd;
+    const auto length = range_int{conn.recv_buf.len()};
+    const auto offset = range_int{conn.req_initial_send_len}.max(range_constant<0>());
+    range_int<0, UINT32_MAX> request_end;
+    if (offset == 0 || !request_end.try_set_at_most(offset, length - range_constant<1>())) return 0;
+    return (length - request_end).value();
 }
 
 PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
@@ -564,7 +603,9 @@ PipelineTransitionResult pipeline_transition_status(const Connection& conn) {
 PipelineTransitionResult pipeline_advance(Connection& conn) {
     const PipelineTransitionResult kTransition = pipeline_transition_status(conn);
     if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
-    conn.pipeline_depth++;
+    const auto depth = range_int{conn.pipeline_depth}.min(
+        range_constant<__int128_t{Connection::kMaxPipelineDepth} - 1>());
+    conn.pipeline_depth = (depth + range_constant<1>()).template to<u16>();
     return PipelineTransitionResult::Advanced;
 }
 
@@ -575,7 +616,10 @@ PipelineTransitionResult pipeline_shift(Connection& conn) {
     if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
     const PipelineTransitionResult kTransition = pipeline_advance(conn);
     if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
-    const u8* src = conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
+    const auto start = range_int{conn.req_initial_send_len}
+                           .max(range_constant<1>())
+                           .min(range_constant<UINT32_MAX - 1>());
+    const u8* src = conn.recv_buf.data() + start.index();
     conn.reset_request_receive_buffer();
     u8* dst = conn.recv_buf.write_ptr();
     __builtin_memmove(dst, src, kLeftover);
@@ -596,47 +640,55 @@ bool pipeline_stash(Connection& conn) {
         conn.pipeline_stash_len = 0;
         return false;
     }
-    const u8* src = conn.recv_buf.data() + range_int{conn.req_initial_send_len}.template to<i64>();
+    const auto start = range_int{conn.req_initial_send_len}
+                           .max(range_constant<1>())
+                           .min(range_constant<UINT32_MAX - 1>());
+    const u8* src = conn.recv_buf.data() + start.index();
     conn.send_buf.append_up_to_capacity(src, kLeftover);
     return true;
 }
 
 PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transition) {
-    const u16 kStashLen = conn.pipeline_stash_len;
-    if (kStashLen == 0) return PipelineTransitionResult::NoSuccessor;
+    range_int<1, __int128_t{UINT16_MAX} + 1> stashed;
+    if (!stashed.try_set(conn.pipeline_stash_len)) return PipelineTransitionResult::NoSuccessor;
     if (count_transition) {
         const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
         if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
     }
-    const u32 kStashOff = conn.retry_req_send_len;
-    const u8* src = conn.send_buf.data() + range_int{kStashOff}.template to<i64>();
-    const i64 kExisting = conn.recv_buf.len();
-    const i64 kStashed = kStashLen;
-    const i64 kTotal = kExisting + kStashed;
-    if (kTotal > conn.recv_buf.capacity()) return PipelineTransitionResult::LimitExceeded;
+    const u8* stash = conn.send_buf.data();
+    range_int<0, UINT32_MAX> stash_start;
+    if (!stash_start.try_set_at_most(range_int{conn.retry_req_send_len},
+                                     range_int{conn.send_buf.len()} - stashed))
+        return PipelineTransitionResult::LimitExceeded;
+    const u8* src = stash + stash_start.index();
+    const auto capacity = range_int{conn.recv_buf.capacity_u32()};
+    range_int<0, UINT32_MAX> existing;
+    if (!existing.try_set_at_most(range_int{conn.recv_buf.len()}, capacity - stashed))
+        return PipelineTransitionResult::LimitExceeded;
+    const auto total = existing + stashed;
     if (count_transition) {
         const PipelineTransitionResult kTransition = pipeline_advance(conn);
         if (kTransition != PipelineTransitionResult::Advanced) return kTransition;
     }
     conn.pipeline_stash_len = 0;
     conn.retry_req_send_len = 0;
-    if (kExisting == 0) {
+    if (existing == 0) {
         // HTTP/1 pipeline path (and the common WS case): recv_buf is empty, just
         // restore the stash.
         conn.reset_request_receive_buffer();
         u8* dst = conn.recv_buf.write_ptr();
-        __builtin_memmove(dst, src, kStashLen);
-        conn.recv_buf.commit(kStashLen);
+        __builtin_memmove(dst, src, stashed.to_u64());
+        conn.recv_buf.commit(stashed.value());
     } else {
         // Bytes already read into recv_buf (client frames that raced in before
         // tunnel install while an io_uring multishot recv stayed armed) came
         // AFTER the stash, so they must follow it — not be dropped. Shift them up
-        // by kStashLen and prepend the stash. base == recv_buf.data().
-        u8* base = conn.recv_buf.write_ptr() - kExisting;
+        // by the stash length and prepend the stash. base == recv_buf.data().
+        u8* base = conn.recv_buf.write_ptr() - existing.index();
         conn.clear_raw_request_target_witness();
-        __builtin_memmove(base + range_int{kStashLen}.template to<i64>(), base, kExisting);
-        __builtin_memmove(base, src, kStashLen);
-        conn.recv_buf.set_len(kTotal);
+        __builtin_memmove(base + stashed.index(), base, existing.to_u64());
+        __builtin_memmove(base, src, stashed.to_u64());
+        conn.recv_buf.set_len(total.value());
     }
     conn.send_buf.reset();
     return PipelineTransitionResult::Advanced;
@@ -674,7 +726,19 @@ void capture_stage_headers(Connection& conn) {
     conn.capture_header_len = static_cast<u16>(copy_len);
 }
 
-const char* status_reason(u16 code) {
+namespace {
+struct ReasonPhrase {
+    const char* text;
+    range_int<0, 64> length;
+    template <size_t N>
+    constexpr ReasonPhrase(const char (&literal)[N])
+        : text(literal), length(range_constant<N - 1>()) {
+        static_assert(N > 0 && N <= 64);
+    }
+};
+}  // namespace
+
+[[nodiscard]] static ReasonPhrase status_reason_phrase(u16 code) {
     switch (code) {
         case 200:
             return "OK";
@@ -713,6 +777,10 @@ const char* status_reason(u16 code) {
     }
 }
 
+[[nodiscard]] const char* status_reason(u16 code) {
+    return status_reason_phrase(code).text;
+}
+
 // Envoy H1 profile: mirrors `CodeUtility::toString`
 // (source/common/http/codes.cc, Envoy v1.39.1) exactly, including every
 // numeric `Code` value Envoy's header (envoy/http/codes.h) names -- not just
@@ -733,7 +801,7 @@ const char* status_reason(u16 code) {
 // sends that phrase on the wire. This table now does the same for any code
 // outside the named set -- it always succeeds (the only failure is a null
 // `out`).
-static const char* envoy_canonical_status_reason_table(u16 code) {
+[[nodiscard]] static ReasonPhrase envoy_canonical_status_reason_table(u16 code) {
     switch (code) {
         // 1xx
         case 100:
@@ -865,10 +933,8 @@ static const char* envoy_canonical_status_reason_table(u16 code) {
 
 bool canonical_status_reason(u16 code, Str* out) {
     if (out == nullptr) return false;
-    const char* reason = envoy_canonical_status_reason_table(code);
-    i64 len = 0;
-    while (reason[len]) len++;
-    *out = {reason, len};
+    const auto reason = envoy_canonical_status_reason_table(code);
+    *out = {reason.text, reason.length};
     return true;
 }
 
@@ -955,9 +1021,9 @@ static void write_response_headers(Connection& conn,
 
 void format_static_response(
     Connection& conn, u16 code, bool keep_alive, bool headers_only, HttpVersion response_version) {
-    const char* reason = status_reason(code);
-    i64 reason_len = 0;
-    while (reason[reason_len]) reason_len++;
+    const auto phrase = status_reason_phrase(code);
+    const char* reason = phrase.text;
+    const auto reason_len = phrase.length.value();
     const bool kNoBody = (code < 200 || code == 204 || code == 205 || code == 304);
     const bool kSuppressBody = kNoBody || headers_only;
     // HEAD carries the representation length in Content-Length while emitting
@@ -985,9 +1051,9 @@ void format_response_with_body(Connection& conn,
         format_static_response(conn, code, keep_alive, headers_only, response_version);
         return;
     }
-    const char* reason = status_reason(code);
-    i64 reason_len = 0;
-    while (reason[reason_len]) reason_len++;
+    const auto phrase = status_reason_phrase(code);
+    const char* reason = phrase.text;
+    const auto reason_len = phrase.length.value();
     static const char kDefaultContentType[] = "text/plain; charset=utf-8";
     write_response_headers(conn,
                            code,
@@ -1063,12 +1129,16 @@ static void write_content_length_digits(Connection& conn, u32 body_len) {
 
 // Count ASCII digits needed to represent `v` in base 10 (at least 1).
 static u32 decimal_digit_count(u32 v) {
-    u32 n = 1;
-    while (v >= 10u) {
-        v /= 10u;
-        n++;
+    range_int<0, UINT32_MAX + 1LL> value;
+    if (!value.try_set(v)) RUT_TRAP("decimal digit count input exceeds range");
+    range_int<1, 11> n = range_constant<1>();
+    while (value >= 10u) {
+        const auto quotient = value.divided_by<10>();
+        if (!value.try_set(quotient.value())) RUT_TRAP("decimal digit count division failed");
+        const auto next = n + range_constant<1>();
+        if (!n.try_set(next.value())) RUT_TRAP("decimal digit count overflow");
     }
-    return n;
+    return n.to<decltype(v)>();
 }
 
 bool format_response_with_body_and_headers(Connection& conn,
@@ -1085,9 +1155,9 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            HttpVersion response_version) {
     const bool kNoBody = (code < 200 || code == 204 || code == 205 || code == 304);
     const u32 body_len_emit = kNoBody ? 0 : body_len;
-    const char* reason = status_reason(code);
-    i64 reason_len = 0;
-    while (reason[reason_len]) reason_len++;
+    const auto phrase = status_reason_phrase(code);
+    const char* reason = phrase.text;
+    const auto reason_len = phrase.length.value();
 
     // Scan user headers once: is there a user-supplied Content-Type?
     // (If so, skip the default "text/plain".) Content-Length is
@@ -1123,15 +1193,16 @@ bool format_response_with_body_and_headers(Connection& conn,
         sizeof("Content-Type: text/plain; charset=utf-8\r\n") - 1;
     constexpr u32 kConnKeepAliveLine = 24;  // "Connection: keep-alive\r\n"
     constexpr u32 kConnCloseLine = 19;      // "Connection: close\r\n"
-    i64 remaining = conn.send_buf.capacity();
-    bool fits = true;
+    StrLength remaining;
+    bool fits = remaining.try_set(conn.send_buf.capacity());
     auto reserve = [&](i64 bytes) {
         if (!fits) return;
-        if (bytes < 0 || bytes > remaining) {
+        StrLength required;
+        if (!required.try_set(bytes) || required > remaining.value()) {
             fits = false;
             return;
         }
-        remaining -= bytes;
+        fits = remaining.try_set((remaining - required).value());
     };
     reserve(kStatusLineFixed);
     reserve(reason_len);

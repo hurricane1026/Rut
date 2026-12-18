@@ -1,0 +1,127 @@
+Range-carrying route registration and path scans (2026-12-13)
+==========================================================
+
+Proxy, static and verified-JIT registration admit route_count as a [0,128)
+append slot, access routes through .at() and publish typed slot+1 only after
+populate_dispatch_state succeeds. A shared bounded forward path-copy helper
+replaces three identical native loops, carrying count/index/terminator and
+path_len conversion as range_int. Preserve validation order, metadata writes,
+forward-copy observations and existing dispatch failure ownership. Failed
+registration can retain the same unpublished record/dispatch observations as
+before; this is not a new whole-object rollback guarantee.
+
+Path-shape and parameter scans now carry the physical 128-byte path limit
+(including NUL) and admit parameter increments against 16 slots. Retain the
+original segment-start/slash/continue semantics and ArtJit rejection of dynamic
+segments. Private scan calls now refuse null, unterminated and overlong input
+rather than attempting an unbounded scan. Public registration already rejects
+these inputs through is_routable_path before invoking the private scans, so its
+admission behavior is preserved. Inputs still need valid backing/lifetimes.
+DESIGN.md records the storage/scan contract. No layout/API/dependency, heap
+allocation, detector exemption, proof annotation or baseline expansion.
+
+Verification
+------------
+Clang 22 Debug rut/test_target_transform/test_route_art/test_route_trie/
+test_route_select/test_network built with JIT/eBPF disabled and pinned static
+OpenSSL. Final related executions passed:
+  all target transforms/descriptors: 33 tests / 132,613 checks
+  all route ART/configuration:      47 tests /   1,517 checks
+  all route selection:              11 tests /      26 checks
+  selected route/policy network:   195 tests /  13,484 checks (1,540 skipped)
+  all segment route trie tests:     39 tests /   4,651 checks
+Total: 325 tests / 152,291 checks, zero failures. Network OR filters: route,
+response_policy, failure_policy, redirect, strict_. Two new cases fill all 128
+slots through each public route API, refuse full/corrupt counts, check final
+route matching, accept a 127-byte path/refuse 128, admit 16 parameters/refuse 17,
+and retain ART rejection of dynamic routes. JIT registration uses a native test
+callback and the existing public registration boundary; no LLVM/JIT execution.
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8
+and diff checks passed. Existing build warnings are retained.
+
+An initial new test called a private verified-JIT method and failed to compile.
+It was corrected to the existing public add_jit_handler entry point. A test
+command after that failed build ran the prior target binary; its stale target
+log is archived explicitly and excluded from all final counts. Final rebuilding
+was chained to the complete final test run; 33 target passes include both new
+cases. Production source was unchanged by this test-only correction.
+
+Full integer gate passed 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. Changed arithmetic/index/address boundaries need no exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+     142 old/new path-copy cases
+     280 paired path-shape/parameter-scan cases
+  17,160 old/new route-registration cases
+       6 hardened private-scan cases (each checks both scan functions)
+Exact complete old/new route/scan methods and the unchanged routable-path
+validator execute in separate namespaces, deriving from actual RouteConfig.
+The original private dispatcher-field read in the probe is replaced by its
+existing public dispatch_kind() getter, reading the same underlying field.
+The old standalone copy fixture is extracted from the identical original copy
+block; the new helper is extracted exactly. Record sizes/alignments agree.
+
+Route cases execute actual inherited populate_dispatch_state and real ART/
+SegmentTrie insertion/matching with production storage; no mocked dispatch hook
+is used. Compare return value, published count, full path/host bytes, mutated
+route metadata and match-result indices. Independently verify accepted path
+length/bytes, method/action/status/callback facts, bounded count publication and
+full/corrupt-count/null/overlong refusal. Fixtures combine each route kind,
+both backends, counts 0/1/127/128/u32 MAX, four methods and a null path plus 142
+strings. Existing prior slots are seeded for numerical state comparisons; this
+is not a claim that each manually seeded prior route table is globally valid.
+Native tests additionally exercise complete valid 128-route tables.
+
+Copy fixtures cover every string length 0..129 plus literal and parameter
+boundary paths; compare termination, partial failure bytes and preserved length
+on refusal. Valid short scan cases use an independent segment-start-colon count
+for the 16-parameter predicate and ART/trie selection. Standalone null/no-NUL/
+128-/129-byte private scan refusals execute only the hardened code; old undefined
+or unbounded scanning is not treated as an equivalence contract. Public API
+cases still compare both versions on overlong/null inputs via the unchanged
+public guard. No general routing grammar/normalizer is independently re-created.
+
+The probe links the existing native target's static archive set, including
+pinned OpenSSL and private WebSocket zlib, because real dispatch/matching pulls
+those existing runtime dependencies. The first link omitted them; its failure
+log is archived, then both final sanitizer modes passed. No dependency is added
+to production. Only extracted/inline code and the harness receive sanitizers;
+shared runtime/dispatch/crypto archives are not a whole-runtime sanitizer build.
+Full network/frontend/integration/LLVM/cloud, native macOS/kqueue, enabled kernel
+eBPF and concurrency suites were not repeated. No timing/zero-overhead claim.
+
+Inventory
+---------
+3,881 -> 3,875 native arithmetic locations = 15 existing proof annotations +
+3,860 unannotated candidates. Source/column-normalized comparison removes six ++
+and adds none, all in route_table.cc; unchanged-file rows match exactly. Three
+are route_count member increments; three are unbounded scan/parameter locals.
+The three already-proved path-copy increments also merge into the typed helper.
+
+Current steps: 1,098 ++ / 102 -- = 1,200. Other totals unchanged: binary +/-
+2,052; +=/-= 277; multiplication 136; division 12; remainder 24; left shifts 144;
+right shifts 13; unary negation two. These are unresolved proof candidates, not
+confirmed vulnerabilities. A green migration gate does not prove all legacy
+arithmetic safe or establish universal range_int use.
+
+Mapped member steps: 340 -> 337 (278 ++ / 59 --). Historical routing/auth/policy
+purpose group: 22 -> 19. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Historical AST
+metadata is mapped through diff hunks to diagnostics, not freshly extracted
+from every AST. The 499-row CSV stays historical. route_table.cc retains five
+arithmetic candidates: atomic timer generation, host-scope count, duplicate-rule
+rank and two cache-route count steps. They are outside this migration.
+
+Reproduce
+---------
+Extract evidence with matching checkout/native archives:
+  RUT_ROUTE_REGISTRATION_REPO=/path/to/checkout \
+    RUT_ROUTE_REGISTRATION_BUILD=/path/to/native-build bash run-probe.sh
+prepare-probes.py documents extraction/getter adaptation. run-tests.sh records
+final commands; build the six named targets with cmake. review.py checks the
+original copy blocks and publication after dispatch success. Gate driver paths
+are absolute local plugin/database paths requiring substitution elsewhere.
+Manifest hashes cover source, evidence, report and archive. Prior commit:
+73f3dfdf337deee98e1f310805698749ad8550c1.

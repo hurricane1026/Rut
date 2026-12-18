@@ -1,0 +1,77 @@
+Unary negation proof follow-up
+
+Rules
+Inspect the operation's actual Clang type after integer promotion, not merely
+the operand variable's spelling or the eventual destination type.
+- Signed negation: reject the minimum of that actual signed type unless its
+  exclusion is established. The mathematical -MIN is MAX+1; signed overflow
+  is undefined behavior, not a reliable wrapped result.
+- Unsigned negation: nonzero operands produce a defined modular value, not an
+  exact negative number. Keep a proof diagnostic under this repository's
+  exact-arithmetic policy unless zero is established; intentional modulo
+  behavior should use an existing named wrapping operation.
+- u8/i8 commonly promote to int before unary minus. Negating those complete
+  narrow domains fits int, including -(i8_MIN); this is not native unsigned
+  negation or an i8 computation. Conversion back to narrow storage remains a
+  separate obligation.
+- Widen BEFORE negating an unsigned value whose magnitude fits the wider signed
+  carrier. Widening the result of an already unsigned unary minus is too late.
+
+Detector extension
+Reuse trusted range_int getter and stable-local bounds and the existing local
+branch/loop/early-exit guard analysis. Reachable operand range [a,b] maps to
+[-b,-a]. Prove this range representable; keep negative cases for wrong endpoint
+checks, mutations, escapes, captured outer mutable state and bypassing control
+flow. No baseline, runtime code or local proof annotations changed in this
+follow-up. Complex expressions and helper postconditions remain conservative.
+
+Examples exercised by fixed fixtures
+- Signed n!=MIN and early return on n==MIN accepted; n!=MAX rejected.
+- Native u64 zero accepted, unconstrained/nonzero u64 rejected.
+- Promoted signed/unsigned byte operands accepted in int.
+- -i64{unsigned_input} accepted; returning -unsigned_input as u64 still warns.
+- Negation from range_int<-100,101>::value() and a stable byte-derived i64 alias
+  accepted; mutation/escape after a guard remains diagnosed.
+
+Validation
+98,304 generated guard cases passed: 52,368 unsafe cases diagnosed; 45,936 safe
+cases accepted. The earlier 86,016 update cases are retained unchanged; 12,288
+new full-width negation guard cases cover signed/unsigned i64/u64, 256 threshold
+values, six comparisons, both operand orders, enclosing if and while guards.
+The independent signed oracle tests whether MIN satisfies the guard. The
+unsigned oracle checks positive witnesses (1, MAX and the threshold where
+applicable), sufficient for these single-comparison guards. This is not a claim
+of brute-force enumeration of all 64-bit values.
+
+Clang 22 plugin compilation, fixed fixtures, four real-driver probes, 29 CI
+control tests, lexical 32-bit gate, clang-format 20.1.8, Python syntax and
+git diff --check passed. Full policy scan results are recorded below.
+
+Runtime code did not change in this follow-up, so behavior tests were not
+repeated. The preceding division-syntax commit's nine runtime CTests and
+codegen comparisons are recorded separately in division-shifts.txt.
+Cloud CI, native macOS and LLVM 20 plugin compilation were not run locally.
+
+Final production scan
+Passed all 144 production / 321 total compile commands, including the previous
+12-shift division-syntax cleanup. 4,857 native arithmetic inventory entries:
+15 local annotations and 4,842 unannotated legacy candidates. The annotation
+count includes the previous commit's fixed-point product proof, not a new
+negation waiver. Prior archived counts remain source/detector snapshots.
+
+From the previous 39 unary-negation candidates, two unchanged source sites are
+newly proved; 37 remain from that list:
+- src/runtime/webhook.cc:47: -tolerance. The stable i64 local is initialized
+  from u32 tolerance_seconds. Even its full [0,UINT32_MAX] type range has an
+  exact negative in i64; the separate <=300 validation is stronger still.
+- src/runtime/ws_deflate.cc:115: -kReceiveWindow. The stable int local is
+  initialized from u8 options.receive_window. Its entire byte range can be
+  negated in int; options are additionally validated to 8..15.
+These are actual promoted/widened signed operations, not native unsigned
+negation. errno contracts, opaque helper outputs, member values and complex
+expressions that remain reported still require explicit proof or refactoring.
+
+unary-negation.tar.gz contains final gate/property/probe logs, the full native
+arithmetic inventory and the unary comparison summary. Its SHA-256 manifest is
+unary-negation-manifest.json. No production-code edits were needed for these
+two proofs.

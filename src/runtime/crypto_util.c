@@ -20,18 +20,24 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
     if (!rut_crypto_digest_v1(
             algorithm, data, data_len, key, key_len, keyed, digest, sizeof(digest), &length))
         return 0;
-    if (!output || capacity < length * 2) {
+    if (length > sizeof(digest)) {
+        OPENSSL_cleanse(digest, sizeof(digest));
+        return 0;
+    }
+    const uint8_t digest_len = length;
+    const rut_crypto_size_v1 encoded_len = digest_len * 2u;
+    if (!output || capacity < encoded_len) {
         OPENSSL_cleanse(digest, sizeof(digest));
         return 0;
     }
     static const char hex[] = "0123456789abcdef";
-    const int64_t digest_length = length;
+    const int64_t digest_length = digest_len;
     for (int64_t i = 0; i < digest_length; ++i) {
         *output++ = hex[digest[i] >> 4];
         *output++ = hex[digest[i] & 15];
     }
     OPENSSL_cleanse(digest, sizeof(digest));
-    *output_len = length * 2;
+    *output_len = encoded_len;
     return 1;
 }
 
@@ -96,11 +102,20 @@ rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
     *output_len = 0;
     enum { kMaxInputSize = 1024 * 1024 };
     _Static_assert(INT_MAX >= (kMaxInputSize + 2) / 3 * 4, "Base64 length must fit OpenSSL int");
-    if ((!input && length) || !output || length > kMaxInputSize) return 0;
+    if ((!input && length) || !output) return 0;
+    if (length > 1024u * 1024u) return 0;
+    const int64_t input_len = length;
+    if (input_len < 0 || input_len > 1024 * 1024) return 0;
+    const int64_t groups = (input_len + 2) / 3;
+    if (groups < 0 || groups > 1024 * 1024) return 0;
+    const int64_t groups2 = groups + groups;
+    if (groups2 < 0 || groups2 > 2 * 1024 * 1024) return 0;
+    const int64_t needed = groups2 + groups2;
+    if (needed < 0 || needed > 4 * 1024 * 1024) return 0;
+    const int64_t output_capacity = capacity;
+    if (output_capacity <= needed) return 0;
     const int input_size = length;
-    const int encoded_size = (input_size + 2) / 3 * 4;
-    const uint32_t needed = encoded_size;
-    if (capacity <= needed) return 0;
+    const int encoded_size = needed;
     static const uint8_t empty = 0;
     const int written = EVP_EncodeBlock(output, input ? input : &empty, input_size);
     if (written != encoded_size) return 0;

@@ -6,11 +6,14 @@
 #include "rut/runtime/hpack.h"
 #include "test.h"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 using namespace rut;
 
 namespace {
-bool bytes_eq(const u8* a, const u8* b, u32 n) {
-    for (u32 i = 0; i < n; i++)
+bool bytes_eq(const u8* a, const u8* b, i64 n) {
+    for (i64 i = 0; i < n; i++)
         if (a[i] != b[i]) return false;
     return true;
 }
@@ -74,6 +77,25 @@ TEST(hpack_int, roundtrip_boundaries) {
     }
 }
 
+TEST(hpack_int, all_prefix_widths_bound_the_fifth_continuation) {
+    for (u8 width = 1; width <= 8; ++width) {
+        u8 bytes[7]{};
+        REQUIRE(hpack::encode_integer(bytes, UINT32_MAX, width, 0) == 6);
+        i64 result = 123;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 5, width, &result), 0);
+        CHECK_EQ(result, 123);
+        REQUIRE(hpack::decode_u32_integer(bytes, 6, width, &result) == 6);
+        CHECK_EQ(result, UINT32_MAX);
+        result = 123;
+        bytes[5] = 0x10;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 6, width, &result), 0);
+        CHECK_EQ(result, 123);
+        bytes[5] = 0x80;
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 7, width, &result), 0);
+        CHECK_EQ(result, 123);
+    }
+}
+
 TEST(hpack_int, decode_truncated_is_error) {
     // First octet says "continuation follows" but no more bytes.
     u8 buf[1] = {0x1f};
@@ -117,6 +139,23 @@ TEST(hpack_int, decode_overflow_is_error) {
 }
 
 // === Huffman (RFC 7541 §5.2 / App. B, examples C.4 / C.6) ===
+
+TEST(hpack_huffman, byte_rounding_and_carry_boundaries) {
+    static_assert(hpack::huffman_encoded_bytes_from_bits(INT64_MAX - 7) == INT64_MAX / 8);
+    static_assert(hpack::huffman_encoded_bytes_from_bits(INT64_MAX - 6) == -1);
+    static_assert(hpack::huffman_encoded_bytes_from_bits(-1) == -1);
+    // Seven 5-bit symbols followed by 30-bit codes straddle the group boundary.
+    const u8 input[] = {'0', '0', '0', '0', '0', '0', '0', 10, 13, 22, 'a'};
+    u8 encoded[64]{}, decoded[sizeof(input)]{};
+    for (i64 n = 1; n <= 11; ++n) {
+        const auto bytes = hpack::huffman_encoded_len(input, n);
+        REQUIRE(hpack::huffman_encode(encoded, input, n) == bytes);
+        CHECK_EQ(hpack::huffman_decode(decoded, n - 1, encoded, bytes), -1);
+        REQUIRE(hpack::huffman_decode(decoded, n, encoded, bytes) == n);
+        CHECK_EQ(__builtin_memcmp(input, decoded, range_int{n}.max(range_constant<0>()).to_u64()),
+                 0);
+    }
+}
 
 TEST(hpack_huffman, every_symbol_roundtrips) {
     // Encoding then decoding each byte must reproduce it — proves every code in
@@ -197,6 +236,12 @@ TEST(hpack_huffman, invalid_signed_spans_are_rejected_before_access) {
     CHECK_EQ(hpack::huffman_encode(&byte, &byte, INT64_MAX), -1);
     CHECK_EQ(hpack::huffman_decode(&byte, -1, &byte, 1), -1);
     CHECK_EQ(hpack::huffman_decode(&byte, 1, &byte, -1), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, 1, nullptr, 1), -1);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 1, &byte, 0), -1);
+    CHECK_EQ(hpack::huffman_decode(&byte, 1, nullptr, 0), 0);
+    const u8 encoded[] = {0x1f};  // "a"
+    CHECK_EQ(hpack::huffman_decode(&byte, 0, encoded, sizeof(encoded)), -1);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 0, encoded, sizeof(encoded)), -1);
     CHECK_EQ(byte, 0x5a);
     CHECK_EQ(hpack::huffman_encode(nullptr, nullptr, 0), 0);
     CHECK_EQ(hpack::huffman_decode(nullptr, 0, nullptr, 0), 0);
@@ -210,10 +255,41 @@ TEST(hpack_huffman, decode_eos_symbol_is_error) {
     CHECK_EQ(hpack::huffman_decode(dec, sizeof(dec), buf, sizeof(buf)), -1);
 }
 
-TEST(hpack_huffman, decode_overflow_is_error) {
-    const u8 want[] = {0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
-    u8 dec[4];  // too small for "www.example.com"
-    CHECK_EQ(hpack::huffman_decode(dec, sizeof(dec), want, sizeof(want)), -1);
+TEST(hpack_huffman, decode_guarded_input_with_exact_and_short_output) {
+    constexpr u8 kEncoded[] = {
+        0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
+    constexpr u8 kPlain[] = "www.example.com";
+    constexpr auto kExact = range_constant<sizeof(kPlain) - 1>();
+    constexpr auto kShort = kExact - range_constant<1>();
+    range_int<sizeof(kEncoded), INT64_MAX / 2 + 1> page;
+    REQUIRE(page.try_set(sysconf(_SC_PAGESIZE)));
+    const auto mapping_size = page.scaled_by<2>().to_u64();
+    auto* mapping = reinterpret_cast<u8*>(
+        mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    REQUIRE(mapping != MAP_FAILED);
+    const int protected_page = mprotect(mapping + page.index(), page.to_u64(), PROT_NONE);
+    if (protected_page != 0) munmap(mapping, mapping_size);
+    REQUIRE_EQ(protected_page, 0);
+    auto* input = mapping + (page - range_constant<sizeof(kEncoded)>()).index();
+    __builtin_memcpy(input, kEncoded, sizeof(kEncoded));
+
+    constexpr u8 kCanary = 0x5a;
+    u8 output[sizeof(kPlain) + 1];
+    __builtin_memset(output, kCanary, sizeof(output));
+    auto* decoded = &output[1];
+    CHECK_EQ(hpack::huffman_decode(decoded, kShort.value(), input, sizeof(kEncoded)), -1);
+    CHECK(bytes_eq(decoded, kPlain, kShort.value()));
+    CHECK_EQ(output[0], kCanary);
+    CHECK_EQ(decoded[kShort.index()], kCanary);
+    CHECK_EQ(decoded[kExact.index()], kCanary);
+
+    CHECK_EQ(hpack::huffman_decode(decoded, kExact.value(), input, sizeof(kEncoded)),
+             kExact.value());
+    CHECK(bytes_eq(decoded, kPlain, kExact.value()));
+    CHECK_EQ(output[0], kCanary);
+    CHECK_EQ(decoded[kExact.index()], kCanary);
+    CHECK_EQ(hpack::huffman_decode(nullptr, 0, mapping + page.index(), 0), 0);
+    CHECK_EQ(munmap(mapping, mapping_size), 0);
 }
 
 // === String literals (RFC 7541 §5.2) ===
@@ -240,14 +316,60 @@ TEST(hpack_string, plain_roundtrip) {
     CHECK(bytes_eq(out, reinterpret_cast<const u8*>(s), 10));
 }
 
+TEST(hpack_string, plain_decode_capacity_and_empty_output) {
+    const u8 input[] = {3, 0x80, 0, 0xff, 0};
+    constexpr u8 kCanary = 0x5a;
+    u8 output[] = {kCanary, kCanary, kCanary, kCanary, kCanary};
+    i64 length = 123;
+    CHECK_EQ(hpack::decode_string(input, sizeof(input), &output[1], 2, &length), 0);
+    CHECK_EQ(length, 123);
+    for (u8 byte : output) CHECK_EQ(byte, kCanary);
+
+    CHECK_EQ(hpack::decode_string(input, sizeof(input), &output[1], 3, &length), 4);
+    CHECK_EQ(length, 3);
+    CHECK(bytes_eq(&output[1], &input[1], 3));
+    CHECK_EQ(output[0], kCanary);
+    CHECK_EQ(output[4], kCanary);
+
+    const u8 empty[] = {0};
+    CHECK_EQ(hpack::decode_string(empty, sizeof(empty), nullptr, 0, &length), 1);
+    CHECK_EQ(length, 0);
+}
+
 TEST(hpack_string, length_prefix_sentinel_and_continuation_boundaries) {
-    u8 input[128] = {};
-    u8 enc[256];
-    CHECK_EQ(hpack::encode_string(enc, input, 126), 127);
-    CHECK_EQ(hpack::encode_string(enc, input, 127), 129);
-    CHECK_EQ(hpack::encode_string(enc, input, 128), 130);
-    CHECK_EQ(enc[0], 0x7f);
-    CHECK_EQ(enc[1], 0x01);
+    u8 input[128];
+    range_int<0, sizeof(input)> position;
+    do {
+        position.at(input) = (position + range_constant<128>()).to<u8>();
+    } while (position.try_set((position + range_constant<1>()).value()));
+
+    constexpr u8 kCanary = 0x5a;
+    const struct {
+        i64 length;
+        i64 encoded_length;
+        i64 prefix_length;
+        u8 prefix[2];
+    } cases[] = {
+        {126, 127, 1, {0x7e, 0}},
+        {127, 129, 2, {0x7f, 0}},
+        {128, 130, 2, {0x7f, 1}},
+    };
+    for (const auto& tc : cases) {
+        u8 buffer[132];
+        for (auto& byte : buffer) byte = kCanary;
+        auto* encoded = buffer + range_constant<1>().index();
+        REQUIRE_EQ(hpack::encode_string(encoded, input, tc.length), tc.encoded_length);
+        CHECK(bytes_eq(encoded, tc.prefix, tc.prefix_length));
+        CHECK(bytes_eq(encoded + tc.prefix_length, input, tc.length));
+        CHECK_EQ(buffer[0], kCanary);
+        CHECK_EQ(encoded[tc.encoded_length], kCanary);
+    }
+
+    u8 empty[] = {kCanary, kCanary, kCanary};
+    CHECK_EQ(hpack::encode_string(&empty[1], nullptr, 0), 1);
+    CHECK_EQ(empty[0], kCanary);
+    CHECK_EQ(empty[1], 0);
+    CHECK_EQ(empty[2], kCanary);
 }
 
 TEST(hpack_string, chooses_huffman_when_shorter) {
@@ -326,6 +448,27 @@ TEST(hpack_decode, signed_bounds_reject_before_publishing_count) {
     REQUIRE(hpack::decode_header_block(
         dyn, block, sizeof(block), output, sizeof(output), headers, 1, &count));
     CHECK_EQ(count, 1);
+}
+
+TEST(hpack_decode, indexed_name_copy_reserves_space_before_eviction) {
+    hpack::DynamicTable dyn;
+    dyn.init(34);
+    const u8 first[] = {0x40, 1, 'x', 1, 'a'};
+    const u8 next[] = {0x7e, 1, 'b'};  // dynamic name index 62
+    u8 output[2]{};
+    hpack::Header headers[1]{};
+    i64 count = 0;
+    REQUIRE(hpack::decode_header_block(dyn, first, sizeof(first), output, 2, headers, 1, &count));
+    count = 77;
+    CHECK_FALSE(hpack::decode_header_block(dyn, next, sizeof(next), output, 1, headers, 1, &count));
+    CHECK_EQ(count, 77);
+    CHECK_EQ(dyn.nent, 1u);
+    CHECK_EQ(dyn.buf[1], 'a');
+    REQUIRE(hpack::decode_header_block(dyn, next, sizeof(next), output, 2, headers, 1, &count));
+    CHECK_EQ(count, 1);
+    CHECK(hdr_is(headers[0], "x", "b"));
+    CHECK_EQ(dyn.nent, 1u);
+    CHECK_EQ(dyn.buf[1], 'b');
 }
 
 TEST(hpack_decode, c2_1_literal_incremental) {

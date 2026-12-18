@@ -1,0 +1,199 @@
+{
+  "base_commit": "51c4d6ad6e15d2021fbab6a65e1cedb6df060a14",
+  "archive": {
+    "bytes": 374201,
+    "sha256": "3b463e763b371e099b9f0d347b6433f3760c2712a3770b422b4a77e1108647fd"
+  },
+  "files": {
+    "build.py": {
+      "bytes": 2914,
+      "sha256": "40b7373fe26ec5b361c11ed9c8a7dc93af5f73e5a5e92ca4c283385a4f6ffed4"
+    },
+    "ordinary-build.log": {
+      "bytes": 193182,
+      "sha256": "8c7b8a5eddad6ef4c97a43630985de81aec7ac9d3a793a92f86169588ecee8b2"
+    },
+    "san-build.log": {
+      "bytes": 193876,
+      "sha256": "fca7c38303d9f2351428a4b3b597f41ab7802a14cf0ee999337b9278eaa68f85"
+    },
+    "frontend.log": {
+      "bytes": 236459,
+      "sha256": "eda33a58e8a19b5e7eea65f69358781cc1b15f8743027648cc085f7811614862"
+    },
+    "san-frontend.log": {
+      "bytes": 12342,
+      "sha256": "5c6994ee4afa7d5a17fcac13c71eaf5453f6622a2d01ab6807979ee39fc35b47"
+    },
+    "run-sanitizer.sh": {
+      "bytes": 353,
+      "sha256": "3adcd6a9a9c571ab4d8326293a19cddf9d9dbf875292cc1728c1bac28719a341"
+    },
+    "check_pools.py": {
+      "bytes": 3031,
+      "sha256": "d6851c3a0ca9e92711299de0866433f2ad17aa3b815aa279a3763768343d0b00"
+    },
+    "pools.cc": {
+      "bytes": 1780,
+      "sha256": "7a65d3811d2c752138ad9c064e7371a0af51e6c3e672b2b968d2d216518b7750"
+    },
+    "pool-build.log": {
+      "bytes": 1056,
+      "sha256": "976d4eae6c65b3082213bbd598ba2f0c68b57b1ebbf167c9ec72f8a8399c92ac"
+    },
+    "pool-comparison.json": {
+      "bytes": 261,
+      "sha256": "f64cde7693a5621aec302e07fd04d29d9bf1a46b6067863d870ecb8fe0a25d3c"
+    },
+    "before-pools.log": {
+      "bytes": 46,
+      "sha256": "0384be8175ee877e042b3a3f3899b742bbff1bf03874f193087fcd9418fe7842"
+    },
+    "after-pools.log": {
+      "bytes": 46,
+      "sha256": "0384be8175ee877e042b3a3f3899b742bbff1bf03874f193087fcd9418fe7842"
+    },
+    "san-before-pools.log": {
+      "bytes": 46,
+      "sha256": "0384be8175ee877e042b3a3f3899b742bbff1bf03874f193087fcd9418fe7842"
+    },
+    "san-after-pools.log": {
+      "bytes": 46,
+      "sha256": "0384be8175ee877e042b3a3f3899b742bbff1bf03874f193087fcd9418fe7842"
+    },
+    "gate.sh": {
+      "bytes": 10673,
+      "sha256": "8da740517e8b18cefb22c4d11693ad186a7319a11ded575f19a85c93631aaacd"
+    },
+    "policy.log": {
+      "bytes": 4870,
+      "sha256": "8e63151cea577ee2f3ebead77417a14f74ffd4a5b76ccf2b0fc0ccced5d5347d"
+    },
+    "focus.py": {
+      "bytes": 1462,
+      "sha256": "811f2647bda7491f7b82bd8d94be2b2ab1f7bbdce70782ccfc38f2c35543f933"
+    },
+    "focus.log": {
+      "bytes": 168,
+      "sha256": "831190496ced2d9b4d914e9a5d11fcc513bd9e3585bda42933a5b8c882011e98"
+    },
+    "format.py": {
+      "bytes": 916,
+      "sha256": "da1de671a7d77c9401119ff27d83d8e9434017a4195d80ee5b7d3ce2c8a68d2e"
+    },
+    "format.log": {
+      "bytes": 42,
+      "sha256": "c8a4f287f2c5bd184f20b44570b13cefa8581dae9799b7f56a858693189a28f4"
+    },
+    "width.log": {
+      "bytes": 141,
+      "sha256": "43278a4660f10779614cff50cb4b2a07816bce9d81590b775f52ec3c94dff4ca"
+    },
+    "width.jsonl": {
+      "bytes": 5463529,
+      "sha256": "86c526faec6e354a9d77d74868e475e57919d45cfd6e9394f5d748fe79738ae3"
+    },
+    "compare.py": {
+      "bytes": 1333,
+      "sha256": "bbdc2574db20de2f86cac0786ca655581d749b9ef9c3e12b52aa6597e69ff724"
+    },
+    "delta.json": {
+      "bytes": 1837,
+      "sha256": "ce8c5a4ff2044369bedc3b516563b7decb64a9854b0e740ee4d69842c29e5c04"
+    },
+    "categories.py": {
+      "bytes": 1249,
+      "sha256": "af3a3f10632b9c6f4eb70fb26178d59dbddf0c7bbb1a8a526f6ad29e4909fdfb"
+    },
+    "categories.json": {
+      "bytes": 8289,
+      "sha256": "a8889099ef95a722b6adf9a16c7ca9e9fe7c48da1007e410684a07c2a0788e1b"
+    },
+    "before": {
+      "bytes": 19202,
+      "sha256": "9957f62102ba6a2f3683f4fb055238b0a1ffaf38be821c0a8ccab48310dee66b"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 17760,
+      "sha256": "64aa7e0f308ee564a7a93ff2377700528bc6876e8544e989e7b7575913e5667e"
+    },
+    "compile_commands.json": {
+      "bytes": 556161,
+      "sha256": "19ac057714bbf17a6732ea3e93260ec552fe1d40ae05de97fce8ca27ac1188f6"
+    },
+    "ast-probe.cc": {
+      "bytes": 63,
+      "sha256": "3d7fcd6721803550bf4c625bb664c98a96b2df1811481d8110bb712e0ee072f6"
+    },
+    "ast-diagnostics.log": {
+      "bytes": 115662,
+      "sha256": "991992b12ab32d71a8a2928f5490f6848bc0b401eed4c9741722524864d5c1fe"
+    },
+    "password_profile-probe.cc": {
+      "bytes": 76,
+      "sha256": "2520597dcff235559cec1de29b2e3a0e2c0e658150cebabcf27dddd5ff086657"
+    },
+    "password_profile-diagnostics.log": {
+      "bytes": 154404,
+      "sha256": "d0d7002d2442f4c0ac638f49d4d1a95af7c7968af6bfdb625b3af2673bb7cc92"
+    },
+    "http_call_profile-probe.cc": {
+      "bytes": 77,
+      "sha256": "017f9847797aaa5f5eaa6ac33adec207df268fd07a1d04019d60100783fa4e00"
+    },
+    "http_call_profile-diagnostics.log": {
+      "bytes": 184080,
+      "sha256": "f330f613c32ac93a5d5623106b0bc902b0142b00da06fe2423b84513eb094834"
+    },
+    "compile_to_config-probe.cc": {
+      "bytes": 76,
+      "sha256": "8722460d18bbf572b9c13c915fc196eafe10adb30906fb6ecbd299ddeb50016f"
+    },
+    "compile_to_config-diagnostics.log": {
+      "bytes": 587656,
+      "sha256": "03c998605bbca3b08d0056f1755d6e0e8f74ca49b2dd54b5ab687cfc6cf7db2b"
+    },
+    "publish.py": {
+      "bytes": 2171,
+      "sha256": "a14239c4c0bed1bef867e243bf931e351bf5e7f10b8f56c19075e65777a09074"
+    },
+    "publish-config.json": {
+      "bytes": 1924,
+      "sha256": "38fabfa56275e3eb8e750dc661091b8293a299517f36859859ad4b24609523dc"
+    },
+    "report.md": {
+      "bytes": 1955,
+      "sha256": "9e75ff6ff808c2930e6589f63e904d01828f65cf872fd20c0661b1d852f18c9a"
+    }
+  },
+  "sources": {
+    "include/rut/compiler/ast.h": {
+      "bytes": 58290,
+      "sha256": "b509620c207fe069be0942ebf77cd632aa091e6d84e07bf462daf7e692a3fd06"
+    },
+    "include/rut/compiler/password_profile.h": {
+      "bytes": 3868,
+      "sha256": "fc32f483336fdf88c04aa31a86f5207182672cc9a46747c6bf8fa640fc43c06b"
+    },
+    "include/rut/compiler/http_call_profile.h": {
+      "bytes": 7518,
+      "sha256": "f1b8623da1d8affb83c6cac8802bc31d8f207fb148f260840f3bc07d81455cbc"
+    },
+    "include/rut/runtime/compile_to_config.h": {
+      "bytes": 59320,
+      "sha256": "a6efcbcb9299bf32965f3b3fed0b6f0784d3d438cbca20a783c1e723c93fd017"
+    },
+    "DESIGN.md": {
+      "bytes": 702614,
+      "sha256": "4ef42d98abd6193784660fe508ba6cd611203c56ea84d2e40941c6ccdb372e90"
+    },
+    "docs/ci/2026-12-10-range-audit/profile-pool-bounds.md": {
+      "bytes": 1955,
+      "sha256": "9e75ff6ff808c2930e6589f63e904d01828f65cf872fd20c0661b1d852f18c9a"
+    },
+    "docs/ci/2026-12-10-range-audit/profile-pool-sites.json": {
+      "bytes": 1837,
+      "sha256": "ce8c5a4ff2044369bedc3b516563b7decb64a9854b0e740ee4d69842c29e5c04"
+    }
+  }
+}

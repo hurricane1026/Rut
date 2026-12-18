@@ -1,0 +1,29 @@
+WebSocket extension ranges
+
+Base e321659155574c070e853af5dc2c813ef9ef3b8b
+Scope src/runtime/ws_extensions.cc and tests/test_ws_extensions.cc
+
+The formatter bounds cumulative output by the longest agreement. A shared
+CRLF reader bounds the probe for LF. The rewrite reserves coalesced frame
+bytes and checks the remaining space by subtraction before editing the
+buffer. The selected protocol stays a trimmed view of the original input.
+
+The unchanged integer gate reports 3,295 native positions, down from 3,321.
+The difference contains 11 subtractions, nine additions and six compound
+additions in ws_extensions.cc. No additions to the inventory. Twelve proof
+annotations and 3,283 unannotated candidates remain across the project.
+These counts track review work and do not establish a defect count.
+
+Clang 22 Linux Debug, JIT and eBPF disabled in the native test build.
+114 tests and 81,206 checks passed across extension, upgrade admission and
+termination suites. Regression cases exercise exact fit, one byte short,
+INT64_MAX metadata, unchanged rejected input and an embedded binary tail.
+Runtime ELF dependencies, lexical type checks and changed-region formatting
+passed. Full integer policy scanned 144 production and 321 total commands
+and passed 103,308 guard cases. The three kqueue exclusions remain.
+
+ASan, UBSan and bounds checks with signed and unsigned char each compared
+59,256 rewrite and selection cases and 136,192 formatter cases against the
+base, including partial output on short buffers. Each run passed 600,104
+assertions. This comparison covers the functions in the probe only.
+No full-server sanitizer run or performance benchmark was performed.

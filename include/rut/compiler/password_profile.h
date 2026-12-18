@@ -28,7 +28,7 @@ inline bool password_prefix_valid(const Function& fn) {
     if (!function_uses_password(fn)) return true;
     if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 || !fn.values)
         return false;
-    u32 found = 0;
+    range_int<0, 3> found;
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto& block = fn.blocks[b];
         if (!block.insts && block.inst_count) return false;
@@ -39,8 +39,8 @@ inline bool password_prefix_valid(const Function& fn) {
                 (inst.imm.block_targets[0].id == 0 || inst.imm.block_targets[1].id == 0))
                 return false;
             if (!is_password_prefix(inst)) continue;
-            if (++found != 1 || b != 0 || inst.operand_count != 3 || inst.extra_operands ||
-                inst.result == kNoValue || inst.result.id >= fn.value_count)
+            if ((++found).value() != 1 || b != 0 || inst.operand_count != 3 ||
+                inst.extra_operands || inst.result == kNoValue || inst.result.id >= fn.value_count)
                 return false;
             const auto* result = fn.values[inst.result.id].type;
             if (!result || result->kind != TypeKind::I32 || result->inner || result->struct_def)

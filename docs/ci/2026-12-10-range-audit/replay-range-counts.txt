@@ -1,0 +1,100 @@
+Traffic replay ranges, counters and budgets
+Base: 7dfed1648ea7e4b2b083ab12af9ed30374340eec
+Whole-project goal: ACTIVE. This is a 33-position migration checkpoint.
+
+Scope
+- include/rut/harness/replay_driver.h:19 native arithmetic positions.
+- include/rut/runtime/traffic_replay.h:14 native arithmetic positions.
+- 33 closed:20 ++,8 +=,4 binary -,1 binary +;zero new candidates,
+  annotations, exemptions or baseline changes. Existing gate/plugin unchanged.
+- 3535 native inventory positions remain:12 annotations +3523 unannotated.
+  Unannotated:binary +/-1951;+=/-=248;++/--1058(969++/89--);multiply107;
+  divide11;remainder24;left shifts109;right shifts13;unary negation2.
+- All native arithmetic inventories in include/rut/harness/,src/harness/ and
+  traffic_replay.h are now empty. This does not prove all subsystem safety.
+- Historical member tracking:282->266(210++/56--),16 member increments closed.
+  The 16 closures all occur in these two headers; all other tracked member
+  source locations are unchanged. Captured scalar tracking retains16.
+
+Implementation and boundary reasoning
+1. Header reads carry the 64-byte file header's remaining count, fragment and
+   derived offset in range_int. Reject invalid read lengths before subtraction
+   or advancing any offset; preserve EINTR/fatal/EOF and descriptor closing.
+   Reader entries_read retains the full u64 declared-count domain and uses an
+   exact checked step after entries_read<header.entry_count.
+2. Admit raw_header_len against its physical8192-byte capture array before
+   accepting a connection. Keep the receive clamp typed to the available buffer.
+   Pass its signed value directly into Buffer's signed length API. The first
+   full gate caught an unnecessary u64 intermediate here; corrected and final
+   native/probe/full gate checks rerun.
+3. Each backend wait admits at most8 events before indexing the eight-event
+   array. Typed dispatch positions and both immutable counts prove16 drained
+   completions plus Send/EOF, maximum18. Connection lookup retains the loop's
+   full u32 capacity domain. Send length admission checks the nonnegative i32
+   completion boundary; invalid lengths follow existing connection/upstream
+   cleanup. An invalid backend count traps instead of indexing beyond events.
+4. ReplaySummary counts derive from CaptureFileHeader::entry_count:u64, not the
+   former u32. Internal summary size24->48 bytes; no capture wire, Connection,
+   ReplayResult or HarnessResult layout changes. Classification is atomically
+   checked before publication. File total is checked before replay, preserving
+   existing failure/skip/mismatch ordering. Impossible count-domain violations
+   trap, never return wrapped success. No arbitrary u32 entry-count cap.
+5. Synthetic descriptor is range_int<10000,INT32_MAX+1>. Consume its current
+   native descriptor and check the typed next value; after INT32_MAX, cycle to
+   10000. replay_one closes its per-entry connection before normal/skipped return,
+   so descriptor reuse does not cap the number of entries. Original sequence is
+   retained up to the point where the previous signed increment would overflow.
+6. Harness input total is range_int bounded by
+   (UINT32_MAX+1)*UINT16_MAX:at most UINT32_MAX published semantic events plus
+   one final attempted entry, each with a u16 raw-header length. Compare typed
+   prospective total to the current full-u64 budget before charging/processing.
+   Output uses exact u64 checked accumulation; backend publication uses a typed
+   sum with checked native-u32 conversion. Compare fresh budgets, never unsigned
+   remaining-budget subtraction across mutable observer callbacks.
+   Keep representable over-budget totals charged; output-limit failure retains
+   precedence over backend failure. If a counter itself cannot represent the
+   mathematical sum, retain that counter's previous value and report its limit.
+   The other representable counter is still charged, so no wrap is published.
+7. Reuse the array-bound diagnostic-copy helper and typed semantic increment.
+   Preserve preincrement event sequence, observer rejection charge and existing
+   Failed/Unsupported/Mismatched outcome precedence. DESIGN.md records contracts.
+
+Verification
+- Native Clang22.1.8 Debug, JIT/eBPF disabled, pinned static OpenSSL build:
+  rut,test_harness,test_traffic_replay;63 tests/3073 checks,0 failed checks.
+  Harness12/2044;traffic replay51/1029. New tests cover three callback-lowered
+  budgets, full u64 reader/count endpoints, native resource-counter refusal,
+  summary classification rollback, semantic count at UINT32_MAX, descriptor
+  rollover and pre-accept malformed input with subsequent successful replay.
+- Full gate:144 production/321 total compile commands;103308 guard fixtures
+  (55158 unsafe diagnosed/48150 safe accepted);353 Linux source files seen,
+  same three documented kqueue exclusions. All changed arithmetic/conversion,
+  source type, cast,nodiscard,index,address and mixed-sign checks pass.
+- Both default/unsigned-char ASan/UBSan/bounds configurations:
+  6488 complete replay-file pairs (harness driver and raw replay_file),
+  194 reader pairs,3 deliberate callback-budget mutations,304 helper/boundary
+  cases;3499299 assertions each. Actual SmallLoop, callbacks, capture-file I/O,
+  current unchanged runtime archives and existing syscall fault implementation
+  are used; no substitute successful replay engine or hand-written result stub.
+  Exact old header bodies are namespaced from base, with explicit call bindings
+  to old replay_one to avoid ADL selecting current functions. Core validation
+  is shared. Check all HarnessResult fields, summary fields, observation order,
+  labels, free stack, connection state/fds/callbacks/pending handler/operations
+  and yield state. Include route match/mismatch, exhausted connections, input/
+  output/backend/event limits, observer rejection, empty files and real header
+  fragments1..64 with0..2 interruptions and fatal-read refusal.
+  Old budget-mutated drivers finish without Failed; new drivers fail at the
+  appropriate limit after one observation. Endpoint cases are metadata tests,
+  not physical billions-of-entries execution.
+- Lexical 32-bit source types, changed-region clang-format20.1.8,
+  git diff --check and ordinary rut no-C++ runtime ELF dependency test pass.
+- Archive includes per-position delta, full inventories, exact snapshots,
+  commands, probe and native logs. Manifest hashes sources, plugin and archives.
+
+Limits
+Replay is explicitly a synthetic/mock-loop API. Production io_uring/epoll
+network integration, JIT/source loading, TLS traffic, TSAN and TLC were not run
+for this batch. Probe instantiations/inline code and fault helpers are sanitized;
+linked native runtime/crypto archives are the ordinary Debug build, so this is
+not whole-runtime sanitizer coverage. No multi-GiB physical transfer or billions
+of iterations is claimed. Remaining inventory is still an active audit.

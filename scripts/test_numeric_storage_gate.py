@@ -50,7 +50,7 @@ def main():
                 raise RuntimeError(result.stderr)
         driver = [sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
                   str(root / 'build'), str(args.plugin.resolve()), '--clang', args.clang,
-                  '--jobs', '1', '--overflow-base', 'HEAD', '--cast-base', 'HEAD',
+                  '--skip-self-tests', '--jobs', '1', '--overflow-base', 'HEAD', '--cast-base', 'HEAD',
                   '--nodiscard-base', 'HEAD']
         bad = run(driver, root)
         if bad.returncode != 1 or MESSAGE not in bad.stdout:
@@ -85,7 +85,33 @@ def main():
         good = run(driver, root)
         if good.returncode:
             raise RuntimeError('checked accumulator failed:\n' + good.stdout + good.stderr)
-    print('Driver selftest passed: unchanged raw, alias and helper recurrences fail; typed state passes')
+        # Native arithmetic that predates rollout remains an explicit inventory.
+        # Newly added raw arithmetic must fail even when OVERFLOW_BASE is HEAD
+        # (the shape used by scheduled CI, where no event diff is available).
+        source.write_text('[[nodiscard]] long long legacy(long long n) { return n + 1; }\n')
+        for command in (['git', 'add', 'src/probe.cc'],
+                        ['git', '-c', 'user.name=Gate Probe', '-c', 'user.email=gate@invalid',
+                         'commit', '-qm', 'legacy native arithmetic snapshot']):
+            result = run(command, root)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+        baseline = run(['git', 'rev-parse', 'HEAD'], root).stdout.strip()
+        proof_driver = [*driver, '--require-arithmetic-proofs', '--arithmetic-proof-base', baseline]
+        legacy = run(proof_driver, root)
+        if legacy.returncode:
+            raise RuntimeError('unchanged legacy arithmetic failed:\n' + legacy.stdout + legacy.stderr)
+        original = source.read_text()
+        source.write_text(original + '[[nodiscard]] long long unchecked(long long n) { return n - 1; }\n')
+        bad = run(proof_driver, root)
+        if bad.returncode != 1 or 'integer arithmetic needs a range proof' not in bad.stdout:
+            raise RuntimeError('new unchecked arithmetic escaped the driver:\n' + bad.stdout + bad.stderr)
+        source.write_text(original + '#include "rut/common/range_int.h"\n'
+                          '[[nodiscard]] long long bounded(rut::range_int<0, 100> n) { '
+                          'return (n + rut::range_int<1, 2>{}).value(); }\n')
+        good = run(proof_driver, root)
+        if good.returncode:
+            raise RuntimeError('new bounded arithmetic failed:\n' + good.stdout + good.stderr)
+    print('Driver selftest passed: raw recurrences fail; typed state and arithmetic proof migration pass')
 
 
 if __name__ == '__main__':

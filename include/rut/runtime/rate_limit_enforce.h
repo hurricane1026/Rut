@@ -14,19 +14,21 @@
 
 namespace rut {
 
-inline u32 rate_limit_retry_after_value(u64 wait_us, char* out) {
-    u64 seconds = wait_us / 1'000'000ull;
-    if (wait_us % 1'000'000ull != 0) seconds++;
-    char reversed[20];
-    i64 n = 0;
-    do {
-        reversed[n++] = last_decimal_digit(seconds);
-        seconds /= 10;
-    } while (seconds != 0);
-    for (i64 i = 0; i < n; i++) out[i] = reversed[n - 1 - i];
-    decltype(rate_limit_retry_after_value(wait_us, out)) out_len = 0;
-    if (!range_int{n}.to(&out_len)) return 0;
-    return out_len;
+[[nodiscard]] inline i64 rate_limit_retry_after_value(u64 wait_us, char* out) {
+    const auto quotient = bounded_quotient<1'000'000>(wait_us);
+    const auto remainder = bounded_remainder<1'000'000>(wait_us);
+    range_int<0, __int128_t{UINT64_MAX / 1'000'000} + 2> seconds;
+    if (!seconds.try_set(quotient.value())) return 0;
+    if (remainder != 0) {
+        const auto next = seconds + range_constant<1>();
+        if (!seconds.try_set(next.value())) return 0;
+    }
+    char scratch[20];
+    const Str digits = format_unsigned_integer(seconds.to_u64(), scratch);
+    range_int<1, 21> length;
+    if (!length.try_set(digits.len.value())) return 0;
+    __builtin_memcpy(out, digits.ptr, length.to_u64());
+    return length.value();
 }
 
 inline bool rate_limit_reason_precedes(RateLimitRejectReason a, RateLimitRejectReason b) {
@@ -103,7 +105,10 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         const RateLimitRule& rule = rules.rules[ri];
         if (rule.emit_interval_us == 0) continue;
         const u32 scope = rule.scope == RateLimitScope::Global ? 1u : 0u;
-        out.rules_evaluated_by_scope[scope]++;
+        range_int<0, kMaxRateLimitRules> evaluated;
+        if (!evaluated.try_set(out.rules_evaluated_by_scope[scope]))
+            RUT_TRAP("rate-limit evaluation count exceeds rule capacity");
+        out.rules_evaluated_by_scope[scope] = (evaluated + range_constant<1>()).to<u8>();
         u64 key = 0;
         if (!try_rate_limit_key(rate_limit_ids[ri], rule.key.comps, rule.key.count, key_in, &key)) {
             out.allowed = false;
@@ -120,7 +125,11 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         if (!current.retry_known) out.retry_known = false;
         if (!current.allowed) {
             const u32 reason = rate_limit_reason_index(current.reject_reason);
-            out.rules_rejected_by_scope_reason[scope][reason]++;
+            range_int<0, kMaxRateLimitRules> rejected;
+            if (!rejected.try_set(out.rules_rejected_by_scope_reason[scope][reason]))
+                RUT_TRAP("rate-limit rejection count exceeds rule capacity");
+            out.rules_rejected_by_scope_reason[scope][reason] =
+                (rejected + range_constant<1>()).to<u8>();
             out.allowed = false;
             if (out.reject_reason == RateLimitRejectReason::None ||
                 rate_limit_reason_precedes(current.reject_reason, out.reject_reason))

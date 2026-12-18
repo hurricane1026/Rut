@@ -74,7 +74,7 @@ static i32 map_tls_error(SSL* ssl, i32 rc) {
     i32 err = get_tls_hooks()->ssl_get_error(ssl, rc);
     if (err == SSL_ERROR_ZERO_RETURN) return 0;
     if (err == SSL_ERROR_SYSCALL) {
-        if (errno != 0) return -errno;
+        if (errno != 0) return Error::from_errno(Error::Source::Socket).negative_result();
         return -ECONNRESET;
     }
     return -EPROTO;
@@ -100,13 +100,15 @@ static bool queue_pending_completion(IoEvent* pending_completions,
                                      i32 result,
                                      u8 aux = 0,
                                      u32 upstream_episode = 0) {
-    if (pending_count >= EpollBackend::kPendingCap) return false;
+    range_int<0, __int128_t{EpollBackend::kPendingCap} + 1> count;
+    range_int<0, EpollBackend::kPendingCap> slot;
+    if (!count.try_set(pending_count) || !slot.try_set(count.value())) return false;
     if ((io_event_is_upstream(type) && !valid_upstream_episode(upstream_episode)) ||
         (!io_event_is_upstream(type) && upstream_episode != 0))
         return false;
 
-    pending_completions[pending_count] = {conn_id, result, 0, 0, type, 0, aux, upstream_episode};
-    pending_count++;
+    pending_completions[slot.index()] = {conn_id, result, 0, 0, type, 0, aux, upstream_episode};
+    pending_count = (++count).to<decltype(EpollBackend::pending_count)>();
     return true;
 }
 
@@ -168,7 +170,7 @@ static i32 set_fd_interest(EpollBackend::FdInterest* interest,
         const i32 err = errno;
         if (last != nullptr) EpollBackend::reset_fd_interest(*last);
         errno = err;
-        return -err;
+        return Error::make(err, Error::Source::Epoll).negative_result();
     }
     if (last != nullptr) {
         const u32 next = wrapping_add(last->gen, u32{1});
@@ -231,7 +233,8 @@ bool EpollBackend::decode_data(u64 data, u32& conn_id, IoEventType& type, u32& u
 }
 
 core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
-    if (!validate_connection_capacity(capacity))
+    ConnectionSlotCount state_capacity;
+    if (!validate_connection_capacity(capacity) || !state_capacity.try_set(capacity))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
     auto d = downstream_fd_map.init(capacity);
     if (!d) return core::make_unexpected(d.error());
@@ -261,7 +264,7 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
         downstream_fd_map.destroy();
         return core::make_unexpected(us.error());
     }
-    auto ri = fd_interest.init(capacity * 2);
+    auto ri = fd_interest.init(state_capacity.scaled_by<2>().to<decltype(capacity)>());
     if (!ri) {
         upstream_send_state.destroy();
         send_state.destroy();
@@ -759,7 +762,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
                                         pending_count,
                                         conn_id,
                                         IoEventType::UpstreamSend,
-                                        -errno,
+                                        Error::from_errno(Error::Source::Socket).negative_result(),
                                         0,
                                         upstream_episode);
     }
@@ -786,7 +789,7 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
         rc = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
     }
     if (rc < 0) {
-        const i32 registration_error = -errno;
+        const auto registration_error = Error::from_errno(Error::Source::Epoll).negative_result();
         if (conn_id < connection_capacity) {
             upstream_send_state[conn_id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
         }
@@ -842,7 +845,7 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
                                         pending_count,
                                         conn_id,
                                         IoEventType::UpstreamRecv,
-                                        -err,
+                                        Error::make(err, Error::Source::Socket).negative_result(),
                                         kLocalSubmitFailureAux,
                                         upstream_episode);
     }
@@ -902,8 +905,11 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     }
 
     if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        return queue_pending_completion(
-            pending_completions, pending_count, conn_id, IoEventType::Send, -errno);
+        return queue_pending_completion(pending_completions,
+                                        pending_count,
+                                        conn_id,
+                                        IoEventType::Send,
+                                        Error::from_errno(Error::Source::Socket).negative_result());
     }
 
     u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
@@ -933,8 +939,11 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
         if (conn_id < connection_capacity) {
             send_state[conn_id] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
         }
-        if (!queue_pending_completion(
-                pending_completions, pending_count, conn_id, IoEventType::Send, -err))
+        if (!queue_pending_completion(pending_completions,
+                                      pending_count,
+                                      conn_id,
+                                      IoEventType::Send,
+                                      Error::make(err, Error::Source::Socket).negative_result()))
             return false;
     }
     return true;
@@ -997,7 +1006,8 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
             return queue_pending_completion(
                 pending_completions, pending_count, c.id, IoEventType::Send, -EOVERFLOW);
         errno = 0;
-        const auto nw = tls_hooks->ssl_write(ssl, buf + sent.index(), ssl_write_length);
+        const auto start = sent.min(range_constant<INT32_MAX - 1>());
+        const auto nw = tls_hooks->ssl_write(ssl, buf + start.index(), ssl_write_length);
         if (nw > 0) {
             range_int<1, __int128_t{INT32_MAX} + 1> completed;
             if (nw > remaining || !completed.try_set(nw) ||
@@ -1154,7 +1164,7 @@ bool EpollBackend::add_tls_shutdown(Connection& c) {
                                   pending_count,
                                   conn_id,
                                   IoEventType::UpstreamConnect,
-                                  -errno,
+                                  Error::from_errno(Error::Source::Socket).negative_result(),
                                   0,
                                   upstream_episode)) {
         if (conn_id < connection_capacity) upstream_fd_map[conn_id] = -1;
@@ -1184,6 +1194,9 @@ void EpollBackend::cancel_accept() {
 [[nodiscard]] i64 EpollBackend::wait(
     IoEvent* events, i64 max_events, Connection* conns, i64 max_conns, i64 maintenance_timeout_ms) {
     if (max_events <= 0 || max_conns < 0) return 0;
+    range_int<1, __int128_t{INT64_MAX} + 1> out_limit;
+    if (!out_limit.try_set(max_events)) return 0;
+    const auto out_last = out_limit - range_constant<1>();
     const bool infinite_wait = maintenance_timeout_ms == kInfiniteWait;
     range_int<0, __int128_t{INT32_MAX} + 1> finite_timeout;
     if (!infinite_wait && !finite_timeout.try_set(maintenance_timeout_ms)) return 0;
@@ -1191,7 +1204,13 @@ void EpollBackend::cancel_accept() {
 
     auto pop_pending = [&]() -> i64 {
         while (pending_count > 0) {
-            IoEvent candidate = pending_completions[--pending_count];
+            range_int<0, __int128_t{kPendingCap} + 1> count;
+            if (!count.try_set(pending_count)) RUT_TRAP("epoll pending count exceeds capacity");
+            --count;
+            range_int<0, kPendingCap> slot;
+            if (!slot.try_set(count.value())) RUT_TRAP("epoll pending slot exceeds capacity");
+            pending_count = count.to<decltype(pending_count)>();
+            IoEvent candidate = pending_completions[slot.index()];
             if (io_event_is_upstream(candidate.type) &&
                 (candidate.conn_id >= connection_capacity ||
                  active_upstream_episode[candidate.conn_id] != candidate.upstream_episode ||
@@ -1202,8 +1221,11 @@ void EpollBackend::cancel_accept() {
             events[0] = candidate;
             if (pending_count == 0)
                 pending_streak = 0;
-            else if (pending_streak < kPendingBurstQuota)
-                pending_streak++;
+            else if (pending_streak < kPendingBurstQuota) {
+                range_int<0, __int128_t{kPendingBurstQuota} + 1> streak;
+                if (!streak.try_set(pending_streak)) RUT_TRAP("epoll pending streak exceeds quota");
+                pending_streak = (++streak).to<decltype(pending_streak)>();
+            }
             return 1;
         }
         pending_streak = 0;
@@ -1216,7 +1238,8 @@ void EpollBackend::cancel_accept() {
         return pop_pending();
     }
 
-    u32 r;
+    using ReadyIndex = range_int<0, kReadyBatch>;
+    ReadyIndex r;
     for (;;) {
         if (ready_head == ready_count) {
             const bool probe_pending = pending_count > 0;
@@ -1241,36 +1264,52 @@ void EpollBackend::cancel_accept() {
                 }
                 return 0;
             }
-            for (i32 i = 0; i < harvested; i++) {
+            range_int<1, __int128_t{kReadyBatch} + 1> batch_count;
+            if (!batch_count.try_set(harvested)) RUT_TRAP("epoll ready batch exceeds capacity");
+            for (ReadyIndex i;;) {
                 u32 cid;
                 IoEventType t;
                 u32 episode;
-                ready_slot[i] = kNoReadySlot;
-                if (decode_data(ready[i].data.u64, cid, t, episode) && cid < connection_capacity) {
+                i.at(ready_slot) = kNoReadySlot;
+                if (decode_data(i.at(ready).data.u64, cid, t, episode) &&
+                    cid < connection_capacity) {
                     u32 slot = 0;
                     if (fd_interest_slot(cid, t, &slot)) {
-                        ready_slot[i] = slot;
-                        ready_gen[i] = fd_interest[slot].gen;
+                        i.at(ready_slot) = slot;
+                        i.at(ready_gen) = fd_interest[slot].gen;
                     }
                 }
+                const auto next = i + range_constant<1>();
+                if (next >= batch_count.value()) break;
+                if (!i.try_set(next.value())) RUT_TRAP("epoll ready index exceeds capacity");
             }
             ready_head = 0;
-            ready_count = static_cast<u32>(harvested);
+            ready_count = batch_count.to<decltype(ready_count)>();
         }
-        r = ready_head++;
-        if (ready_slot[r] == kNoReadySlot || fd_interest[ready_slot[r]].gen == ready_gen[r]) break;
+        if (!r.try_set(ready_head) || r >= ready_count)
+            RUT_TRAP("epoll ready cursor exceeds harvested count");
+        ready_head = (r + range_constant<1>()).to<decltype(ready_head)>();
+        if (r.at(ready_slot) == kNoReadySlot ||
+            fd_interest[r.at(ready_slot)].gen == r.at(ready_gen))
+            break;
     }
     pending_streak = 0;
-    const struct epoll_event ep_events[1] = {ready[r]};
-    const i32 n = 1;
+    const struct epoll_event ep_events[1] = {r.at(ready)};
+    range_int<0, __int128_t{INT64_MAX} + 1> out;
+    const auto emit_output_event = [&](auto&& populate) {
+        range_int<0, INT64_MAX> out_slot;
+        if (!out_slot.try_set_at_most(out, out_last))
+            RUT_TRAP("epoll output count exceeds buffer capacity");
+        events[out_slot.index()] = {};
+        populate(events[out_slot.index()]);
+        out = out_slot + range_constant<1>();
+    };
 
-    u32 out = 0;
-
-    for (i32 i = 0; i < n && out < max_events; i++) {
+    for (const auto& ep_event : ep_events) {
         u32 conn_id;
         IoEventType type;
         u32 upstream_episode = 0;
-        if (!decode_data(ep_events[i].data.u64, conn_id, type, upstream_episode)) continue;
+        if (!decode_data(ep_event.data.u64, conn_id, type, upstream_episode)) continue;
         // Upstream epoll records are self-contained episode tokens. Validate
         // them before touching maps, socket state, connection buffers, or the
         // partial-send state; a malformed/stale record is simply consumed.
@@ -1285,36 +1324,39 @@ void EpollBackend::cancel_accept() {
             const bool owner = relay.active() && relay.upstream_episode == upstream_episode &&
                                relay.source_fd == conns[conn_id].upstream_fd &&
                                relay.destination_fd == conns[conn_id].fd;
-            const bool client_closed = type == IoEventType::RelayWrite &&
-                                       (ep_events[i].events & (EPOLLHUP | EPOLLERR)) != 0;
+            const bool client_closed =
+                type == IoEventType::RelayWrite && (ep_event.events & (EPOLLHUP | EPOLLERR)) != 0;
             const bool runnable = (type == IoEventType::RelayRead &&
                                    relay.phase == RelayPhase::Reading && relay.read_armed) ||
                                   (type == IoEventType::RelayWrite &&
                                    relay.phase == RelayPhase::Writing && relay.write_armed);
             if (!owner || (!client_closed && !runnable)) continue;
-            events[out] = {};
-            events[out].conn_id = conn_id;
-            events[out].type = type;
-            events[out].upstream_episode = upstream_episode;
-            events[out].result =
-                client_closed ? -ECONNRESET : static_cast<i32>(ep_events[i].events);
-            ++out;
+            // Bias the word so numeric narrowing preserves all 32 event bits.
+            const auto event_bits = range_int{ep_event.events ^ 0x80000000U};
+            emit_output_event([&](IoEvent& ev) {
+                ev.conn_id = conn_id;
+                ev.type = type;
+                ev.upstream_episode = upstream_episode;
+                ev.result = client_closed ? -ECONNRESET
+                                          : (event_bits - range_constant<0x80000000>())
+                                                .to<decltype(IoEvent::result)>();
+            });
             continue;
         }
         // EPOLLHUP/EPOLLERR always fire regardless of the interest mask
         // (per epoll_ctl(2)), so pause_recv(events=0) can't prevent them.
         // Fold them into has_read so peer-close / hard-error routes
-        // through handle_epollin → recv() returns 0 or -errno → emits a
-        // terminal Recv event the dispatcher can close on. Without this,
-        // a HUP during yield would silently drop every iteration and
+        // through handle_epollin → recv() returns 0 or a negative error result
+        // → emits a terminal Recv event the dispatcher can close on. Without
+        // this, a HUP during yield would silently drop every iteration and
         // the kernel would re-deliver it forever (busy loop + slot leak).
-        bool has_read = (ep_events[i].events & (EPOLLIN | EPOLLHUP | EPOLLERR | EPOLLRDHUP)) != 0;
-        bool has_write = (ep_events[i].events & EPOLLOUT) != 0;
+        bool has_read = (ep_event.events & (EPOLLIN | EPOLLHUP | EPOLLERR | EPOLLRDHUP)) != 0;
+        bool has_write = (ep_event.events & EPOLLOUT) != 0;
         bool send_ready = false;
         if (conn_id < connection_capacity) {
             const auto& state =
                 (type == IoEventType::Send) ? send_state[conn_id] : upstream_send_state[conn_id];
-            const bool kHangup = (ep_events[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) != 0;
+            const bool kHangup = (ep_event.events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) != 0;
             if ((!kHangup || state.tls_shutdown) && state.remaining > 0 &&
                 (state.src.valid() || state.tls_shutdown) && state.fd >= 0 &&
                 (!io_event_is_upstream(type) || state.upstream_episode == upstream_episode)) {
@@ -1327,16 +1369,11 @@ void EpollBackend::cancel_accept() {
         if (conn_id == kListenConnId) {
             i32 fd = accept4(listen_fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (fd >= 0) {
-                events[out] = {};
-                events[out].conn_id = 0;
-                events[out].type = IoEventType::Accept;
-                events[out].result = fd;
-                events[out].buf_id = 0;
-                events[out].has_buf = 0;
-                events[out].more = 0;
-                events[out].aux = 0;
-                events[out].upstream_episode = 0;
-                out++;
+                emit_output_event([&](IoEvent& ev) {
+                    ev.conn_id = 0;
+                    ev.type = IoEventType::Accept;
+                    ev.result = fd;
+                });
             }
         } else if (conn_id == kBackgroundTimerWakeId) {
             drain_background_timer_eventfd(background_timer_wake_fd);
@@ -1350,34 +1387,27 @@ void EpollBackend::cancel_accept() {
             if (rr !=
                 range_int<sizeof(ticks), __int128_t{sizeof(ticks)} + 1>{}.template to<ssize_t>())
                 continue;
-            if (out < max_events) {
-                events[out] = {};
-                events[out].conn_id = 0;
-                events[out].type = type;
-                events[out].result = (ticks > 0x7FFFFFFF) ? 0x7FFFFFFF : static_cast<i32>(ticks);
-                events[out].buf_id = 0;
-                events[out].has_buf = 0;
-                events[out].more = 0;
-                events[out].aux = 0;
-                events[out].upstream_episode = 0;
-                out++;
+            if (out < out_limit.value()) {
+                range_int<0, __int128_t{INT32_MAX} + 1> timer_ticks;
+                if (!timer_ticks.try_set(ticks)) timer_ticks = range_constant<INT32_MAX>();
+                emit_output_event([&](IoEvent& ev) {
+                    ev.conn_id = 0;
+                    ev.type = type;
+                    ev.result = timer_ticks.to<decltype(IoEvent::result)>();
+                });
             }
         } else if (type == IoEventType::UpstreamConnect &&
-                   (has_write || (ep_events[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)))) {
+                   (has_write || (ep_event.events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)))) {
             i32 err = 0;
             socklen_t errlen = sizeof(err);
             i32 cfd = (conn_id < connection_capacity) ? upstream_fd_map[conn_id] : -1;
             if (cfd >= 0) getsockopt(cfd, SOL_SOCKET, SO_ERROR, &err, &errlen);
-            events[out] = {};
-            events[out].conn_id = conn_id;
-            events[out].type = IoEventType::UpstreamConnect;
-            events[out].result = err ? -err : 0;
-            events[out].buf_id = 0;
-            events[out].has_buf = 0;
-            events[out].more = 0;
-            events[out].aux = 0;
-            events[out].upstream_episode = upstream_episode;
-            out++;
+            emit_output_event([&](IoEvent& ev) {
+                ev.conn_id = conn_id;
+                ev.type = IoEventType::UpstreamConnect;
+                ev.result = err ? Error::make(err, Error::Source::Socket).negative_result() : 0;
+                ev.upstream_episode = upstream_episode;
+            });
             continue;
         } else if (send_ready) {
             goto handle_epollout;
@@ -1415,16 +1445,12 @@ void EpollBackend::cancel_accept() {
                                                        conn.tls_client_cert_sha256,
                                                        conn.tls_client_cert_sha256_valid)) {
                                 result = -EACCES;
-                                events[out] = {};
-                                events[out].conn_id = conn_id;
-                                events[out].type = recv_type;
-                                events[out].result = result;
-                                events[out].buf_id = 0;
-                                events[out].has_buf = 0;
-                                events[out].more = 0;
-                                events[out].aux = 0;
-                                events[out].upstream_episode = upstream_episode;
-                                out++;
+                                emit_output_event([&](IoEvent& ev) {
+                                    ev.conn_id = conn_id;
+                                    ev.type = recv_type;
+                                    ev.result = result;
+                                    ev.upstream_episode = upstream_episode;
+                                });
                                 continue;
                             }
                             if (get_tls_hooks()->capture_server_name)
@@ -1432,11 +1458,11 @@ void EpollBackend::cancel_accept() {
                                     ssl, conn.tls_server_name, conn.tls_server_name_length);
                             conn.tls_handshake_complete = true;
                             if (conn.h1_tls_transport) {
-                                events[out] = {};
-                                events[out].conn_id = conn_id;
-                                events[out].type = IoEventType::Recv;
-                                events[out].result = 1;  // handshake notification, no plaintext
-                                out++;
+                                emit_output_event([&](IoEvent& ev) {
+                                    ev.conn_id = conn_id;
+                                    ev.type = IoEventType::Recv;
+                                    ev.result = 1;  // handshake notification, no plaintext
+                                });
                                 continue;
                             }
                             // Fix the wire protocol from the ALPN result. Hook
@@ -1466,16 +1492,12 @@ void EpollBackend::cancel_accept() {
                                 continue;
                             }
                             result = map_tls_error(ssl, rc);
-                            events[out] = {};
-                            events[out].conn_id = conn_id;
-                            events[out].type = recv_type;
-                            events[out].result = result;
-                            events[out].buf_id = 0;
-                            events[out].has_buf = 0;
-                            events[out].more = 0;
-                            events[out].aux = 0;
-                            events[out].upstream_episode = upstream_episode;
-                            out++;
+                            emit_output_event([&](IoEvent& ev) {
+                                ev.conn_id = conn_id;
+                                ev.type = recv_type;
+                                ev.result = result;
+                                ev.upstream_episode = upstream_episode;
+                            });
                             continue;
                         }
                     }
@@ -1558,7 +1580,7 @@ void EpollBackend::cancel_accept() {
                         // not a completion. Level-triggered interest re-fires.
                         continue;
                     } else {
-                        result = -errno;
+                        result = Error::from_errno(Error::Source::Socket).negative_result();
                     }
                 } else {
                     result = -ENOBUFS;
@@ -1583,16 +1605,12 @@ void EpollBackend::cancel_accept() {
                                 upstream_episode);
             }
 
-            events[out] = {};
-            events[out].conn_id = conn_id;
-            events[out].type = recv_type;
-            events[out].result = result;
-            events[out].buf_id = 0;
-            events[out].has_buf = 0;
-            events[out].more = 0;
-            events[out].aux = 0;
-            events[out].upstream_episode = upstream_episode;
-            out++;
+            emit_output_event([&](IoEvent& ev) {
+                ev.conn_id = conn_id;
+                ev.type = recv_type;
+                ev.result = result;
+                ev.upstream_episode = upstream_episode;
+            });
 
         } else if (has_write) {
             if (conn_id < connection_capacity) {
@@ -1659,7 +1677,7 @@ void EpollBackend::cancel_accept() {
                 if (!ssl) {
                     result = -EINVAL;
                 } else {
-                    if (ss.tls_shutdown && (ep_events[i].events & (EPOLLHUP | EPOLLERR))) {
+                    if (ss.tls_shutdown && (ep_event.events & (EPOLLHUP | EPOLLERR))) {
                         result = -EPIPE;
                         ss.remaining = 0;
                     } else if (ss.tls_shutdown) {
@@ -1692,16 +1710,16 @@ void EpollBackend::cancel_accept() {
                     } else
                         while (ss.remaining > 0) {
                             i32 write_len = 0;
-                            if (!range_int{ss.remaining}.to(&write_len)) {
+                            range_int<0, INT32_MAX> start;
+                            if (!start.try_set(ss.offset) ||
+                                !range_int{ss.remaining}.to(&write_len)) {
                                 result = -EOVERFLOW;
                                 ss.remaining = 0;
                                 break;
                             }
                             errno = 0;
-                            const i32 kWritten = get_tls_hooks()->ssl_write(
-                                ssl,
-                                ss.src.data() + range_int{ss.offset}.template to<i64>(),
-                                write_len);
+                            const auto kWritten = get_tls_hooks()->ssl_write(
+                                ssl, ss.src.data() + start.index(), write_len);
                             if (kWritten > 0) {
                                 range_int<1, __int128_t{UINT32_MAX} + 1> completed;
                                 if (!completed.try_set(kWritten) ||
@@ -1732,14 +1750,21 @@ void EpollBackend::cancel_accept() {
                             ss.remaining = 0;
                             break;
                         }
-                    if (!pending_retry && result == 0) result = static_cast<i32>(ss.offset);
+                    if (!pending_retry && result == 0 && !range_int{ss.offset}.to(&result))
+                        result = -EOVERFLOW;
                 }
             } else {
                 while (ss.remaining > 0) {
+                    range_int<0, INT32_MAX> start;
+                    if (!start.try_set(ss.offset)) {
+                        result = -EOVERFLOW;
+                        ss.remaining = 0;
+                        break;
+                    }
                     ssize_t nw;
                     do {
                         nw = send(ss.fd,
-                                  ss.src.data() + range_int{ss.offset}.template to<i64>(),
+                                  ss.src.data() + start.index(),
                                   ss.remaining,
                                   MSG_NOSIGNAL | ss.msg_flags);
                     } while (nw < 0 && errno == EINTR);
@@ -1765,23 +1790,26 @@ void EpollBackend::cancel_accept() {
                         pending_retry = true;
                         break;
                     } else {
-                        result = (nw < 0) ? -errno : -EPIPE;
+                        result = (nw < 0)
+                                     ? Error::from_errno(Error::Source::Socket).negative_result()
+                                     : -EPIPE;
                         ss.remaining = 0;
                         break;
                     }
                 }
-                if (!pending_retry && result == 0) result = static_cast<i32>(ss.offset);
+                if (!pending_retry && result == 0 && !range_int{ss.offset}.to(&result))
+                    result = -EOVERFLOW;
             }
 
             if (emit_send_progress && made_progress && pending_retry &&
-                ss.type == IoEventType::Send && out < max_events) {
-                events[out] = {};
-                events[out].conn_id = conn_id;
-                events[out].type = ss.type;
-                events[out].result = 0;
-                events[out].aux = kEpollSendProgressAux;
-                events[out].upstream_episode = upstream_episode;
-                out++;
+                ss.type == IoEventType::Send && out < out_limit.value()) {
+                emit_output_event([&](IoEvent& ev) {
+                    ev.conn_id = conn_id;
+                    ev.type = ss.type;
+                    ev.result = 0;
+                    ev.aux = kEpollSendProgressAux;
+                    ev.upstream_episode = upstream_episode;
+                });
             }
 
             if (pending_retry) continue;
@@ -1806,20 +1834,16 @@ void EpollBackend::cancel_accept() {
                                 EPOLLIN,
                                 io_event_is_upstream(type) ? upstream_episode : 0);
 
-            events[out] = {};
-            events[out].conn_id = conn_id;
-            events[out].type = emit_type;
-            events[out].result = result;
-            events[out].buf_id = 0;
-            events[out].has_buf = 0;
-            events[out].more = 0;
-            events[out].aux = 0;
-            events[out].upstream_episode = upstream_episode;
-            out++;
+            emit_output_event([&](IoEvent& ev) {
+                ev.conn_id = conn_id;
+                ev.type = emit_type;
+                ev.result = result;
+                ev.upstream_episode = upstream_episode;
+            });
         }
     }
 
-    return out;
+    return out.value();
 }
 
 void EpollBackend::shutdown() {

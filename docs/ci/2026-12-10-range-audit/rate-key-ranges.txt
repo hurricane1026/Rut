@@ -1,0 +1,110 @@
+Rate-limit key and configuration ranges
+Base:3b289fd970e1fbc838db0752b94eac83efe9580f
+Whole-project goal:ACTIVE. This checkpoint closes46 positions, not the audit.
+
+Scope and inventories
+- Runtime rate_limit_key.h:39 native arithmetic positions closed.
+- Common rate_limit_key_spec.h:7 positions closed.
+- 46 closed:10++,3+=,2*=,17 binary+,11 binary-,2 division,1 multiplication.
+  Zero added candidates, proof annotations, exemptions or baseline changes.
+  One FNV multiplication is intentional modulo2^64 via existing wrapping_mul;
+  other positions use typed arithmetic or wide/checked boundaries.
+- 3448->3402 native positions:12 proof annotations +3390 unannotated candidates.
+  Unannotated:binary +/-1918;+=/-=216;++/--996(907++/89--);multiply103;
+  divide9;remainder24;left shifts109;right shifts13;unary negation2.
+- Both scoped inventories are empty. Historical member steps remain264
+  (208++/56--), captured scalar16; neither source held a remaining member step.
+  Counts are unique diagnostic source locations, not vulnerabilities.
+
+Actual domains and implementation
+1. RequestLength admits the full original[0,UINT32_MAX] extent. HeaderPosition
+   also holds UINT32_MAX+1/+2 for the existing truncated-CRLF terminal states.
+   Request/header/cookie/query cursors and trimming predecessors carry these
+   ranges until checked span lengths or scalar call boundaries. Advance is a
+   typed checked step under position<end; an impossible internal terminal-u32
+   increment traps instead of publishing an out-of-domain cursor. Views use
+   typed indices. Component/route-param loops carry their physical4/16 bounds.
+   The for progression still executes on the Ip component continue branch.
+2. ci_eq/try_mix retain their separate complete nonnegative i64 length domain:
+   the body cursor is[0,INT64_MAX), the next value may reach INT64_MAX and end
+   without publishing an invalid body index. No smaller artificial cap.
+3. FNV-1a/64 seed, prime, byte ordering, namespace/component separators and zero
+   remapping are unchanged. wrapping_mul names the intentional hash rollover;
+   no hash bits or value lengths are discarded. Byte folding matches both
+   signed and unsigned char. This is not overflow saturation for hash tokens.
+4. Preserve first query/cookie selection, duplicate Authorization ambiguity,
+   raw-target preference/trusted fallback, null versus non-null empty views,
+   declared-span handling and prior malformed/truncated parsing. In particular,
+   cookie values retain whitespace after '=' while trimming trailing whitespace.
+   Public data structures, signatures, borrowed lifetimes and layouts unchanged.
+   The obsolete native span-helper overload is removed after rg confirms all
+   source callers use typed endpoints; admission happens at existing boundaries.
+5. Configuration positive capacity/max/window domains remain full i64. The
+   ceiling numerator uses an i128 unit constant with range getters directly in
+   its expression, preserving products beyond i64 without narrowing window/max.
+   Tolerance takes the typed capacity-1, checks its i128 product with the full
+   u64 emit, then checks final u64 publication. For nonnegative intervals and
+   nonzero emit, this is equivalent to the previous UINT64_MAX/emit comparisons.
+   Remove both duplicate division checks and reuse the checked product helper.
+   Preserve emit0/disabled rules, failure atomicity, burst defaults and native
+   u64 tolerance/emit values, including values above INT64_MAX and the UINT64_MAX endpoint.
+   Signed-i128 overflow is impossible for valid63-bit predecessor*64-bit emit;
+   the explicit checked operation also refuses unexpected wider overflow.
+6. No gate changes or dependencies. Existing getter/operation inference proves
+   the direct wide ceiling expression. Intermediate immutable i128 aliases alone
+   did not close multiplication diagnostics; the final helper uses the existing
+   checked-wide API instead of a function exemption. DESIGN.md records contracts.
+
+Verification
+- Native Clang22.1.8 Debug/JIT-off:rut,test_rate_limit,test_rate_limit_table;
+  39 tests/1290 checks,0 failures(rate33/698;table6/592). Includes golden FNV,
+  every request truncation's returned-view bounds, duplicate/empty field identity,
+  terminal-u32 arithmetic and above-INT64_MAX emit/tolerance atomic refusal.
+- Full gate:144 production/321 total commands,103308 guard fixtures
+  (55158 unsafe diagnosed/48150 safe accepted),353 Linux sources seen and the
+  same3 documented kqueue exclusions. All changed arithmetic, casts, conversion,
+  nodiscard,index,address,mixed-sign and integer type/parameter checks pass.
+  Lexical32-bit types, changed-region clang-format20.1.8,diff and ordinary rut
+  no-C++ runtime ELF dependency checks pass.
+- Each default/unsigned-char ASan/UBSan/bounds configuration runs:
+  128835 complete field sets(header,cookie,query,param,target),20566 key pairs,
+  1613 metadata cases,65536 byte/hash pairs,8 cursor/hash boundary cases,
+  56000 configuration pairs and10033 tolerance cases;5269047 assertions.
+  Exact base headers are namespaced; old typed emit delegate is explicitly
+  bound to the old namespace to prevent ADL choosing the new overload. Actual
+  extraction, FNV, rule/configuration methods and unchanged shared specification
+  metadata run; no substituted successful parser/hash/configuration oracle.
+- Compare pointer identity and length, request-target status, complete final
+  hash/refusal output, all rule fields and publication counts. Cover every prefix
+  of structured requests, punctuation/high-byte mutations,10000 random spans,
+  long targets through65535 bytes,625 ordered component-kind combinations,
+  malformed metadata and complete two-byte hash/case-fold inputs. Extra capacity
+  after the declared mutable request extent is ASan-poisoned for comparisons,
+  so reads beyond a declared truncated input do not hide inside the allocation.
+- Tolerance cases use independent division-based representability predicates,
+  including zero emit, capacity1, full-u64 endpoints and failed-output retention.
+  Configuration comparisons retain full signed extrema, disabled/invalid cases,
+  default burst,4-rule capacity and real field publication. Scalar endpoint
+  checks do not claim physical UINT32_MAX or INT64_MAX byte scans.
+- Initial native cookie expectation wrongly trimmed a leading value space and
+  was corrected after old/new comparison; parsing behavior was retained. The
+  probe's initial hardcoded literal-copy extent was caught by ASan and replaced
+  with sizeof-based extents. Initial logs are archived; final checks pass.
+
+Measured cost
+Pinned one allowed CPU, O3 without sanitizers, externally visible noinline
+wrappers to retain real extraction work, alternating old/new order over8 repeats;
+discard repeat0 and take the7-sample median. Full raw logs/affinity are archived.
+- IP-only:6.718->6.672 ns/key(-0.68%, effectively unchanged in this local run).
+- Short four-component key:116.171->134.241 ns/key(+15.55%,+18.069ns).
+- Approximately4KiB target:8158.285->7173.797 ns/key(-12.07%).
+The initial dynamic-end clamp step had a long-target cost increase; the final
+constant-domain checked step removes that serial clamp. These are scoped local
+measurements, not a uniform improvement or whole-server throughput result.
+Prior access-log costs and CI batching changes retain their separate reports.
+
+Limits
+Caller-supplied borrowed spans must describe real accessible storage; numeric
+admission alone does not establish allocation ownership. No physical4GiB/INT64_MAX
+scan, full runtime sanitizer, production io_uring/epoll traffic,JIT,TLC or TSAN
+is claimed. The full-project audit remains active with3390 unannotated candidates.

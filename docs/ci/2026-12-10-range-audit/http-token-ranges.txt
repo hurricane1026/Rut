@@ -1,0 +1,87 @@
+HTTP token/origin list range propagation
+Base:55fd7c843f20593c1ea10cc5db396b0a3faefda2
+Whole-project goal:ACTIVE. This checkpoint closes17 positions,not the audit.
+
+Scope and inventory
+- src/runtime/http_tokens.cc closes17 ++ positions;its native arithmetic
+  inventory is now empty. No new candidates,gate changes,annotations,
+  exemptions,baselines,public signatures or dependency additions.
+- Native inventory3363->3346:12 proof annotations +3334 unannotated sites.
+  Remaining:binary +/-1901;+=/-=214;++/--959(872++/87--);multiply103;
+  divide9;remainder24;left shifts109;right shifts13;unary negation2.
+- Historical member steps263->262(206++/56--),closing tokens.count++.
+  Captured scalar tracking retains16. DESIGN.md records the contracts.
+
+Implementation
+1. Carry the existing4096-byte token/origin-list input limit and64 token
+   slots through local range types. Check progress against the admitted
+   actual input length;admit a physical array slot before storing a token
+   view and advancing its bounded count. Preserve views/counts on refusal.
+2. Validate BOTH complete token lists before membership testing. Stop an
+   inner search after its first match,avoiding redundant comparisons while
+   retaining invalid suffix rejection. Empty lists,SP/HTAB-only OWS,tchar
+   spelling,case sensitivity,duplicates and exact token matching are retained.
+3. Origin cursors and label boundaries retain the existing2048-byte domain.
+   Keep IPv6 literal extent below INET6_ADDRSTRLEN,copy into the real zeroed
+   scratch array,and call actual libc inet_pton. Retain checked decimal port
+   accumulation through65535,including leading zeroes. No new DNS label cap.
+4. Origin lists retain32-entry admission. Find the next comma with bounded
+   memchr,carry typed segment ends and derive nonnegative predecessors for
+   trailing SP/HTAB trimming. Validate every origin even after a match;retain
+   wildcard/credential rules,empty-origin configuration validation and exact
+   byte comparison. No allocation,retained views or caller-buffer mutation.
+
+Verification
+- Clang22.1.8 Debug/JIT/eBPF-off:build rut,test_http_tokens,test_http_parser;
+  233 tests/4166 checks(5 token/211;228 parser/3955),zero failures. New retained
+  regression accepts the2048-byte serialized-origin limit and4096-byte padded
+  allow-list,refuses2049-byte origins and a terminal comma,and accepts full
+  capacity OWS-only token input. Existing64-token/32-origin/port/IPv6/NUL and
+  invalid-suffix tests pass. No full network or JIT integration claim.
+- Both default/unsigned-char ASan/UBSan/bounds configurations pass:
+  85737 private parser pairs,514432 public token API pairs,615456 public origin
+  API pairs,65715 successful private origin validations,three large-length
+  metadata rows;12438365 assertions each. Each parser comparison checks bool,
+  count,and ALL64 pointer/length pairs,including partial failure outputs.
+- Execute complete exact previous/current http_tokens.cc sources. The old
+  copy has only namespace/function/private-type identifier renaming to bind
+  the actual old overloads. No parser/inet_pton/result stubs or native archives.
+  Shared header validators,Str,range and libc behavior remain real.
+- Poison each source tail after its declared extent. Exercise all65536 raw
+  two-byte inputs,20000 random token lists,prefixes and private append states
+  count63/64,counts0..65 and lengths4095/4096/4097. Compare both case modes,
+  identical input views and disjoint token arguments. Origin cases enumerate
+  ports0..65536,all256 mutated host/literal bytes,prefixes,10000 random origins,
+  all list counts1..33 with every invalid-entry position,and2047/2048/2049-byte
+  origins/full4096-byte padded lists. Metadata above the byte ceiling must
+  reject before reading small physical storage;it does not model giant spans.
+- The private valid_origin comparison is checked for every origin sample;
+ 65715 is its accepted count,not the total attempts. Public origins compare
+  both credential modes and wildcard/list/identity/configuration-only paths.
+  Private parse state is initialized fresh or with legitimate counts63/64.
+- Full integer gate:144 production/321 total compile commands,103308 fixtures
+  (55158 unsafe diagnosed/48150 safe accepted),353 Linux sources and unchanged
+  three kqueue exclusions. Changed arithmetic,casts,index,address,mixed-sign,
+  type/parameter and result-publication checks pass. Lexical integer types,
+  changed-region clang-format20.1.8,diff and no-C++ runtime ELF checks pass.
+  The plugin and proof baseline are unchanged.
+
+Local performance evidence
+O3/NDEBUG,one pinned allowed CPU,noinline public API wrappers,eight alternating
+old/new repeats,discard repeat0,seven-sample medians,20000 calls per trial.
+- Short token lists:160.207->142.473 ns/call(-11.07%).
+-64 identical matching tokens:10809.676->758.259 ns/call(-92.99%).
+- IPv6 origin list:99.777->102.316 ns/call(+2.54%,+2.539 ns).
+-4096-byte padded origin list:3425.918->3232.370 ns/call(-5.65%).
+-64 distinct allowed tokens,64 requests matching the last item:
+  16178.737->14988.237 ns/call(-7.36%).
+The duplicate workload benefits from stopping after a validated match;the
+last-match workload retains the full nested search. These are scoped local
+measurements with raw frequency/load variation,not universal runtime or CI
+throughput claims. Prior batches retain their own measured costs.
+
+Limits
+Caller spans and lifetimes must describe real storage. Ordinary libc inet_pton
+is used;this is not a whole-libc sanitizer claim. No full runtime sanitizer,
+TSAN,TLC,JIT or production network coverage. All3334 unannotated project sites
+remain active audit work despite the empty scoped source inventory.

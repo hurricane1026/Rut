@@ -1,0 +1,187 @@
+{
+  "base_commit": "d1c0c2a9d1055b29055567948326584aaf75746c",
+  "archive": {
+    "bytes": 238183,
+    "sha256": "e1c500596c51a6072fc8ea7eb440cf07789c6a65b276f53a5318bf003de54616"
+  },
+  "files": {
+    "build.py": {
+      "bytes": 1196,
+      "sha256": "7ae343f6a1e06664626ce33531952d80b31675beecd7413575cbf68e21e4ab9e"
+    },
+    "build.log": {
+      "bytes": 7450,
+      "sha256": "d21425487202e39cf620118aa5c50689ac989deaaf2e7dc17e17fb66c35f2106"
+    },
+    "san-build.log": {
+      "bytes": 7572,
+      "sha256": "7c9efde44c1370e873b624959d15892272cf83f641122b5d3ca9056ec170ec47"
+    },
+    "flight.log": {
+      "bytes": 1329,
+      "sha256": "ddde61047861c8c91b900efdf9c6685619370cbec596bfeabf93728429db95b6"
+    },
+    "san-flight.log": {
+      "bytes": 1329,
+      "sha256": "ddde61047861c8c91b900efdf9c6685619370cbec596bfeabf93728429db95b6"
+    },
+    "gate.sh": {
+      "bytes": 10677,
+      "sha256": "4b3a12de518b8b124a4155a1f969f196d197b09400ec8ed531fe837217c707d9"
+    },
+    "policy.log": {
+      "bytes": 4870,
+      "sha256": "83516c8ba982dd42ac7f665d87aa91e6774cce11ff6fc4ffa3f1176c4c2e5080"
+    },
+    "focus.py": {
+      "bytes": 1379,
+      "sha256": "3658862a56ae3400bdb51b648bf321834f34852fc6a91da297927b1296957e99"
+    },
+    "focus.log": {
+      "bytes": 75,
+      "sha256": "8675288cc8943f3c18eea0a4329048d3490d643be8b48941e5fd8b5dd327d183"
+    },
+    "header-probe.cc": {
+      "bytes": 104,
+      "sha256": "a3fb14f4372490ac0978b1da443eca70018a6f468c3e05fc7c35c2163c408ed1"
+    },
+    "header-diagnostics.log": {
+      "bytes": 7659,
+      "sha256": "75062eff40e3fe71c563cc69446c15f4dc1266cbdba6eccf9ba899b0dfcc0fa4"
+    },
+    "format.py": {
+      "bytes": 1028,
+      "sha256": "3adbd1afd43102adee44bfb5ce32c512feee494b0cada0d8a8024a54d0a4fd9a"
+    },
+    "format.log": {
+      "bytes": 42,
+      "sha256": "c8a4f287f2c5bd184f20b44570b13cefa8581dae9799b7f56a858693189a28f4"
+    },
+    "width.log": {
+      "bytes": 141,
+      "sha256": "b461731983e732d411481e83dc0ecfe2d2116c51b86aa058edb434acff84a75d"
+    },
+    "width.jsonl": {
+      "bytes": 5484750,
+      "sha256": "fc2efb144f74a1a3fb2d54f1877172d46969905279a79b89b03796792da48ae2"
+    },
+    "compare.py": {
+      "bytes": 1247,
+      "sha256": "cff0daaebc1aa8d918a858c73e0782c658a38ed624b770b7a6bdedc15405559d"
+    },
+    "delta.json": {
+      "bytes": 1621,
+      "sha256": "7f1f573349e0f60b7ab03cb7dd7f89e24dc7dd99f3112710894961474b2dca9d"
+    },
+    "categories.py": {
+      "bytes": 1249,
+      "sha256": "af3a3f10632b9c6f4eb70fb26178d59dbddf0c7bbb1a8a526f6ad29e4909fdfb"
+    },
+    "categories.json": {
+      "bytes": 11758,
+      "sha256": "f208de40ce7606ee9237e917829e007752adf2ae386c0f6cf389107807a28f61"
+    },
+    "before": {
+      "bytes": 34987,
+      "sha256": "2e4fe5b5c833a240c7f3b8a19626b2fa5914c073e4394a2ef7f5ed39f43c65cd"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 33659,
+      "sha256": "718c6bd7fe702a7a3d45576f249cf0168f9f605e34c36c124bf8b4fc9bb12fbb"
+    },
+    "compile_commands.json": {
+      "bytes": 556161,
+      "sha256": "19ac057714bbf17a6732ea3e93260ec552fe1d40ae05de97fce8ca27ac1188f6"
+    },
+    "flight_ledger.base.h": {
+      "bytes": 25011,
+      "sha256": "37dd40f2d94876848c64ace6650eeef16ff405defb204b6e220925ed2bf3f713"
+    },
+    "baseline-probe.cc": {
+      "bytes": 59,
+      "sha256": "d20975f7851f2e1a701e7a68b1a617ce260eeff64f4bb9b08c596af88d35c115"
+    },
+    "probe.cc": {
+      "bytes": 39,
+      "sha256": "43bb691b9a65783259fbe876194f022d5f804599891bca8aaa0e0ad163f90e32"
+    },
+    "compile_cost.py": {
+      "bytes": 676,
+      "sha256": "2852db22d8f7a00cddcfcdfd8ca2c62919782929873ea51d3ab49d9b4bbd5e17"
+    },
+    "compile-cost.log": {
+      "bytes": 484,
+      "sha256": "4259b4ce8707b174b82cd3d7f00fea41bd6c0cfdcdba5c3abe81a3ccbeeed816"
+    },
+    "before-consolidation-cost.log": {
+      "bytes": 480,
+      "sha256": "2296d8bcd550d4840c04829dae89582e24459752fb60455d71dbdb70025811a3"
+    },
+    "proof-cost.json": {
+      "bytes": 114,
+      "sha256": "a2f10e777e7494639ab27e31672a9229e588dcb20ac883463db59ebbf9f29a07"
+    },
+    "configure.log": {
+      "bytes": 1023,
+      "sha256": "81b7232c2b7ef98f7a79f88badb0a61d14c5ae84d2cd1a2492d13fb5d204ef77"
+    },
+    "proof-registration.json": {
+      "bytes": 1020,
+      "sha256": "a1d3bf6fc388507b1ba5774305c4560c107f2b0f39a2102dd218928b7ed71527"
+    },
+    "proof-build.log": {
+      "bytes": 734,
+      "sha256": "dc717c8cc552f0fc59ec68eb0858d25e1d1a92c67cfe4398b4d6c01009b3012e"
+    },
+    "proof-symbols.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "arm-proof.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "publish.py": {
+      "bytes": 2171,
+      "sha256": "a14239c4c0bed1bef867e243bf931e351bf5e7f10b8f56c19075e65777a09074"
+    },
+    "publish-config.json": {
+      "bytes": 1718,
+      "sha256": "7ff90767fcd9bc1e5b8e27ea88faff1d677db67f29670688f89d8360f6e3d4fa"
+    },
+    "report.md": {
+      "bytes": 2585,
+      "sha256": "55a508afbf5fe986eb830211758cf87dcbbdea3b0d3345dbf3c281305fc8a51b"
+    }
+  },
+  "sources": {
+    "include/rut/runtime/flight_ledger.h": {
+      "bytes": 26107,
+      "sha256": "53a826af2beda7750e1556694df5985b6b266a1bf4b76737675b04a99a8004ed"
+    },
+    "src/runtime/flight_ledger.cc": {
+      "bytes": 370,
+      "sha256": "f11dc72dbae4172f593303c4ebd11eb1dc119b10287765eddb319b3e6866bce7"
+    },
+    "tests/test_flight_ledger.cc": {
+      "bytes": 17070,
+      "sha256": "1db67b3b36c6e1d1ce098625b0fee241fb588a36f7840b996e23a10c2ba0f1d4"
+    },
+    "src/CMakeLists.txt": {
+      "bytes": 29028,
+      "sha256": "3e93764fc1f0d9d90bc3888a3c63bdf466d392459445c1b96955c0805af4fb30"
+    },
+    "DESIGN.md": {
+      "bytes": 691988,
+      "sha256": "a9dd0c7958fde4009d11071750be68c235867252238189a042fc6e664f10b5e8"
+    },
+    "docs/ci/2026-12-10-range-audit/flight-model-bounds.md": {
+      "bytes": 2585,
+      "sha256": "55a508afbf5fe986eb830211758cf87dcbbdea3b0d3345dbf3c281305fc8a51b"
+    },
+    "docs/ci/2026-12-10-range-audit/flight-model-sites.json": {
+      "bytes": 1621,
+      "sha256": "7f1f573349e0f60b7ab03cb7dd7f89e24dc7dd99f3112710894961474b2dca9d"
+    }
+  }
+}

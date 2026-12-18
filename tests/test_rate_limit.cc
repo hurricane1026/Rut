@@ -1,6 +1,8 @@
 #include "rut/runtime/rate_limit_enforce.h"
 #include "test.h"
 
+#include <string.h>
+
 using namespace rut;
 static u64 checked_rate_limit_key(u64 id,
                                   const RateLimitKeyComponent* comps,
@@ -15,6 +17,63 @@ static u64 checked_rate_limit_key(u64 id,
 }
 
 static constexpr u64 kTestRateLimitIds[kMaxRateLimitRules] = {1, 2, 3, 4};
+
+TEST(rate_limit_key_ranges, preserves_field_selection_and_empty_value_identity) {
+    const char request[] =
+        "GET /?k=one&k=two#fragment HTTP/1.1\r\n"
+        "X-Ab: \t value \t\r\nAuthorization: A\r\nAuthorization: B\r\n"
+        "Cookie: noeq; k = one \t; empty= ; other=x\r\nCookie: k=two\r\n\r\n";
+    RateLimitKeyInput input{};
+    input.req_buf = request;
+    input.req_header_end = (range_constant<sizeof(request)>() - range_constant<1>()).value();
+    CHECK(rl_detail::header_value(input, "x-ab", 4).eq(Str{"value", 5}));
+    CHECK_EQ(rl_detail::header_value(input, "Authorization", 13).ptr, nullptr);
+    CHECK(rl_detail::query_value(input, "k", 1).eq(Str{"one", 3}));
+    CHECK(rl_detail::cookie_value(input, "k", 1).eq(Str{" one", 4}));
+    const auto empty = rl_detail::cookie_value(input, "empty", 5);
+    CHECK(empty.ptr != nullptr);
+    CHECK_EQ(empty.len.value(), 0);
+}
+
+TEST(rate_limit_key_ranges, every_truncation_returns_views_inside_admitted_input) {
+    const char request[] =
+        "GET /?k=one&other=two HTTP/1.1\r\nX: value\r\nCookie: k=one; b=two\r\n\r\n";
+    RateLimitKeyInput input{};
+    input.req_buf = request;
+    range_int<0, sizeof(request)> length;
+    do {
+        input.req_header_end = length.value();
+        const Str values[]{rl_detail::header_value(input, "X", 1),
+                           rl_detail::query_value(input, "k", 1),
+                           rl_detail::cookie_value(input, "k", 1)};
+        for (const auto value : values) {
+            if (!value.ptr) {
+                CHECK_EQ(value.len.value(), 0);
+            } else {
+                CHECK(value.ptr >= request);
+                CHECK(value.ptr <= request + length.index());
+                CHECK(value.len.value() <= request + length.index() - value.ptr);
+            }
+        }
+    } while (length.try_set((length + range_constant<1>()).value()));
+}
+
+TEST(rate_limit_key_ranges, terminal_positions_and_fnv_vectors_keep_full_domains) {
+    rl_detail::RequestLength end;
+    REQUIRE(end.try_set(UINT32_MAX));
+    rl_detail::RequestLength predecessor;
+    REQUIRE(predecessor.try_set((end - range_constant<1>()).value()));
+    CHECK_EQ(rl_detail::advance_byte(predecessor).value(), end.value());
+    const rl_detail::HeaderPosition terminal = end + range_constant<2>();
+    CHECK_EQ(terminal.value(), (range_constant<UINT32_MAX>() + range_constant<2>()).value());
+    u64 hash = 0;
+    REQUIRE(rl_detail::try_mix(14695981039346656037ull, "hello", 5, &hash));
+    CHECK_EQ(hash, 0xa430d84680aabd0bull);
+    REQUIRE(rl_detail::try_mix(UINT64_MAX, nullptr, 0, &hash));
+    CHECK_EQ(hash, UINT64_MAX);
+    CHECK_EQ(rl_detail::try_mix(1, "x", -1, &hash), false);
+    CHECK_EQ(hash, UINT64_MAX);
+}
 
 TEST(rate_limit_enforce, missing_global_rejects_before_consuming_shard_budget) {
     RateLimiter shard{};
@@ -384,6 +443,26 @@ TEST(rate_limit_enforce, missing_semantic_id_fails_closed_without_spending) {
     CHECK(rate_limit_exceeded_with_limiters(shard, &global, rules, missing_ids, input, 1000));
 }
 
+TEST(rate_limit_arithmetic, full_u64_tolerance_is_exact_and_refusal_is_atomic) {
+    PositiveRateLimitValue capacity = range_constant<2>();
+    u64 tolerance = 31;
+    REQUIRE(rate_limit_tolerance_us(capacity, UINT64_MAX, &tolerance));
+    CHECK_EQ(tolerance, UINT64_MAX);
+    REQUIRE(capacity.try_set(3));
+    CHECK_EQ(rate_limit_tolerance_us(capacity, UINT64_MAX, &tolerance), false);
+    CHECK_EQ(tolerance, UINT64_MAX);
+    REQUIRE(capacity.try_set(1));
+    REQUIRE(rate_limit_tolerance_us(capacity, UINT64_MAX, &tolerance));
+    CHECK_EQ(tolerance, 0u);
+    RateLimitRuleSet rules{};
+    REQUIRE_EQ(rules.add_rule(1, 18446744073709LL, 2), 0);
+    constexpr u64 kEmit = UINT64_MAX - UINT64_MAX % 1000000;
+    CHECK_EQ(rules.rules[0].emit_interval_us, kEmit);
+    CHECK_EQ(rules.rules[0].tau_us, kEmit);
+    CHECK_EQ(rules.add_rule(1, 18446744073709LL, 3), -1);
+    CHECK_EQ(rules.count, 1u);
+}
+
 TEST(rate_limit_arithmetic, rejects_unrepresentable_tau_atomically) {
     RateLimitRuleSet rules{};
     REQUIRE_EQ(rules.add_rule(7, 1, 3), 0);
@@ -542,14 +621,80 @@ TEST(rate_limit_decision, stacked_post_charge_wait_dominates_global_rejection) {
 }
 
 TEST(rate_limit_decision, retry_after_uses_integer_second_ceiling) {
-    char value[20];
+    struct Holder {
+        char before;
+        char value[20];
+        char after;
+    } holder{'L', {}, 'R'};
+    char* value = holder.value;
     const u32 n = rate_limit_retry_after_value(1'000'001, value);
     CHECK_EQ(n, 1u);
     CHECK_EQ(value[0], '2');
     CHECK_EQ(rate_limit_retry_after_value(0, value), 1u);
     CHECK_EQ(value[0], '0');
+    memset(value, 0x5a, sizeof(holder.value));
+    const auto max_length = rate_limit_retry_after_value(UINT64_MAX, value);
+    CHECK_EQ(max_length, 14u);
+    CHECK_EQ(memcmp(value, "18446744073710", max_length), 0);
+    range_int<0, sizeof(holder.value) + 1> tail;
+    REQUIRE(tail.try_set(max_length));
+    while (tail.value() < sizeof(holder.value)) {
+        CHECK_EQ(value[tail.index()], 0x5a);
+        const auto next = tail + range_constant<1>();
+        if (next.value() == sizeof(holder.value)) break;
+        REQUIRE(tail.try_set(next.value()));
+    }
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
 }
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
+}
+
+TEST(rate_limit_spec, bounded_append_preserves_full_and_invalid_lists) {
+    RateLimitKeySpec key{};
+    for (u8 i = 0; i < kMaxRateLimitKeyComponents; ++i)
+        REQUIRE(key.add(RateLimitKeyKind::Header, "x", 1));
+    CHECK_EQ(key.count, kMaxRateLimitKeyComponents);
+    CHECK(!key.add(RateLimitKeyKind::Ip, nullptr, 0));
+    CHECK_EQ(key.count, kMaxRateLimitKeyComponents);
+    key.count = 255;
+    CHECK(!key.add(RateLimitKeyKind::Header, "x", 1));
+    CHECK_EQ(key.count, 255);
+    CHECK_EQ(key.comps[0].name[0], 'x');
+
+    RateLimitRuleSet rules{};
+    for (u8 i = 0; i < kMaxRateLimitRules; ++i) {
+        REQUIRE_EQ(rules.add_rule(3, 1, 2), i);
+        rules.rules[i].key = key;
+    }
+    CHECK_EQ(rules.add_rule(7, 1, 3), -1);
+    CHECK_EQ(rules.count, kMaxRateLimitRules);
+    CHECK_EQ(rules.rules[0].max, 3);
+    CHECK_EQ(rules.rules[0].key.count, 255);
+    rules.count = 255;
+    CHECK_EQ(rules.add_rule(7, 1, 3), -1);
+    CHECK_EQ(rules.count, 255);
+    CHECK_EQ(rules.rules[3].max, 3);
+}
+
+TEST(rate_limit_spec, request_buffer_scan_checks_lengths_before_indexing) {
+    RateLimitRuleSet rules{};
+    CHECK(!rate_limit_needs_req_buf(rules));
+    rules.count = 255;
+    CHECK(rate_limit_needs_req_buf(rules));
+    rules.count = 1;
+    rules.rules[0].key.count = 255;
+    CHECK(rate_limit_needs_req_buf(rules));
+    rules.rules[0].key.count = 0;
+    CHECK(!rate_limit_needs_req_buf(rules));
+    for (auto& rule : rules.rules) {
+        rule.key.count = kMaxRateLimitKeyComponents;
+        for (auto& component : rule.key.comps) component.kind = RateLimitKeyKind::Query;
+    }
+    rules.count = kMaxRateLimitRules;
+    CHECK(!rate_limit_needs_req_buf(rules));
+    rules.rules[3].key.comps[3].kind = RateLimitKeyKind::Cookie;
+    CHECK(rate_limit_needs_req_buf(rules));
 }

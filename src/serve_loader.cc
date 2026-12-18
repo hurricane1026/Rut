@@ -1,5 +1,6 @@
 #include "rut/serve_loader.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
@@ -131,13 +132,15 @@ struct HeapIR {
 void set_load_diag(LoadError& err, const Diagnostic& diag) {
     err.has_diag = true;
     err.diag = diag;
-    i64 n = diag.detail.len.value();
-    if (n >= LoadError::kMaxDetail) n = LoadError::kMaxDetail - 1;
-    for (i64 i = 0; i < n; i++) {
-        err.detail_buf[i] = diag.detail.ptr ? diag.detail.ptr[i] : '\0';
+    const auto end = diag.detail.len.min(range_constant<LoadError::kMaxDetail - 1>());
+    checked_index_range<LoadError::kMaxDetail - 1> slots;
+    if (!decltype(slots)::try_make(end.value(), &slots))
+        RUT_TRAP("Diagnostic detail length invariant violated");
+    for (const auto slot : slots) {
+        slot.at(err.detail_buf) = diag.detail.ptr ? diag.detail.ptr[slot.index()] : '\0';
     }
-    err.detail_buf[n] = '\0';
-    err.diag.detail = Str{err.detail_buf, n};
+    end.at(err.detail_buf) = '\0';
+    err.diag.detail = Str{err.detail_buf, end};
 }
 
 bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& out) {
@@ -148,25 +151,26 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     const auto contains = [](Span outer, Span inner) {
         return outer.start <= inner.start && inner.start <= inner.end && inner.end <= outer.end;
     };
+    const auto path_start = range_int{decl.path_span.start};
+    const auto path_slot = path_start.min(range_constant<UINT32_MAX - 1>());
+    const auto token_end = range_int{decl.path_token_span.end};
+    range_int<0, UINT32_MAX> open_quote, close_quote;
+    constexpr auto one = range_constant<1>();
     if (source.ptr == nullptr || decl.path.ptr == nullptr ||
         range_int{decl.span.end}.to<i64>() > source.len.value() ||
-        decl.path_span.start > decl.path_span.end ||
-        range_int{decl.path_span.end}.to<i64>() > source.len.value() ||
-        decl.path_token_span.start > decl.path_token_span.end ||
-        decl.path_token_span.end - decl.path_token_span.start < 2u ||
-        range_int{decl.path_token_span.end}.to<i64>() > source.len.value() ||
-        decl.path_span.end - decl.path_span.start != decl.path.len.value() ||
-        decl.path_token_span.start + 1u != decl.path_span.start ||
-        decl.path_span.end + 1u != decl.path_token_span.end ||
+        !open_quote.try_set(decl.path_token_span.start) ||
+        !close_quote.try_set(decl.path_span.end) || close_quote < path_start.value() ||
+        close_quote > source.len.value() || token_end - open_quote < 2 ||
+        token_end > source.len.value() || close_quote - path_start != decl.path.len.value() ||
+        open_quote + one != path_start.value() || close_quote + one != token_end.value() ||
         !contains(decl.span, decl.path_field_span) ||
         !contains(decl.path_field_span, decl.path_token_span) ||
         !contains(decl.span, decl.format_field_span) ||
         !contains(decl.format_field_span, decl.format_value_span) ||
         !contains(decl.span, decl.publication_field_span) ||
         !contains(decl.publication_field_span, decl.publication_value_span) ||
-        decl.path.ptr != source.ptr + decl.path_span.start ||
-        source.ptr[decl.path_token_span.start] != '"' ||
-        source.ptr[range_int{decl.path_span.end}.index()] != '"' ||
+        decl.path.ptr != source.ptr + path_slot.index() || source.ptr[open_quote.index()] != '"' ||
+        source.ptr[close_quote.index()] != '"' ||
         (decl.format != AccessLogFormatProfile::DownstreamRequestBytesLine &&
          decl.format != AccessLogFormatProfile::DownstreamHost) ||
         decl.publication != AccessLogPublicationProfile::LiveEachRecord ||
@@ -177,9 +181,10 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
     candidate.present = true;
     candidate.format = decl.format;
     candidate.publication = decl.publication;
-    if (!decl.path.len.to(&candidate.path_len)) return false;
-    for (i64 i = 0; i < decl.path.len.value(); i++) candidate.path[i] = decl.path.ptr[i];
-    candidate.path[decl.path.len.index()] = '\0';
+    range_int<0, sizeof(candidate.path)> terminator;
+    if (!terminator.try_set(decl.path.len.value())) return false;
+    candidate.path_len = terminator.to<decltype(candidate.path_len)>();
+    detail::copy_config_text(candidate.path, decl.path.ptr, terminator);
     if (!access_log_sink_spec_valid(candidate)) return false;
     out = candidate;
     return true;
@@ -331,12 +336,20 @@ bool load_rut_program(const char* path,
     // ownership of cg.mod. Symbols ws_handler_<n>, dense in HIR order. Each handler checks its
     // message.len guards then returns the default verdict.
     {
-        u32 ws_n = 0;
-        for (u32 i = 0; i < ir.hir->routes.len; i++) {
-            const HirWsHandler& h = ir.hir->routes[i].ws_handler;
-            if (!ir.hir->routes[i].is_ws_terminate) continue;
+        using HirRouteCount = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1>;
+        using HirRouteSlot = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers>;
+        HirRouteCount ws_n;
+        for (HirRouteCount i; i < ir.hir->routes.len; ++i) {
+            HirRouteSlot route_slot;
+            if (!route_slot.try_set(i.value())) {
+                jit::dispose_module(cg.mod, cg.ctx);
+                return false;
+            }
+            const auto& terminate_route = route_slot.at(ir.hir->routes.data);
+            const HirWsHandler& h = terminate_route.ws_handler;
+            if (!terminate_route.is_ws_terminate) continue;
             const auto kEmitCallback = [&](u32 root, WsCallbackPhase phase) -> bool {
-                const HirRoute& source_route = ir.hir->routes[i];
+                const HirRoute& source_route = route_slot.at(ir.hir->routes.data);
                 if (root >= source_route.exprs.len) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
@@ -384,8 +397,11 @@ bool load_rut_program(const char* path,
                     return false;
                 }
                 err.stage = LoadStage::Codegen;
-                const bool kEmitted =
-                    jit::emit_ws_body(cg.mod, cg.ctx, callback_rir.module, ws_n, phase);
+                const bool kEmitted = jit::emit_ws_body(cg.mod,
+                                                        cg.ctx,
+                                                        callback_rir.module,
+                                                        ws_n.to<decltype(ir.hir->routes.len)>(),
+                                                        phase);
                 callback_rir.destroy();
                 if (!kEmitted) {
                     jit::dispose_module(cg.mod, cg.ctx);
@@ -437,7 +453,7 @@ bool load_rut_program(const char* path,
                                           : static_cast<u8>(h.default_verdict),
                                       guards,
                                       h.len_guards.len,
-                                      ws_n)) {
+                                      ws_n.to<decltype(ir.hir->routes.len)>())) {
                 jit::dispose_module(cg.mod, cg.ctx);
                 return false;
             }
@@ -500,33 +516,53 @@ bool load_rut_program(const char* path,
     // slot created by register_jit_routes.
     {
         constexpr i64 kWsDefaultMaxMessageSize = kWsTerminateMessageCapacity;
-        u32 ws_n = 0;
-        u32 http_route_ordinal = 0;
-        for (u32 i = 0; i < ir.hir->routes.len; i++) {
-            const auto& route = ir.hir->routes[i];
+        using HirRouteCount = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1>;
+        using HirRouteSlot = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers>;
+        HirRouteCount ws_n;
+        HirRouteCount http_route_ordinal;
+        for (HirRouteCount i; i < ir.hir->routes.len; ++i) {
+            HirRouteSlot route_slot;
+            if (!route_slot.try_set(i.value())) return false;
+            const auto& route = route_slot.at(ir.hir->routes.data);
             if (route.is_timer) continue;
             if (!route.is_ws_terminate) {
                 http_route_ordinal++;
                 continue;
             }
             char sym[64];
-            jit::format_ws_handler_symbol(ws_n, sym, sizeof(sym));
+            jit::format_ws_handler_symbol(
+                ws_n.to<decltype(ir.hir->routes.len)>(), sym, sizeof(sym));
             auto* addr = out.engine.lookup(sym);
             if (!addr) return false;
             auto handler = reinterpret_cast<WsMessageHandlerFn>(addr);
-            if (http_route_ordinal >= out.config.route_count) return false;
-            if (route.path.len.value() >= RouteEntry::kMaxPathLen) return false;
+            range_int<0, RouteConfig::kMaxRoutes> config_route_slot;
+            if (!config_route_slot.try_set(http_route_ordinal.value()) ||
+                config_route_slot >= out.config.route_count)
+                return false;
             char path[RouteEntry::kMaxPathLen];
-            for (i64 j = 0; j < route.path.len.value(); j++) path[j] = route.path.ptr[j];
-            path[route.path.len.index()] = '\0';
+            range_int<0, sizeof(path)> path_end;
+            if (!path_end.try_set(route.path.len.value())) return false;
+            detail::copy_config_text(path, route.path.ptr, path_end);
             const i64 max_msg = route.ws_handler.max_message_size != 0
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
             if (!ws_valid_message_capacity(max_msg)) return false;
-            auto alloc_terminated = [&](Str value) -> char* {
-                range_int<0, __int128_t{UINT32_MAX}> length;
-                if (!length.try_set(value.len.value())) return nullptr;
-                return out.rir.arena.alloc_array<char>(length + range_int<1, 2>{});
+            auto copy_terminated = [&](Str value, Str& result) {
+                range_int<0, UINT32_MAX> length;
+                if (!length.try_set(value.len.value())) return false;
+                auto* bytes = out.rir.arena.alloc_array<char>(length + range_constant<1>());
+                if (!bytes) return false;
+                if (length.value() != 0) {
+                    constexpr auto kOne = range_constant<1>();
+                    const auto last = length - kOne;
+                    range_int<0, UINT32_MAX - 1> slot;
+                    do {
+                        bytes[slot.index()] = value.ptr[slot.index()];
+                    } while (slot.try_set_at_most(slot + kOne, last));
+                }
+                bytes[length.index()] = '\0';
+                result = {bytes, length.value()};
+                return true;
             };
             auto retain_forward_text = [&](u32 index, Str& result, bool binary) {
                 if (index >= route.exprs.len) return false;
@@ -537,13 +573,7 @@ bool load_rut_program(const char* path,
                     (binary ? (!expr.str_value.ptr && expr.str_value.len.value() != 0)
                             : !ws_valid_text_payload(expr.str_value)))
                     return false;
-                char* bytes = alloc_terminated(expr.str_value);
-                if (!bytes) return false;
-                for (i64 j = 0; j < expr.str_value.len.value(); j++)
-                    bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len.index()] = '\0';
-                result = {bytes, expr.str_value.len.value()};
-                return true;
+                return copy_terminated(expr.str_value, result);
             };
             auto retain_rewrite = [&](const HirWsTextRewrite& source, WsTextRewrite& result) {
                 switch (source.source) {
@@ -581,12 +611,7 @@ bool load_rut_program(const char* path,
                         if (source.source_path.len.value() > json::kMaxBytes ||
                             (!source.source_path.ptr && source.source_path.len.value()))
                             return false;
-                        char* bytes = alloc_terminated(source.source_path);
-                        if (!bytes) return false;
-                        for (i64 j = 0; j < source.source_path.len.value(); j++)
-                            bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len.index()] = '\0';
-                        result.source_path = {bytes, source.source_path.len.value()};
+                        if (!copy_terminated(source.source_path, result.source_path)) return false;
                         break;
                     }
                     case HirWsTextSource::JsonStringify: {
@@ -594,12 +619,7 @@ bool load_rut_program(const char* path,
                         if (source.source_path.len.value() > json::kMaxBytes ||
                             (!source.source_path.ptr && source.source_path.len.value()))
                             return false;
-                        char* bytes = alloc_terminated(source.source_path);
-                        if (!bytes) return false;
-                        for (i64 j = 0; j < source.source_path.len.value(); j++)
-                            bytes[j] = source.source_path.ptr[j];
-                        bytes[source.source_path.len.index()] = '\0';
-                        result.source_path = {bytes, source.source_path.len.value()};
+                        if (!copy_terminated(source.source_path, result.source_path)) return false;
                         break;
                     }
                     default:
@@ -631,24 +651,14 @@ bool load_rut_program(const char* path,
                 const auto& expr = route.exprs[index];
                 if (expr.kind != HirExprKind::StrLit || !ws_valid_close_reason(expr.str_value))
                     return false;
-                char* bytes = alloc_terminated(expr.str_value);
-                if (!bytes) return false;
-                for (i64 j = 0; j < expr.str_value.len.value(); j++)
-                    bytes[j] = expr.str_value.ptr[j];
-                bytes[expr.str_value.len.index()] = '\0';
-                result = {bytes, expr.str_value.len.value()};
-                return true;
+                return copy_terminated(expr.str_value, result);
             };
             Str subprotocol{};
             if (route.ws_handler.subprotocol.len.value() != 0) {
                 const Str kSource = route.ws_handler.subprotocol;
                 if (kSource.len.value() > SlicePool::kSliceSize || !ws_valid_subprotocol(kSource))
                     return false;
-                char* bytes = alloc_terminated(kSource);
-                if (bytes == nullptr) return false;
-                __builtin_memcpy(bytes, kSource.ptr, kSource.len.to_u64());
-                bytes[kSource.len.index()] = '\0';
-                subprotocol = {bytes, kSource.len.value()};
+                if (!copy_terminated(kSource, subprotocol)) return false;
             }
             Str close_reason{};
             if (!retain_close_reason(route.ws_handler.close_reason_expr, close_reason))
@@ -667,7 +677,7 @@ bool load_rut_program(const char* path,
                     return false;
             }
             if (!out.config.attach_ws_terminate_to_jit(
-                    http_route_ordinal,
+                    config_route_slot.to<decltype(out.config.route_count)>(),
                     path,
                     route.method,
                     static_cast<u16>(route.ws_handler.upstream_index),
@@ -682,15 +692,21 @@ bool load_rut_program(const char* path,
                     forward_text_count,
                     subprotocol))
                 return false;
-            auto& attached = out.config.routes[http_route_ordinal];
+            auto& attached = config_route_slot.at(out.config.routes);
             if (route.ws_handler.open_body_expr != 0xffffffffu) {
-                jit::format_ws_callback_symbol(ws_n, WsCallbackPhase::Open, sym, sizeof(sym));
+                jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
+                                               WsCallbackPhase::Open,
+                                               sym,
+                                               sizeof(sym));
                 attached.ws_open_handler =
                     reinterpret_cast<WsMessageHandlerFn>(out.engine.lookup(sym));
                 if (!attached.ws_open_handler) return false;
             }
             if (route.ws_handler.close_body_expr != 0xffffffffu) {
-                jit::format_ws_callback_symbol(ws_n, WsCallbackPhase::Close, sym, sizeof(sym));
+                jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
+                                               WsCallbackPhase::Close,
+                                               sym,
+                                               sizeof(sym));
                 attached.ws_close_handler =
                     reinterpret_cast<WsMessageHandlerFn>(out.engine.lookup(sym));
                 if (!attached.ws_close_handler) return false;
@@ -720,9 +736,13 @@ namespace {
 using FormatPos = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 void append_char(char* buf, FormatPos limit, FormatPos* pos, char c) {
-    const auto current = *pos;
-    const auto next = current + range_constant<1>();
-    if (next.value() < limit.value() && pos->try_set(next.value())) buf[current.index()] = c;
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(pos->value())) return;
+    const auto next = index + range_constant<1>();
+    if (next < limit.value()) {
+        *pos = next;
+        buf[index.index()] = c;
+    }
 }
 
 void append(char* buf, FormatPos limit, FormatPos* pos, const char* s) {
@@ -733,13 +753,17 @@ void append_number(char* buf, FormatPos limit, FormatPos* pos, u64 value) {
     char tmp[20];
     range_int<0, 21> n = range_constant<20>();
     do {
-        if (!n.try_set((n - range_constant<1>()).value())) return;
-        tmp[n.index()] = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
+        range_int<0, sizeof(tmp)> slot;
+        if (!slot.try_set((n - range_constant<1>()).value())) return;
+        n = slot;
+        slot.at(tmp) = (range_constant<'0'>() + bounded_remainder<10>(value)).to<char>();
         value = bounded_quotient<10>(value).to_u64();
     } while (value > 0);
-    for (i64 i = 0; i < 20; ++i) {
-        if (i >= n.value()) append_char(buf, limit, pos, tmp[i]);
-    }
+    range_int<0, sizeof(tmp)> digit;
+    if (!digit.try_set(n.value())) return;
+    do {
+        append_char(buf, limit, pos, digit.at(tmp));
+    } while (digit.try_set((digit + range_constant<1>()).value()));
 }
 
 const char* stage_str(LoadStage stage) {
@@ -831,7 +855,8 @@ u32 format_load_error(const LoadError& err, char* buf, u32 buf_size) {
         }
     }
 
-    buf[pos.index()] = '\0';
+    range_int<0, UINT32_MAX> terminator;
+    if (terminator.try_set(pos.value())) buf[terminator.index()] = '\0';
     return pos.to<decltype(buf_size)>();
 }
 

@@ -1,0 +1,157 @@
+Range-carrying protocol model builders (2026-12-13)
+================================================
+
+Carry range_int through wait/handler protocol model construction, including
+bounded action/invariant publication, actor rebasing, handler locations,
+operation masks, loop indices and failure-trace projection. The two source files
+now have no arithmetic inventory rows. Keep public Model/WaitProtocolModel/
+VerifyHandlerProtocolModel/VerifyIssue layouts, physical capacities, signatures,
+bit positions, action order and ownership. No new dependency, language feature,
+gate rule, annotation or baseline expansion. DESIGN.md records the contracts.
+
+Wait builder
+------------
+Admit six-bit mask cardinalities with bounded bit/count loops, then narrow each
+generation to one or two arms. Keep generation, operation base, handler states
+and arm offsets typed. Two constexpr tables carry low-bit masks [0,16) and
+operation bits [1,9); use scaled_by for fixed bit positions and bounded getters
+for variable bit positions. These are protocol fields, not hand-written div
+optimizations. The same 65,536 first/second byte-mask pairs are accepted/refused.
+
+Each operation emits eight actions; two publish/resume pairs contribute four,
+close exits add operation_count+4 and reclaim adds one. Total = 9*operations+9,
+at most 45; invariants = operations+1, at most five. Keep the existing 64-action
+and eight-invariant arrays. Private append helpers admit the physical slot,
+write its concrete trivial record, and publish typed +1. Preserve the existing
+operation-ID publication order, all callback/cancel/acknowledgement transitions,
+actor locations, inactive ID sentinels and unused backing entries. Failed reuse
+still resets the published model/IDs without clearing previous action storage.
+
+Handler builder
+---------------
+Admit node/root/binding/peer-actor/peer-action counts, retain the original
+capacity 2*nodes + 2*bindings + peer_actions through Arena allocation, and admit
+each action slot against that actual allocated capacity. Limits remain 4096
+nodes/bindings, seven input peer actors and 2^20 peer actions. The global action
+allocation bound is 2^20 + 4*4096 = 1,064,960, not the checker's 2^20 input limit.
+Building remains distinct from checking: a valid maximum-peer build may produce
+2^20+1 actions and the checker then rejects it as before. Do not silently shrink
+the accepted builder domain to the explorer's input cap.
+
+Keep actor rebase +1 typed and preserve peer action order, exact completion
+alternatives, submit assertions, handler/wait/done locations, borrowed peer
+invariants and output-model publication. Body-only index ranges use checked
+for advancement flags; continue always runs the step and the last physical slot
+ends iteration correctly. Validate the target against the range-valued node
+count, avoiding an unnecessary mixed signed/unsigned scalar comparison.
+
+Keep reset-before-validation and Arena ownership/error priority: an invalid
+automaton destroys old storage and returns before Arena init; later peer/
+contract failures retain the initialized owner with an unpublished empty model.
+Allocation failure paths remain at the same boundaries; OOM was not injected.
+
+Failure projection clamps the source trace request to the 32-entry issue array,
+retains typed copy/count/cycle positions and preserves source truncation flags.
+An actor index is admitted before reading its fixed location array; an invalid
+actor now yields a truncated failed result instead of an OOB read. Valid traces,
+including cycles outside the copied prefix, retain all existing issue fields.
+This does not validate arbitrary pointers or unknown action-array extents.
+
+Verification
+------------
+Final Clang 22 Debug rebuilt rut, frontend, RIR and concurrency tests with JIT/
+eBPF disabled and pinned static OpenSSL. Full final runs:
+  concurrency:              29 tests /  4,309 checks
+  RIR:                     115 tests /  3,061 checks
+  frontend:              1,774 tests / 30,585 checks
+Total: 1,918 tests / 37,955 checks, zero failures. Five new native cases exercise
+wait-derived counts/IDs and invalid reuse; a full 4096-node/8192-action branch
+allocation; maximum peer-actor rebase, completion alternatives and failure
+ownership; short-cycle and >32-entry issue traces. Runtime no-C++ dependency
+CTest, lexical checks, changed-region clang-format 20.1.8 and diff checks passed.
+
+The first test build correctly rejected a too-wide test operation range before
+conversion to u8, and decltype(array[index]) because it denotes a reference.
+Narrow the test count to the actual [2,5) domain and use the native BlockId field
+type. The first policy run found one scalar mixed-sign target comparison; keep
+the node count as a range in the comparison instead. Repeat final RIR/concurrency,
+sanitizers, gate and full frontend after that equivalent comparison cleanup.
+Earlier passing frontend output and failed test/policy logs are kept separately
+and are not added to final totals.
+
+Final full integer gate: 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 guard fixtures passed (55,158 unsafe diagnosed / 48,150 safe accepted).
+No conversion/index/address/mixed-sign exemption. Existing warnings remain.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  65,536 wait-mask paired cases
+   2,240 handler-build paired cases
+     733 handler-verification paired cases
+   1,291 failure-trace paired cases
+       8 hardened-helper boundary scenarios
+Actual old/new .cc implementations execute in separate namespaces with common
+unchanged model types, real MmapArena and the actual shared finite checker.
+Only namespace/include placement and overload-call qualification change in
+extraction. The probe compiles both builders, concurrency_verifier.cc and project
+placement-new directly under sanitizers; there is no allocator or checker stub.
+
+Wait cases enumerate every pair of u8 masks, reusing output objects. Compare
+acceptance, every model scalar/actor, all 64 action records, all eight invariant
+records and all four operation-ID slots, including stale inactive backing on
+failure/reuse. Compare fields, not struct padding. Successful masks also check
+the independently derived action/invariant formulas.
+
+Handler cases enumerate small automata and roots; peer binding subsets,
+one/two-arm alternatives, complete/partial contracts, zero/nonzero peer actions
+and one/seven peer actors; malformed metadata and invalid limits. Compare all
+VerifyResult/summary/issue fields, model scalars/actors, allocated action slots
+including unused initialized tails, borrowed invariant identity, owner presence
+and exact Arena usage. Maximum cases execute 4096 nodes, 4096 two-arm bindings
+(wait/done positions 8191/8192), seven actors and a real 2^20-entry peer action
+array. The maximum-peer output still exceeds the checker's input action cap and
+is rejected by check(model), demonstrating preserved build/check separation.
+
+Verification pairs run both builder versions through the same real sanitized
+finite checker with multiple limits. Trace projection covers source counts
+0..128 and UINT32_MAX, cycle positions inside/outside the copied prefix and
+actors zero/seven. Helper-only endpoint probes exercise full physical action/
+invariant storage, one-slot generated-action refusal and corrupted count refusal.
+The malformed actor formatter case executes only the hardened version; the old
+out-of-bounds read is not treated as equivalent behavior. These are finite-model
+and record-equivalence checks, not a C++ scheduler/TSAN proof.
+
+TLC was not run: Java/CI jars remain unavailable. Full network/integration,
+LLVM/cloud, whole-runtime sanitizer and real-thread concurrency suites were not
+run. Runtime implementation files are unchanged in this batch.
+
+Inventory
+---------
+Native arithmetic source positions: 3,758 -> 3,715 (43 removed, zero added).
+All 43 removals are in handler_verifier.cc (15) and wait_verifier.cc (28):
+  ++ 11; multiplication 2; addition 12; subtraction 3; left shift 15.
+Annotation entries remain 12; unannotated candidates: 3,746 -> 3,703. Other files'
+arithmetic rows are unchanged. Remaining unannotated operator groups:
+  binary +/- 2,010; +=/-= 275; ++ 1,054 / -- 94 (steps 1,148)
+  multiplication including *= 109; division 11; remainder 24
+  left shift 111; right shift 13; unary negation 2.
+Historical member steps: 316 -> 307 (251++ / 56--). Verification/model purpose
+group: 22 -> 13; all other purpose groups unchanged. Resource-pool and health
+member categories remain zero. Historical captured-scalar steps remain 16;
+these member mutations are a distinct classification. Map historical AST
+positions through diff hunks to final diagnostics; no fresh whole-AST extraction.
+Counts are unique diagnostic positions, not vulnerabilities or one row per
+instantiation. The whole-project range_int audit remains active.
+
+Evidence
+--------
+Base commit: 8c32a8d21187bdfd805a1c2227d16954c5847871.
+Keep fixed arithmetic-proof migration snapshot ed90c2c7bc66fb0f50660e684bb81e6a14a593e5
+and the prior getter-aware integer plugin. run-policy.sh, run-tests.sh,
+prepare-probes.py, run-probe.sh, differential.cc, format.py and summarize.py
+retain commands/assertions. Paths refer to this workspace's compiler database
+and pinned native build. The archive includes final inventories, per-position
+and member deltas, old/new source extraction, test/probe logs and intermediate
+failures. The manifest records SHA-256 and byte lengths for every archived file,
+the report/archive, plugin binary and final source files. Earlier reports remain
+historical snapshots.

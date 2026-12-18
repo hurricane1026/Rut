@@ -160,7 +160,7 @@ def main():
                 raise RuntimeError(result.stderr)
         driver = [sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
                   str(root / 'build'), str(args.plugin.resolve()), '--clang', args.clang,
-                  '--jobs', '1', '--cast-base', 'HEAD', '--functional-cast-base', 'HEAD',
+                  '--skip-self-tests', '--jobs', '1', '--cast-base', 'HEAD', '--functional-cast-base', 'HEAD',
                   '--arithmetic-narrowing-base', 'HEAD', '--strict-bench-casts',
                   '--u32-parameter-base', 'HEAD', '--32bit-field-base', 'HEAD']
         original_source = source.read_text()

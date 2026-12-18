@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/slice_pool.h"
 
 namespace rut {
@@ -49,10 +50,9 @@ struct ResponseBodyChain {
         u32 offset;
         // Physical high-water mark survives private reuse within one response.
         u32 dirty_end;
-        u8 bytes[range_int<SlicePool::kSliceSize, __int128_t{SlicePool::kSliceSize} + 1>{}
-                     .template to<i64>() -
-                 range_int<(sizeof(Node*)), __int128_t{(sizeof(Node*))} + 1>{}.template to<i64>() -
-                 3 * range_int<(sizeof(u32)), __int128_t{(sizeof(u32))} + 1>{}.template to<i64>()];
+        u8 bytes[(range_constant<SlicePool::kSliceSize>() - range_constant<sizeof(Node*)>() -
+                  range_constant<sizeof(len) + sizeof(offset) + sizeof(dirty_end)>())
+                     .template to<i64>()];
     };
     static_assert(sizeof(Node) == SlicePool::kSliceSize);
     static constexpr u32 kPayload = sizeof(Node::bytes);
@@ -64,11 +64,22 @@ struct ResponseBodyChain {
 
     // Payload of a node, which may extend past Node::bytes for a bulk node.
     static u8* payload(Node* node) {
-        return reinterpret_cast<u8*>(node) + range_int{header_size()}.template to<i64>();
+        return reinterpret_cast<u8*>(node) + range_constant<kHeader>().index();
     }
     static const u8* payload(const Node* node) {
-        return reinterpret_cast<const u8*>(node) + range_int{header_size()}.template to<i64>();
+        return reinterpret_cast<const u8*>(node) + range_constant<kHeader>().index();
     }
+
+    template <typename NodeType>
+    [[nodiscard]] static auto payload_at(NodeType* node, detail::PhysicalExtent offset) {
+        constexpr auto max_payload =
+            range_constant<SlicePool::kBulkSliceSize>() - range_constant<kHeader>();
+        range_int<0, max_payload.value()> slot;
+        if (slot.try_set(offset)) return payload(node) + slot.index();
+        // Only an empty span can reach the largest payload's endpoint.
+        return payload(node) + max_payload.index();
+    }
+
     static u32 payload_capacity(const SlicePool& pool, const Node* node) {
         // capacity_of always returns one of the pool's slice sizes, both at least kHeader.
         const auto capacity = range_int{pool.capacity_of(reinterpret_cast<const u8*>(node))};
@@ -83,18 +94,21 @@ struct ResponseBodyChain {
     // It is not returned to the zero-filled pool until release_recycled().
     Node* recycled = nullptr;
     SlicePool* owner = nullptr;
-    i64 size = 0;
+    using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
+    using FrontExtent =
+        range_int<-range_constant<UINT32_MAX>().value(), __int128_t{UINT32_MAX} + 1>;
+    static_assert(sizeof(BodySize) == sizeof(i64) && alignof(BodySize) == alignof(i64));
+    BodySize size;
     // Bytes a direct recv has physically written into the current tail beyond
     // its committed logical length. Kept separately so a late/stale CQE can be
     // zeroed on release without publishing those bytes to the response.
     u32 tail_dirty_end = 0;
 
-    const u8* data() const {
-        return head ? payload(head) + range_int{head->offset}.template to<i64>() : nullptr;
+    [[nodiscard]] const u8* data() const { return head ? payload_at(head, head->offset) : nullptr; }
+    [[nodiscard]] constexpr FrontExtent front_extent() const {
+        return head ? range_int{head->len} - range_int{head->offset} : FrontExtent::constant<0>();
     }
-    [[nodiscard]] constexpr i64 front_size() const {
-        return head ? (range_int{head->len} - range_int{head->offset}).value() : 0;
-    }
+    [[nodiscard]] constexpr i64 front_size() const { return head ? front_extent().value() : 0; }
 
     // Stored bytes after which new nodes prefer bulk buffers. Plaintext
     // switches as soon as the body outgrew one slice. TLS waits until four:
@@ -111,15 +125,28 @@ struct ResponseBodyChain {
                               const u8* src,
                               i64 len,
                               i64 bulk_after = kBulkAfterPlaintext) {
-        if (len < 0 || size < 0 || len > range_int{kMaxBody}.value() - size ||
-            (owner && owner != &pool))
+        BodySize incoming;
+        if (!incoming.try_set(len) || (owner && owner != &pool) || (incoming.value() != 0 && !src))
             return false;
-        if (len == 0) return true;
+        BodySize total;
+        if (!total.try_set((size + incoming).value())) return false;
+        if (incoming.value() == 0) return true;
         const i64 spare = write_avail(pool);
         if (spare < 0) return false;
-        i64 missing = len > spare ? len - spare : 0;
+        BodySize available;
+        if (!available.try_set(spare)) return false;
+        BodySize missing;
+        if (!missing.try_set((incoming - available).max(range_constant<0>()).value())) return false;
         Node* first = nullptr;
         Node* last = nullptr;
+        auto rollback = [&] {
+            while (first) {
+                Node* next = first->next;
+                const i64 extent = (range_int{header_size()} + range_int{first->dirty_end}).value();
+                pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
+                first = next;
+            }
+        };
         while (missing != 0) {
             // Appends arrive one receive at a time, so judge by what the body
             // has proven: once it outgrew `bulk_after` (or this append alone
@@ -134,13 +161,7 @@ struct ResponseBodyChain {
             };
             SliceLease node_lease = alloc_node();
             if (!node_lease) {
-                while (first) {
-                    Node* next = first->next;
-                    const i64 extent =
-                        (range_int{header_size()} + range_int{first->dirty_end}).value();
-                    pool.free_response_body_written(reinterpret_cast<u8*>(first), extent);
-                    first = next;
-                }
+                rollback();
                 return false;
             }
             Node* node = node_lease.release_ownership_as<Node>();
@@ -154,8 +175,12 @@ struct ResponseBodyChain {
             else
                 first = node;
             last = node;
-            const i64 cap = payload_capacity(pool, node);
-            missing = missing > cap ? missing - cap : 0;
+            BodySize capacity;
+            if (!capacity.try_set(payload_capacity(pool, node)) || capacity.value() == 0) {
+                rollback();
+                return false;
+            }
+            missing = (missing - capacity).max(range_constant<0>());
         }
         Node* write = tail ? tail : first;
         if (tail)
@@ -167,21 +192,29 @@ struct ResponseBodyChain {
             tail_dirty_end = 0;
         }
         owner = &pool;
-        size += len;
-        while (len != 0) {
+        BodySize remaining = incoming;
+        while (remaining != 0) {
             const auto capacity = range_int{payload_capacity(pool, write)};
-            const i64 kUsed = write->len;
-            const i64 room = capacity.value() - kUsed;
-            const i64 n = len < room ? len : room;
-            const auto count = range_int{n}.max(range_constant<0>()).min(capacity);
-            __builtin_memcpy(payload(write) + kUsed, src, count.to_u64());
+            const auto used = range_int{write->len};
+            const auto room = capacity - used;
+            const auto count = remaining.min(room).max(range_constant<0>());
+            const auto new_len = (used + count).min(capacity);
+            if (count != 0) {
+                constexpr auto kMaxPayload =
+                    range_constant<SlicePool::kBulkSliceSize>() - range_constant<kHeader>();
+                range_int<0, kMaxPayload.value()> start;
+                if (!start.try_set(used.value()))
+                    RUT_TRAP("response body append starts outside the payload");
+                __builtin_memcpy(payload(write) + start.index(), src, count.to_u64());
+            }
             // n fits the reserved part of this node. Publish its packed length.
-            write->len = range_int{kUsed + n}.max(range_constant<0>()).min(capacity).to<u32>();
+            write->len = new_len.to<decltype(write->len)>();
             if (write->dirty_end < write->len) write->dirty_end = write->len;
-            src += n;
-            len -= n;
+            src += count.value();
+            remaining = (remaining - count).max(range_constant<0>());
             write = write->next;
         }
+        size = total;
         return true;
     }
 
@@ -207,7 +240,7 @@ struct ResponseBodyChain {
         tail = nullptr;
         release_recycled();
         owner = nullptr;
-        size = 0;
+        size = {};
         tail_dirty_end = 0;
     }
 
@@ -264,21 +297,24 @@ struct ResponseBodyChain {
     // Valid only after a successful reserve_tail() with no intervening
     // append()/reserve_tail() failure or consume() of the tail.
     [[nodiscard]] u8* write_ptr(const SlicePool&) const {
-        return tail ? payload(tail) + range_int{tail->len}.template to<i64>() : nullptr;
+        return tail ? payload_at(tail, tail->len) : nullptr;
     }
     [[nodiscard]] i64 write_avail(const SlicePool& pool) const {
         if (!tail) return 0;
-        return (range_int{payload_capacity(pool, tail)} - range_int{tail->len}).value();
+        const auto capacity = range_int{payload_capacity(pool, tail)};
+        const auto used = range_int{tail->len};
+        if (used.value() > capacity.value()) return -1;
+        return (capacity - used).value();
     }
 
     // Allow one extra byte so a completion can report a body overrun. Once
     // already over the limit, there is no valid receive to arm.
     [[nodiscard]] static constexpr u32 direct_receive_room(i64 received) {
-        constexpr i64 kMaxBodyI64 = range_int{kMaxBody}.template to<i64>();
-        if (received < 0 || received > kMaxBodyI64) return 0;
-        range_int<0, __int128_t{kMaxBodyI64} + 2> kRoom;
-        if (!kRoom.try_set(kMaxBodyI64 - received + 1)) return 0;
-        return kRoom.template to<u32>();
+        BodySize bounded_received;
+        if (!bounded_received.try_set(received)) return 0;
+        const auto remaining =
+            (range_constant<kMaxBody>() - bounded_received).max(range_constant<0>());
+        return (remaining + range_constant<1>()).template to<decltype(Node::len)>();
     }
 
     // Origin byte counts include bytes already sent. The live chain size alone
@@ -286,11 +322,18 @@ struct ResponseBodyChain {
     [[nodiscard]] static constexpr bool direct_receive_fits_body(i64 received,
                                                                  i64 declared,
                                                                  i32 result) {
-        if (received < 0 || declared < 0 || result <= 0) return false;
-        constexpr i64 kMaxBodyI64 = range_int{kMaxBody}.template to<i64>();
-        const i64 kLimit = declared < kMaxBodyI64 ? declared : kMaxBodyI64;
-        const i64 kPositiveResult = result;
-        return received <= kLimit && kPositiveResult <= kLimit - received;
+        using FullSize = range_int<0, kI64ExclusiveEnd>;
+        using PositiveResult = range_int<1, __int128_t{INT32_MAX} + 1>;
+        BodySize bounded_received;
+        FullSize bounded_declared;
+        PositiveResult bounded_result;
+        if (!bounded_received.try_set(received) || !bounded_declared.try_set(declared) ||
+            !bounded_result.try_set(result))
+            return false;
+        const auto limit = bounded_declared.min(range_constant<kMaxBody>());
+        if (bounded_received.value() > limit.value()) return false;
+        const auto remaining = (limit - bounded_received).max(range_constant<0>());
+        return bounded_result.value() <= remaining.value();
     }
 
     // The retained header and this batch's newly copied bytes are both in the
@@ -298,28 +341,29 @@ struct ResponseBodyChain {
     [[nodiscard]] static constexpr bool matches_buffered_length(
         i64 buffered, i64 header, i64 received, i64 completed, i64 newly_copied) {
         if (buffered < 0 || header < 0 || received < 0 || completed < 0 || newly_copied < 0 ||
-            completed > received || buffered > INT64_MAX - completed ||
-            header > INT64_MAX - received || header + received > INT64_MAX - newly_copied)
+            completed > received || buffered < header)
             return false;
-        return buffered + completed == header + received + newly_copied;
+        constexpr auto zero = range_constant<0>();
+        const auto prior = range_int{completed}.max(zero);
+        if (buffered > (range_constant<INT64_MAX>() - prior).value()) return false;
+        const auto present =
+            (range_int{buffered}.max(zero) - range_int{header}.max(zero)).max(zero);
+        const auto retained = (range_int{received}.max(zero) - prior).max(zero);
+        return (present - retained).value() == newly_copied;
     }
 
     // Record bytes a direct recv wrote straight into write_ptr()'s
     // destination (n <= the write_avail() observed when it was armed).
     [[nodiscard]] constexpr bool commit(i64 n) {
-        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
         BodySize received;
-        BodySize current;
-        BodySize tail_size;
-        if (!tail || !received.try_set(n) || !current.try_set(size) ||
-            (owner && n > write_avail(*owner)))
-            return false;
-        const auto next = current + received;
-        if (next > kMaxBody || !tail_size.try_set((range_int{tail->len} + received).value()))
+        BodySize next, tail_size;
+        if (!tail || !received.try_set(n) || (owner && n > write_avail(*owner)) ||
+            !next.try_set((size + received).value()) ||
+            !tail_size.try_set((range_int{tail->len} + received).value()))
             return false;
         tail->len = tail_size.to<detail::PhysicalExtent>();
         if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;
-        size = next.value();
+        size = next;
         return true;
     }
 

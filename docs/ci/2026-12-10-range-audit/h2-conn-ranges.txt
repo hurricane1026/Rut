@@ -1,0 +1,36 @@
+HTTP/2 connection ranges
+
+Base 7d580991edc590b2b9324d28a5402c410d7bcb07
+Scope src/runtime/http2_conn.cc and tests/test_http2_conn.cc
+
+The writer computes a literal HPACK bound before encoding and rejects a
+negative encoder result before updating the payload count. Header blocks
+and complete frames retain separate limits. Content-Length uses the shared
+decimal parser and formatter, with signs rejected before parsing. Stream
+and header slot counters check physical limits before inserting. Padding
+is subtracted from the wire length with checked conversion. The process
+loop advances only after handling a complete frame. Control frames reserve
+space from the unused output suffix. Signed window semantics are unchanged.
+
+The native inventory fell from 3,263 to 3,223 positions. The delta contains
+15 additions, nine subtractions, six compound additions, seven increments,
+two decrements and one multiplication. Eleven proof annotations and 3,212
+unannotated candidates remain across the project. Historical member-step
+tracking retains 256 positions (200 increments and 56 decrements). No new
+inventory positions or gate exemptions. The integer gate covered 144
+production and 321 total commands and 103,308 guard fixtures. The three
+documented kqueue exclusions remain.
+
+Clang 22 Linux Debug with JIT and eBPF disabled in the native test build.
+The HTTP/2, HTTP/2 connection, HPACK and HPACK differential targets passed
+226 tests and 52,088 checks. New cases include literal length thresholds,
+short capacity, failed encoding, leading zeros, signs and the signed limit.
+Runtime ELF dependencies, lexical type checks and changed-region format
+checks passed.
+
+ASan, UBSan and bounds instrumentation on the HTTP/2 connection and test
+translation units passed 151 tests and 18,204 checks per char mode. The
+wide mapping case ran in the native suite only. The signed-char probe
+compared 2,949 HPACK prefix lengths and 130 output cursor cases against
+independent arithmetic, including full i64 capacities. Linked dependencies
+remained uninstrumented. No whole-server sanitizer or throughput run.

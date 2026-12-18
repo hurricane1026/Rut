@@ -112,15 +112,20 @@ static bool name_has_prefix(const char* name, size_t name_len, const char* prefi
 
 static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32* out_len) {
     LLVMValueRef init = LLVMGetInitializer(global);
-    if (!init) return false;
+    if (!init || !LLVMIsAConstantDataSequential(init) || !LLVMIsConstantString(init)) return false;
     size_t len = 0;
     const char* bytes = LLVMGetAsString(init, &len);
     if (!bytes) return false;
-    if (len > 0 && bytes[len - 1] == '\0') len--;
-    if (len > 0xffffffffu) return false;
+    // Only one optional NUL can be removed before the native-u32 boundary.
+    range_int<0, __int128_t{UINT32_MAX} + 2> count;
+    if (!count.try_set(len)) return false;
+    range_int<1, __int128_t{UINT32_MAX} + 2> nonempty;
+    if (nonempty.try_set(count.value()) && bytes[(nonempty - range_constant<1>()).index()] == '\0')
+        count = nonempty - range_constant<1>();
+    range_int<0, __int128_t{UINT32_MAX} + 1> length;
+    if (!length.try_set(count.value())) return false;
     *out_ptr = bytes;
-    *out_len = static_cast<u32>(len);
-    return true;
+    return length.to(out_len);
 }
 
 [[nodiscard]] JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
@@ -163,15 +168,17 @@ static bool extract_regex_pattern(LLVMValueRef global, const char** out_ptr, u32
 }
 
 void JitEngine::rollback_regex_symbols(u32 start_count) {
-    while (regex_slot_count > start_count) {
-        RegexSlot* slot = regex_slots[regex_slot_count - 1];
+    range_int<1, __int128_t{UINT32_MAX} + 1> count;
+    while (count.try_set(regex_slot_count) && count > start_count) {
+        const auto last_slot = count - range_constant<1>();
+        RegexSlot* slot = regex_slots[last_slot.index()];
         if (slot) {
             rut_helper_regex_free(slot->db);
             slot->db = nullptr;
             free(slot);
         }
-        regex_slots[regex_slot_count - 1] = nullptr;
-        regex_slot_count--;
+        regex_slots[last_slot.index()] = nullptr;
+        regex_slot_count = last_slot.to<decltype(regex_slot_count)>();
     }
 }
 
@@ -209,15 +216,23 @@ bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
         }
 
         const size_t pattern_prefix_len = strlen(kPatternPrefix);
-        const size_t suffix_len = name_len - pattern_prefix_len;
-        const size_t db_prefix_len = strlen(kDbPrefix);
-        if (db_prefix_len + suffix_len >= sizeof(slot->symbol)) {
+        range_int<0, sizeof(slot->symbol)> suffix_size;
+        const auto admit_suffix = [&] [[nodiscard]] () {
+            size_t suffix_len;
+            return !sub_overflow(name_len, pattern_prefix_len, &suffix_len) &&
+                   suffix_size.try_set(suffix_len);
+        };
+        range_int<0, sizeof(slot->symbol)> db_prefix_size;
+        range_int<0, sizeof(slot->symbol)> terminator;
+        if (!admit_suffix() || !db_prefix_size.try_set(strlen(kDbPrefix)) ||
+            !terminator.try_set((db_prefix_size + suffix_size).value())) {
             log_error("jit: regex symbol name too long", nullptr);
             return false;
         }
-        memcpy(slot->symbol, kDbPrefix, db_prefix_len);
-        memcpy(slot->symbol + db_prefix_len, name + pattern_prefix_len, suffix_len);
-        slot->symbol[db_prefix_len + suffix_len] = '\0';
+        memcpy(slot->symbol, kDbPrefix, db_prefix_size.to_u64());
+        memcpy(
+            slot->symbol + db_prefix_size.index(), name + pattern_prefix_len, suffix_size.to_u64());
+        terminator.at(slot->symbol) = '\0';
 
         LLVMValueRef db_global = LLVMGetNamedGlobal(mod, slot->symbol);
         if (!db_global) {
@@ -462,8 +477,10 @@ bool JitEngine::compile(LLVMModuleRef mod, LLVMContextRef ctx) {
 
     // Track the orphaned context for cleanup in shutdown(), after LLJIT
     // has accepted the module.
-    if (ctx_count < kMaxContexts) {
-        contexts[ctx_count++] = ctx;
+    range_int<0, kMaxContexts> context_slot;
+    if (context_slot.try_set(ctx_count)) {
+        ctx_count = (context_slot + range_constant<1>()).to<decltype(ctx_count)>();
+        context_slot.at(contexts) = ctx;
     }
 
     return true;

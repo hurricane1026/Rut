@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rut/common/range_int.h"
+
 #include <errno.h>
 #include <string.h>
 #include <syslog.h>
@@ -11,8 +13,11 @@ namespace rut::platform {
     while (remaining != 0) {
         const ssize_t written = ::write(fd, data, remaining);
         if (written > 0) {
+            const size_t step = range_int{written}.max(range_constant<0>()).to_u64();
+            size_t next = 0;
+            if (sub_overflow(remaining, step, &next)) return false;
             data += written;
-            remaining -= written;
+            remaining = next;
         } else if (written == 0 || errno != EINTR) {
             return false;
         }

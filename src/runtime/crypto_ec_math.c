@@ -45,10 +45,11 @@ EVP_PKEY* rut_crypto_ec_from_coordinates_internal(const uint8_t x[32], const uin
     uint8_t der[91];
     const int64_t prefix_len = sizeof(kPrefix);
     for (int64_t i = 0; i < prefix_len; ++i) der[i] = kPrefix[i];
-    const int coordinate_start = sizeof(kPrefix);
-    for (int i = 0; i < 32; ++i) {
-        der[coordinate_start + i] = x[i];
-        der[coordinate_start + 32 + i] = y[i];
+    uint8_t* dst_x = der + sizeof(kPrefix);
+    uint8_t* dst_y = dst_x + 32;
+    for (int64_t i = 0; i < 32; ++i) {
+        dst_x[i] = x[i];
+        dst_y[i] = y[i];
     }
     return rut_crypto_ec_load_der_internal(der, sizeof(der));
 }
@@ -92,7 +93,7 @@ static int verify_digest(EVP_PKEY* key,
         !EC_POINT_set_to_infinity(group, points[3]))
         return -1;
     for (int bit = 255; bit >= 0; --bit) {
-        const int kIndex = BN_is_bit_set(u, bit) | (BN_is_bit_set(v, bit) << 1);
+        const int kIndex = (BN_is_bit_set(u, bit) != 0) | ((BN_is_bit_set(v, bit) != 0) << 1);
         if (!EC_POINT_dbl(group, points[3], points[3], scratch) ||
             (kIndex && !EC_POINT_add(group, points[3], points[3], points[kIndex - 1], scratch)))
             return -1;

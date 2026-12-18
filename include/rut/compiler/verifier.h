@@ -842,15 +842,43 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     return static_cast<u16>((packed >> 32) & 0xffffu);
 }
 
+namespace verifier_detail {
+
+inline constexpr i64 kMaxNodes = VerifyHandlerAutomaton::kMaxNodes;
+// Public metadata permits full byte counts; do not assume the factory's 1/2.
+inline constexpr i64 kMaxRuntimeTransitions = kMaxNodes * (1 + 2 * UINT8_MAX);
+using NodeIndex = range_int<0, kMaxNodes>;
+using NodeStack = FixedVec<BlockId, VerifyHandlerAutomaton::kMaxNodes>;
+
+[[nodiscard]] inline bool stack_top(const NodeStack& stack, NodeIndex* slot) {
+    range_int<1, kMaxNodes + 1> nonempty;
+    if (!nonempty.try_set(stack.len)) return false;
+    *slot = nonempty - range_constant<1>();
+    return true;
+}
+
+template <i64 Maximum, typename Native, i64 Begin, __int128_t End>
+[[nodiscard]] inline bool add_count(Native* output, range_int<Begin, End> amount) {
+    range_int<0, __int128_t{Maximum} + 1> count;
+    range_int<0, __int128_t{Maximum} + 1> next;
+    if (!count.try_set(*output) || !next.try_set((count + amount).value())) return false;
+    *output = next.template to<Native>();
+    return true;
+}
+
+}  // namespace verifier_detail
+
 [[nodiscard]] inline bool is_bounded_loop_header_block(const Function& fn,
                                                        i64 header_block,
                                                        const Instruction& br_term,
                                                        i64* out_latch,
                                                        i64* out_exit) {
-    if (fn.yield_count != 0 || !fn.values || !fn.blocks ||
-        fn.block_count > VerifyHandlerAutomaton::kMaxNodes || header_block < 0 ||
-        header_block >= fn.block_count || fn.blocks[header_block].insts == nullptr ||
-        br_term.op != Opcode::Br || br_term.operand_count != 1)
+    range_int<1, verifier_detail::kMaxNodes + 1> blocks;
+    verifier_detail::NodeIndex header;
+    if (fn.yield_count != 0 || !fn.values || !fn.blocks || !blocks.try_set(fn.block_count) ||
+        !header.try_set(header_block) || header >= blocks.value() ||
+        fn.blocks[header.index()].insts == nullptr || br_term.op != Opcode::Br ||
+        br_term.operand_count != 1)
         return false;
     const ValueId cond_id = br_term.operands[0];
     if (cond_id == kNoValue || cond_id.id >= fn.value_count) return false;
@@ -946,8 +974,15 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     if (preheader_block.inst_count == 0 || preheader_block.insts == nullptr ||
         latch_block.inst_count == 0 || latch_block.insts == nullptr)
         return false;
-    const Instruction& preheader_term = preheader_block.insts[preheader_block.inst_count - 1];
-    const Instruction& latch_term = latch_block.insts[latch_block.inst_count - 1];
+    range_int<1, __int128_t{UINT32_MAX} + 1> preheader_insts;
+    range_int<1, __int128_t{UINT32_MAX} + 1> latch_insts;
+    if (!preheader_insts.try_set(preheader_block.inst_count) ||
+        !latch_insts.try_set(latch_block.inst_count))
+        return false;
+    const auto preheader_last = preheader_insts - range_constant<1>();
+    const auto latch_last = latch_insts - range_constant<1>();
+    const Instruction& preheader_term = preheader_block.insts[preheader_last.index()];
+    const Instruction& latch_term = latch_block.insts[latch_last.index()];
     if (preheader_term.op != Opcode::Jmp ||
         preheader_term.imm.block_targets[0].id != header_block || latch_term.op != Opcode::Jmp ||
         latch_term.imm.block_targets[0].id != header_block)
@@ -957,57 +992,68 @@ inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     // that edge so a path through another block cannot reach the latch or
     // header and repeat without taking the proven increment edge.
     bool seen[VerifyHandlerAutomaton::kMaxNodes]{};
-    i64 pending[VerifyHandlerAutomaton::kMaxNodes]{};
-    i64 pending_count = 0;
-    const i64 exit_block = br_term.imm.block_targets[1].id;
-    if (exit_block >= fn.block_count || exit_block == header_block || exit_block == latch)
+    verifier_detail::NodeStack pending;
+    verifier_detail::NodeIndex exit;
+    if (!exit.try_set(br_term.imm.block_targets[1].id) || exit >= blocks.value() ||
+        exit == header_block || exit == latch)
         return false;
-    pending[pending_count++] = exit_block;
-    seen[exit_block] = true;
-    while (pending_count != 0) {
-        const i64 bi = pending[--pending_count];
+    if (!pending.push({exit.to<decltype(BlockId::id)>()})) return false;
+    exit.at(seen) = true;
+    while (!pending.empty()) {
+        verifier_detail::NodeIndex slot;
+        verifier_detail::NodeIndex bi;
+        if (!verifier_detail::stack_top(pending, &slot) || !bi.try_set(slot.at(pending.data).id))
+            return false;
+        pending.len = slot.to<decltype(pending.len)>();
         // Reaching the dedicated reset block is safe: its only edge enters
         // the header with the zero incoming value already proven above.
         if (bi == preheader) continue;
-        const Block& block = fn.blocks[bi];
-        if (block.inst_count == 0 || block.insts == nullptr) return false;
-        const Instruction& term = block.insts[block.inst_count - 1];
-        const i64 edge_count = term.op == Opcode::Br ? 2 : term.op == Opcode::Jmp ? 1 : 0;
-        for (i64 edge = 0; edge < edge_count; edge++) {
-            const i64 target = term.imm.block_targets[edge].id;
-            if (target >= fn.block_count || target == header_block || target == latch) return false;
-            if (!seen[target]) {
-                if (pending_count >= range_constant<VerifyHandlerAutomaton::kMaxNodes>())
-                    return false;
-                seen[target] = true;
-                pending[pending_count++] = target;
+        const Block& block = fn.blocks[bi.index()];
+        range_int<1, __int128_t{UINT32_MAX} + 1> insts;
+        if (!insts.try_set(block.inst_count) || block.insts == nullptr) return false;
+        const auto last = insts - range_constant<1>();
+        const Instruction& term = block.insts[last.index()];
+        const auto edge_count = term.op == Opcode::Br ? 2 : term.op == Opcode::Jmp ? 1 : 0;
+        bool more_edges = true;
+        for (range_int<0, 2> edge; more_edges && edge < edge_count;
+             more_edges = edge.try_set((edge + range_constant<1>()).value())) {
+            verifier_detail::NodeIndex target;
+            if (!target.try_set(edge.at(term.imm.block_targets).id) || target >= blocks.value() ||
+                target == header_block || target == latch)
+                return false;
+            if (!target.at(seen)) {
+                target.at(seen) = true;
+                if (!pending.push({target.to<decltype(BlockId::id)>()})) return false;
             }
         }
     }
     *out_latch = latch;
-    *out_exit = br_term.imm.block_targets[1].id;
+    *out_exit = exit.value();
     return true;
 }
 
 inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAutomaton& out) {
     out = VerifyHandlerAutomaton{};
 
-    if (fn == nullptr || fn->block_count == 0 || fn->blocks == nullptr ||
-        fn->block_count > VerifyHandlerAutomaton::kMaxNodes) {
+    range_int<1, verifier_detail::kMaxNodes + 1> blocks;
+    if (fn == nullptr || fn->blocks == nullptr || !blocks.try_set(fn->block_count)) {
         return false;
     }
 
-    for (u32 bi = 0; bi < fn->block_count; bi++) {
-        const Block& block = fn->blocks[bi];
-        if (block.inst_count == 0 || block.insts == nullptr) {
-            return false;
-        }
-
-        const u32 inst_index = block.inst_count - 1;
-        const Instruction& term = block.insts[inst_index];
-        VerifyHandlerAutomatonNode& node = out.nodes[out.node_count++];
-        node.block_index = bi;
-        node.inst_index = inst_index;
+    bool more_blocks = true;
+    for (verifier_detail::NodeIndex bi; more_blocks && bi < blocks.value();
+         more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+        const Block& block = fn->blocks[bi.index()];
+        range_int<1, __int128_t{UINT32_MAX} + 1> insts;
+        if (block.insts == nullptr || !insts.try_set(block.inst_count)) return false;
+        const auto inst_index = insts - range_constant<1>();
+        const Instruction& term = block.insts[inst_index.index()];
+        verifier_detail::NodeIndex slot;
+        if (!slot.try_set(out.node_count)) return false;
+        VerifyHandlerAutomatonNode& node = slot.at(out.nodes);
+        out.node_count = (slot + range_constant<1>()).to<decltype(out.node_count)>();
+        node.block_index = bi.to<decltype(node.block_index)>();
+        node.inst_index = inst_index.to<decltype(node.inst_index)>();
 
         if (term.op == Opcode::Br) {
             node.kind = VerifyHandlerNodeKind::Branch;
@@ -1016,17 +1062,21 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
             node.targets[1] = term.imm.block_targets[1].id;
             i64 latch = 0xffffffffu;
             i64 exit_blk = 0xffffffffu;
-            if (is_bounded_loop_header_block(*fn, bi, term, &latch, &exit_blk)) {
+            if (is_bounded_loop_header_block(*fn, bi.value(), term, &latch, &exit_blk)) {
                 node.is_bounded_loop_header = true;
                 node.bounded_loop_latch = latch;
                 node.bounded_loop_exit = exit_blk;
             }
-            out.edge_count += 2;
+            if (!verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(&out.edge_count,
+                                                                            range_constant<2>()))
+                return false;
         } else if (term.op == Opcode::Jmp) {
             node.kind = VerifyHandlerNodeKind::Jump;
             node.target_count = 1;
             node.targets[0] = term.imm.block_targets[0].id;
-            out.edge_count += 1;
+            if (!verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(&out.edge_count,
+                                                                            range_constant<1>()))
+                return false;
         } else if (term.is_yield()) {
             if (term.op != Opcode::YieldTimer) {
                 return false;
@@ -1037,7 +1087,10 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
             node.next_state = verify_yield_timer_next_state(term);
             if (node.next_state != 0 && node.next_state <= fn->yield_count &&
                 fn->yield_arm_masks != nullptr) {
-                node.wait_arm_mask = fn->yield_arm_masks[node.next_state - 1];
+                range_int<1, __int128_t{UINT16_MAX} + 1> state;
+                if (!state.try_set(node.next_state)) return false;
+                const auto previous = state - range_constant<1>();
+                node.wait_arm_mask = fn->yield_arm_masks[previous.index()];
             } else {
                 node.wait_arm_mask =
                     verify_yield_default_arm_mask(node.yield_kind, node.yield_payload);
@@ -1046,19 +1099,37 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
                 VerifyRuntimeProtocolModel::check_yield(node.yield_kind, node.yield_payload);
             if (fn->has_explicit_resume_blocks && node.next_state <= fn->yield_count) {
                 node.target_count = 1;
-                node.targets[0] = fn->resume_blocks[node.next_state];
+                range_int<0, Function::kMaxResumeBlocks> state;
+                if (!state.try_set(node.next_state)) return false;
+                node.targets[0] = state.at(fn->resume_blocks);
             } else if (fn->state_zero_enters_entry && fn->resume_terminal_block < fn->block_count) {
                 node.target_count = 1;
                 node.targets[0] = fn->resume_terminal_block;
             }
-            out.yield_count++;
-            out.edge_count += 1;
-            out.runtime_submit_count += node.runtime.submit_transition_count;
-            out.runtime_completion_count += node.runtime.completion_transition_count;
-            out.runtime_fail_closed_count += node.runtime.fail_closed_transition_count;
+            if (!verifier_detail::add_count<verifier_detail::kMaxNodes>(&out.yield_count,
+                                                                        range_constant<1>()))
+                return false;
+            if (!verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(&out.edge_count,
+                                                                            range_constant<1>()))
+                return false;
+            range_int<0, 3> submit;
+            range_int<0, 3> completion;
+            range_int<0, 3> failed;
+            if (!submit.try_set(node.runtime.submit_transition_count) ||
+                !completion.try_set(node.runtime.completion_transition_count) ||
+                !failed.try_set(node.runtime.fail_closed_transition_count) ||
+                !verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(
+                    &out.runtime_submit_count, submit) ||
+                !verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(
+                    &out.runtime_completion_count, completion) ||
+                !verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(
+                    &out.runtime_fail_closed_count, failed))
+                return false;
         } else {
             node.kind = VerifyHandlerNodeKind::Terminal;
-            out.terminal_count++;
+            if (!verifier_detail::add_count<verifier_detail::kMaxNodes>(&out.terminal_count,
+                                                                        range_constant<1>()))
+                return false;
         }
     }
 
@@ -1067,84 +1138,126 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
 
 inline VerifyHandlerCheckResult verify_handler_automaton(const VerifyHandlerAutomaton& automaton) {
     VerifyHandlerCheckResult result{};
-
-    if (automaton.node_count == 0) {
+    range_int<1, verifier_detail::kMaxNodes + 1> count;
+    if (!count.try_set(automaton.node_count)) {
         result.ok = false;
-        result.issue.code = VerifyHandlerCheckIssueCode::MissingAutomaton;
+        result.issue.code = automaton.node_count == 0
+                                ? VerifyHandlerCheckIssueCode::MissingAutomaton
+                                : VerifyHandlerCheckIssueCode::InvalidTarget;
+        result.issue.target_index = automaton.node_count;
         return result;
     }
-
-    for (u32 ni = 0; ni < automaton.node_count; ni++) {
-        const VerifyHandlerAutomatonNode& node = automaton.nodes[ni];
+    bool validate_nodes = true;
+    for (verifier_detail::NodeIndex ni; validate_nodes && ni < count.value();
+         validate_nodes = ni.try_set((ni + range_constant<1>()).value())) {
+        const auto& node = ni.at(automaton.nodes);
         if ((node.kind == VerifyHandlerNodeKind::Branch ||
              node.kind == VerifyHandlerNodeKind::Jump ||
              node.kind == VerifyHandlerNodeKind::Yield) &&
             node.target_count == 0) {
             result.ok = false;
             result.issue.code = VerifyHandlerCheckIssueCode::DeadEnd;
-            result.issue.node_index = ni;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
             return result;
         }
-        for (u32 ti = 0; ti < node.target_count; ti++) {
-            if (node.targets[ti] >= automaton.node_count) {
+        if (node.target_count > 2) {
+            result.ok = false;
+            result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+            result.issue.target_index = node.target_count;
+            return result;
+        }
+        bool validate_targets = true;
+        for (range_int<0, 2> ti; validate_targets && ti < node.target_count;
+             validate_targets = ti.try_set((ti + range_constant<1>()).value())) {
+            if (count <= ti.at(node.targets)) {
                 result.ok = false;
                 result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
-                result.issue.node_index = ni;
-                result.issue.target_index = node.targets[ti];
+                result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+                result.issue.target_index = ti.at(node.targets);
                 return result;
             }
         }
     }
-
     u8 color[VerifyHandlerAutomaton::kMaxNodes]{};
-    u32 stack[VerifyHandlerAutomaton::kMaxNodes]{};
-    u32 next_target[VerifyHandlerAutomaton::kMaxNodes]{};
-    const i64 node_count = range_int{automaton.node_count}.value();
-    for (i64 start = 0; start < node_count; start++) {
-        if (color[start] != 0) continue;
-        if (automaton.nodes[start].kind != VerifyHandlerNodeKind::Branch &&
-            automaton.nodes[start].kind != VerifyHandlerNodeKind::Jump) {
-            color[start] = 2;
+    decltype(VerifyHandlerAutomatonNode::target_count)
+        next_target[VerifyHandlerAutomaton::kMaxNodes]{};
+    verifier_detail::NodeStack stack;
+    bool more_starts = true;
+    for (verifier_detail::NodeIndex start; more_starts && start < count.value();
+         more_starts = start.try_set((start + range_constant<1>()).value())) {
+        if (start.at(color) != 0) continue;
+        const auto& initial = start.at(automaton.nodes);
+        if (initial.kind != VerifyHandlerNodeKind::Branch &&
+            initial.kind != VerifyHandlerNodeKind::Jump) {
+            start.at(color) = 2;
             continue;
         }
-
-        u32 depth = 0;
-        if (!range_int{start}.to(&stack[depth++])) continue;
-        color[start] = 1;
-        while (depth > 0) {
-            const u32 ni = stack[depth - 1];
-            const VerifyHandlerAutomatonNode& node = automaton.nodes[ni];
-            if (next_target[ni] >= node.target_count) {
-                color[ni] = 2;
-                depth--;
-                continue;
-            }
-
-            const u32 target = node.targets[next_target[ni]++];
-            const VerifyHandlerAutomatonNode& target_node = automaton.nodes[target];
-            if (target_node.kind != VerifyHandlerNodeKind::Branch &&
-                target_node.kind != VerifyHandlerNodeKind::Jump) {
-                continue;
-            }
-            if (color[target] == 1) {
-                if (target_node.is_bounded_loop_header && ni == target_node.bounded_loop_latch &&
-                    target_node.bounded_loop_exit < automaton.node_count &&
-                    color[target_node.bounded_loop_exit] != 1) {
-                    continue;
-                }
+        if (!stack.push({start.to<decltype(BlockId::id)>()})) {
+            result.ok = false;
+            result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
+            result.issue.node_index = start.to<decltype(result.issue.node_index)>();
+            return result;
+        }
+        start.at(color) = 1;
+        while (!stack.empty()) {
+            verifier_detail::NodeIndex top;
+            verifier_detail::NodeIndex ni;
+            if (!verifier_detail::stack_top(stack, &top) || !ni.try_set(top.at(stack.data).id)) {
                 result.ok = false;
-                result.issue.code = VerifyHandlerCheckIssueCode::NonYieldingCycle;
-                result.issue.node_index = ni;
-                result.issue.target_index = target;
+                result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
                 return result;
             }
-            if (color[target] == 0) {
-                color[target] = 1;
-                stack[depth++] = target;
+            const auto& node = ni.at(automaton.nodes);
+            range_int<0, 3> next;
+            if (!next.try_set(ni.at(next_target))) {
+                result.ok = false;
+                result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
+                result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+                return result;
+            }
+            if (next >= node.target_count) {
+                ni.at(color) = 2;
+                stack.len = top.to<decltype(stack.len)>();
+                continue;
+            }
+            range_int<0, 2> edge;
+            verifier_detail::NodeIndex target;
+            if (!edge.try_set(next.value()) || !target.try_set(edge.at(node.targets))) {
+                result.ok = false;
+                result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
+                result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+                return result;
+            }
+            ni.at(next_target) = (edge + range_constant<1>())
+                                     .to<decltype(VerifyHandlerAutomatonNode::target_count)>();
+            const auto& target_node = target.at(automaton.nodes);
+            if (target_node.kind != VerifyHandlerNodeKind::Branch &&
+                target_node.kind != VerifyHandlerNodeKind::Jump)
+                continue;
+            if (target.at(color) == 1) {
+                verifier_detail::NodeIndex exit;
+                if (target_node.is_bounded_loop_header && ni == target_node.bounded_loop_latch &&
+                    exit.try_set(target_node.bounded_loop_exit) && exit < count.value() &&
+                    exit.at(color) != 1)
+                    continue;
+                result.ok = false;
+                result.issue.code = VerifyHandlerCheckIssueCode::NonYieldingCycle;
+                result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+                result.issue.target_index = target.to<decltype(result.issue.target_index)>();
+                return result;
+            }
+            if (target.at(color) == 0) {
+                target.at(color) = 1;
+                if (!stack.push({target.to<decltype(BlockId::id)>()})) {
+                    result.ok = false;
+                    result.issue.code = VerifyHandlerCheckIssueCode::InvalidTarget;
+                    result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+                    return result;
+                }
             }
         }
     }
-
     return result;
 }
 
@@ -1152,18 +1265,30 @@ inline VerifyHandlerCheckResult verify_handler_runtime_states(
     const VerifyHandlerAutomaton& automaton) {
     VerifyHandlerCheckResult result{};
 
-    if (automaton.node_count == 0) {
+    range_int<1, verifier_detail::kMaxNodes + 1> count;
+    if (!count.try_set(automaton.node_count)) {
         result.ok = false;
-        result.issue.code = VerifyHandlerCheckIssueCode::MissingAutomaton;
+        result.issue.code = automaton.node_count == 0
+                                ? VerifyHandlerCheckIssueCode::MissingAutomaton
+                                : VerifyHandlerCheckIssueCode::InvalidTarget;
+        result.issue.target_index = automaton.node_count;
         return result;
     }
-
-    for (u32 ni = 0; ni < automaton.node_count; ni++) {
-        const VerifyHandlerAutomatonNode& node = automaton.nodes[ni];
+    bool more_nodes = true;
+    for (verifier_detail::NodeIndex ni; more_nodes && ni < count.value();
+         more_nodes = ni.try_set((ni + range_constant<1>()).value())) {
+        const auto& node = ni.at(automaton.nodes);
         if (node.kind != VerifyHandlerNodeKind::Yield) continue;
 
-        result.runtime_state_count += 2;       // handler-running + runtime-waiting
-        result.runtime_transition_count += 1;  // submit into runtime-waiting
+        if (!verifier_detail::add_count<verifier_detail::kMaxNodes * 2>(&result.runtime_state_count,
+                                                                        range_constant<2>()) ||
+            !verifier_detail::add_count<verifier_detail::kMaxRuntimeTransitions>(
+                &result.runtime_transition_count, range_constant<1>())) {
+            result.ok = false;
+            result.issue.code = VerifyHandlerCheckIssueCode::MissingRuntimeTransition;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+            return result;
+        }
 
         if (!node.runtime.ok || !node.runtime.submit_transition ||
             !node.runtime.completion_transition || !node.runtime.fail_closed_transition ||
@@ -1172,7 +1297,7 @@ inline VerifyHandlerCheckResult verify_handler_runtime_states(
             node.runtime.fail_closed_transition_count != node.runtime.submit_transition_count) {
             result.ok = false;
             result.issue.code = VerifyHandlerCheckIssueCode::MissingRuntimeTransition;
-            result.issue.node_index = ni;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
             return result;
         }
 
@@ -1188,20 +1313,29 @@ inline VerifyHandlerCheckResult verify_handler_runtime_states(
                 verify_callback_for_arm(node.runtime.secondary_pending_op)) {
             result.ok = false;
             result.issue.code = VerifyHandlerCheckIssueCode::CallbackSlotMismatch;
-            result.issue.node_index = ni;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
             return result;
         }
 
         if (node.wait_arm_mask != pending_arm_mask) {
             result.ok = false;
             result.issue.code = VerifyHandlerCheckIssueCode::WaitArmMaskMismatch;
-            result.issue.node_index = ni;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
             result.issue.target_index = node.wait_arm_mask;
             return result;
         }
 
-        result.runtime_transition_count += node.runtime.completion_transition_count;
-        result.runtime_transition_count += node.runtime.fail_closed_transition_count;
+        if (!verifier_detail::add_count<verifier_detail::kMaxRuntimeTransitions>(
+                &result.runtime_transition_count,
+                range_int{node.runtime.completion_transition_count}) ||
+            !verifier_detail::add_count<verifier_detail::kMaxRuntimeTransitions>(
+                &result.runtime_transition_count,
+                range_int{node.runtime.fail_closed_transition_count})) {
+            result.ok = false;
+            result.issue.code = VerifyHandlerCheckIssueCode::MissingRuntimeTransition;
+            result.issue.node_index = ni.to<decltype(result.issue.node_index)>();
+            return result;
+        }
     }
 
     return result;
@@ -1214,27 +1348,33 @@ inline VerifyHandlerCheckResult verify_handler_runtime_states(
 inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId edge) {
     if (definition.id >= fn.block_count || edge.id >= fn.block_count) return false;
     if (definition == edge || definition.id == 0) return true;
-    constexpr u32 kMaxBlocks = 4096;
-    if (fn.block_count > kMaxBlocks) return false;
-    bool visited[kMaxBlocks]{};
-    u32 pending[kMaxBlocks]{};
-    u32 count = 0;
-    pending[count++] = 0;
+    range_int<1, verifier_detail::kMaxNodes + 1> blocks;
+    if (!blocks.try_set(fn.block_count) || fn.blocks == nullptr) return false;
+    bool visited[VerifyHandlerAutomaton::kMaxNodes]{};
+    verifier_detail::NodeStack pending;
+    if (!pending.push({0})) return false;
     visited[0] = true;
-    while (count != 0) {
-        const u32 kId = pending[--count];
-        if (kId == edge.id) return false;
-        const Block& block = fn.blocks[kId];
+    while (!pending.empty()) {
+        verifier_detail::NodeIndex top;
+        verifier_detail::NodeIndex id;
+        if (!verifier_detail::stack_top(pending, &top) || !id.try_set(top.at(pending.data).id))
+            return false;
+        pending.len = top.to<decltype(pending.len)>();
+        if (id == edge.id) return false;
+        const Block& block = fn.blocks[id.index()];
         if (block.insts == nullptr || block.inst_count == 0) return false;
         const Instruction* term = block.terminator();
         if (term == nullptr) return false;
-        const u32 kSuccessors = term->op == Opcode::Br ? 2u : term->op == Opcode::Jmp ? 1u : 0u;
-        for (u32 i = 0; i < kSuccessors; ++i) {
-            const u32 kNext = term->imm.block_targets[i].id;
-            if (kNext >= fn.block_count) return false;
-            if (kNext == definition.id || visited[kNext]) continue;
-            visited[kNext] = true;
-            pending[count++] = kNext;
+        const auto successors = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
+        bool more_edges = true;
+        for (range_int<0, 2> i; more_edges && i < successors;
+             more_edges = i.try_set((i + range_constant<1>()).value())) {
+            verifier_detail::NodeIndex next;
+            if (!next.try_set(i.at(term->imm.block_targets).id) || next >= blocks.value())
+                return false;
+            if (next == definition.id || next.at(visited)) continue;
+            next.at(visited) = true;
+            if (!pending.push({next.to<decltype(BlockId::id)>()})) return false;
         }
     }
     return true;
@@ -1243,14 +1383,17 @@ inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId
 [[nodiscard]] inline bool verify_phi_types_equal(const Type* first,
                                                  const Type* second,
                                                  i64 depth = 0) {
-    if (first == nullptr || second == nullptr || depth > 64 || first->kind != second->kind ||
-        first->kind == TypeKind::Void || first->kind > TypeKind::Array)
+    range_int<INT64_MIN, 65> checked_depth;
+    if (first == nullptr || second == nullptr || !checked_depth.try_set(depth) ||
+        first->kind != second->kind || first->kind == TypeKind::Void ||
+        first->kind > TypeKind::Array)
         return false;
     if (first->kind == TypeKind::Optional || first->kind == TypeKind::Array) {
         if (first->has_int_range || second->has_int_range || first->struct_def != nullptr ||
             second->struct_def != nullptr)
             return false;
-        return verify_phi_types_equal(first->inner, second->inner, depth + 1);
+        return verify_phi_types_equal(
+            first->inner, second->inner, (checked_depth + range_constant<1>()).value());
     }
     if (first->kind == TypeKind::Struct)
         return !first->has_int_range && !second->has_int_range && first->inner == nullptr &&
@@ -1385,9 +1528,11 @@ inline bool verify_phi(const Function& fn, u32 block_index, u32 inst_index) {
     if (kFirst == kSecond || kFirst.id >= fn.block_count || kSecond.id >= fn.block_count ||
         kFirst.id == block_index || kSecond.id == block_index)
         return false;
-    u32 predecessors = 0;
-    for (u32 bi = 0; bi < fn.block_count; ++bi) {
-        const Block& source = fn.blocks[bi];
+    range_int<0, 3> predecessors;
+    bool more_blocks = true;
+    for (range_int<0, UINT32_MAX> bi; more_blocks && bi < fn.block_count;
+         more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+        const Block& source = fn.blocks[bi.index()];
         if (source.inst_count == 0 || source.insts == nullptr) return false;
         const Instruction* term = source.terminator();
         if (term == nullptr) return false;
@@ -1396,7 +1541,7 @@ inline bool verify_phi(const Function& fn, u32 block_index, u32 inst_index) {
         for (u32 i = 0; i < kTargets; ++i) reaches |= term->imm.block_targets[i].id == block_index;
         if (!reaches) continue;
         if (bi != kFirst.id && bi != kSecond.id) return false;
-        ++predecessors;
+        if (!predecessors.try_set((predecessors + range_constant<1>()).value())) return false;
     }
     if (predecessors != 2) return false;
     for (u32 i = 0; i < 2; ++i) {

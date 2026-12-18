@@ -1,6 +1,7 @@
 #include "rut/runtime/hash.h"
 
 #include "crypto_hash_internal.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/crypto_c.h"
 
 namespace rut {
@@ -33,12 +34,13 @@ bool hash_digest_parts(HashAlgorithm algorithm,
                        u32 capacity,
                        u32& output_len) {
     output_len = 0;
-    if ((!parts && count) || count > 16) return false;
+    checked_index_range<16> slots;
+    if ((!parts && count) || !checked_index_range<16>::try_make(count, &slots)) return false;
     rut_crypto_span_v1 spans[16]{};
-    for (u32 i = 0; i < count; ++i) {
+    for (const auto slot : slots) {
         u32 length = 0;
-        if (!try_legacy_len(parts[i].len.value(), &length)) return false;
-        spans[i] = {reinterpret_cast<const u8*>(parts[i].ptr), length};
+        if (!try_legacy_len(parts[slot.index()].len.value(), &length)) return false;
+        spans[slot.index()] = {reinterpret_cast<const u8*>(parts[slot.index()].ptr), length};
     }
     u32 key_len = 0;
     if (!try_legacy_len(key.len.value(), &key_len)) return false;

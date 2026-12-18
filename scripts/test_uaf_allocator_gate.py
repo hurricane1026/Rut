@@ -148,6 +148,7 @@ def test_strict_allocator_and_escape_allowlist(plugin, clang):
         def invoke(*extra):
             return run([
                 'python3', str(root / 'scripts' / 'check_u64_to_i64.py'),
+                '--skip-self-tests',
                 str(root / 'build'), str(plugin), '--clang', clang, '--jobs', '1',
                 '--cast-base', base, '--mixed-sign-compare-base', base,
                 '--signed-buffer-base', base, '--uaf-pointer-base', base,
@@ -273,6 +274,7 @@ def test_kqueue_allocator_gate(plugin, clang):
         def invoke(*extra):
             return run([
                 'python3', str(root / 'scripts' / 'check_u64_to_i64.py'),
+                '--skip-self-tests',
                 str(root / 'build'), str(plugin), '--clang', clang,
                 '--audit-kqueue-parameters', '--u32-parameter-base', base,
                 '--uaf-pointer-base', base, *extra,

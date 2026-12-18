@@ -1,6 +1,7 @@
 #include "rut/runtime/response_body_chain.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -16,13 +17,23 @@ namespace {
                                                               bool tail_pinned) {
     auto* node = chain.head;
     if (!node) return nullptr;
-    const i64 kAvailable = chain.front_size();
-    const i64 kUsed = *pending < kAvailable ? *pending : kAvailable;
-    const auto end = range_int{node->len};
-    const i64 kOffset = node->offset;
-    node->offset = range_int{kOffset + kUsed}.max(range_constant<0>()).min(end).to<u32>();
-    chain.size -= kUsed;
-    *pending -= kUsed;
+    using BodySize = range_int<0, __int128_t{ResponseBodyChain::kMaxBody} + 1>;
+    range_int<0, kI64ExclusiveEnd> request;
+    BodySize offset, end;
+    const auto size = chain.size;
+    if (!request.try_set(*pending) || !offset.try_set(node->offset) || !end.try_set(node->len) ||
+        offset > end.value())
+        return nullptr;
+    const auto available = (end - offset).max(range_constant<0>());
+    if (available > size.value()) return nullptr;
+
+    const auto used = request.min(available);
+    const auto next_offset = offset + used;
+    const auto next_size = (size - used).max(range_constant<0>());
+    const auto next_request = request - used;
+    node->offset = next_offset.to<decltype(node->offset)>();
+    chain.size = next_size;
+    *pending = next_request.value();
     if (node->offset != node->len || (node == chain.tail && tail_pinned)) return nullptr;
     chain.head = node->next;
     return node;
@@ -43,21 +54,25 @@ namespace {
     ResponseBodyChain chain{};
     chain.head = nodes;
     chain.tail = &nodes[2];
-    chain.size = 5;
+    chain.size = range_constant<5>();
     i64 pending = requested;
     const auto used = request.min(range_constant<5>());
     const i64 kUsed = used.value();
     // Nodes end at positions 2, 3 and 5 in the unsent suffix.
     const auto retired = range_int{u8{kUsed >= 2}} + range_int{u8{kUsed >= 3}} +
                          range_int{u8{kUsed == 5 && !pinned}};
-    for (i64 i = 0; i < retired.value(); ++i) {
-        if (consume_head(chain, &pending, pinned) != &nodes[i]) return false;
+    checked_index_range<3> retired_slots;
+    if (!decltype(retired_slots)::try_make(retired.value(), &retired_slots)) return false;
+    for (const auto slot : retired_slots) {
+        if (consume_head(chain, &pending, pinned) != &slot.at(nodes)) return false;
     }
     if (consume_head(chain, &pending, pinned) != nullptr ||
         chain.size != (range_constant<5>() - used).value() || pending != (request - used).value() ||
         chain.tail != &nodes[2])
         return false;
-    if (chain.head != (retired == 3 ? nullptr : &nodes[retired.index()])) return false;
+    range_int<0, 3> head_slot;
+    const auto* expected_head = head_slot.try_set(retired.value()) ? &head_slot.at(nodes) : nullptr;
+    if (chain.head != expected_head) return false;
     if (nodes[0].offset != (range_constant<1>() + used.min(range_constant<2>())).value() ||
         nodes[1].offset != (kUsed >= 3 ? 1u : 0u) ||
         nodes[2].offset != (used - range_constant<3>()).max(range_constant<0>()).value())
@@ -101,7 +116,7 @@ static_assert(
     ResponseBodyChain chain{};
     chain.head = &prefix;
     chain.tail = &tail;
-    chain.size = 4;
+    chain.size = range_constant<4>();
 
     if (receive_first && !chain.commit(received.value())) return false;
     i64 pending = sent.value();
@@ -171,14 +186,21 @@ consteval bool buffered_length_contract() {
             for (const i64 kNew : kSizes)
                 for (const i64 kReceived : kSizes)
                     for (const i64 kCompleted : kSizes) {
-                        const bool kNonnegative = kBuffered >= 0 && kHeader >= 0 && kNew >= 0 &&
-                                                  kReceived >= 0 && kCompleted >= 0;
-                        const bool kBounds = kNonnegative && kCompleted <= kReceived &&
-                                             kBuffered <= INT64_MAX - kCompleted &&
-                                             kReceived <= INT64_MAX - kNew &&
-                                             kHeader <= INT64_MAX - kReceived - kNew;
-                        const bool kMatches = kBounds && kBuffered >= kHeader &&
-                                              kBuffered - kHeader == kReceived + kNew - kCompleted;
+                        const __int128_t wideBuffered = kBuffered;
+                        const __int128_t wideHeader = kHeader;
+                        const __int128_t wideNew = kNew;
+                        const __int128_t wideReceived = kReceived;
+                        const __int128_t wideCompleted = kCompleted;
+                        const bool kNonnegative = wideBuffered >= 0 && wideHeader >= 0 &&
+                                                  wideNew >= 0 && wideReceived >= 0 &&
+                                                  wideCompleted >= 0;
+                        const bool kBounds = kNonnegative && wideCompleted <= wideReceived &&
+                                             wideBuffered <= INT64_MAX - wideCompleted &&
+                                             wideReceived <= INT64_MAX - wideNew &&
+                                             wideHeader <= INT64_MAX - wideReceived - wideNew;
+                        const bool kMatches =
+                            kBounds && wideBuffered >= wideHeader &&
+                            wideBuffered - wideHeader == wideReceived + wideNew - wideCompleted;
                         if (ResponseBodyChain::matches_buffered_length(
                                 kBuffered, kHeader, kReceived, kCompleted, kNew) != kMatches)
                             return false;

@@ -2,6 +2,7 @@
 
 #include "core/placement_new.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/http_query.h"
@@ -87,20 +88,25 @@ extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
         if (mul_overflow(*a, *b, out)) return 0;
         return 1;
     }
-    if (op > 2 || *b == 0) return 0;
-    if (*b == -1) {
+    if (op > 2) return 0;
+    const auto divisor = *b;
+    if (divisor == 0) return 0;
+    if (divisor == -1) {
         if (op == 1) {
             if (sub_overflow(__int128{0}, *a, out)) return 0;
             return 1;
         }
         *out = 0;
     } else {
-        *out = op == 1 ? *a / *b : *a % *b;
+        const auto dividend = *a;
+        *out = op == 1 ? dividend / divisor : dividend % divisor;
     }
     return 1;
 }
 
 namespace {
+using RequestPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+using RequestByteIndex = range_int<0, UINT32_MAX>;
 [[nodiscard]] bool narrow_helper_len(i64 value, u32* narrowed) {
     if (!narrowed) return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> checked;
@@ -309,26 +315,25 @@ void rut_helper_req_path(const u8* req_data,
         return;
     }
 
-    // Fallback: minimal manual extraction.
-    // Skip method (find first space), extract path until next space.
-    const i64 kReqLen = range_int{req_len}.value();
-    i64 i = 0;
-    while (i < kReqLen && req_data[i] != ' ') i++;
-    if (i >= kReqLen) {
-        *out_ptr = "/";
-        *out_len = 1;
-        return;
-    }
-    ++i;
-    const i64 path_start = i;
-    while (i < kReqLen && req_data[i] != ' ' && req_data[i] != '\r') {
-        i++;
-    }
-    *out_ptr = reinterpret_cast<const char*>(req_data + path_start);
-    if (!range_int{i - path_start}.to(out_len)) {
-        *out_ptr = "/";
-        *out_len = 1;
-    }
+    // Preserve the fallback spelling and borrowed lifetime after parser failure.
+    *out_ptr = "/";
+    *out_len = 1;
+    if (!req_data) return;
+    const auto limit = range_int{req_len};
+    const auto last = limit - range_constant<1>();
+    RequestPosition pos;
+    RequestByteIndex byte_idx;
+    while (byte_idx.try_set_at_most(pos, last) && req_data[byte_idx.index()] != ' ')
+        if (!pos.try_increment()) return;
+    if (pos == limit.value() || !pos.try_increment()) return;
+    const auto first = pos;
+    while (byte_idx.try_set_at_most(pos, last) && req_data[byte_idx.index()] != ' ' &&
+           req_data[byte_idx.index()] != '\r')
+        if (!pos.try_increment()) return;
+    const Str source{reinterpret_cast<const char*>(req_data), limit};
+    const Str path = source.slice(first.value(), pos.value());
+    if (!path.len.to(out_len)) return;
+    *out_ptr = path.ptr;
 }
 
 void rut_helper_req_path_only(const u8* req_data,
@@ -492,12 +497,14 @@ void rut_helper_req_header_at(const u8* req_data,
         if (!is_http_tchar(byte_value(name[i]))) return;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
-    i64 seen = 0;
+    range_int<0, kMaxHeaders + 1> seen;
     for (i64 i = 0; i < pc.req.header_count; ++i) {
         const auto& header = pc.req.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
             continue;
-        if (seen++ != index) continue;
+        const bool selected = seen == index;
+        if (!seen.try_increment()) return;
+        if (!selected) continue;
         if (!header.value.len.to(out_len)) return;
         *out_has_value = 1;
         *out_ptr = header.value.ptr;
@@ -515,13 +522,14 @@ void rut_helper_req_header_at(const u8* req_data,
         if (!is_http_tchar(byte_value(name[i]))) return -1;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return -1;
-    i32 count = 0;
+    range_int<0, kMaxHeaders + 1> count;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& header = pc.req.headers[i];
-        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
-            ++count;
+        if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len)) {
+            if (!count.try_increment()) return -1;
+        }
     }
-    return count;
+    return count.to<JitHeaderCount>();
 }
 
 [[nodiscard]] void* rut_helper_req_header_all(void* conn,
@@ -536,16 +544,19 @@ void rut_helper_req_header_at(const u8* req_data,
         if (!is_http_tchar(byte_value(name[i]))) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
-    u32 count = 0;
+    range_int<0, kMaxHeaders + 1> count;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& h = pc.req.headers[i];
-        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len)) ++count;
+        if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len)) {
+            if (!count.try_increment()) return nullptr;
+        }
     }
     if (count > CollectedValues::kMaxItems) return nullptr;
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
     const i64 offset = 0;
-    auto* values = CollectedValues::create(storage, sizeof(Str), count ? count : 1, &offset, 1);
+    auto* values = CollectedValues::create(
+        storage, sizeof(Str), count.max(range_constant<1>()).value(), &offset, 1);
     if (!values) return nullptr;
     for (u32 i = 0; i < pc.req.header_count; ++i) {
         const auto& h = pc.req.headers[i];
@@ -639,19 +650,22 @@ extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
     *scalar = reply.scalar;
     if (reply.length) {
         auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
-        if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
-            arena.space_used() > 262144 - reply.length) {
+        range_int<1, sizeof(reply.bytes) + 1> reply_size;
+        if (!reply_size.try_set(reply.length) || !arena.backend.pool ||
+            (!arena.current && !arena.init(arena.backend.pool)) ||
+            arena.space_used() > (range_constant<262144>() - reply_size).to_u64()) {
             net_set_error_for_request(connection, -3);
             return 0;
         }
-        auto* storage = static_cast<char*>(arena.alloc(reply.length));
+        auto* storage =
+            reinterpret_cast<char*>(arena.alloc(reply_size.to<decltype(reply.length)>()));
         if (!storage) {
             net_set_error_for_request(connection, -3);
             return 0;
         }
-        __builtin_memcpy(storage, reply.bytes, reply.length);
+        __builtin_memcpy(storage, reply.bytes, reply_size.to_u64());
         *out = storage;
-        *length = reply.length;
+        *length = reply_size.to<decltype(reply.length)>();
     } else
         *out = "";
     *has = 1;
@@ -680,11 +694,12 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
     HttpCallReply reply;
     bool budget_exhausted = false;
     if (frame != nullptr && frame->http_call_active == 0) {
-        if (frame->http_calls_started >= 16) {
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) {
             reply.status = -3;
             budget_exhausted = true;
         } else {
-            frame->http_calls_started++;
+            frame->http_calls_started = (started + range_constant<1>()).value();
             frame->http_call_active = 1;
         }
     }
@@ -752,8 +767,9 @@ struct JwtTokenScratch {
     if (!connection || !frame || !policy || policy_len <= 0 || !value || value_len <= 0) return 0;
     const bool first_call = !frame->http_call_active;
     if (first_call) {
-        if (frame->http_calls_started >= 16) return 0;
-        ++frame->http_calls_started;
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) return 0;
+        frame->http_calls_started = (started + range_constant<1>()).value();
         frame->http_call_active = 1;
     }
     JwtSignConfig config;
@@ -911,7 +927,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection
         return 0;
     HttpRaceReply race{};
     if (!frame->race_active()) {
-        if (frame->http_calls_started > 14) {
+        range_int<INT64_MIN, 15> started;
+        if (!started.try_set(frame->http_calls_started)) {
             race.outcome = 2;
             race.winner = 0;
             race.reply.status = -3;
@@ -919,7 +936,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection
             copy_http_reply_to_arena(connection, race.reply, has, out, length);
             return 0;
         }
-        frame->http_calls_started += 2;
+        frame->http_calls_started = (started + range_constant<2>()).value();
     }
     HttpsEndpoint endpoints[2]{};
     if (!http_call_policy({policy0, policy0_len}, endpoints[0]) ||
@@ -967,7 +984,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
         return 0;
     HttpRaceReply race{};
     if (!frame->race_active()) {
-        if (frame->http_calls_started >= 16) {
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) {
             race.outcome = 2;
             race.winner = timer_arm == 0 ? 1 : 0;
             race.reply.status = -3;
@@ -975,7 +993,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
             copy_http_reply_to_arena(connection, race.reply, has, out, length);
             return 0;
         }
-        frame->http_calls_started += 1;
+        frame->http_calls_started = (started + range_constant<1>()).value();
     }
     HttpsEndpoint endpoint{};
     if (!http_call_policy({policy, policy_len}, endpoint)) {
@@ -1179,7 +1197,7 @@ void rut_helper_req_set_owned_body(void* conn, const char* body, i64 len) {
     const u32 narrowed = body_size.to<u32>();
     auto& arena = connection.json_arena;
     if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - narrowed) {
+        arena.space_used() > (range_constant<262144>() - body_size).to_u64()) {
         connection.req_body_override_failed = true;
         return;
     }
@@ -1220,7 +1238,7 @@ void rut_helper_req_set_owned_path(void* conn, const char* path, i64 len) {
     const u32 narrowed = path_size.to<u32>();
     auto& arena = c.json_arena;
     if (arena.backend.pool == nullptr || (!arena.current && !arena.init(arena.backend.pool)) ||
-        arena.space_used() > 262144 - narrowed)
+        arena.space_used() > (range_constant<262144>() - path_size).to_u64())
         return;
     auto* copy = reinterpret_cast<char*>(arena.alloc(narrowed));
     if (copy == nullptr) return;
@@ -1303,15 +1321,17 @@ static void record_req_header(
     // unreachable from compiled .rut, but a direct-RIR route can emit more than the
     // table holds — flag it so apply_request_header_overrides fails the request
     // closed rather than silently dropping (and forwarding without) the override.
-    if (c->req_header_override_count >= ConnectionBase::kMaxReqHeaderOverrides) {
+    range_int<0, ConnectionBase::kMaxReqHeaderOverrides> index;
+    if (!index.try_set(c->req_header_override_count)) {
         c->req_header_override_overflow = true;
         return;
     }
-    const u8 index = c->req_header_override_count++;
-    auto& o = c->req_header_overrides[index];
+    const auto next_count = index + range_constant<1>();
+    c->req_header_override_count = next_count.to<decltype(c->req_header_override_count)>();
+    auto& o = index.at(c->req_header_overrides);
     o.name = Str{name, nlen};
     o.value = Str{val, vlen};
-    const u16 bit = static_cast<u16>(1u << index);
+    const auto bit = bounded_remainder<65536>(1u << index.index()).to<u16>();
     c->req_header_remove_mask &= static_cast<u16>(~bit);
     if (append)
         c->req_header_append_mask |= bit;
@@ -1409,8 +1429,11 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
     auto* c = static_cast<ConnectionBase*>(conn);
     const u8 index = c->req_header_override_count;
     record_req_header(conn, name, nlen, "", 0, false);
-    if (index < ConnectionBase::kMaxReqHeaderOverrides)
-        c->req_header_remove_mask |= static_cast<u16>(1u << index);
+    range_int<0, ConnectionBase::kMaxReqHeaderOverrides> bit;
+    if (bit.try_set(index)) {
+        const auto flag = wrapping_shift_left(u16{1}, bit);
+        c->req_header_remove_mask |= flag;
+    }
 }
 
 [[nodiscard]] static bool ascii_header_name_eq(Str h, const char* name, i64 name_len) {
@@ -1433,11 +1456,15 @@ static void record_resp_header(void* conn,
                                Connection::RespHeaderMutationMode mode) {
     if (conn == nullptr) return;
     auto* c = static_cast<Connection*>(conn);
-    if (c->resp_header_mutation_pending_count >= Connection::kMaxRespHeaderMutations) {
+    range_int<0, Connection::kMaxRespHeaderMutations> index;
+    if (!index.try_set(c->resp_header_mutation_pending_count)) {
         c->resp_header_mutation_pending_overflow = true;
         return;
     }
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_pending_count++];
+    const auto next_count = index + range_constant<1>();
+    c->resp_header_mutation_pending_count =
+        next_count.to<decltype(c->resp_header_mutation_pending_count)>();
+    auto& mutation = index.at(c->resp_header_mutations);
     mutation.name = {name, nlen};
     mutation.value = {val, vlen};
     mutation.mode = mode;
@@ -1534,44 +1561,61 @@ static void req_cookie_impl(bool unique,
 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
+    if (name_len < 0) return;
     const ParsedRequest& req = pc.req;
-
-    for (i64 i = 0; i < req.header_count; i++) {
+    for (i64 i = 0; i < range_int{req.header_count}.index(); ++i) {
         const auto& h = req.headers[i];
         if (!ascii_header_name_eq(h.name, "Cookie", 6)) continue;
+        RequestPosition limit;
+        if (!limit.try_set(h.value.len.value())) return;
+        const auto last = limit - range_constant<1>();
         const char* p = h.value.ptr;
-        const i64 n = h.value.len.value();
-        i64 pos = 0;
-        while (pos < n) {
-            while (pos < n && (p[pos] == ' ' || p[pos] == '\t' || p[pos] == ';')) pos++;
-            const i64 key_start = pos;
-            while (pos < n && p[pos] != '=' && p[pos] != ';') pos++;
-            i64 key_end = pos;
-            while (key_end > key_start && (p[key_end - 1] == ' ' || p[key_end - 1] == '\t'))
-                key_end--;
-            if (pos >= n || p[pos] != '=') {
-                while (pos < n && p[pos] != ';') pos++;
+        RequestPosition pos;
+        RequestByteIndex byte_idx;
+        while (pos < limit.value()) {
+            while (byte_idx.try_set_at_most(pos, last) &&
+                   (p[byte_idx.index()] == ' ' || p[byte_idx.index()] == '\t' ||
+                    p[byte_idx.index()] == ';'))
+                if (!pos.try_increment()) return;
+            const auto key_start = pos;
+            while (byte_idx.try_set_at_most(pos, last) && p[byte_idx.index()] != '=' &&
+                   p[byte_idx.index()] != ';')
+                if (!pos.try_increment()) return;
+            auto key_end = pos;
+            while (key_end > key_start.value()) {
+                auto previous = key_end;
+                if (!previous.try_decrement() || !byte_idx.try_set_at_most(previous, last)) return;
+                if (p[byte_idx.index()] != ' ' && p[byte_idx.index()] != '\t') break;
+                key_end = previous;
+            }
+            if (!byte_idx.try_set_at_most(pos, last) || p[byte_idx.index()] != '=') {
+                while (byte_idx.try_set_at_most(pos, last) && p[byte_idx.index()] != ';')
+                    if (!pos.try_increment()) return;
                 continue;
             }
-            pos++;
-            const i64 value_start = pos;
-            while (pos < n && p[pos] != ';') pos++;
-            i64 value_end = pos;
-            while (value_end > value_start && (p[value_end - 1] == ' ' || p[value_end - 1] == '\t'))
-                value_end--;
-            const i64 key_len = key_end - key_start;
-            if (key_len == name_len && memcmp(p + key_start, name, name_len) == 0) {
+            if (!pos.try_increment()) return;
+            const auto value_start = pos;
+            while (byte_idx.try_set_at_most(pos, last) && p[byte_idx.index()] != ';')
+                if (!pos.try_increment()) return;
+            auto value_end = pos;
+            while (value_end > value_start.value()) {
+                auto previous = value_end;
+                if (!previous.try_decrement() || !byte_idx.try_set_at_most(previous, last)) return;
+                if (p[byte_idx.index()] != ' ' && p[byte_idx.index()] != '\t') break;
+                value_end = previous;
+            }
+            const Str key = h.value.slice(key_start.value(), key_end.value());
+            if (key.eq({name, name_len})) {
                 if (*out_has_value) {
                     *out_has_value = 0;
                     *out_ptr = nullptr;
                     *out_len = 0;
                     return;
                 }
-                u32 physical_length;
-                if (!range_int{value_end - value_start}.to(&physical_length)) return;
+                const Str value = h.value.slice(value_start.value(), value_end.value());
+                if (!value.len.to(out_len)) return;
                 *out_has_value = 1;
-                *out_ptr = p + value_start;
-                *out_len = physical_length;
+                *out_ptr = value.ptr;
                 if (!unique) return;
             }
         }
@@ -1600,6 +1644,59 @@ void rut_helper_req_unique_cookie(const u8* req_data,
 
 namespace {
 
+// Keep request-target positions typed until producing a borrowed query view.
+[[nodiscard]] bool request_query_slice(Str target, bool* present, Str* query) {
+    *present = false;
+    *query = {};
+    RequestPosition limit;
+    if (!limit.try_set(target.len.value())) return false;
+    const auto last = limit - range_constant<1>();
+    RequestPosition pos;
+    RequestByteIndex byte_idx;
+    while (byte_idx.try_set_at_most(pos, last) && target.ptr[byte_idx.index()] != '?' &&
+           target.ptr[byte_idx.index()] != '#')
+        if (!pos.try_increment()) return false;
+    if (!byte_idx.try_set_at_most(pos, last) || target.ptr[byte_idx.index()] != '?') return true;
+    if (!pos.try_increment()) return false;
+    auto end = pos;
+    while (byte_idx.try_set_at_most(end, last) && target.ptr[byte_idx.index()] != '#')
+        if (!end.try_increment()) return false;
+    *present = true;
+    *query = target.slice(pos.value(), end.value());
+    return true;
+}
+
+template <typename Fn>
+[[nodiscard]] bool scan_query_components(Str query, Str name, Fn&& on_match) {
+    RequestPosition limit;
+    if (!limit.try_set(query.len.value())) return false;
+    const auto last = limit - range_constant<1>();
+    RequestPosition pos;
+    RequestByteIndex byte_idx;
+    while (byte_idx.try_set_at_most(pos, last)) {
+        if (query.ptr[byte_idx.index()] == '&') {
+            if (!pos.try_increment()) return false;
+            continue;
+        }
+        const auto key_start = pos;
+        while (byte_idx.try_set_at_most(pos, last) && query.ptr[byte_idx.index()] != '&' &&
+               query.ptr[byte_idx.index()] != '=')
+            if (!pos.try_increment()) return false;
+        const auto key_end = pos;
+        auto value_start = pos;
+        if (byte_idx.try_set_at_most(pos, last) && query.ptr[byte_idx.index()] == '=') {
+            if (!pos.try_increment()) return false;
+            value_start = pos;
+            while (byte_idx.try_set_at_most(pos, last) && query.ptr[byte_idx.index()] != '&')
+                if (!pos.try_increment()) return false;
+        }
+        if (query.slice(key_start.value(), key_end.value()).eq(name) &&
+            !on_match(query.slice(value_start.value(), pos.value())))
+            break;
+    }
+    return true;
+}
+
 template <typename Fn>
 [[nodiscard]] bool scan_matching_query_params(const u8* req_data,
                                               JitRequestLength req_len,
@@ -1609,34 +1706,10 @@ template <typename Fn>
     if (!req_data || !http_query_name_valid({name, name_len})) return false;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return false;
-    const Str kTarget = pc.req.path;
-    i64 pos = 0;
-    while (pos < kTarget.len && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
-    i64 end = pos;
-    if (pos < kTarget.len && kTarget.ptr[pos] == '?') {
-        ++pos;
-        end = pos;
-        while (end < kTarget.len && kTarget.ptr[end] != '#') ++end;
-    }
-    while (pos < end) {
-        if (kTarget.ptr[pos] == '&') {
-            ++pos;
-            continue;
-        }
-        const i64 kKeyStart = pos;
-        while (pos < end && kTarget.ptr[pos] != '&' && kTarget.ptr[pos] != '=') ++pos;
-        const i64 kKeyEnd = pos;
-        i64 value_start = pos;
-        if (pos < end && kTarget.ptr[pos] == '=') {
-            value_start = ++pos;
-            while (pos < end && kTarget.ptr[pos] != '&') ++pos;
-        }
-        if (kKeyEnd - kKeyStart == name_len &&
-            __builtin_memcmp(kTarget.ptr + kKeyStart, name, name_len) == 0) {
-            if (!on_match(Str{kTarget.ptr + value_start, pos - value_start})) break;
-        }
-    }
-    return true;
+    bool present{};
+    Str query{};
+    return request_query_slice(pc.req.path, &present, &query) &&
+           scan_query_components(query, {name, name_len}, on_match);
 }
 
 }  // namespace
@@ -1645,14 +1718,22 @@ template <typename Fn>
                                                         JitRequestLength req_len,
                                                         const char* name,
                                                         JitLookupNameLength name_len) {
-    JitHeaderCount count = 0;
-    if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str) {
-            ++count;
-            return true;
-        })) {
+    range_int<0, __int128_t{INT32_MAX} + 1> count;
+    bool overflow = false;
+    if (!scan_matching_query_params(req_data,
+                                    req_len,
+                                    name,
+                                    name_len,
+                                    [&](Str) {
+                                        if (!count.try_increment()) {
+                                            overflow = true;
+                                            return false;
+                                        }
+                                        return true;
+                                    }) ||
+        overflow)
         return -1;
-    }
-    return count;
+    return count.to<JitHeaderCount>();
 }
 
 void rut_helper_req_query_at(const u8* req_data,
@@ -1667,7 +1748,7 @@ void rut_helper_req_query_at(const u8* req_data,
     *out_ptr = nullptr;
     *out_len = 0;
     if (index < 0) return;
-    i64 seen = 0;
+    RequestPosition seen;
     if (!scan_matching_query_params(req_data, req_len, name, name_len, [&](Str val) {
             if (seen == index) {
                 if (!val.len.to(out_len)) return false;
@@ -1675,7 +1756,7 @@ void rut_helper_req_query_at(const u8* req_data,
                 *out_ptr = val.ptr;
                 return false;
             }
-            ++seen;
+            if (!seen.try_increment()) return false;
             return true;
         }))
         return;
@@ -1695,49 +1776,19 @@ void rut_helper_req_query(const u8* req_data,
 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
-    const ParsedRequest& req = pc.req;
-    if (req.path.len.value() == 0) return;
-
-    const char* path = req.path.ptr;
-    i64 path_len = req.path.len.value();
-    i64 path_pos = 0;
-    while (path_pos < path_len && path[path_pos] != '?' && path[path_pos] != '#') {
-        path_pos++;
-    }
-    if (path_pos >= path_len || path[path_pos] != '?') return;
-    if (path_pos + 1 >= path_len) return;
-
-    const char* query = path + path_pos + 1;
-    i64 query_len = path_len - path_pos - 1;
-    for (i64 i = 0; i < query_len; i++) {
-        if (query[i] == '#') {
-            query_len = i;
-            break;
-        }
-    }
-    i64 pos = 0;
-    while (pos < query_len) {
-        while (pos < query_len && query[pos] == '&') pos++;
-        const i64 key_start = pos;
-        while (pos < query_len && query[pos] != '&' && query[pos] != '=') pos++;
-        const i64 key_end = pos;
-        i64 val_start = key_end;
-        i64 val_end = key_end;
-        if (pos < query_len && query[pos] == '=') {
-            pos++;
-            val_start = pos;
-            while (pos < query_len && query[pos] != '&') pos++;
-            val_end = pos;
-        }
-        const i64 key_len = key_end - key_start;
-        if (key_len == name_len && memcmp(query + key_start, name, name_len) == 0) {
-            u32 physical_length;
-            if (!range_int{val_end - val_start}.to(&physical_length)) return;
-            *out_has_value = 1;
-            *out_ptr = query + val_start;
-            *out_len = physical_length;
-            return;
-        }
+    bool present{};
+    Str query{};
+    if (!request_query_slice(pc.req.path, &present, &query) || !present) return;
+    const bool scanned = scan_query_components(query, {name, name_len}, [&](Str value) {
+        if (!value.len.to(out_len)) return false;
+        *out_has_value = 1;
+        *out_ptr = value.ptr;
+        return false;
+    });
+    if (!scanned) {
+        *out_has_value = 0;
+        *out_ptr = nullptr;
+        *out_len = 0;
     }
 }
 
@@ -1797,34 +1848,22 @@ void rut_helper_req_query(const u8* req_data,
     if (!req_data || !http_query_name_valid({name, name_len})) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
-    const Str kTarget = pc.req.path;
-    i64 pos = 0;
-    while (pos < kTarget.len.value() && kTarget.ptr[pos] != '?' && kTarget.ptr[pos] != '#') ++pos;
-    i64 end = pos;
-    if (pos < kTarget.len.value() && kTarget.ptr[pos] == '?') {
-        ++pos;
-        end = pos;
-        while (end < kTarget.len.value() && kTarget.ptr[end] != '#') ++end;
-    }
+    bool present{};
+    Str query{};
+    if (!request_query_slice(pc.req.path, &present, &query)) return nullptr;
     FixedVec<Str, CollectedValues::kMaxItems> matches;
-    while (pos < end) {
-        if (kTarget.ptr[pos] == '&') {
-            ++pos;
-            continue;
-        }
-        const i64 kKeyStart = pos;
-        while (pos < end && kTarget.ptr[pos] != '&' && kTarget.ptr[pos] != '=') ++pos;
-        const i64 kKeyEnd = pos;
-        i64 value_start = pos;
-        if (pos < end && kTarget.ptr[pos] == '=') {
-            value_start = ++pos;
-            while (pos < end && kTarget.ptr[pos] != '&') ++pos;
-        }
-        if (kKeyEnd - kKeyStart == name_len &&
-            __builtin_memcmp(kTarget.ptr + kKeyStart, name, name_len) == 0 &&
-            !matches.push({kTarget.ptr + value_start, pos - value_start}))
-            return nullptr;
-    }
+    bool overflow = false;
+    if (!scan_query_components(query,
+                               {name, name_len},
+                               [&](Str value) {
+                                   if (!matches.push(value)) {
+                                       overflow = true;
+                                       return false;
+                                   }
+                                   return true;
+                               }) ||
+        overflow)
+        return nullptr;
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
     const i64 kOffset = 0;
@@ -1847,29 +1886,12 @@ void rut_helper_req_query_string(const u8* req_data,
 
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
-    const ParsedRequest& req = pc.req;
-    if (req.path.len.value() == 0) return;
-
-    const char* path = req.path.ptr;
-    const i64 path_len = req.path.len.value();
-    i64 pos = 0;
-    while (pos < path_len && path[pos] != '?' && path[pos] != '#') pos++;
-    if (pos >= path_len || path[pos] != '?') return;
-
-    const char* query = path + pos + 1;
-    i64 query_len = path_len - pos - 1;
-    for (i64 i = 0; i < query_len; i++) {
-        if (query[i] == '#') {
-            query_len = i;
-            break;
-        }
-    }
-
-    u32 physical_length;
-    if (!range_int{query_len}.to(&physical_length)) return;
+    bool present{};
+    Str query{};
+    if (!request_query_slice(pc.req.path, &present, &query) || !present || !query.len.to(out_len))
+        return;
     *out_has_value = 1;
-    *out_ptr = query;
-    *out_len = physical_length;
+    *out_ptr = query.ptr;
 }
 
 void rut_helper_req_param(void* ctx,
@@ -2411,7 +2433,13 @@ extern "C" void rut_helper_hash(void* conn,
                                   sizeof(text),
                                   &length))
         return;
-    if (storage->space_used() <= kHashRequestBudget - length &&
+    range_int<0, kMaxHashHexBytes + 1> digest_length;
+    if (!digest_length.try_set(length)) {
+        rut_crypto_clear_v1(text, sizeof(text));
+        return;
+    }
+    const auto remaining_budget = range_constant<kHashRequestBudget>() - digest_length;
+    if (storage->space_used() <= remaining_budget.to_u64() &&
         (storage->current != nullptr || storage->init(storage->backend.pool))) {
         auto* result = static_cast<char*>(storage->alloc(length));
         if (result != nullptr) {
@@ -2472,8 +2500,9 @@ extern "C" void rut_helper_jwt_issue_hs256(void* conn,
         rut_crypto_clear_v1(token, sizeof(token));
         return;
     }
-    if (token_len == 0 || token_len > kMaxJwtHs256TokenBytes ||
-        storage->space_used() > kHashRequestBudget - token_len ||
+    range_int<1, kMaxJwtHs256TokenBytes + 1> token_size;
+    if (!token_size.try_set(token_len) ||
+        storage->space_used() > (range_constant<kHashRequestBudget>() - token_size).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool))) {
         rut_crypto_clear_v1(token, sizeof(token));
         return;
@@ -2543,8 +2572,9 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id(void* conn,
         rut_crypto_clear_v1(token, sizeof(token));
         return;
     }
-    if (token_len == 0 || token_len > kMaxJwtHs256TokenBytes ||
-        storage->space_used() > kHashRequestBudget - token_len ||
+    range_int<1, kMaxJwtHs256TokenBytes + 1> token_size;
+    if (!token_size.try_set(token_len) ||
+        storage->space_used() > (range_constant<kHashRequestBudget>() - token_size).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool))) {
         rut_crypto_clear_v1(token, sizeof(token));
         return;
@@ -2619,8 +2649,9 @@ extern "C" void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
         rut_crypto_clear_v1(token, sizeof(token));
         return;
     }
-    if (token_len == 0 || token_len > kMaxJwtHs256TokenBytes ||
-        storage->space_used() > kHashRequestBudget - token_len ||
+    range_int<1, kMaxJwtHs256TokenBytes + 1> token_size;
+    if (!token_size.try_set(token_len) ||
+        storage->space_used() > (range_constant<kHashRequestBudget>() - token_size).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool))) {
         rut_crypto_clear_v1(token, sizeof(token));
         return;
@@ -2674,51 +2705,58 @@ extern "C" void rut_helper_random_bytes(
     *out_ptr = nullptr;
     *out_len = 0;
     constexpr i64 kMaxRandomBytes = 4096;
-    if (count < 1 || count > kMaxRandomBytes) return;
-    const i64 kLen = count;
+    using RandomLength = range_int<1, kMaxRandomBytes + 1>;
+    RandomLength length;
+    if (!length.try_set(count)) return;
     auto* storage = reinterpret_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (storage == nullptr || storage->backend.pool == nullptr) return;
-    const i64 kStoredBytes = (kLen + 7) & ~7;
-    range_int<0, 4105> bounded_stored_bytes;
-    if (!bounded_stored_bytes.try_set(kStoredBytes)) return;
-    const u64 kRemainingBudget =
-        range_constant<kUuidRequestBudget>().to_u64() - bounded_stored_bytes.to_u64();
-    if (storage->space_used() > kRemainingBudget) return;
+    const auto stored_bytes = align_up<8>(length);
+    const auto remaining_budget = range_constant<kUuidRequestBudget>() - stored_bytes;
+    if (storage->space_used() > remaining_budget.to_u64()) return;
     u8 raw[kMaxRandomBytes];
     bool ok = true;
 #ifdef __linux__
-    const i64 n = getrandom(raw, kLen, GRND_NONBLOCK);
-    ok = n == count;
+    const i64 n = getrandom(raw, length.to_u64(), GRND_NONBLOCK);
+    ok = n == length.value();
 #else
-    i64 offset = 0;
-    while (offset < kLen) {
-        const i64 chunk = (kLen - offset) > 256 ? 256 : (kLen - offset);
-        if (getentropy(raw + offset, chunk) != 0) {
+    range_int<0, kMaxRandomBytes + 1> offset;
+    range_int<0, kMaxRandomBytes> start;
+    const auto last = length - range_constant<1>();
+    while (start.try_set_at_most(offset, last)) {
+        RandomLength remaining;
+        if (!remaining.try_set((length - offset).value())) {
             ok = false;
             break;
         }
-        offset += chunk;
+        const auto chunk = remaining.min(range_constant<256>());
+        decltype(offset) next;
+        if (!next.try_set_at_most(offset + chunk, length) ||
+            getentropy(raw + start.index(), chunk.to_u64()) != 0) {
+            ok = false;
+            break;
+        }
+        offset = next;
     }
 #endif
     if (!ok) {
-        rut_crypto_clear_v1(raw, kLen);
+        rut_crypto_clear_v1(raw, length.to_u64());
         return;
     }
     if (storage->current == nullptr && !storage->init(storage->backend.pool)) {
-        rut_crypto_clear_v1(raw, kLen);
+        rut_crypto_clear_v1(raw, length.to_u64());
         return;
     }
-    auto* result = reinterpret_cast<char*>(storage->alloc(kLen));
+    auto* result = reinterpret_cast<char*>(storage->alloc(length));
     if (result == nullptr) {
-        rut_crypto_clear_v1(raw, kLen);
+        rut_crypto_clear_v1(raw, length.to_u64());
         return;
     }
-    __builtin_memcpy(result, raw, kLen);
-    rut_crypto_clear_v1(raw, kLen);
+    __builtin_memcpy(result, raw, length.to_u64());
+    rut_crypto_clear_v1(raw, length.to_u64());
     *out_ptr = result;
-    *out_len = kLen;
+    *out_len = length.value();
     *has_value = 1;
 }
 
@@ -2969,6 +3007,11 @@ struct RegexHandle {
     bool closing = false;
     pthread_mutex_t mutex = {};
     pthread_cond_t no_active_scans = {};
+
+    // Caller holds mutex.
+    [[nodiscard]] bool try_begin_scan() {
+        return (range_int{active_scans} + range_constant<1>()).to(&active_scans);
+    }
 };
 
 struct RegexScratchSlot {
@@ -2984,9 +3027,9 @@ struct RegexScratchIndexEntry {
 
 u64 regex_generation_hash(u64 generation) {
     generation ^= generation >> 30;
-    generation *= 0xBF58476D1CE4E5B9ull;
+    generation = wrapping_mul(generation, u64{0xBF58476D1CE4E5B9ull});
     generation ^= generation >> 27;
-    generation *= 0x94D049BB133111EBull;
+    generation = wrapping_mul(generation, u64{0x94D049BB133111EBull});
     generation ^= generation >> 31;
     return generation;
 }
@@ -3004,20 +3047,51 @@ struct RegexScratchCache {
     RegexScratchCache* prev = nullptr;
     pthread_mutex_t mutex = {};
 
+    using SlotCount = range_int<0, (1LL << 30) + 1>;
+    using SlotCapacity = range_int<32, (1LL << 30) + 1>;
+    using IndexCount = range_int<0, (1LL << 31) + 1>;
+    using IndexCapacity = range_int<64, (1LL << 31) + 1>;
+    using IndexPosition = range_int<0, 1LL << 31>;
+
+    [[nodiscard]] IndexCapacity checked_index_capacity() const {
+        IndexCapacity capacity;
+        if (!capacity.try_set(index_cap)) RUT_TRAP("regex scratch index exceeds capacity");
+        return capacity;
+    }
+
+    [[nodiscard]] static IndexPosition masked_index(u64 value, IndexPosition mask) {
+        IndexPosition position;
+        if (!position.try_set(value & mask.to<decltype(index_cap)>()))
+            RUT_TRAP("regex scratch bucket exceeds capacity");
+        return position;
+    }
+
+    [[nodiscard]] SlotCount checked_count() const {
+        SlotCount limit;
+        SlotCount admitted;
+        if (!limit.try_set(cap) || !admitted.try_set(count) || admitted > limit.value())
+            RUT_TRAP("regex scratch count exceeds capacity");
+        return admitted;
+    }
+
     u32 find_index(u64 generation, u32* bucket = nullptr) const {
         if (generation == 0 || index_cap == 0) return UINT32_MAX;
         const u64 hash = regex_generation_hash(generation);
-        const u32 start = static_cast<u32>(hash) & (index_cap - 1);
-        for (u32 probe = 0; probe < index_cap; probe++) {
-            const u32 at = (start + probe) & (index_cap - 1);
-            if (index[at].generation == 0) {
-                if (bucket != nullptr) *bucket = at;
+        const auto capacity = checked_index_capacity();
+        const IndexPosition mask = capacity - range_constant<1>();
+        const auto start = masked_index(hash, mask);
+        for (IndexCount probe; probe < capacity.value();) {
+            const auto at = masked_index((start + probe).to<decltype(index_cap)>(), mask);
+            if (index[at.index()].generation == 0) {
+                if (bucket != nullptr) *bucket = at.to<decltype(index_cap)>();
                 return UINT32_MAX;
             }
-            if (index[at].generation == generation) {
-                if (bucket != nullptr) *bucket = at;
-                return index[at].slot_index;
+            if (index[at.index()].generation == generation) {
+                if (bucket != nullptr) *bucket = at.to<decltype(index_cap)>();
+                return index[at.index()].slot_index;
             }
+            if (!probe.try_set((probe + range_constant<1>()).value()))
+                RUT_TRAP("regex scratch probe exceeds capacity");
         }
         if (bucket != nullptr) *bucket = UINT32_MAX;
         return UINT32_MAX;
@@ -3038,38 +3112,41 @@ struct RegexScratchCache {
     void remove_index(u64 generation) {
         u32 hole = UINT32_MAX;
         if (find_index(generation, &hole) == UINT32_MAX || hole == UINT32_MAX) return;
-        index[hole] = {};
-        const u32 mask = index_cap - 1;
-        u32 scan = (hole + 1) & mask;
-        while (index[scan].generation != 0) {
-            const RegexScratchIndexEntry entry = index[scan];
-            index[scan] = {};
+        IndexPosition hole_position;
+        if (!hole_position.try_set(hole)) RUT_TRAP("regex scratch hole exceeds capacity");
+        index[hole_position.index()] = {};
+        const IndexPosition mask = checked_index_capacity() - range_constant<1>();
+        auto scan =
+            masked_index((hole_position + range_constant<1>()).to<decltype(index_cap)>(), mask);
+        while (index[scan.index()].generation != 0) {
+            const RegexScratchIndexEntry entry = index[scan.index()];
+            index[scan.index()] = {};
             // Removing the hole temporarily can break the probe chain. Reinsert
             // each following entry; the table stays below 50% load and bounded.
             insert_index(entry.generation, entry.slot_index);
-            scan = (scan + 1) & mask;
+            scan = masked_index((scan + range_constant<1>()).to<decltype(index_cap)>(), mask);
         }
     }
 
     bool reserve(u32 min_cap) {
         if (cap >= min_cap && index_cap / 2 >= cap) return true;
-        u32 new_cap = cap ? cap : 32;
-        while (new_cap < min_cap) {
-            if (new_cap >= (1u << 30)) return false;
-            new_cap *= 2;
+        SlotCapacity capacity;
+        if (cap != 0 && !capacity.try_set(cap)) return false;
+        while (capacity < min_cap) {
+            if (!capacity.try_set(capacity.scaled_by<2>().value())) return false;
         }
-        if (new_cap > (1u << 30)) return false;
-        const u32 new_index_cap = new_cap * 2;
+        const auto new_cap = capacity.to<decltype(cap)>();
+        const auto index_count = capacity.scaled_by<2>();
+        const auto new_index_cap = index_count.to<decltype(index_cap)>();
 
         rut::MmapBackend backend;
         i64 new_slots_size = 0;
         auto* new_slots = reinterpret_cast<RegexScratchSlot*>(backend.acquire(
-            range_int{new_cap}.scaled_by<sizeof(RegexScratchSlot)>().value(), &new_slots_size));
+            capacity.scaled_by<sizeof(RegexScratchSlot)>().value(), &new_slots_size));
         if (new_slots == nullptr) return false;
         i64 new_index_size = 0;
         auto* new_index = reinterpret_cast<RegexScratchIndexEntry*>(backend.acquire(
-            range_int{new_index_cap}.scaled_by<sizeof(RegexScratchIndexEntry)>().value(),
-            &new_index_size));
+            index_count.scaled_by<sizeof(RegexScratchIndexEntry)>().value(), &new_index_size));
         if (new_index == nullptr) {
             backend.release(reinterpret_cast<u8*>(new_slots), new_slots_size);
             return false;
@@ -3081,15 +3158,18 @@ struct RegexScratchCache {
         for (u32 i = 0; i < count; i++) {
             new_slots[i] = slots[i];
             const u64 hash = regex_generation_hash(new_slots[i].generation);
-            u32 at = static_cast<u32>(hash) & (new_index_cap - 1);
+            const IndexPosition mask = index_count - range_constant<1>();
+            auto at = masked_index(hash, mask);
             bool inserted = false;
-            for (u32 probe = 0; probe < new_index_cap; probe++) {
-                if (new_index[at].generation == 0) {
-                    new_index[at] = {new_slots[i].generation, i};
+            for (IndexCount probe; probe < index_count.value();) {
+                if (new_index[at.index()].generation == 0) {
+                    new_index[at.index()] = {new_slots[i].generation, i};
                     inserted = true;
                     break;
                 }
-                at = (at + 1) & (new_index_cap - 1);
+                at = masked_index((at + range_constant<1>()).to<decltype(index_cap)>(), mask);
+                if (!probe.try_set((probe + range_constant<1>()).value()))
+                    RUT_TRAP("regex scratch rehash probe exceeds capacity");
             }
             if (!inserted) {
                 for (u32 j = 0; j < new_cap; j++) new_slots[j].~RegexScratchSlot();
@@ -3119,15 +3199,19 @@ struct RegexScratchCache {
 
     void remove_at(u32 idx) {
         if (idx >= count) return;
-        const u64 generation = slots[idx].generation;
-        if (slots[idx].scratch) hs_free_scratch(slots[idx].scratch);
+        const auto current = checked_count();
+        const auto remaining = current.max(range_constant<1>()) - range_constant<1>();
+        range_int<0, 1LL << 30> position;
+        if (!position.try_set(idx)) RUT_TRAP("regex scratch slot exceeds capacity");
+        const u64 generation = slots[position.index()].generation;
+        if (slots[position.index()].scratch) hs_free_scratch(slots[position.index()].scratch);
         remove_index(generation);
-        count--;
-        if (idx != count) {
-            slots[idx] = slots[count];
-            insert_index(slots[idx].generation, idx);
+        count = remaining.to<decltype(count)>();
+        if (position != remaining.value()) {
+            slots[position.index()] = slots[remaining.index()];
+            insert_index(slots[position.index()].generation, position.to<decltype(count)>());
         }
-        slots[count] = {};
+        slots[remaining.index()] = {};
     }
 
     hs_scratch_t* get(const RegexHandle* handle) {
@@ -3140,17 +3224,21 @@ struct RegexScratchCache {
         }
         hs_scratch_t* scratch = nullptr;
         if (hs_alloc_scratch(handle->db, &scratch) != HS_SUCCESS || !scratch) return nullptr;
-        if (!reserve(count + 1)) {
+        const auto current = checked_count();
+        constexpr auto one = range_constant<1>();
+        range_int<0, 1LL << 30> position;
+        if (!position.try_set(current.value()) ||
+            !reserve((position + one).to<decltype(count)>())) {
             hs_free_scratch(scratch);
             return nullptr;
         }
-        slots[count] = {handle, handle->generation, scratch};
-        if (!insert_index(handle->generation, count)) {
-            slots[count] = {};
+        slots[position.index()] = {handle, handle->generation, scratch};
+        if (!insert_index(handle->generation, position.to<decltype(count)>())) {
+            slots[position.index()] = {};
             hs_free_scratch(scratch);
             return nullptr;
         }
-        count++;
+        count = (position + one).to<decltype(count)>();
         return scratch;
     }
 
@@ -3161,6 +3249,8 @@ struct LiveRegexHandle {
     const void* handle = nullptr;
     u64 generation = 0;
 };
+
+using LiveRegexCount = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 thread_local RegexScratchCache* t_regex_scratch_cache = nullptr;
 u64 g_regex_generation = 1;
@@ -3282,8 +3372,9 @@ static bool register_regex_handle(RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
     bool generation_available = false;
     for (u64 attempt = 0; attempt <= g_regex_live_count; attempt++) {
-        u64 candidate = g_regex_generation++;
-        if (candidate == 0) candidate = g_regex_generation++;
+        constexpr auto kOne = decltype(g_regex_generation){1};
+        const auto candidate = g_regex_generation == 0 ? kOne : g_regex_generation;
+        g_regex_generation = wrapping_add(candidate, kOne);
         generation_available = true;
         for (u32 i = 0; i < g_regex_live_count; i++) {
             if (g_regex_live_handles[i].generation == candidate) {
@@ -3300,16 +3391,25 @@ static bool register_regex_handle(RegexHandle* handle) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return false;
     }
-    if (g_regex_live_count == g_regex_live_cap) {
-        u32 next_cap = g_regex_live_cap ? g_regex_live_cap * 2 : 32;
-        void* p = realloc(g_regex_live_handles, sizeof(LiveRegexHandle) * next_cap);
+    const auto count = range_int{g_regex_live_count};
+    if (count == g_regex_live_cap) {
+        range_int<1, __int128_t{UINT32_MAX} + 1> next_cap;
+        const auto doubled = range_int{g_regex_live_cap}.scaled_by<2>();
+        void* p = nullptr;
+        if (next_cap.try_set(g_regex_live_cap == 0 ? 32 : doubled.value())) {
+            const auto bytes = next_cap.scaled_by<sizeof(LiveRegexHandle)>().to_u64();
+            if (bytes <= SIZE_MAX) p = realloc(g_regex_live_handles, bytes);
+        }
         if (p) {
             g_regex_live_handles = static_cast<LiveRegexHandle*>(p);
-            g_regex_live_cap = next_cap;
+            g_regex_live_cap = next_cap.to<decltype(g_regex_live_cap)>();
         }
     }
-    if (g_regex_live_count < g_regex_live_cap) {
-        g_regex_live_handles[g_regex_live_count++] = {handle, handle->generation};
+    range_int<1, __int128_t{UINT32_MAX} + 1> appended;
+    if (appended.try_set_at_most(count + range_constant<1>(), range_int{g_regex_live_cap})) {
+        const auto slot = appended - range_constant<1>();
+        g_regex_live_handles[slot.index()] = {handle, handle->generation};
+        g_regex_live_count = appended.to<decltype(g_regex_live_count)>();
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return true;
     }
@@ -3319,11 +3419,10 @@ static bool register_regex_handle(RegexHandle* handle) {
 
 static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
     pthread_mutex_lock(&handle->mutex);
-    if (handle->closing || !handle->db) {
+    if (handle->closing || !handle->db || !handle->try_begin_scan()) {
         pthread_mutex_unlock(&handle->mutex);
         return false;
     }
-    handle->active_scans++;
     *db = handle->db;
     pthread_mutex_unlock(&handle->mutex);
     return true;
@@ -3331,7 +3430,9 @@ static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
 
 static void end_regex_scan(RegexHandle* handle) {
     pthread_mutex_lock(&handle->mutex);
-    if (handle->active_scans) handle->active_scans--;
+    range_int<1, __int128_t{UINT32_MAX} + 1> active;
+    if (active.try_set(handle->active_scans))
+        handle->active_scans = (active - range_constant<1>()).to<decltype(handle->active_scans)>();
     if (handle->closing && handle->active_scans == 0) {
         pthread_cond_signal(&handle->no_active_scans);
     }
@@ -3340,14 +3441,18 @@ static void end_regex_scan(RegexHandle* handle) {
 
 static void unregister_regex_handle(const RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
-    for (u32 i = 0; i < g_regex_live_count; i++) {
-        if (g_regex_live_handles[i].handle == handle &&
-            g_regex_live_handles[i].generation == handle->generation) {
-            g_regex_live_count--;
-            if (i != g_regex_live_count)
-                g_regex_live_handles[i] = g_regex_live_handles[g_regex_live_count];
+    const auto count = range_int{g_regex_live_count};
+    for (LiveRegexCount cursor; cursor < count.value();) {
+        range_int<0, UINT32_MAX> slot;
+        if (!slot.try_set(cursor.value())) break;
+        auto& entry = g_regex_live_handles[slot.index()];
+        if (entry.handle == handle && entry.generation == handle->generation) {
+            const auto last = count.max(range_constant<1>()) - range_constant<1>();
+            g_regex_live_count = last.to<decltype(g_regex_live_count)>();
+            if (slot != last.value()) entry = g_regex_live_handles[last.index()];
             break;
         }
+        if (!cursor.try_set_at_most(slot + range_constant<1>(), count)) break;
     }
     pthread_mutex_unlock(&g_regex_registry_mutex);
 
@@ -3446,11 +3551,10 @@ void* rut_helper_regex_adopt(void* database) {
     if (!valid_helper_span(subject, length) || !Str::try_make(subject, length, &input)) return 2;
     auto& handle = *static_cast<RegexHandle*>(db);
     pthread_mutex_lock(&handle.mutex);
-    if (handle.closing || !handle.capture_program) {
+    if (handle.closing || !handle.capture_program || !handle.try_begin_scan()) {
         pthread_mutex_unlock(&handle.mutex);
         return 2;
     }
-    handle.active_scans++;
     void* program = handle.capture_program;
     pthread_mutex_unlock(&handle.mutex);
     Str result;
@@ -3483,11 +3587,10 @@ void* rut_helper_regex_adopt(void* database) {
     if (!storage || !db) return 0;
     auto& handle = *static_cast<RegexHandle*>(db);
     pthread_mutex_lock(&handle.mutex);
-    if (handle.closing || !handle.capture_program) {
+    if (handle.closing || !handle.capture_program || !handle.try_begin_scan()) {
         pthread_mutex_unlock(&handle.mutex);
         return 0;
     }
-    ++handle.active_scans;
     void* program = handle.capture_program;
     pthread_mutex_unlock(&handle.mutex);
     Str result;
@@ -3605,9 +3708,10 @@ void rut_helper_regex_free(void* db) {
         needle_size > size)
         return 0;
     if (!needle_size) return 1;
-    for (i64 i = 0; i < needle_size; ++i)
-        if (text[size - needle_size + i] != needle[i]) return 0;
-    return 1;
+    const Str value{text, size};
+    const Str ending{needle, needle_size};
+    const auto first = value.len - ending.len;
+    return value.slice(first.value(), value.len.value()).eq(ending);
 }
 
 [[nodiscard]] u8 rut_helper_str_concat(
@@ -3615,16 +3719,24 @@ void rut_helper_regex_free(void* db) {
     if (!out_ptr || !out_size) return 0;
     *out_ptr = nullptr;
     *out_size = 0;
-    if (!parts || count <= 0 || count > 64) return 0;
-    Str checked_parts[64]{};
-    i64 size = 0;
+    static constexpr i64 kMaxParts = 64;
     static constexpr i64 kBudget = 262144;
-    for (i64 i = 0; i < count; ++i) {
-        if (!Str::try_make(parts[i].ptr, parts[i].len, &checked_parts[i]) ||
-            (!checked_parts[i].ptr && checked_parts[i].len.value()) ||
-            checked_parts[i].len.value() > kBudget - size)
+    checked_index_range<kMaxParts> slots;
+    if (!parts || !decltype(slots)::try_make(count, &slots) || slots.size() == 0) return 0;
+    using ConcatLength = range_int<0, kBudget + 1>;
+    struct CheckedPart {
+        const char* ptr;
+        ConcatLength size;
+    };
+    CheckedPart checked_parts[kMaxParts];
+    ConcatLength size;
+    for (auto slot : slots) {
+        const auto& part = parts[slot.index()];
+        ConcatLength part_size;
+        if (!part_size.try_set(part.len) || (!part.ptr && part_size != 0) ||
+            !size.try_set_at_most(size + part_size, range_constant<kBudget>()))
             return 0;
-        size += checked_parts[i].len.value();
+        slot.at(checked_parts) = {part.ptr, part_size};
     }
     if (size == 0) {
         *out_ptr = "";
@@ -3632,22 +3744,23 @@ void rut_helper_regex_free(void* db) {
     }
     auto* storage = static_cast<SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
-    range_int<0, 262145> physical_size;
-    if (!physical_size.try_set(size) || !storage || !storage->backend.pool ||
-        storage->space_used() > (range_int<262144, 262145>{} - physical_size).to_u64() ||
+    if (!storage || !storage->backend.pool ||
+        storage->space_used() > (range_constant<kBudget>() - size).to_u64() ||
         (!storage->current && !storage->init(storage->backend.pool)))
         return 0;
-    void* raw_storage = storage->alloc(physical_size);
+    void* raw_storage = storage->alloc(size);
     if (!raw_storage) return 0;
-    auto* result = ::new (raw_storage) char[physical_size.index()];
-    i64 offset = 0;
-    for (i64 i = 0; i < count; ++i) {
-        if (checked_parts[i].len.value())
-            __builtin_memcpy(result + offset, checked_parts[i].ptr, checked_parts[i].len.to_u64());
-        offset += checked_parts[i].len.value();
+    auto* result = ::new (raw_storage) char[size.index()];
+    // The admitted sum bounds each copy and cursor step within the new array.
+    auto* cursor = result;
+    for (auto slot : slots) {
+        const auto& part = slot.at(checked_parts);
+        if (part.size == 0) continue;
+        __builtin_memcpy(cursor, part.ptr, part.size.to_u64());
+        cursor += part.size.index();
     }
     *out_ptr = result;
-    *out_size = size;
+    *out_size = size.value();
     return 1;
 }
 
@@ -3675,7 +3788,8 @@ extern "C" u32 rut_helper_regex_scratch_cache_entry_count_for_test() {
 extern "C" u32 rut_helper_regex_scratch_cache_count_for_test() {
     pthread_mutex_lock(&g_regex_cache_list_mutex);
     u32 count = 0;
-    for (RegexScratchCache* cache = g_regex_caches; cache != nullptr; cache = cache->next) count++;
+    for (RegexScratchCache* cache = g_regex_caches; cache != nullptr; cache = cache->next)
+        if (!try_add_to(&count, decltype(count){1})) break;
     pthread_mutex_unlock(&g_regex_cache_list_mutex);
     return count;
 }
@@ -3701,12 +3815,12 @@ void rut_helper_str_trim_prefix(
     *out_ptr = s;
     *out_len = s_len;
     if (pfx_len == 0 || pfx_len > s_len) return;
-    bool equal = true;
-    for (i64 i = 0; i < pfx_len; ++i)
-        if (s[i] != pfx[i]) equal = false;
-    if (equal) {
-        *out_ptr = s + pfx_len;
-        *out_len = s_len - pfx_len;
+    const Str value{s, s_len};
+    const Str prefix{pfx, pfx_len};
+    if (value.slice(0, prefix.len.value()).eq(prefix)) {
+        const Str remainder = value.slice(prefix.len.value(), value.len.value());
+        *out_ptr = remainder.ptr;
+        *out_len = remainder.len.value();
     }
 }
 
@@ -3725,10 +3839,10 @@ void rut_helper_str_trim_suffix(const char* s,
     *out_ptr = s;
     *out_len = s_len;
     if (suffix_len == 0 || suffix_len > s_len) return;
-    bool equal = true;
-    for (i64 i = 0; i < suffix_len; ++i)
-        if (s[s_len - suffix_len + i] != suffix[i]) equal = false;
-    if (equal) *out_len = s_len - suffix_len;
+    const Str value{s, s_len};
+    const Str ending{suffix, suffix_len};
+    const auto first = value.len - ending.len;
+    if (value.slice(first.value(), value.len.value()).eq(ending)) *out_len = first.value();
 }
 
 // JSON workspace is shard-thread local and cannot escape a synchronous helper.
@@ -3740,12 +3854,16 @@ namespace {
 [[nodiscard]] bool b64url_decode(Str in, char* out, i64 cap, i64* out_len) {
     if (!out_len) return false;
     *out_len = 0;
-    if (cap < 0 || (cap && !out) || (in.len.value() && !in.ptr)) return false;
+    StrLength capacity;
+    if (!capacity.try_set(cap) || (cap && !out) || (in.len.value() && !in.ptr)) return false;
+    StrLength written;
     if (in.len.value() % 4 == 1) return false;
     u32 acc = 0;
-    u32 bits = 0;
-    for (i64 i = 0; i < in.len.value(); ++i) {
-        const char c = in.ptr[i];
+    range_int<0, 8> bits;
+    for (StrLength cursor; cursor < in.len.value();) {
+        range_int<0, INT64_MAX> slot;
+        if (!slot.try_set(cursor.value())) RUT_TRAP("Base64URL input cursor invariant violated");
+        const char c = in.ptr[slot.index()];
         u32 value = 0;
         range_int<'A', 'Z' + 1> upper;
         range_int<'a', 'z' + 1> lower;
@@ -3762,18 +3880,26 @@ namespace {
             value = 63;
         else
             return false;
-        acc = (acc << 6) | value;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (*out_len == cap) return false;
-            const u8 byte = bounded_remainder<256>(acc >> bits).to<u8>();
-            __builtin_memcpy(out + *out_len, &byte, 1);
-            ++*out_len;
+        acc = wrapping_shift_left<6>(acc) | value;
+        const auto accumulated = bits + range_constant<6>();
+        if (accumulated >= 8) {
+            bits = accumulated.max(range_constant<8>()) - range_constant<8>();
+            range_int<0, INT64_MAX> output_slot;
+            if (written >= capacity.value()) return false;
+            if (!output_slot.try_set(written.value()))
+                RUT_TRAP("Base64URL output cursor invariant violated");
+            const u8 byte = bounded_remainder<256>(acc >> bits.value()).to<u8>();
+            __builtin_memcpy(out + output_slot.index(), &byte, 1);
+            written = output_slot + range_constant<1>();
+            *out_len = written.value();
+        } else {
+            bits = accumulated.min(range_constant<7>());
         }
+        if (!cursor.try_set_at_most(slot + range_constant<1>(), in.len))
+            RUT_TRAP("Base64URL input length invariant violated");
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
-    if (bits != 0 && (acc & ((1u << bits) - 1u)) != 0) return false;
+    if (bits != 0 && (acc & ((1u << bits.value()) - 1u)) != 0) return false;
     return true;
 }
 
@@ -4279,7 +4405,8 @@ void oauth_string_result(json::Op op,
     if (!arena) return;
     auto* storage = arena;
     range_int<0, 262145> output_size;
-    if (!output_size.try_set(output.len) || storage->space_used() > 262144 - output_size.to_u64())
+    if (!output_size.try_set(output.len) ||
+        storage->space_used() > (range_constant<262144>() - output_size).to_u64())
         return;
     void* raw_storage = storage->alloc(output_size.to<u32>());
     if (!raw_storage) return;
@@ -4520,8 +4647,10 @@ extern "C" void rut_helper_json(void* conn,
         range_int<1, __int128_t{kMaxJsonResultBytes} + 1> requested_bytes;
         if (!requested_bytes.try_set(writer.len ? writer.len : 1)) return;
         const u64 charged_bytes = align_up<8>(requested_bytes).to_u64();
-        const u64 arena_used = arena->space_used();
-        if (arena_used > 262144 || charged_bytes > 262144 - arena_used) return;
+        range_int<0, 262145> arena_used;
+        if (!arena_used.try_set(arena->space_used()) ||
+            charged_bytes > (range_constant<262144>() - arena_used).to_u64())
+            return;
         // Large retained JSON values can use one request-owned bulk pool block.
         // Keep the per-result bound below its usable payload after the Arena header.
         // Allocate a byte even for empty strings so nullptr remains failure.
@@ -4619,7 +4748,7 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
     Fnv32Bits hash = 2166136261u;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash *= 16777619u;
+        hash = wrapping_mul(hash, Fnv32Bits{16777619u});
     }
     constexpr u64 kSignBit = u64{1} << 31;
     const auto low = bounded_remainder<kSignBit>(hash);
@@ -4632,7 +4761,7 @@ extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
     u64 hash = 14695981039346656037ULL;
     for (i64 i = 0; i < length; ++i) {
         hash ^= byte_value(data[i]);
-        hash *= 1099511628211ULL;
+        hash = wrapping_mul(hash, u64{1099511628211ULL});
     }
     return signed_wrapping_value(hash);
 }
@@ -4658,15 +4787,17 @@ extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
         (!data && length) || (!delimiter && delimiter_length))
         return -1;
     if (delimiter_length == 0) return start;
-    const i64 remaining = length - start;
-    if (delimiter_length > remaining) return -1;
-    const auto* found =
-        reinterpret_cast<const char*>(memmem(data + start, remaining, delimiter, delimiter_length));
+    range_int<0, __int128_t{INT32_MAX} + 1> extent;
+    range_int<0, INT32_MAX> source_slot;
+    if (!extent.try_set(length) || !source_slot.try_set(start)) return -1;
+    const auto remaining = (extent - source_slot).max(range_constant<0>());
+    if (delimiter_length > remaining.value()) return -1;
+    const auto* found = reinterpret_cast<const char*>(
+        memmem(data + source_slot.index(), remaining.to_u64(), delimiter, delimiter_length));
     if (!found) return -1;
-    const i64 offset = found - data;
-    range_int<0, __int128_t{INT32_MAX} + 1> checked;
-    if (!checked.try_set(offset)) return -1;
-    return checked.to<decltype(start)>();
+    range_int<0, INT32_MAX> result;
+    if (!result.try_set(found - data)) return -1;
+    return result.to<decltype(start)>();
 }
 
 extern "C" void* rut_helper_collect_new(void* conn,

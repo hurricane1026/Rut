@@ -15,7 +15,8 @@ static constexpr i64 kCallLivenessWordRounding = kCallLivenessWordBits - 1;
 // edges, not to the block containing the phi. Compiler scratch is arena-owned;
 // this does not enlarge the runtime's bounded continuation frame.
 inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
-    if (!saved || !fn.values || !fn.blocks || fn.value_count > kCallLivenessMaxValueCount ||
+    range_int<0, kCallLivenessMaxValueCount + 1> value_count;
+    if (!saved || !fn.values || !fn.blocks || !value_count.try_set(fn.value_count) ||
         fn.block_count > kCallLivenessMaxBlockCount)
         return false;
     // Only cross-block values and values in call-containing blocks can cross
@@ -24,12 +25,16 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     auto* indices = arena.alloc_array<u32>(fn.value_count);
     auto* candidates = arena.alloc_array<u32>(fn.value_count);
     if (!indices || !candidates) return false;
-    u32 candidate_count = 0;
+    range_int<0, kCallLivenessMaxValueCount + 1> candidate_count;
     const auto admit = [&](ValueId id) {
         if (id == kNoValue || id.id >= fn.value_count) return false;
         if (!indices[id.id]) {
-            candidates[candidate_count] = id.id;
-            indices[id.id] = ++candidate_count;
+            range_int<1, kCallLivenessMaxValueCount + 1> next;
+            if (!next.try_set_at_most(candidate_count + range_constant<1>(), value_count))
+                return false;
+            candidates[(next - range_constant<1>()).index()] = id.id;
+            indices[id.id] = next.to<decltype(fn.value_count)>();
+            candidate_count = next;
         }
         return true;
     };
@@ -50,10 +55,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             if (call && inst.result != kNoValue && !admit(inst.result)) return false;
         }
     }
-    range_int<0, kCallLivenessMaxValueCount + 1> candidate_count_range;
-    if (!candidate_count_range.try_set(candidate_count)) return false;
     const auto kWordCount =
-        (candidate_count_range + range_int<kCallLivenessWordRounding, kCallLivenessWordBits>{})
+        (candidate_count + range_int<kCallLivenessWordRounding, kCallLivenessWordBits>{})
             .divided_by<kCallLivenessWordBits>();
     if (kWordCount == 0) return true;
     range_int<0, kCallLivenessMaxBlockCount + 1> block_count;
@@ -108,10 +111,11 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     bool changed = true;
     while (changed) {
         changed = false;
-        for (u32 n = fn.block_count; n > 0; --n) {
-            const u32 b = n - 1;
+        if (block_count == 0) break;
+        auto block_slot = block_count.max(range_constant<1>()) - range_constant<1>();
+        do {
             for (u32 w = 0; w < kWords; ++w) live[w] = 0;
-            const auto* term = fn.blocks[b].terminator();
+            const auto* term = fn.blocks[block_slot.index()].terminator();
             if (!term) return false;
             i64 targets[2]{};
             i64 successors = 0;
@@ -126,12 +130,12 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 if (!fn.has_explicit_resume_blocks) return false;
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term->imm.i64_val)) return false;
-                const auto next_state =
+                const auto decoded_state =
                     bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
-                if (next_state.value() == 0 || next_state.value() > fn.yield_count ||
-                    next_state.value() >= Function::kMaxResumeBlocks)
+                range_int<1, Function::kMaxResumeBlocks> next_state;
+                if (!next_state.try_set(decoded_state.value()) || next_state > fn.yield_count)
                     return false;
-                targets[0] = fn.resume_blocks[next_state.index()];
+                targets[0] = next_state.at(fn.resume_blocks);
                 successors = 1;
             }
             for (i64 edge = 0; edge < successors; ++edge) {
@@ -149,7 +153,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     const auto& phi = next.insts[i];
                     if (phi.op != Opcode::Phi) continue;
                     for (u32 incoming = 0; incoming < 2; ++incoming)
-                        if (phi.imm.block_targets[incoming].id == b) {
+                        if (block_slot == phi.imm.block_targets[incoming].id) {
                             const auto id = phi.operands[incoming];
                             if (id == kNoValue || id.id >= fn.value_count) return false;
                             set(live, id.id);
@@ -157,7 +161,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 }
             }
             for (u32 w = 0; w < kWords; ++w) {
-                const auto kBlockOffset = range_int{b} * kWordCount;
+                const auto kBlockOffset = block_slot * kWordCount;
                 const auto kOffset = kBlockOffset + range_int{w};
                 outputs[kOffset.index()] = live[w];
                 const u64 kValue = uses[kOffset.index()] | (live[w] & ~defs[kOffset.index()]);
@@ -166,7 +170,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     changed = true;
                 }
             }
-        }
+        } while (block_slot.try_decrement());
     }
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto kBlockOffset = range_int{b} * kWordCount;
@@ -175,8 +179,11 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             live[w] = outputs[kOffset.index()];
         }
         const auto& block = fn.blocks[b];
-        for (u32 n = block.inst_count; n > 0; --n) {
-            const auto& inst = block.insts[n - 1];
+        const auto inst_count = range_int{block.inst_count};
+        if (inst_count == 0) continue;
+        auto inst_slot = inst_count.max(range_constant<1>()) - range_constant<1>();
+        do {
+            const auto& inst = block.insts[inst_slot.index()];
             if (inst.result != kNoValue && indices[inst.result.id]) {
                 range_int<1, kCallLivenessMaxValueCount + 1> compact;
                 if (!compact.try_set(indices[inst.result.id])) return false;
@@ -189,16 +196,17 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             // Poll/resume reuses the call arguments too, even when no later
             // source instruction refers to them.
             if (is_http_call(inst) || is_http_race(inst)) {
-                for (u32 v = 0; v < candidate_count; ++v) {
-                    range_int<0, kCallLivenessMaxValueCount + 1> value;
-                    if (!value.try_set(v)) return false;
-                    const auto kWord = value.divided_by<64>();
+                for (range_int<0, kCallLivenessMaxValueCount + 1> value;
+                     value < candidate_count.value();) {
+                    const auto slot = value.min(range_constant<kCallLivenessMaxValueCount - 1>());
+                    const auto kWord = slot.divided_by<kCallLivenessWordBits>();
                     if (live[kWord.index()] &
-                        (u64(1) << bounded_remainder<64>(value.to_u64()).value()))
-                        saved[candidates[v]] = 1;
+                        (u64(1) << bounded_remainder<kCallLivenessWordBits>(slot.to_u64()).value()))
+                        saved[candidates[slot.index()]] = 1;
+                    value = slot + range_constant<1>();
                 }
             }
-        }
+        } while (inst_slot.try_decrement());
     }
     return true;
 }

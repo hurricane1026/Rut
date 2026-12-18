@@ -32,7 +32,10 @@ struct ConnectionExecution {
 };
 
 constexpr u64 invariant_bit(ConnectionInvariant invariant) {
-    return u64{1} << static_cast<u8>(invariant);
+    range_int<0, 64> bit;
+    // An invalid invariant must never look like a clean (zero) violation mask.
+    if (!bit.try_set(u8(invariant))) return ~u64{0};
+    return u64{1} << bit.to_u64();
 }
 
 const char* connection_invariant_name(ConnectionInvariant invariant);

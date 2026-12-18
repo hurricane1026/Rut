@@ -66,10 +66,14 @@ struct IoUringRingSizes {
 
 // Smallest power of two >= n; saturates at 2^31 (the largest u32 power of two).
 constexpr u32 io_uring_next_pow2(u32 n) {
-    u32 p = 1;
-    // RUT_INTEGER_RANGE: the shifted power of two starts below 2^31.
-    while (p < n && p < (1u << 31)) p <<= 1;
-    return p;
+    constexpr i64 kLimit = 1LL << 31;
+    range_int<1, kLimit + 1> power;
+    while (power < range_int{n}.value() && power < kLimit) {
+        const auto next = power.scaled_by<2>();
+        if (!power.try_set(next.value()))
+            return range_constant<kLimit>().to<decltype(IoUringRingSizes::sq_entries)>();
+    }
+    return power.to<decltype(IoUringRingSizes::sq_entries)>();
 }
 
 constexpr IoUringRingSizes io_uring_ring_sizes(u32 capacity) {

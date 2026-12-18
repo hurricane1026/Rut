@@ -106,33 +106,50 @@ struct YieldHeap {
     const Entry& top() const { return entries[0]; }
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
-        if (capacity == 0 ||
-            size >= range_int{capacity}.template to<i64>() + range_int{256}.template to<i64>())
-            return false;
-        i64 i = size++;
-        entries.data()[i] = {deadline_ns, handler_gen, conn_id};
-        sift_up(i);
+        const auto limit = range_int{capacity} + range_constant<256>();
+        if (capacity == 0 || limit <= size) return false;
+        yield_heap::Index position;
+        if (!position.try_set(size)) RUT_TRAP("yield heap insertion is not a writable index");
+        if (position > entries.size()) RUT_TRAP("yield heap exceeds mapped capacity");
+        const auto next =
+            yield_heap::advance_count(position, yield_heap::checked_count(entries.size()));
+        entries.data()[position.index()] = {deadline_ns, handler_gen, conn_id};
+        size = next.value();
+        sift_up(position);
         return true;
     }
 
     [[nodiscard]] i64 remove_by_conn(i64 conn_id) {
-        return yield_heap::remove_by_conn(entries.data(), &size, conn_id);
+        const auto count = checked_size();
+        i64 native_size = count.value();
+        const auto removed = yield_heap::remove_by_conn(entries.data(), &native_size, conn_id);
+        size = native_size;
+        return removed;
     }
 
     void pop() {
         if (size == 0) return;
-        entries[0] = entries.data()[--size];
+        const auto remaining = checked_size().max(range_constant<1>()) - range_constant<1>();
+        entries[0] = entries.data()[remaining.index()];
+        size = remaining.value();
         yield_heap::sift_down(entries.data(), size, 0);
     }
 
 private:
-    void sift_up(i64 i) {
+    [[nodiscard]] yield_heap::Count checked_size() const {
+        const auto count = yield_heap::checked_count(size);
+        if (count > entries.size()) RUT_TRAP("yield heap exceeds mapped capacity");
+        return count;
+    }
+
+    void sift_up(yield_heap::Index i) {
         while (i > 0) {
-            const i64 parent = (i - 1) / 2;
-            if (entries.data()[parent].deadline_ns <= entries.data()[i].deadline_ns) break;
-            Entry tmp = entries.data()[parent];
-            entries.data()[parent] = entries.data()[i];
-            entries.data()[i] = tmp;
+            const auto parent = (i.max(range_constant<1>()) - range_constant<1>()).divided_by<2>();
+            if (entries.data()[parent.index()].deadline_ns <= entries.data()[i.index()].deadline_ns)
+                break;
+            Entry tmp = entries.data()[parent.index()];
+            entries.data()[parent.index()] = entries.data()[i.index()];
+            entries.data()[i.index()] = tmp;
             i = parent;
         }
     }
@@ -207,6 +224,7 @@ public:
     ConnGenerationTable conn_generations;
     MappedArray<ConnectionSlotIndex> free_stack;
     u32 free_top = 0;
+    ConnectionSlotCount handler_retired_count;
 
     u32 keepalive_timeout = kDefaultKeepaliveTimeout;
     u32 upstream_timeout = kDefaultUpstreamTimeout;
@@ -266,6 +284,7 @@ public:
             free_stack[i] = checked_connection_slot(i, capacity);
         }
         free_top = capacity;
+        handler_retired_count = {};
         connection_capacity = capacity;
         return {};
     }
@@ -273,6 +292,7 @@ public:
     void destroy_slot_storage() {
         connection_capacity = 0;
         free_top = 0;
+        handler_retired_count = {};
         conn_generations.destroy();
         backend.destroy_state_storage();
         yield_heap.destroy();
@@ -283,6 +303,12 @@ public:
     bool set_capture(CaptureRing* ring) {
         capture_ring = ring;
         if (!ring) return true;
+        size_t bytes;
+        if (!detail::try_capture_mapping_bytes<kCaptureSliceSize>(range_int{connection_capacity},
+                                                                  &bytes)) {
+            capture_ring = nullptr;
+            return false;
+        }
         if (!capture_region_.initialized()) {
             if (!capture_region_.init_lazy(connection_capacity)) {
                 capture_ring = nullptr;
@@ -291,7 +317,9 @@ public:
         }
         for (u32 i = 0; i < connection_capacity; i++) {
             if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_region_[i];
+                conns[i].capture_buf =
+                    &capture_region_
+                         .data()[checked_connection_slot(i, connection_capacity).index()];
         }
         return true;
     }
@@ -513,8 +541,10 @@ public:
     }
 
     u32 active_count() const {
-        return wrapping_sub(range_int{connection_capacity}.template to<u32>(),
-                            range_int{free_top}.template to<u32>());
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        const auto available = checked_connection_count(free_top, capacity.value());
+        return active_connection_count(capacity, available, handler_retired_count)
+            .template to<decltype(free_top)>();
     }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
@@ -670,6 +700,7 @@ public:
     // --- CRTP implementations (no if constexpr — epoll only) ---
 
     Connection* alloc_conn_impl() {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (free_top == 0) return nullptr;
         SliceLease rs = pool.alloc_lease();
         if (!rs) return nullptr;
@@ -681,7 +712,8 @@ public:
         decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
-            id = free_stack[--free_top].template to<decltype(Connection::id)>();
+            id = pop_connection_slot(free_stack.data(), &free_top, capacity)
+                     .template to<decltype(Connection::id)>();
             if (conn_generations.acquire(id)) {
                 acquired = true;
                 break;
@@ -701,7 +733,9 @@ public:
         conns[id].json_arena.backend.pool = &pool;
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized()) conns[id].capture_buf = &capture_region_[id];
+        if (capture_region_.initialized())
+            conns[id].capture_buf =
+                &capture_region_.data()[checked_connection_slot(id, connection_capacity).index()];
         return &conns[id];
     }
 
@@ -714,6 +748,7 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         close_response_splice_pipe(c);
         c.json_arena.destroy();
@@ -743,7 +778,12 @@ public:
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
         if (!gen_exhausted)
-            free_stack[free_top++] = checked_connection_slot(cid, connection_capacity);
+            publish_reclaimed_connection_slot(free_stack.data(),
+                                              &free_top,
+                                              handler_retired_count,
+                                              capacity,
+                                              checked_connection_slot(cid, connection_capacity),
+                                              range_int{c.handler_gen});
     }
 
     static constexpr i64 kResponseSpliceMinimum = 65'536L;
@@ -864,7 +904,8 @@ public:
         // ready connections can run before this owner gets another turn.
         for (u32 calls = 0; calls < 4; ++calls) {
             const bool writing = r.segment_len != 0;
-            if (!writing && c.resp_body_remaining < 0) {
+            range_int<0> body_remaining;
+            if (!writing && !body_remaining.try_set(c.resp_body_remaining)) {
                 this->close_conn(c);
                 return;
             }
@@ -876,10 +917,9 @@ public:
                 this->close_conn(c);
                 return;
             }
-            const i64 want = writing ? (segment_len - segment_sent).value()
-                                     : (c.resp_body_remaining < kResponseSpliceChunkSize
-                                            ? c.resp_body_remaining
-                                            : kResponseSpliceChunkSize);
+            const i64 want =
+                writing ? (segment_len - segment_sent).value()
+                        : body_remaining.min(range_constant<kResponseSpliceChunkSize>()).value();
             SegmentSize requested;
             if (!requested.try_set(want)) {
                 this->close_conn(c);
@@ -909,23 +949,16 @@ public:
                 this->close_conn(c);
                 return;
             }
-            if (!writing &&
-                (r.body_bytes < 0 || range_int{n}.template to<i64>() > INT64_MAX - r.body_bytes)) {
-                this->close_conn(c);
-                return;
-            }
             if (writing) {
-                if (range_int{n}.template to<i64>() > INT64_MAX - c.resp_body_sent) {
-                    this->close_conn(c);
-                    return;
-                }
+                i64 body_sent_after = c.resp_body_sent;
                 i64 sent_after = 0;
-                if (!(segment_sent + completed).to(&sent_after) || sent_after > r.segment_len) {
+                if (body_sent_after < 0 || !try_add_to(&body_sent_after, completed.value()) ||
+                    !(segment_sent + completed).to(&sent_after) || sent_after > r.segment_len) {
                     this->close_conn(c);
                     return;
                 }
                 r.segment_sent = sent_after;
-                c.resp_body_sent += range_int{n}.template to<i64>();
+                c.resp_body_sent = body_sent_after;
                 if (r.segment_sent == r.segment_len) r.segment_len = r.segment_sent = 0;
                 if (r.segment_len == 0 && c.resp_body_remaining == 0) {
                     const i32 pipe_read = r.pipe_read, pipe_write = r.pipe_write;
@@ -940,14 +973,17 @@ public:
                     return;
                 }
             } else {
-                r.segment_len = completed.value();
-                r.segment_sent = 0;
-                r.body_bytes += range_int{r.segment_len}.template to<i64>();
-                if (range_int{r.segment_len}.template to<i64>() > c.resp_body_remaining) {
+                range_int<0> remaining_after;
+                i64 body_bytes_after = r.body_bytes;
+                if (body_bytes_after < 0 || !try_add_to(&body_bytes_after, completed.value()) ||
+                    !remaining_after.try_set((body_remaining - completed).value())) {
                     this->close_conn(c);
                     return;
                 }
-                c.resp_body_remaining -= range_int{r.segment_len}.template to<i64>();
+                r.segment_len = completed.value();
+                r.segment_sent = 0;
+                r.body_bytes = body_bytes_after;
+                c.resp_body_remaining = remaining_after.value();
             }
             timer.refresh(&c,
                           c.state == ConnState::Proxying ? upstream_timeout : keepalive_timeout);
@@ -1163,7 +1199,6 @@ public:
     void disarm_yield_timer(Connection& conn) {
         if (!conn.yield_armed) return;
         conn.yield_armed = false;
-        conn.yield_timer_gen++;
         timer.remove(&conn);
         if (yield_heap.remove_by_conn(conn.id) > 0) rearm_yield_timerfd();
     }

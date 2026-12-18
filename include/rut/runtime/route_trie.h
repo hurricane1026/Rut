@@ -100,8 +100,10 @@ struct TrieNode {
         u16 method_mask = 0;
 
         bool push(u16 child) {
-            if (full()) return false;
-            data[len++] = child;
+            range_int<0, kMaxChildren> slot;
+            if (!slot.try_set(len)) return false;
+            len = (slot + range_constant<1>()).to<decltype(len)>();
+            slot.at(data) = child;
             return true;
         }
         u16& operator[](u32 i) { return data[i]; }

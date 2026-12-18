@@ -1,0 +1,147 @@
+Range-carrying JSON cursors and writer progression (2026-12-13)
+=============================================================
+
+Migrate JSON byte cursor, codec, writer, node/depth and query progression to
+range_int. All 31 previously unproved native arithmetic positions in json.h
+disappear, with no new core range_int API, dependency, DSL syntax/semantics,
+arithmetic proof annotation or detector exemption. DESIGN.md records the
+storage/cursor contract. The historical whole-project inventory remains open.
+
+Byte indices, endpoints and native interfaces
+--------------------------------------------
+A readable ByteIndex is [0,INT64_MAX); Cursor includes the nonnegative terminal
+INT64_MAX. Checked byte access requires both a valid backing view and position
+below its declared source length. Advance/consume derives index+1 in the wider
+endpoint domain. Document.p is now Cursor, with unchanged size/alignment/offset.
+Literal matching uses a temporary cursor and commits only after the entire
+word agrees; it never computes a potentially unrepresentable p+token_length.
+Number, whitespace, delimiter and JSON-pointer progression use the same typed
+boundary. Saved parser positions stay typed.
+
+Native hex4/scalar/decode i64* cursor interfaces remain available. Admit native
+state, execute typed internal helpers, and publish partial advancement on both
+success and failure. Preserve rejection of negative/past-end states, null
+arguments, malformed UTF-8/UTF-16, overlongs, surrogates and out-of-range values.
+Four-hex/continuation counters and the 21-bit UTF-8 accumulator retain ranges;
+accumulation uses checked typed multiply/add instead of native cp<<6. A separate
+surrogate lookahead commits its two bytes only when both markers match, keeping
+malformed-pair cursor publication identical. The named CodePoint alias preserves
+the existing u32 Unicode output ABI; its RUT_32BIT declaration documents width,
+not an arithmetic safety exemption. The numeric proof comes from range witnesses.
+
+Writer and traversal
+--------------------
+Keep Writer's native signed fields and aggregate layout, preserving rejection
+of negative cap/len. put admits the old position as ByteIndex before publishing
+its typed next length. text admits capacity/used and computes typed remaining
+space before any output. If the whole text does not fit, it fails without
+changing bytes/length. Empty text at the full INT64_MAX endpoint remains valid.
+Forward byte copying retains source/destination body indices and next endpoints,
+preserving overlapping input/output behavior rather than substituting memcpy
+or memmove. Codec failures retain their previous partial UTF-8 output prefixes,
+ok flags and final/partial native cursor observations.
+
+Node count publication uses an admitted body index before +1. Recursive child
+depth similarly admits the parent before increment: an artificial INT64_MAX
+parent needing a child now fails instead of overflowing, while a leaf at that
+permitted depth remains valid. Child-size accumulation is bounded by node count;
+a corrupt cyclic child chain returns zero instead of permitting unbounded count
+growth. Array-index countdowns and JSON-pointer scans remain typed. This is not
+a new complete graph-validation API; other graph operations keep their existing
+valid parsed-tree preconditions.
+
+Default and caller-owned workspaces keep their existing limit behavior. No new
+8 KiB/64-depth ceiling is imposed on configured larger workspaces. Stored Node,
+Writer and Document layouts do not change; Document.p's C++ field type becomes
+range_int, while the native decoder interfaces stay unchanged. No new allocation
+or ownership/callback behavior is introduced.
+
+Verification
+------------
+Native Clang 22 Debug rut/test_json/test_jwt_claims/test_consumer_registry/
+test_public_key/test_jwt_hs256_issue builds passed with pinned static OpenSSL,
+JIT/eBPF disabled. Final executions:
+  JSON:                22 tests /   404 checks
+  JWT claims:          18 tests / 3,898 checks
+  consumer registry:   12 tests /   280 checks
+  public keys:         17 tests / 2,658 checks
+  JWT HS256 issue:      7 tests /   332 checks
+Total: 76 passes / 7,572 checks. Three new JSON cases cover partial native
+cursor/codepoint observations, malformed surrogate lookahead, partial UTF-8
+writer failure, forward overlap, transactional text refusal, signed terminal
+endpoints, depth overflow refusal and corrupt size traversal. Existing cases
+cover configured 32 KiB/depth-96 workspaces, malformed JSON/Unicode, immutable
+updates and sparse source offsets above u32. Full frontend/network/integration
+and other crypto suites were not repeated. Runtime no-C++ dependency CTest,
+lexical, changed-region clang-format 20.1.8 and diff checks passed.
+
+Full production integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed (55,158 unsafe diagnosed / 48,150
+safe accepted). New/changed arithmetic, conversions and indexing pass without
+new arithmetic annotations or migration-baseline expansion.
+
+Clang 22 ASan/UBSan/bounds compiles the complete before/after JSON headers in
+separate namespaces, using shared unchanged core/runtime types. Default-char
+and unsigned-char modes each passed:
+  1,293,138 scalar cases
+  1,638,400 hex decoder cases
+  3,343,296 quote/decode cases
+    308,514 writer overlap/invalid-state/endpoint cases
+      5,181 document cases
+Scalar/quote/decode coverage includes every legal Unicode scalar and its raw
+UTF-8/UTF-16 escaped encoding, all two-byte combinations, every hex value with
+prefix lengths/cursor positions, deterministic random bytes, malformed/truncated
+surrogates and output capacities. Independently constructed encodings and known
+code points verify accepted values. Compare acceptance, partial cursor/codepoint,
+output bytes/len/ok, including failure and input/output overlap.
+
+Document coverage compares all node kind/start/end/child/next/key facts, count,
+position and validity on success and failure; accepted trees additionally compare
+pointer lookup, child count/indexing and serialization under multiple capacities.
+Inputs include malformed grammar, duplicate escaped keys, prefixes, generated
+objects/random bytes, 20 KiB input in external buffers, depth boundaries 64/80/
+96/97 and node-capacity boundaries. Old corrupt cyclic/depth-overflow states are
+not executed as differential inputs; the newly hardened refusals are native
+regression cases. Source/output sparse mappings above 4 GiB and a real wide
+Document whitespace/take cursor pass under sanitizers. INT64_MAX terminal states
+are exercised without allocating an INT64_MAX-sized buffer.
+
+Compile-time assertions confirm before/after Writer/Document size/alignment and
+Document p/valid offsets. Only the JSON header/harness are sanitizer-instrumented;
+shared runtime archives are not a whole-runtime sanitizer build. Cloud/macOS,
+full LLVM/JIT execution, enabled kernel eBPF and whole-runtime sanitizer suites
+were not run. No timing, zero-overhead or whole-CI performance claim is made.
+
+Inventory
+---------
+3,957 -> 3,926 native arithmetic locations = 15 existing proof annotations +
+3,911 unannotated candidates. Source/column-normalized comparison removes exactly
+31 rows and adds none: twenty ++, one --, four binary +, three binary -, two +=,
+and one left shift. All removed locations belong to json.h; unchanged-file rows
+are identical. That header has no remaining native arithmetic candidates in
+this inventory; trusted view/storage/tree preconditions still apply.
+
+Current steps: 1,127 ++ / 102 -- = 1,229. Other totals: binary +/- 2,063; +=/-=
+288; multiplication 136; division 12; remainder 24; left shifts 144; right shifts
+13; unary negation two. These are unresolved proof candidates, not confirmed
+vulnerabilities; a passing migration gate does not prove all legacy math safe.
+
+Mapped member steps: 370 -> 361 (302 ++ / 59 --). Nine removed: six Document.p,
+two Writer.len and one Document.count. Historical purpose mapping leaves three
+parser/nesting member steps and eleven protocol/header/JSON/compression member
+steps. The resource/cache/ready-heap category remains zero. Historical AST
+metadata is mapped through diff hunks to current diagnostics, not re-extracted
+from all ASTs; the 499-row CSV remains historical. Captured-step obligations
+remain sixteen.
+
+Reproduce
+---------
+Build native runtime archives, extract evidence and set:
+  RUT_JSON_REPO=/path/to/checkout RUT_JSON_BUILD=/path/to/native-build \
+    bash run-probe.sh
+The script regenerates headers from archived prior source/current checkout,
+which must match manifest source hashes. run-tests.sh records final native
+commands. The gate driver has absolute local database/plugin paths requiring
+substitution on another machine. Every evidence/source/report/archive hash is
+recorded in the manifest.

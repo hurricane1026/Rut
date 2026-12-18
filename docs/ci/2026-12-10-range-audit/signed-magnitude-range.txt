@@ -1,0 +1,43 @@
+Carry the signed-magnitude proof with range_int
+
+try_signed_magnitude now admits an unsigned input into range_int<0> and keeps
+its [0,INT64_MAX] bound through range_constant<0>() - value. The negative result
+range is [-INT64_MAX,0], representable in i64; only the final scalar is published.
+The magnitude 2^63 is still handled separately for a negative sign by assigning
+INT64_MIN directly, without negating an unrepresentable positive i64. Positive
+2^63 and larger magnitudes fail without modifying the caller's output.
+
+Dependency layering
+range_int::try_set(u64) needs the low-level try_u64_to_i64 admission check.
+Its unchanged definition moves into integer_conversion_base.h, which does not
+include range_int. integer_conversion.h can then depend on range_int without
+a circular include. The public function names/signatures are unchanged; the
+benchmark explicitly includes integer_conversion.h for the helper it uses.
+No external dependency or allocator is introduced.
+
+Validation
+- Added constexpr and runtime tests for zero, both signs of INT64_MAX, the
+  signed-minimum magnitude, rejected positive minimum magnitude, UINT64_MAX
+  rejection, and unchanged output on failure.
+- Native Debug test_types, test_parse_integer and test_format_integer passed.
+  rut rebuilt and its no-C++ dependency check passed.
+- A separate UBSan probe compares 12 magnitude/sign boundary cases with an
+  independent i128 mathematical oracle, including 2^63+1; passed.
+- Native Clang 22 old/new helper assembly is byte-identical at -O2 and -O3.
+  This is a function-level comparison, not a whole-binary/other-compiler claim.
+- Lexical 32-bit, clang-format 20.1.8 and git diff --check passed.
+
+The full policy and independent runtime matcher results are recorded below.
+Cloud workflows, native macOS, broader runtime/sanitizer suites and other
+compiler builds were not run for this follow-up. Only the standalone boundary
+probe was sanitizer-instrumented. Earlier audit archives remain snapshots.
+
+Final audits
+Full policy gate passed: 144 production / 321 total compile commands, including
+both conversion headers; 353 tracked Linux production files observed, three
+native kqueue files excluded. No new annotation or baseline waiver was added.
+The former integer_conversion.h unary negation is absent from the inventory:
+4,836 native arithmetic sites = 15 annotations + 4,821 unannotated candidates.
+Unary-negation backlog is now 16. Existing 98,304 integer guard cases passed.
+The independent runtime matcher also passed all 76 TUs with zero findings and
+3,849 inventory locations (a different query population).

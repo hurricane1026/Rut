@@ -1,6 +1,7 @@
 #pragma once
 
-#include "rut/common/integer_conversion.h"
+#include "rut/common/integer_conversion_base.h"
+#include "rut/common/trap.h"
 
 #include <limits.h>
 
@@ -304,6 +305,22 @@ public:
         return range_int<Begin - (OtherEnd - 1), End - OtherBegin>(detail::kRangeProof, kResult);
     }
 
+    // Advance only when the successor belongs to this range. Widening the
+    // candidate by one is safe when the exclusive end fits in signed storage.
+    [[nodiscard]] constexpr bool try_increment()
+        requires(End <= INT64_MAX)
+    {
+        return try_set((*this + range_int<1, 2>{}).value());
+    }
+
+    // A reverse scan starts at the count. A successful step selects the
+    // preceding element, and failure leaves the lower bound unchanged.
+    [[nodiscard]] constexpr bool try_decrement()
+        requires(Begin > INT64_MIN)
+    {
+        return try_set((*this - range_int<1, 2>{}).value());
+    }
+
     template <i64 OtherBegin, __int128_t OtherEnd>
         requires(detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMin >= INT64_MIN &&
                  detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMax <= INT64_MAX)
@@ -343,6 +360,16 @@ constexpr auto bounded_remainder(u64 value) {
     return range_int<0, Divisor>(detail::kRangeProof, value % Divisor);
 }
 
+// A positive runtime divisor keeps a full-u64 remainder inside its declared
+// domain, while the result itself is always representable in signed i64.
+template <__int128_t End>
+[[nodiscard]] constexpr auto bounded_remainder(u64 value, range_int<1, End> divisor) {
+    range_int<0, End - 1> result;
+    if (!result.try_set(value % divisor.to_u64()))
+        RUT_TRAP("remainder exceeds positive divisor range");
+    return result;
+}
+
 // Division by two or more makes even the largest u64 quotient fit in i64.
 template <u64 Divisor>
     requires(Divisor >= 2)
@@ -355,6 +382,53 @@ constexpr auto bounded_quotient(u64 value) {
     constexpr u64 kSignBit = u64{1} << 63;
     const auto low = bounded_remainder<kSignBit>(bits);
     return bits < kSignBit ? low.value() : (range_int<INT64_MIN, INT64_MIN + 1>{} + low).value();
+}
+
+// Mutating steps first exclude the endpoint that cannot be updated. Their
+// arithmetic is representable even for a full signed-64-bit range, and the
+// resulting range widens back into the destination without a narrowing cast.
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End>& operator++(range_int<Begin, End>& value) {
+    range_int<Begin, End - 1> before;
+    if (!before.try_set(value.value())) RUT_TRAP("range_int increment exceeds upper bound");
+    value = before + range_constant<1>();
+    return value;
+}
+
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End> operator++(range_int<Begin, End>& value, int) {
+    const auto previous = value;
+    ++value;
+    return previous;
+}
+
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End>& operator--(range_int<Begin, End>& value) {
+    range_int<Begin + 1, End> before;
+    if (!before.try_set(value.value())) RUT_TRAP("range_int decrement exceeds lower bound");
+    value = before - range_constant<1>();
+    return value;
+}
+
+template <i64 Begin, __int128_t End>
+    requires(__int128_t{Begin} + 1 < End)
+constexpr range_int<Begin, End> operator--(range_int<Begin, End>& value, int) {
+    const auto previous = value;
+    --value;
+    return previous;
+}
+
+// Bit-pattern shifts retain unsigned modulo semantics. The count's entire
+// interval must fit the operand width, including after integer promotion.
+template <detail::WrappingInteger T, i64 Begin, __int128_t End>
+    requires(Begin >= 0 && End <= __int128_t{sizeof(T)} * __CHAR_BIT__)
+[[nodiscard, gnu::always_inline]] constexpr T wrapping_shift_left(T value,
+                                                                  range_int<Begin, End> distance) {
+    const T factor = T{1} << distance.value();
+    return wrapping_mul(value, factor);
 }
 
 }  // namespace rut

@@ -1,0 +1,88 @@
+Response-header classification range propagation
+Base: 7581e5bd4d5a4f7e80f4b40374e29113cdee2c6d
+Whole-project goal: ACTIVE. This checkpoint closes 11 positions, not the audit.
+
+Scope and inventory
+- response_read_deadline.h header classification closes 10 ++ and one binary +.
+- Native inventory 3383 -> 3372: 12 proof annotations + 3360 unannotated sites.
+- Remaining unannotated: binary +/-1910; +=/-=214; ++/--976(889++/87--);
+  multiplication103; division9; remainder24; left shifts109; right shifts13;
+  unary negation2. Nine native candidates remain in this header: buffer capacity,
+  combined-send extents and downstream accounting; this batch does not close them.
+- Historical member tracking 264 -> 263 (207++/56--): close ++out->count.
+  Captured scalar tracking retains16. No gate, annotation, exemption, baseline,
+  public signature, record layout, dependency or valid-domain restrictions.
+
+Implementation
+1. Admit the parser's physical 64-header count before indexing in four scans.
+   Loop indices carry [0,64), use at(), and compute termination in a wider range.
+   Count occurrences in bounded locals. Invalid stored header_count>64 fails
+   before any scan; ordinary parser-produced values retain behavior.
+2. The compact Content-Type view retains its native count field. Publish through
+   a [0,3) local: zero/no match; one/accepted or rejected first field; two/rejected
+   duplicate. Preserve the first accepted value on duplicate refusal. Canonical
+   length comparison uses raw.len-value.len==1 with range_int lengths. This
+   difference fits [-INT64_MAX,INT64_MAX] without a signed maximum +1 expression.
+3. Content-Range parser retains the i64 position/u64 output ABI and full-u64
+   decimal domain. Carry the cursor as a nonnegative full signed length; narrow
+   an in-span digit/separator position below INT64_MAX before adding one. Leave
+   both scalar outputs unchanged on failure, including numeric overflow. Retain
+   checked full-u64 decimal multiplication/addition and coherent range checks.
+4. Fixed-layout body and header-only timeout proofs count Server, Connection,
+   Date and Content-Type against physical header capacity. Preserve all existing
+   exact layout, field bytes, ownership, generation and lifecycle requirements.
+   DESIGN.md records these contracts. No allocations or new generic helper API.
+
+Verification
+- Clang22.1.8 Debug, JIT/eBPF off: build rut,test_network. Native filtered suites
+  response_header_ranges,response_buffering_runtime,response_read_deadline,
+  iouring_timeout_policy:234 tests /18861 checks,zero failures. The framework's
+  1503 skipped count denotes tests outside this filter, not failed tests.
+  Includes callback/send/timeout/retirement paths with existing simulated loop
+  backends; this is not a claim of complete real-kernel backend integration.
+- Two new retained regressions check the last physical header slot, duplicate
+  range/type rejection and failure-view publication, invalid counts65/UINT32_MAX,
+  UINT64_MAX parsing, max+1 refusal without publication and terminal cursor edges.
+- Both default/unsigned-char ASan/UBSan/bounds probes pass:
+  12339 numeric pairs,66592 header pairs,11675 accepted numeric parses,
+  16628 successful fixed-header owner checks,two invalid-count metadata cases,
+  902726 assertions each. Compare status,scalar cursor/value,classification tuple,
+  all view count/pointer/length fields and fixed-header classification publication,
+  including failure sentinels. Poison numeric tails after declared extent and
+  response array slots after header_count during calls.
+- Execute exact previous parse/classify/view/fixed-header-matches bodies from the
+  base header with namespace and identifier renaming only; current bodies come
+  from the real current header. Shared validators/range/policy code remains real
+  and unchanged. No result stubs. Enumerate every count0..64,every occupied range
+  position,16 field/layout mutations and both canonical modes; include full-u64
+  ranges,all256 first-byte values,all prefixes/positions of boundary strings and
+  10000 decimal integers. Some duplicate/invalid rows overlap intentionally.
+- The probe links the ordinary native rut_runtime archive for RouteConfig
+  construction; it is not whole-library sanitizer coverage. Header-only timeout
+  proof is exercised by native suites, not the standalone differential probe.
+- Full integer gate:144 production/321 total compile commands;103308 fixtures
+  (55158 unsafe diagnosed/48150 safe accepted),353 Linux sources seen and the same
+  three kqueue exclusions. No changed arithmetic,cast,index,address,mixed-sign,
+  type/parameter or result-publication failures. The first policy run caught an
+  existing signed length/unsigned sizeof comparison on a moved line; use a typed
+  signed constant for that comparison. The initial log is retained separately.
+  Lexical types,changed-region
+  clang-format20.1.8,diff and no-C++ runtime ELF dependency checks pass.
+
+Local performance evidence
+O3/NDEBUG,one pinned allowed CPU,externally visible noinline wrappers,8 alternating
+old/new trials,discard repeat0,seven-sample medians,200000 calls per trial. Complete
+classification and canonical content-type checks on manually constructed parser
+records; no kernel/JIT/network throughput claim.
+- 206,one header:32.838 ->32.843 ns/call(+0.02%).
+- 206,64 headers:85.855 ->92.122 ns/call(+7.30%,+6.27 ns).
+- Canonical Content-Type,one header:22.948 ->23.227 ns/call(+1.21%,+0.28 ns).
+- Canonical Content-Type,64 headers:85.566 ->97.161 ns/call(+13.55%,+11.60 ns).
+These local results record the bounded-scan safety cost explicitly. No uniform
+runtime speed improvement is claimed. Earlier CI batching remains unchanged.
+
+Limits
+Spans and lifetimes must describe real storage; the parser's full signed length
+range is retained,not physically exercised with multi-GiB buffers. Nine remaining
+header candidates and all3360 project candidates remain active audit work. No
+full-runtime sanitizer,TSAN,TLC,JIT or full production network suite is claimed.

@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/forward_preflight.h"
@@ -35,12 +36,86 @@
 namespace rut {
 
 namespace {
+// Preserve forward copy order when policy fields reference the destination pool.
+template <__int128_t End>
+void copy_policy_bytes(char* destination, const char* source, range_int<0, End> length) {
+    if (length == 0) return;
+    const auto* end = source + length.index();
+    for (; source != end; ++source) {
+        *destination = *source;
+        ++destination;
+    }
+}
+
+// Preflight every field before touching a policy record or its byte pool.
+template <i64 Capacity, i64 Fields>
+struct PolicyBytePlan {
+    static_assert(Fields > 0);
+    using Offset = range_int<0, __int128_t{Capacity} + 1>;
+    Offset offsets[Fields], lengths[Fields], end;
+
+    [[nodiscard]] bool prepare(Offset used, const Str (&fields)[Fields]) {
+        end = used;
+        range_int<0, Fields> i;
+        while (true) {
+            i.at(offsets) = end;
+            if (!i.at(lengths).try_set(i.at(fields).len.value()) ||
+                !end.try_set((end + i.at(lengths)).value()))
+                return false;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        return true;
+    }
+
+    template <bool BulkCopy>
+    void copy(char (&pool)[Capacity],
+              const Str (&fields)[Fields],
+              Str* const (&destinations)[Fields]) const {
+        range_int<0, Fields> i;
+        while (true) {
+            const auto length = i.at(lengths);
+            const auto offset = i.at(offsets);
+            char* out;
+            if (length > 0) {
+                range_int<0, Capacity> slot;
+                if (!slot.try_set(offset.value()))
+                    RUT_TRAP("Policy byte copy start outside prepared pool");
+                out = pool + slot.index();
+                if constexpr (BulkCopy) {
+                    __builtin_memcpy(out, i.at(fields).ptr, length.to_u64());
+                } else {
+                    copy_policy_bytes(out, i.at(fields).ptr, length);
+                }
+            } else {
+                out = pool + offset.index();
+            }
+            *i.at(destinations) = {out, length.value()};
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+    }
+};
+
+// Keep the original forward-copy and failure observations for route paths.
+[[nodiscard]] bool copy_route_path(const char* source, RouteEntry& destination) {
+    range_int<0, sizeof(RouteEntry::path)> length;
+    constexpr auto kLast = range_constant<sizeof(RouteEntry::path) - 1>();
+    while (length < kLast.value() && source[length.index()]) {
+        length.at(destination.path) = source[length.index()];
+        if (!length.try_set_at_most(length + range_constant<1>(), kLast)) return false;
+    }
+    if (source[length.index()] != '\0') return false;
+    length.at(destination.path) = '\0';
+    destination.path_len = length.to<decltype(RouteEntry::path_len)>();
+    return true;
+}
+
 bool allocate_timer_generation(i64& generation) {
     static std::atomic<i64> last_generation{0};
     i64 previous = last_generation.load(std::memory_order_relaxed);
     do {
-        if (previous >= INT64_MAX) return false;
-        generation = previous + 1;
+        range_int<0, INT64_MAX> current;
+        if (!current.try_set(previous)) return false;
+        generation = (current + range_constant<1>()).to<i64>();
     } while (
         !last_generation.compare_exchange_weak(previous, generation, std::memory_order_relaxed));
     return true;
@@ -54,24 +129,33 @@ bool allocate_timer_generation(i64& generation) {
                                           NativeTimerShard shard,
                                           bool one_shot) {
     range_int<1, sizeof(TimerEntry::name)> bounded_name;
-    if (timer_count >= kMaxTimers || !name || !bounded_name.try_set(name_len) || fn == nullptr ||
+    range_int<0, kMaxTimers> slot;
+    if (!slot.try_set(timer_count) || !name || !bounded_name.try_set(name_len) || fn == nullptr ||
         (interval_ms == 0 && one_shot))
         return false;
     const Str requested{name, bounded_name};
-    for (u32 i = 0; i < timer_count; ++i)
-        if (Str{timers[i].name, timers[i].name_len}.eq(requested)) return false;
+    range_int<0, kMaxTimers> i;
+    while (i < slot.value()) {
+        const auto& existing = i.at(timers);
+        if (Str{existing.name, existing.name_len}.eq(requested)) return false;
+        if (!i.try_set_at_most(i + range_constant<1>(), slot)) return false;
+    }
     if (timer_count == 0) {
         if (!allocate_timer_generation(timer_generation)) return false;
     }
-    TimerEntry& t = timers[timer_count];
-    for (i64 i = 0; i < bounded_name.value(); i++) t.name[i] = name[i];
+    TimerEntry& t = slot.at(timers);
+    range_int<0, sizeof(TimerEntry::name)> c;
+    while (c < bounded_name.value()) {
+        c.at(t.name) = name[c.index()];
+        if (!c.try_set_at_most(c + range_constant<1>(), bounded_name)) return false;
+    }
     t.name[bounded_name.index()] = '\0';
     t.name_len = bounded_name.to<decltype(t.name_len)>();
     t.fn = fn;
     t.interval_ms = interval_ms;
     t.one_shot = one_shot;
     t.shard = shard;
-    timer_count++;
+    timer_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -87,28 +171,37 @@ bool RouteConfig::refresh_timer_generation() {
     // These limits are the physical name storage and configured cache policy.
     range_int<0, sizeof(CacheInstanceEntry::name)> length;
     range_int<1, __int128_t{kMaxCacheCapacity} + 1> slots;
-    if (cache_instance_count >= kMaxCacheInstances || !length.try_set(name_len) ||
+    range_int<0, kMaxCacheInstances> slot;
+    if (!slot.try_set(cache_instance_count) || !length.try_set(name_len) ||
         !slots.try_set(capacity) || (!name && length.value() != 0))
         return false;
-    for (u32 i = 0; i < cache_instance_count; i++) {
-        const CacheInstanceEntry& e = cache_instances[i];
+    range_int<0, kMaxCacheInstances> i;
+    while (i < slot.value()) {
+        const CacheInstanceEntry& e = i.at(cache_instances);
         if (range_int{e.name_len}.value() == length.value()) {
             bool same = true;
-            for (i64 c = 0; c < length.value(); c++) {
-                if (e.name[c] != name[c]) {
+            range_int<0, sizeof(CacheInstanceEntry::name)> c;
+            while (c < length.value()) {
+                if (c.at(e.name) != name[c.index()]) {
                     same = false;
                     break;
                 }
+                if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
             }
             if (same) return false;
         }
+        if (!i.try_set_at_most(i + range_constant<1>(), slot)) return false;
     }
-    CacheInstanceEntry& e = cache_instances[cache_instance_count];
-    for (i64 i = 0; i < length.value(); i++) e.name[i] = name[i];
+    CacheInstanceEntry& e = slot.at(cache_instances);
+    range_int<0, sizeof(CacheInstanceEntry::name)> c;
+    while (c < length.value()) {
+        c.at(e.name) = name[c.index()];
+        if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
+    }
     e.name[length.index()] = '\0';
     e.name_len = length.to<NativeMetadataSize>();
     e.capacity = slots.to<NativeMetadataSize>();
-    cache_instance_count++;
+    cache_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -124,14 +217,20 @@ bool RouteConfig::is_routable_path(const char* path) {
 }
 
 bool RouteConfig::add_rs256_configuration(Str value) {
-    if (rs256_configuration_count > Rs256Policies::kMaxPolicies ||
+    range_int<0, __int128_t{Rs256Policies::kMaxPolicies} + 1> count;
+    if (!count.try_set(rs256_configuration_count) ||
         rs256_configuration_bytes_used > sizeof(rs256_configuration_bytes))
         return false;
-    for (u32 i = 0; i < rs256_configuration_count; ++i)
-        if (rs256_configurations[i].eq(value)) return true;
+    range_int<0, Rs256Policies::kMaxPolicies> slot;
+    range_int<0, __int128_t{Rs256Policies::kMaxPolicies} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return false;
+        if (slot.at(rs256_configurations).eq(value)) return true;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return false;
+    }
     range_int<0, sizeof(rs256_configuration_bytes) + 1> used;
     range_int<1, __int128_t{Rs256Policy::kMaxText} + 1> length;
-    if (!value.ptr || rs256_configuration_count == Rs256Policies::kMaxPolicies ||
+    if (!value.ptr || !slot.try_set(count.value()) ||
         !used.try_set(rs256_configuration_bytes_used) || !length.try_set(value.len.value()))
         return false;
     const auto next_used = used + length;
@@ -139,20 +238,27 @@ bool RouteConfig::add_rs256_configuration(Str value) {
         return false;
     char* out = rs256_configuration_bytes + used.index();
     __builtin_memcpy(out, value.ptr, length.to_u64());
-    rs256_configurations[rs256_configuration_count++] = {out, length.value()};
+    slot.at(rs256_configurations) = {out, length.value()};
+    rs256_configuration_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     rs256_configuration_bytes_used = next_used.to<NativeMetadataSize>();
     return true;
 }
 
 bool RouteConfig::add_es256_configuration(Str value) {
-    if (es256_configuration_count > Es256Policies::kMaxPolicies ||
+    range_int<0, __int128_t{Es256Policies::kMaxPolicies} + 1> count;
+    if (!count.try_set(es256_configuration_count) ||
         es256_configuration_bytes_used > sizeof(es256_configuration_bytes))
         return false;
-    for (u32 i = 0; i < es256_configuration_count; ++i)
-        if (es256_configurations[i].eq(value)) return true;
+    range_int<0, Es256Policies::kMaxPolicies> slot;
+    range_int<0, __int128_t{Es256Policies::kMaxPolicies} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return false;
+        if (slot.at(es256_configurations).eq(value)) return true;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return false;
+    }
     range_int<0, sizeof(es256_configuration_bytes) + 1> used;
     range_int<1, __int128_t{Es256Policy::kMaxText} + 1> length;
-    if (!value.ptr || es256_configuration_count == Es256Policies::kMaxPolicies ||
+    if (!value.ptr || !slot.try_set(count.value()) ||
         !used.try_set(es256_configuration_bytes_used) || !length.try_set(value.len.value()))
         return false;
     const auto next_used = used + length;
@@ -160,43 +266,35 @@ bool RouteConfig::add_es256_configuration(Str value) {
         return false;
     char* out = es256_configuration_bytes + used.index();
     __builtin_memcpy(out, value.ptr, length.to_u64());
-    es256_configurations[es256_configuration_count++] = {out, length.value()};
+    slot.at(es256_configurations) = {out, length.value()};
+    es256_configuration_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     es256_configuration_bytes_used = next_used.to<NativeMetadataSize>();
     return true;
 }
 
 u16 RouteConfig::add_validated_strict_local_response_policy(
     const StrictLocalResponsePolicySpec& policy) {
-    if (strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
-        strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes)
+    using Bytes = range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1>;
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> count;
+    Bytes used;
+    if (!count.try_set(strict_local_response_policy_count) ||
+        !used.try_set(strict_local_response_bytes_used))
         return 0;
-    for (u32 i = 0; i < strict_local_response_policy_count; i++) {
-        range_int<0, UINT16_MAX> index;
-        if (!index.try_set(i)) return 0;
-        const auto policy_id = (index + range_constant<1>()).to<u16>();
-        if (!strict_local_response_policy_id_is_owned(policy_id)) return 0;
-        if (strict_local_response_policy_spec_equal(strict_local_response_policies[i], policy))
-            return policy_id;
+    range_int<0, kMaxStrictLocalResponsePolicies> slot;
+    range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto id = (slot + range_constant<1>()).to<u16>();
+        if (!strict_local_response_policy_id_is_owned(id)) return 0;
+        if (strict_local_response_policy_spec_equal(slot.at(strict_local_response_policies),
+                                                    policy))
+            return id;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (strict_local_response_policy_count == kMaxStrictLocalResponsePolicies) return 0;
-    i64 total = 0;
-    const i64 available = range_int{kStrictLocalResponseBytesPoolBytes}.to<i64>() -
-                          range_int{strict_local_response_bytes_used}.to<i64>();
     const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
-    for (Str field : fields) {
-        if (field.len.value() > available - total) return 0;
-        total += field.len.value();
-    }
-    range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{strict_local_response_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{strict_local_response_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = strict_local_response_bytes + cursor;
-        if (src.len.value() != 0) __builtin_memcpy(out, src.ptr, src.len.to_u64());
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = strict_local_response_policies[strict_local_response_policy_count];
+    PolicyBytePlan<kStrictLocalResponseBytesPoolBytes, 4> bytes;
+    if (!slot.try_set(count.value()) || !bytes.prepare(used, fields)) return 0;
+    auto& dst = slot.at(strict_local_response_policies);
     dst.version = policy.version;
     dst.reserved0 = policy.reserved0;
     dst.status_code = policy.status_code;
@@ -204,12 +302,12 @@ u16 RouteConfig::add_validated_strict_local_response_policy(
     dst.connection = policy.connection;
     dst.head_mode = policy.head_mode;
     dst.header_order = policy.header_order;
-    copy(policy.reason, dst.reason);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.server, dst.server);
-    copy(policy.body, dst.body);
-    strict_local_response_bytes_used = end.to<u32>();
-    return static_cast<u16>(++strict_local_response_policy_count);
+    Str* const destinations[] = {&dst.reason, &dst.content_type, &dst.server, &dst.body};
+    bytes.copy<true>(strict_local_response_bytes, fields, destinations);
+    strict_local_response_bytes_used = bytes.end.template to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    strict_local_response_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
@@ -225,11 +323,12 @@ u16 RouteConfig::add_strict_local_response_policy_for_internal_propagation(
 
 bool RouteConfig::set_unmatched_policy_id(u8 method_key, u16 policy_id) {
     const u32 slot = route_method_slot_from_key(method_key);
-    if (slot == kRouteMethodSlotInvalid || policy_id == 0 ||
+    range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_rank;
+    if (slot == kRouteMethodSlotInvalid || !policy_rank.try_set(policy_id) ||
         !strict_local_response_policy_id_is_owned(policy_id) || unmatched_policy_ids[slot] != 0)
         return false;
     if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-        strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1].head_mode !=
+        (policy_rank - range_constant<1>()).at(strict_local_response_policies).head_mode !=
             StrictLocalResponseHeadMode::SuppressBody)
         return false;
     unmatched_policy_ids[slot] = policy_id;
@@ -238,11 +337,13 @@ bool RouteConfig::set_unmatched_policy_id(u8 method_key, u16 policy_id) {
 
 bool RouteConfig::set_pre_route_policy_id(u8 method_key, u16 policy_id) {
     const u32 slot = route_method_slot_from_key(method_key);
-    if (slot == kRouteMethodSlotInvalid || slot == kRouteMethodAny || policy_id == 0 ||
-        !strict_local_response_policy_id_is_owned(policy_id) || pre_route_policy_ids[slot] != 0)
+    range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_rank;
+    if (slot == kRouteMethodSlotInvalid || slot == kRouteMethodAny ||
+        !policy_rank.try_set(policy_id) || !strict_local_response_policy_id_is_owned(policy_id) ||
+        pre_route_policy_ids[slot] != 0)
         return false;
     if (slot == kRouteMethodHead &&
-        strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1].head_mode !=
+        (policy_rank - range_constant<1>()).at(strict_local_response_policies).head_mode !=
             StrictLocalResponseHeadMode::SuppressBody)
         return false;
     pre_route_policy_ids[slot] = policy_id;
@@ -251,33 +352,41 @@ bool RouteConfig::set_pre_route_policy_id(u8 method_key, u16 policy_id) {
 
 bool RouteConfig::append_exact_strict_local_response_binding(
     const ExactStrictLocalResponseBinding& source, u16 owned_policy_id) {
-    if (exact_strict_local_response_binding_count >= kMaxExactStrictLocalResponseBindings ||
-        !exact_strict_local_response_binding_shape_valid(source) || owned_policy_id == 0 ||
+    range_int<0, kMaxExactStrictLocalResponseBindings> entry;
+    range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_rank;
+    if (!entry.try_set(exact_strict_local_response_binding_count) ||
+        !exact_strict_local_response_binding_shape_valid(source) ||
+        !policy_rank.try_set(owned_policy_id) ||
         !strict_local_response_policy_id_is_owned(owned_policy_id))
         return false;
     const u32 slot = route_method_slot_from_key(source.method);
     if (slot == kRouteMethodSlotInvalid ||
         ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-         strict_local_response_policies[range_int{owned_policy_id}.template to<i64>() - 1]
-                 .head_mode != StrictLocalResponseHeadMode::SuppressBody))
+         (policy_rank - range_constant<1>()).at(strict_local_response_policies).head_mode !=
+             StrictLocalResponseHeadMode::SuppressBody))
         return false;
-    for (u32 i = 0; i < exact_strict_local_response_binding_count; i++) {
-        const auto& prior = exact_strict_local_response_bindings[i];
+    range_int<0, kMaxExactStrictLocalResponseBindings> i;
+    while (i < entry.value()) {
+        const auto& prior = i.at(exact_strict_local_response_bindings);
         if (prior.method == source.method && prior.path_view == source.path_view &&
             prior.path_len == source.path_len &&
             __builtin_memcmp(prior.path, source.path, source.path_len) == 0)
             return false;
+        if (!i.try_set_at_most(i + range_constant<1>(), entry)) return false;
     }
-    auto& destination =
-        exact_strict_local_response_bindings[exact_strict_local_response_binding_count];
-    constexpr i64 kPathBytes = sizeof(destination.path);
-    for (i64 i = 0; i < kPathBytes; i++) destination.path[i] = source.path[i];
+    auto& destination = entry.at(exact_strict_local_response_bindings);
+    range_int<0, sizeof(destination.path)> byte;
+    while (true) {
+        byte.at(destination.path) = byte.at(source.path);
+        if (!byte.try_set((byte + range_constant<1>()).value())) break;
+    }
     destination.path_len = source.path_len;
     destination.method = source.method;
     destination.path_view = source.path_view;
     destination.policy_id = owned_policy_id;
     destination.reserved1 = source.reserved1;
-    ++exact_strict_local_response_binding_count;
+    exact_strict_local_response_binding_count =
+        (entry + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -289,30 +398,46 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
     // numerically inside the source pool without C++ array provenance, so
     // native pointer subtraction would itself be undefined even after the
     // address-range validation above.
-    u32 offsets[kMaxStrictLocalResponsePolicies][4]{};
-    const u32 used = range_int(source.strict_local_response_bytes_used)
-                         .min(range_int(kStrictLocalResponseBytesPoolBytes))
-                         .to<u32>();
-    auto checked_offset = [&] [[nodiscard]] (Str value, u32 * out) {
-        return byte_span_offset_within(
-            source.strict_local_response_bytes, used, value.ptr, value.len.value(), out);
+    using Extent = range_int<0, __int128_t{kStrictLocalResponseBytesPoolBytes} + 1>;
+    using Policies = checked_index_range<kMaxStrictLocalResponsePolicies>;
+    Extent offsets[kMaxStrictLocalResponsePolicies][4]{};
+    Extent used;
+    Policies policies;
+    if (!used.try_set(source.strict_local_response_bytes_used) ||
+        !Policies::try_make(source.strict_local_response_policy_count, &policies))
+        return false;
+    auto checked_offset = [&] [[nodiscard]] (Str value, Extent * out) {
+        decltype(strict_local_response_bytes_used) offset;
+        return byte_span_offset_within(source.strict_local_response_bytes,
+                                       used.value(),
+                                       value.ptr,
+                                       value.len.value(),
+                                       &offset) &&
+               out->try_set(offset);
     };
-    for (u32 i = 0; i < source.strict_local_response_policy_count; i++) {
-        const auto& src = source.strict_local_response_policies[i];
-        if (!checked_offset(src.reason, &offsets[i][0]) ||
-            !checked_offset(src.content_type, &offsets[i][1]) ||
-            !checked_offset(src.server, &offsets[i][2]) ||
-            !checked_offset(src.body, &offsets[i][3]))
+    for (auto i : policies) {
+        const auto& src = i.at(source.strict_local_response_policies);
+        auto& fields = i.at(offsets);
+        if (!checked_offset(src.reason, &fields[0]) ||
+            !checked_offset(src.content_type, &fields[1]) ||
+            !checked_offset(src.server, &fields[2]) || !checked_offset(src.body, &fields[3]))
             return false;
     }
 
-    if (source.strict_local_response_bytes_used != 0)
-        __builtin_memcpy(strict_local_response_bytes,
-                         source.strict_local_response_bytes,
-                         source.strict_local_response_bytes_used);
-    for (u32 i = 0; i < source.strict_local_response_policy_count; i++) {
-        const auto& src = source.strict_local_response_policies[i];
-        auto& dst = strict_local_response_policies[i];
+    if (used != 0)
+        __builtin_memcpy(
+            strict_local_response_bytes, source.strict_local_response_bytes, used.to_u64());
+    auto anchor = [&](Extent offset, Str view) {
+        range_int<0, kStrictLocalResponseBytesPoolBytes> slot;
+        const char* const data = slot.try_set(offset.value())
+                                     ? strict_local_response_bytes + slot.index()
+                                     : strict_local_response_bytes + offset.index();
+        return Str{data, view.len.value()};
+    };
+    for (auto i : policies) {
+        const auto& src = i.at(source.strict_local_response_policies);
+        auto& dst = i.at(strict_local_response_policies);
+        const auto& fields = i.at(offsets);
         dst.version = src.version;
         dst.reserved0 = src.reserved0;
         dst.status_code = src.status_code;
@@ -320,18 +445,14 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
         dst.connection = src.connection;
         dst.head_mode = src.head_mode;
         dst.header_order = src.header_order;
-        dst.reason = {strict_local_response_bytes + range_int{offsets[i][0]}.template to<i64>(),
-                      src.reason.len.value()};
-        dst.content_type = {
-            strict_local_response_bytes + range_int{offsets[i][1]}.template to<i64>(),
-            src.content_type.len.value()};
-        dst.server = {strict_local_response_bytes + range_int{offsets[i][2]}.template to<i64>(),
-                      src.server.len.value()};
-        dst.body = {strict_local_response_bytes + range_int{offsets[i][3]}.template to<i64>(),
-                    src.body.len.value()};
+        dst.reason = anchor(fields[0], src.reason);
+        dst.content_type = anchor(fields[1], src.content_type);
+        dst.server = anchor(fields[2], src.server);
+        dst.body = anchor(fields[3], src.body);
     }
-    strict_local_response_bytes_used = source.strict_local_response_bytes_used;
-    strict_local_response_policy_count = source.strict_local_response_policy_count;
+    strict_local_response_bytes_used = used.to<decltype(strict_local_response_bytes_used)>();
+    strict_local_response_policy_count =
+        policies.size().to<decltype(strict_local_response_policy_count)>();
     for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
         pre_route_policy_ids[i] = source.pre_route_policy_ids[i];
         unmatched_policy_ids[i] = source.unmatched_policy_ids[i];
@@ -380,27 +501,34 @@ bool RouteConfig::copy_unmatched_policy_table_from_owned_for_internal_propagatio
 
 bool RouteConfig::populate_dispatch_state(const RouteEntry& r) {
     const Str path_view{r.path, range_int{r.path_len}.value()};
-    const u16 idx = static_cast<u16>(route_count);
+    range_int<0, kMaxRoutes> route;
+    if (!route.try_set(route_count)) return false;
+    const auto idx = route.to<u16>();
     if (r.host_len != 0) {
         if (r.host_len > 253 || r.host[r.host_len] != '\0' ||
             !route_host_pattern_valid({r.host, r.host_len}))
             return false;
-        u32 scope = 0;
-        for (; scope < host_scope_count; scope++)
-            if (route_host_equal({host_scopes[scope].name, host_scopes[scope].length},
-                                 {r.host, r.host_len}))
-                break;
-        if (scope == host_scope_count) {
-            if (scope == kMaxHostScopes) return false;
-            auto& created = host_scopes[scope];
+        range_int<0, __int128_t{kMaxHostScopes} + 1> count;
+        if (!count.try_set(host_scope_count)) return false;
+        range_int<0, __int128_t{kMaxHostScopes} + 1> scope;
+        range_int<0, kMaxHostScopes> slot;
+        while (scope < count.value()) {
+            if (!slot.try_set(scope.value())) return false;
+            const auto& prior = slot.at(host_scopes);
+            if (route_host_equal({prior.name, prior.length}, {r.host, r.host_len})) break;
+            if (!scope.try_set_at_most(scope + range_constant<1>(), count)) return false;
+        }
+        if (scope == count.value()) {
+            if (!slot.try_set(scope.value())) return false;
+            auto& created = slot.at(host_scopes);
             if (dispatch_kind_ == DispatchKind::ArtJit ? !created.art.init(1)
                                                        : !created.segments.init(1))
                 return false;
             __builtin_memcpy(created.name, r.host, r.host_len);
             created.length = r.host_len;
-            host_scope_count++;
+            host_scope_count = (slot + range_constant<1>()).to<decltype(host_scope_count)>();
         }
-        auto& state = host_scopes[scope];
+        auto& state = slot.at(host_scopes);
         return dispatch_kind_ == DispatchKind::ArtJit
                    ? state.art[0].insert(path_view, r.method, idx)
                    : state.segments[0].insert(path_view, r.method, idx);
@@ -415,23 +543,16 @@ bool RouteConfig::populate_dispatch_state(const RouteEntry& r) {
 }
 
 bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
-    if (route_count >= kMaxRoutes) return false;
+    range_int<0, kMaxRoutes> index;
+    if (!index.try_set(route_count)) return false;
     if (upstream_id >= upstream_count) return false;
     if (!is_routable_path(path)) return false;
     if (!dispatch_accepts_path_shape(path)) return false;
     if (!param_count_fits(path)) return false;
     const u8 method_key = route_method_key_from_legacy_char(method);
     if (route_method_slot(method_key) == kMethodSlotInvalid) return false;
-    auto& r = routes[route_count];
-    constexpr i64 kMaxPath = sizeof(r.path) - 1;
-    i64 path_len = 0;
-    while (path_len < kMaxPath && path[path_len]) {
-        r.path[path_len] = path[path_len];
-        path_len++;
-    }
-    if (path[path_len] != '\0') return false;  // path too long (truncated)
-    r.path[path_len] = '\0';
-    if (!range_int{path_len}.to(&r.path_len)) return false;
+    auto& r = index.at(routes);
+    if (!copy_route_path(path, r)) return false;
     r.method = method_key;
     r.action = RouteAction::Proxy;
     r.upstream_id = upstream_id;
@@ -443,7 +564,7 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     if (!populate_dispatch_state(r)) {
         return false;  // active dispatch at capacity — fail loud
     }
-    route_count++;
+    route_count = (index + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -482,8 +603,9 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
         return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;
     if (!size.try_set(max_message_size)) return false;
-    if (!add_proxy(path, method, upstream_id)) return false;
-    auto& r = routes[range_int{route_count}.template to<i64>() - 1];
+    range_int<0, kMaxRoutes> slot;
+    if (!slot.try_set(route_count) || !add_proxy(path, method, upstream_id)) return false;
+    auto& r = slot.at(routes);
     set_ws_terminate_metadata(r,
                               handler,
                               size.to<u32>(),
@@ -601,12 +723,13 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
                                                          i64 name_len) {
     if (idx >= route_count) return false;
     RateLimitRuleSet& rs = routes[idx].rate_limit;
-    if (rs.count == 0 || rs.count > kMaxRateLimitRules) return false;
+    range_int<1, __int128_t{kMaxRateLimitRules} + 1> rule_count;
+    if (!rule_count.try_set(rs.count)) return false;
     const RateLimitRuleSet previous_rules = rs;
     u64 previous_ids[kMaxRateLimitRules];
     for (u32 i = 0; i < kMaxRateLimitRules; i++) previous_ids[i] = routes[idx].rate_limit_ids[i];
-    if (!rs.rules[range_int{rs.count}.template to<i64>() - 1].key.add(kind, name, name_len))
-        return false;
+    auto& last_rule = (rule_count - range_constant<1>()).at(rs.rules);
+    if (!last_rule.key.add(kind, name, name_len)) return false;
     if (refresh_route_rate_limit_ids(idx)) return true;
     rs = previous_rules;
     for (u32 i = 0; i < kMaxRateLimitRules; i++) routes[idx].rate_limit_ids[i] = previous_ids[i];
@@ -614,21 +737,32 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
 }
 
 bool RouteConfig::refresh_route_rate_limit_ids(u32 idx) {
-    if (idx >= route_count) return false;
-    RouteEntry& route = routes[idx];
+    range_int<0, __int128_t{kMaxRoutes} + 1> count;
+    range_int<0, kMaxRoutes> index;
+    if (!count.try_set(route_count) || !index.try_set(idx) || index >= count.value()) return false;
+    RouteEntry& route = index.at(routes);
     if (!rate_limit_route_shape_valid(route)) return false;
-    for (i64 i = 0; i < kMaxRateLimitRules; i++) route.rate_limit_ids[i] = 0;
+    range_int<0, __int128_t{kMaxRateLimitRules} + 1> length;
+    if (!length.try_set(route.rate_limit.count)) return false;
+    for (auto& id : route.rate_limit_ids) id = 0;
     const u64 route_id = rate_limit_route_id(route);
-    for (i64 i = 0; i < route.rate_limit.count; i++) {
-        i64 duplicate_rank = 0;
-        for (i64 previous = 0; previous < i; previous++)
-            if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
-                                               route.rate_limit.rules[i]))
-                duplicate_rank++;
-        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
-        if (!bounded_rank.try_set(duplicate_rank)) return false;
-        route.rate_limit_ids[i] = rate_limit_rule_id(
-            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
+    range_int<0, __int128_t{kMaxRateLimitRules} + 1> i;
+    while (i < length.value()) {
+        range_int<0, kMaxRateLimitRules> rule;
+        if (!rule.try_set(i.value())) return false;
+        range_int<0, __int128_t{kMaxRateLimitRules} + 1> rank, previous;
+        while (previous < i.value()) {
+            range_int<0, kMaxRateLimitRules> prior;
+            if (!prior.try_set(previous.value())) return false;
+            if (rate_limit_rule_identity_equal(prior.at(route.rate_limit.rules),
+                                               rule.at(route.rate_limit.rules)) &&
+                !rank.try_set_at_most(rank + range_constant<1>(), i))
+                return false;
+            if (!previous.try_set_at_most(previous + range_constant<1>(), i)) return false;
+        }
+        rule.at(route.rate_limit_ids) = rate_limit_rule_id(
+            route_id, rule.at(route.rate_limit.rules), rank.to<RateLimitHashWord>());
+        if (!i.try_set_at_most(i + range_constant<1>(), length)) return false;
     }
     return true;
 }
@@ -640,12 +774,23 @@ bool RouteConfig::refresh_all_rate_limit_ids() {
 }
 
 bool RouteConfig::set_route_http_cache(u32 idx, u32 ttl) {
-    if (idx >= route_count || ttl > HttpCache::kMaxTtl ||
-        (ttl != 0 && routes[idx].method != kRouteMethodGet))
+    range_int<0, __int128_t{kMaxRoutes} + 1> length, count;
+    range_int<0, kMaxRoutes> index;
+    range_int<0, HttpCache::kMaxTtl + 1> requested_ttl;
+    if (!length.try_set(route_count) || !index.try_set(idx) || index >= length.value() ||
+        !requested_ttl.try_set(ttl) || (ttl != 0 && index.at(routes).method != kRouteMethodGet) ||
+        !count.try_set(http_cache_route_count) || count > length.value())
         return false;
-    if (routes[idx].http_cache_ttl) --http_cache_route_count;
-    routes[idx].http_cache_ttl = ttl;
-    if (ttl) ++http_cache_route_count;
+    auto& route = index.at(routes);
+    if (route.http_cache_ttl != 0) {
+        range_int<1, __int128_t{kMaxRoutes} + 1> positive;
+        if (!positive.try_set(count.value())) return false;
+        if (ttl == 0) count = positive - range_constant<1>();
+    } else if (ttl != 0 && !count.try_set_at_most(count + range_constant<1>(), length)) {
+        return false;
+    }
+    route.http_cache_ttl = requested_ttl.to<decltype(route.http_cache_ttl)>();
+    http_cache_route_count = count.to<decltype(http_cache_route_count)>();
     return true;
 }
 
@@ -679,13 +824,14 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                             Str https_sni) {
     if (uid >= upstream_count) return false;
     UpstreamTarget& up = upstreams[uid];
+    range_int<0, sizeof(up.hc_path)> path_end;
     if ((interval_ms == 0 && (!up.passive_health.valid() || up.http2)) ||
         concurrency > UpstreamTarget::kMaxBackends || !headers.valid() ||
         (headers.count && type == ActiveHealthType::Tcp) ||
         (host.len.value() && (!active_health_host_valid(host) || type == ActiveHealthType::Tcp)) ||
         (https_sni.len.value() && (!valid_probe_tls_name(https_sni) || !up.tls.enabled ||
                                    up.http2 || type != ActiveHealthType::Http)) ||
-        path_len >= sizeof(up.hc_path) ||
+        !path_end.try_set(path_len) ||
         !valid_active_health_check(type,
                                    path,
                                    path_len,
@@ -700,19 +846,25 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
                                    unhealthy) ||
         (up.http2 && type != ActiveHealthType::Tcp))
         return false;
-    u32 physical_sni_len = 0;
-    u32 physical_host_len = 0;
-    if (!https_sni.len.to(&physical_sni_len) || !host.len.to(&physical_host_len)) return false;
+    range_int<0, sizeof(up.hc_https_sni)> sni_end;
+    range_int<0, sizeof(up.hc_host)> host_end;
+    if (!sni_end.try_set(https_sni.len.value()) || !host_end.try_set(host.len.value()))
+        return false;
+    const auto copy_field = []<size_t Capacity>(char (&destination)[Capacity],
+                                                const char* source,
+                                                range_int<0, __int128_t{Capacity}> end) {
+        checked_index_range<Capacity - 1> slots;
+        if (!decltype(slots)::try_make(end.value(), &slots))
+            RUT_TRAP("Health check copy length invariant violated");
+        for (const auto slot : slots) slot.at(destination) = source[slot.index()];
+        end.at(destination) = '\0';
+    };
     up.hc_headers = headers;
-    for (i64 i = 0; i < https_sni.len.value(); ++i) up.hc_https_sni[i] = https_sni.ptr[i];
-    up.hc_https_sni[https_sni.len.index()] = 0;
-    up.hc_https_sni_len = physical_sni_len;
-    for (i64 i = 0; i < host.len.value(); ++i) up.hc_host[i] = host.ptr[i];
-    up.hc_host[host.len.index()] = '\0';
-    up.hc_host_len = physical_host_len;
-    const auto kPathLen = range_int{path_len};
-    for (i64 i = 0; i < kPathLen.value(); i++) up.hc_path[i] = path[i];
-    up.hc_path[kPathLen.index()] = '\0';
+    copy_field(up.hc_https_sni, https_sni.ptr, sni_end);
+    up.hc_https_sni_len = sni_end.to<decltype(up.hc_https_sni_len)>();
+    copy_field(up.hc_host, host.ptr, host_end);
+    up.hc_host_len = host_end.to<decltype(up.hc_host_len)>();
+    copy_field(up.hc_path, path, path_end);
     up.hc_path_len = path_len;
     up.hc_interval_ms = interval_ms;
     up.hc_unhealthy_interval_ms = unhealthy_interval_ms;
@@ -729,22 +881,15 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
 }
 
 bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
-    if (route_count >= kMaxRoutes) return false;
+    range_int<0, kMaxRoutes> index;
+    if (!index.try_set(route_count)) return false;
     if (!is_routable_path(path)) return false;
     if (!dispatch_accepts_path_shape(path)) return false;
     if (!param_count_fits(path)) return false;
     const u8 method_key = route_method_key_from_legacy_char(method);
     if (route_method_slot(method_key) == kMethodSlotInvalid) return false;
-    auto& r = routes[route_count];
-    constexpr i64 kMaxPath = sizeof(r.path) - 1;
-    i64 path_len = 0;
-    while (path_len < kMaxPath && path[path_len]) {
-        r.path[path_len] = path[path_len];
-        path_len++;
-    }
-    if (path[path_len] != '\0') return false;  // path too long
-    r.path[path_len] = '\0';
-    if (!range_int{path_len}.to(&r.path_len)) return false;
+    auto& r = index.at(routes);
+    if (!copy_route_path(path, r)) return false;
     r.method = method_key;
     r.action = RouteAction::Static;
     r.upstream_id = 0;
@@ -756,7 +901,7 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
     if (!populate_dispatch_state(r)) {
         return false;
     }
-    route_count++;
+    route_count = (index + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -822,7 +967,8 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
                                            ForwardPreflightMode forward_preflight_mode,
                                            u16 preflight_forward_policy_bundle_id,
                                            Str host) {
-    if (route_count >= kMaxRoutes) return false;
+    range_int<0, kMaxRoutes> index;
+    if (!index.try_set(route_count)) return false;
     if (fn == nullptr) return false;
     if (!forward_preflight_mode_valid(forward_preflight_mode) ||
         !forward_preflight_metadata_is_verified_runtime_safe(forward_preflight_mode,
@@ -857,28 +1003,26 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
                policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
                    .response_buffering)))))
         return false;
-    auto& r = routes[route_count];
-    constexpr i64 kMaxPath = sizeof(r.path) - 1;
-    i64 path_len = 0;
-    while (path_len < kMaxPath && path[path_len]) {
-        r.path[path_len] = path[path_len];
-        path_len++;
-    }
-    if (path[path_len] != '\0') return false;  // path too long
-    r.path[path_len] = '\0';
-    if (!range_int{path_len}.to(&r.path_len)) return false;
+    auto& r = index.at(routes);
+    if (!copy_route_path(path, r)) return false;
     r.method = method_key;
     r.action = RouteAction::JitHandler;
     r.upstream_id = 0;
     r.status_code = 0;
     r.fn = fn;
     if (host.len.value() != 0 && !route_host_pattern_valid(host)) return false;
-    if (!host.len.to(&r.host_len)) return false;
-    if (host.len.value() != 0 && host.ptr[0] == '[') {
+    range_int<0, sizeof(r.host)> host_end;
+    if (!host_end.try_set(host.len.value())) return false;
+    r.host_len = host_end.to<decltype(r.host_len)>();
+    if (host_end != 0 && host.ptr[0] == '[') {
         if (!route_host_from_authority(host, r.host, &r.host_len)) return false;
     } else {
-        for (i64 i = 0; i < host.len.value(); i++) r.host[i] = route_host_lower(host.ptr[i]);
-        r.host[host.len.index()] = '\0';
+        checked_index_range<sizeof(r.host) - 1> host_slots;
+        if (!decltype(host_slots)::try_make(host_end.value(), &host_slots))
+            RUT_TRAP("Route host length invariant violated");
+        for (const auto slot : host_slots)
+            slot.at(r.host) = route_host_lower(host.ptr[slot.index()]);
+        host_end.at(r.host) = '\0';
     }
     r.needs_req_body = needs_req_body;
     r.needs_password_gateway = 0;
@@ -887,7 +1031,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     if (!populate_dispatch_state(r)) {
         return false;
     }
-    route_count++;
+    route_count = (index + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 
@@ -925,30 +1069,30 @@ bool RouteConfig::add_jit_handler(const char* path,
 [[nodiscard]] u16 RouteConfig::add_response_body(const char* data, i64 len) {
     using PoolBytes = range_int<0, __int128_t{kResponseBodyPoolBytes} + 1>;
     PoolBytes used, length, end;
-    if (response_body_count >= kMaxResponseBodies || !used.try_set(body_pool_used) ||
+    range_int<0, kMaxResponseBodies> idx;
+    if (!idx.try_set(response_body_count) || !used.try_set(body_pool_used) ||
         !length.try_set(len) || (len != 0 && data == nullptr) ||
         !end.try_set((used + length).value()))
         return 0;
-    char* dst = body_pool + used.index();
-    for (i64 i = 0; i < length.value(); i++) dst[i] = data[i];
+    range_int<0, kResponseBodyPoolBytes> start;
+    char* dst = start.try_set(used.value()) ? body_pool + start.index() : body_pool + used.index();
+    copy_policy_bytes(dst, data, length);
     body_pool_used = end.to<NativeMetadataSize>();
-    range_int<0, kMaxResponseBodies> idx;
-    if (!idx.try_set(response_body_count)) return 0;
-    response_body_count++;
     idx.at(response_bodies) = {dst, length.to<NativeMetadataSize>()};
-    return (idx + range_constant<1>()).to<u16>();  // 1-based; 0 reserved
+    const auto id = idx + range_constant<1>();
+    response_body_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();  // 1-based; 0 reserved
 }
 
 [[nodiscard]] u16 RouteConfig::add_response_body_view(const char* data, i64 len) {
     range_int<0, (1LL << 20) + 1> length;
-    if (response_body_count >= kMaxResponseBodies || !length.try_set(len) ||
-        (len != 0 && data == nullptr))
-        return 0;
     range_int<0, kMaxResponseBodies> idx;
-    if (!idx.try_set(response_body_count)) return 0;
-    response_body_count++;
+    if (!idx.try_set(response_body_count) || !length.try_set(len) || (len != 0 && data == nullptr))
+        return 0;
     idx.at(response_bodies) = {data, length.to<NativeMetadataSize>()};
-    return (idx + range_constant<1>()).to<u16>();
+    const auto id = idx + range_constant<1>();
+    response_body_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_response_header_set(const char* const* keys,
@@ -974,30 +1118,43 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
         ByteOffset key, value;
     };
     HeaderOffsets offsets[kMaxHeadersPerSet];
-    for (i64 i = 0; i < pair_count.value(); ++i) {
-        const auto key_len = range_int{key_lens[i]};
-        const auto value_len = range_int{value_lens[i]};
-        auto& dst = offsets[i];
+    const auto last = pair_count - range_constant<1>();
+    range_int<0, kMaxHeadersPerSet> field;
+    do {
+        const auto key_len = range_int{key_lens[field.index()]};
+        const auto value_len = range_int{value_lens[field.index()]};
+        auto& dst = field.at(offsets);
         dst.key = bytes_used;
         if (!dst.value.try_set((dst.key + key_len).value()) ||
             !bytes_used.try_set((dst.value + value_len).value()) ||
-            (key_len > 0 && keys[i] == nullptr) || (value_len > 0 && values[i] == nullptr) ||
-            validate_response_header(keys[i], key_len, values[i], value_len) !=
+            (key_len > 0 && keys[field.index()] == nullptr) ||
+            (value_len > 0 && values[field.index()] == nullptr) ||
+            validate_response_header(
+                keys[field.index()], key_len, values[field.index()], value_len) !=
                 HttpHeaderValidation::Ok)
             return 0;
-    }
-    auto* key_entry = header_keys + first_entry.index();
-    auto* value_entry = header_values + first_entry.index();
-    for (i64 i = 0; i < pair_count.value(); ++i) {
-        char* key_dst = header_bytes_pool + offsets[i].key.index();
-        char* value_dst = header_bytes_pool + offsets[i].value.index();
-        const i64 key_len = key_lens[i];
-        const i64 value_len = value_lens[i];
-        for (i64 j = 0; j < key_len; ++j) key_dst[j] = keys[i][j];
-        for (i64 j = 0; j < value_len; ++j) value_dst[j] = values[i][j];
-        key_entry[i] = {key_dst, key_lens[i]};
-        value_entry[i] = {value_dst, value_lens[i]};
-    }
+    } while (field.try_set_at_most(field + range_constant<1>(), last));
+    const auto entry_start =
+        first_entry.min(range_constant<__int128_t{kMaxHeaderPoolEntries} - 1>());
+    auto* key_entry = header_keys + entry_start.index();
+    auto* value_entry = header_values + entry_start.index();
+    field = range_constant<0>();
+    do {
+        constexpr auto last_byte = range_constant<sizeof(header_bytes_pool) - 1>();
+        const auto& offset = field.at(offsets);
+        const auto key_slot = offset.key.min(last_byte);
+        range_int<0, sizeof(header_bytes_pool)> value_slot;
+        const auto key_len = range_int{key_lens[field.index()]};
+        const auto value_len = range_int{value_lens[field.index()]};
+        char* key_dst = header_bytes_pool + key_slot.index();
+        char* value_dst = value_slot.try_set(offset.value.value())
+                              ? header_bytes_pool + value_slot.index()
+                              : header_bytes_pool + offset.value.index();
+        copy_policy_bytes(key_dst, keys[field.index()], key_len);
+        copy_policy_bytes(value_dst, values[field.index()], value_len);
+        key_entry[field.index()] = {key_dst, key_lens[field.index()]};
+        value_entry[field.index()] = {value_dst, value_lens[field.index()]};
+    } while (field.try_set_at_most(field + range_constant<1>(), last));
     header_pool_used = end_entry.to<NativeMetadataSize>();
     header_bytes_pool_used = bytes_used.to<NativeMetadataSize>();
     set_index.at(response_header_sets) = {first_entry.to<u16>(), pair_count.to<u16>()};
@@ -1008,35 +1165,44 @@ u16 RouteConfig::add_response_header_set(const char* const* keys,
 
 u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     if (!response_policy_spec_valid(policy)) return 0;
-    for (u32 i = 0; i < response_policy_count; i++) {
-        if (response_policy_spec_equal(response_policies[i], policy)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, __int128_t{kMaxResponsePolicies} + 1> count;
+    if (!count.try_set(response_policy_count)) return 0;
+    range_int<0, kMaxResponsePolicies> slot;
+    range_int<0, __int128_t{kMaxResponsePolicies} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        if (response_policy_spec_equal(slot.at(response_policies), policy))
+            return (slot + range_constant<1>()).to<u16>();
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (response_policy_count >= kMaxResponsePolicies) return 0;
-    i64 total = 0;
-    const i64 available = range_int{kResponsePolicyBytesPoolBytes}.to<i64>() -
-                          range_int{response_policy_bytes_used}.to<i64>();
-    const auto admit = [&](Str field) {
-        if (field.len.value() > available - total) return false;
-        total += field.len.value();
-        return true;
+    constexpr i64 kMaxHideFieldCount = __int128_t{kMaxResponsePolicyHideHeaders} + 1;
+    using Plan = PolicyBytePlan<kResponsePolicyBytesPoolBytes, kMaxHideFieldCount>;
+    Plan bytes;
+    Plan::Offset used;
+    range_int<0, kMaxHideFieldCount> hidden;
+    if (!slot.try_set(count.value()) || !used.try_set(response_policy_bytes_used) ||
+        !hidden.try_set(policy.hide_header_count))
+        return 0;
+    Str fields[kMaxHideFieldCount]{};
+    fields[0] = policy.server;
+    range_int<0, kMaxHideFieldCount> h;
+    while (h < hidden.value()) {
+        range_int<0, kMaxResponsePolicyHideHeaders> index;
+        if (!index.try_set(h.value())) return 0;
+        (index + range_constant<1>()).at(fields) = index.at(policy.hide_headers);
+        if (!h.try_set_at_most(h + range_constant<1>(), hidden)) return 0;
+    }
+    if (!bytes.prepare(used, fields)) return 0;
+    auto copy = [&](Str src, Str& dst, range_int<0, kMaxHideFieldCount> field) {
+        const auto length = field.at(bytes.lengths);
+        const auto offset = field.at(bytes.offsets);
+        range_int<0, sizeof(response_policy_bytes)> slot;
+        char* out = slot.try_set(offset.value()) ? response_policy_bytes + slot.index()
+                                                 : response_policy_bytes + offset.index();
+        copy_policy_bytes(out, src.ptr, length);
+        dst = {out, length.value()};
     };
-    if (!admit(policy.server)) return 0;
-    for (u32 i = 0; i < policy.hide_header_count; i++)
-        if (!admit(policy.hide_headers[i])) return 0;
-    range_int<0, __int128_t{kResponsePolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{response_policy_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{response_policy_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = response_policy_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = response_policies[response_policy_count];
+    auto& dst = slot.at(response_policies);
     dst.version = policy.version;
     dst.framing = policy.framing;
     dst.connection = policy.connection;
@@ -1046,58 +1212,52 @@ u16 RouteConfig::add_response_policy(const ForwardResponsePolicySpec& policy) {
     dst.header_names = policy.header_names;
     dst.connection_header = policy.connection_header;
     dst.status_reason = policy.status_reason;
-    copy(policy.server, dst.server);
+    copy(policy.server, dst.server, range_constant<0>());
     dst.hide_header_count = policy.hide_header_count;
-    for (u32 i = 0; i < policy.hide_header_count; i++)
-        copy(policy.hide_headers[i], dst.hide_headers[i]);
-    response_policy_bytes_used = end.to<u32>();
-    response_policy_count++;
-    return static_cast<u16>(response_policy_count);
+    h = range_constant<0>();
+    while (h < hidden.value()) {
+        range_int<0, kMaxResponsePolicyHideHeaders> index;
+        if (!index.try_set(h.value())) return 0;
+        copy(
+            index.at(policy.hide_headers), index.at(dst.hide_headers), index + range_constant<1>());
+        if (!h.try_set_at_most(h + range_constant<1>(), hidden)) return 0;
+    }
+    response_policy_bytes_used = bytes.end.to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    response_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_failure_policy(const ForwardFailurePolicySpec& policy) {
     if (!forward_failure_policy_table_spec_valid(policy)) return 0;
-    if (failure_policy_count > kMaxForwardFailurePolicies ||
-        failure_policy_bytes_used > kFailurePolicyBytesPoolBytes)
-        return 0;
-    for (u32 i = 0; i < failure_policy_count; i++)
-        if (forward_failure_policy_spec_equal(failure_policies[i], policy)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
-    if (failure_policy_count >= kMaxForwardFailurePolicies) return 0;
-    i64 total = 0;
-    const i64 available = range_int{kFailurePolicyBytesPoolBytes}.to<i64>() -
-                          range_int{failure_policy_bytes_used}.to<i64>();
-    const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
-    for (const Str field : fields) {
-        if (field.len.value() > available - total) return 0;
-        total += field.len.value();
+    using Bytes = range_int<0, __int128_t{kFailurePolicyBytesPoolBytes} + 1>;
+    range_int<0, __int128_t{kMaxForwardFailurePolicies} + 1> count;
+    Bytes used;
+    if (!count.try_set(failure_policy_count) || !used.try_set(failure_policy_bytes_used)) return 0;
+    range_int<0, kMaxForwardFailurePolicies> slot;
+    range_int<0, __int128_t{kMaxForwardFailurePolicies} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto id = (slot + range_constant<1>()).to<u16>();
+        if (forward_failure_policy_spec_equal(slot.at(failure_policies), policy)) return id;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    range_int<0, __int128_t{kFailurePolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{failure_policy_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{failure_policy_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = failure_policy_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = failure_policies[failure_policy_count];
+    const Str fields[] = {policy.reason, policy.content_type, policy.server, policy.body};
+    PolicyBytePlan<kFailurePolicyBytesPoolBytes, 4> bytes;
+    if (!slot.try_set(count.value()) || !bytes.prepare(used, fields)) return 0;
+    auto& dst = slot.at(failure_policies);
     dst.version = policy.version;
     dst.status_code = policy.status_code;
     dst.date = policy.date;
     dst.connection = policy.connection;
     dst.head_mode = policy.head_mode;
     dst.header_order = policy.header_order;
-    copy(policy.reason, dst.reason);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.server, dst.server);
-    copy(policy.body, dst.body);
-    failure_policy_bytes_used = end.to<u32>();
-    failure_policy_count++;
-    return static_cast<u16>(failure_policy_count);
+    Str* const destinations[] = {&dst.reason, &dst.content_type, &dst.server, &dst.body};
+    bytes.copy<false>(failure_policy_bytes, fields, destinations);
+    failure_policy_bytes_used = bytes.end.template to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    failure_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
@@ -1158,31 +1318,43 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
              failure_policies[range_int{failure_policy_id}.template to<i64>() - 1],
              failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1])))
         return 0;
-    if (policy_bundle_count > kMaxForwardPolicyBundles) return 0;
-    for (i64 i = 0; i < policy_bundle_count; i++) {
-        if (policy_bundles[i].response_policy_id == response_policy_id &&
-            policy_bundles[i].failure_policy_id == failure_policy_id &&
-            policy_bundles[i].timeout_failure_policy_id == timeout_failure_policy_id &&
-            policy_bundles[i].response_read_timeout_seconds == response_read_timeout_seconds &&
-            policy_bundles[i].response_buffering == response_buffering) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, __int128_t{kMaxForwardPolicyBundles} + 1> count;
+    if (!count.try_set(policy_bundle_count)) return 0;
+    range_int<0, kMaxForwardPolicyBundles> slot;
+    range_int<0, __int128_t{kMaxForwardPolicyBundles} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto& prior = slot.at(policy_bundles);
+        if (prior.response_policy_id == response_policy_id &&
+            prior.failure_policy_id == failure_policy_id &&
+            prior.timeout_failure_policy_id == timeout_failure_policy_id &&
+            prior.response_read_timeout_seconds == response_read_timeout_seconds &&
+            prior.response_buffering == response_buffering)
+            return (slot + range_constant<1>()).to<u16>();
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (policy_bundle_count >= kMaxForwardPolicyBundles) return 0;
-    policy_bundles[policy_bundle_count] = {response_policy_id,
-                                           failure_policy_id,
-                                           timeout_failure_policy_id,
-                                           response_read_timeout_seconds,
-                                           response_buffering};
-    return static_cast<u16>(++policy_bundle_count);
+    if (!slot.try_set(count.value())) return 0;
+    slot.at(policy_bundles) = {response_policy_id,
+                               failure_policy_id,
+                               timeout_failure_policy_id,
+                               response_read_timeout_seconds,
+                               response_buffering};
+    const auto id = slot + range_constant<1>();
+    policy_bundle_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 bool RouteConfig::forward_policy_tables_valid() const {
-    if (response_policy_count > kMaxResponsePolicies ||
-        failure_policy_count > kMaxForwardFailurePolicies ||
-        policy_bundle_count > kMaxForwardPolicyBundles ||
+    using Responses = checked_index_range<kMaxResponsePolicies>;
+    using Failures = checked_index_range<kMaxForwardFailurePolicies>;
+    using Bundles = checked_index_range<kMaxForwardPolicyBundles>;
+    using HiddenHeaders = checked_index_range<kMaxResponsePolicyHideHeaders>;
+    Responses responses;
+    Failures failures;
+    Bundles bundles;
+    if (!Responses::try_make(response_policy_count, &responses) ||
+        !Failures::try_make(failure_policy_count, &failures) ||
+        !Bundles::try_make(policy_bundle_count, &bundles) ||
         response_policy_bytes_used > kResponsePolicyBytesPoolBytes ||
         failure_policy_bytes_used > kFailurePolicyBytesPoolBytes)
         return false;
@@ -1194,16 +1366,18 @@ bool RouteConfig::forward_policy_tables_valid() const {
     };
     // Ownership first: a hand-built config may carry dangling or unmapped
     // views, and the byte-level validators below dereference them.
-    for (u32 i = 0; i < response_policy_count; i++) {
-        const auto& p = response_policies[i];
-        if (p.hide_header_count > kMaxResponsePolicyHideHeaders || !response_owned(p.server))
+    for (const auto index : responses) {
+        const auto& p = index.at(response_policies);
+        HiddenHeaders hidden;
+        if (!HiddenHeaders::try_make(p.hide_header_count, &hidden) || !response_owned(p.server))
             return false;
-        for (u32 h = 0; h < p.hide_header_count; h++)
-            if (!response_owned(p.hide_headers[h])) return false;
+        for (const auto header : hidden) {
+            if (!response_owned(header.at(p.hide_headers))) return false;
+        }
         if (!response_policy_spec_valid(p)) return false;
     }
-    for (u32 i = 0; i < failure_policy_count; i++) {
-        const auto& p = failure_policies[i];
+    for (const auto index : failures) {
+        const auto& p = index.at(failure_policies);
         if (!failure_owned(p.reason) || !failure_owned(p.content_type) ||
             !failure_owned(p.server) || !failure_owned(p.body) ||
             !forward_failure_policy_table_spec_valid(p))
@@ -1211,90 +1385,75 @@ bool RouteConfig::forward_policy_tables_valid() const {
     }
     // Every referenced spec is now fully valid, so the admitted checks in
     // policy_bundle_id_is_valid() decide exactly what the full ones would.
-    for (i64 i = 0; i < policy_bundle_count; i++) {
-        range_int<0, UINT16_MAX> index;
-        if (!index.try_set(i) ||
-            !policy_bundle_id_is_valid((index + range_constant<1>()).to<u16>()))
-            return false;
+    for (const auto index : bundles) {
+        if (!policy_bundle_id_is_valid((index + range_constant<1>()).to<u16>())) return false;
     }
     return true;
 }
 
 u16 RouteConfig::add_target_transform(const ForwardTargetTransformSpec& spec) {
     if (!forward_target_transform_spec_valid(spec)) return 0;
-    if (target_transform_count > kMaxForwardTargetTransforms ||
-        target_transform_bytes_used > kForwardTargetTransformBytes)
+    using PoolBytes = range_int<0, __int128_t{kForwardTargetTransformBytes} + 1>;
+    using PrefixBytes = range_int<0, __int128_t{kMaxForwardTargetTransformPrefixLen} + 1>;
+    range_int<0, __int128_t{kMaxForwardTargetTransforms} + 1> count;
+    PoolBytes used;
+    if (!count.try_set(target_transform_count) || !used.try_set(target_transform_bytes_used))
         return 0;
-    for (u32 i = 0; i < target_transform_count; i++) {
-        if (forward_target_transform_spec_equal(target_transforms[i], spec)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, kMaxForwardTargetTransforms> slot;
+    range_int<0, __int128_t{kMaxForwardTargetTransforms} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        if (forward_target_transform_spec_equal(slot.at(target_transforms), spec))
+            return (slot + range_constant<1>()).to<u16>();
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (target_transform_count >= kMaxForwardTargetTransforms) return 0;
-    const i64 available = range_int{kForwardTargetTransformBytes}.to<i64>() -
-                          range_int{target_transform_bytes_used}.to<i64>();
-    if (spec.strip_prefix.len.value() > available) return 0;
-    const i64 remaining = available - spec.strip_prefix.len.value();
-    if (spec.replace_prefix.len.value() > remaining) return 0;
-    range_int<0, __int128_t{kForwardTargetTransformBytes} + 1> end;
-    if (!end.try_set(range_int{target_transform_bytes_used}.to<i64>() +
-                     spec.strip_prefix.len.value() + spec.replace_prefix.len.value()))
+    PrefixBytes strip, replacement;
+    PoolBytes middle, end;
+    if (!slot.try_set(count.value()) || !strip.try_set(spec.strip_prefix.len.value()) ||
+        !replacement.try_set(spec.replace_prefix.len.value()) ||
+        !middle.try_set((used + strip).value()) || !end.try_set((middle + replacement).value()))
         return 0;
-    i64 cursor = range_int{target_transform_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = target_transform_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
+    auto copy = [&](Str src, PrefixBytes length, PoolBytes cursor, Str& dst) {
+        const auto slot = cursor.min(range_constant<sizeof(target_transform_bytes) - 1>());
+        char* out = target_transform_bytes + slot.index();
+        copy_policy_bytes(out, src.ptr, length);
+        dst = {out, length.value()};
     };
-    auto& dst = target_transforms[target_transform_count];
-    copy(spec.strip_prefix, dst.strip_prefix);
-    copy(spec.replace_prefix, dst.replace_prefix);
+    auto& dst = slot.at(target_transforms);
+    copy(spec.strip_prefix, strip, used, dst.strip_prefix);
+    copy(spec.replace_prefix, replacement, middle, dst.replace_prefix);
     dst.mode = spec.mode;
-    target_transform_bytes_used = end.to<u32>();
-    target_transform_count++;
-    return static_cast<u16>(target_transform_count);
+    target_transform_bytes_used = end.to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    target_transform_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
-    if (redirect_policy_count > kMaxRedirectPolicies ||
-        redirect_policy_bytes_used > kRedirectPolicyBytesPoolBytes)
+    using Bytes = range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1>;
+    range_int<0, __int128_t{kMaxRedirectPolicies} + 1> count;
+    Bytes used;
+    if (!count.try_set(redirect_policy_count) || !used.try_set(redirect_policy_bytes_used))
         return 0;
     if (!redirect_policy_spec_valid(policy)) return 0;
-    for (u32 i = 0; i < redirect_policy_count; i++) {
-        if (!redirect_policy_strings_are_owned(redirect_policies[i])) return 0;
-        if (redirect_policy_spec_equal(redirect_policies[i], policy)) {
-            range_int<0, UINT16_MAX> index;
-            if (!index.try_set(i)) return 0;
-            return (index + range_constant<1>()).to<u16>();
-        }
+    range_int<0, kMaxRedirectPolicies> slot;
+    range_int<0, __int128_t{kMaxRedirectPolicies} + 1> i;
+    while (i < count.value()) {
+        if (!slot.try_set(i.value())) return 0;
+        const auto id = (slot + range_constant<1>()).to<u16>();
+        if (!redirect_policy_strings_are_owned(slot.at(redirect_policies))) return 0;
+        if (redirect_policy_spec_equal(slot.at(redirect_policies), policy)) return id;
+        if (!i.try_set_at_most(i + range_constant<1>(), count)) return 0;
     }
-    if (redirect_policy_count >= kMaxRedirectPolicies) return 0;
     const Str fields[] = {policy.reason,
                           policy.server,
                           policy.content_type,
                           policy.static_authority,
                           policy.target_path,
                           policy.body};
-    i64 total = 0;
-    const i64 available = range_int{kRedirectPolicyBytesPoolBytes}.to<i64>() -
-                          range_int{redirect_policy_bytes_used}.to<i64>();
-    for (const Str field : fields) {
-        if (field.len.value() > available - total) return 0;
-        total += field.len.value();
-    }
-    range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(range_int{redirect_policy_bytes_used}.to<i64>() + total)) return 0;
-    i64 cursor = range_int{redirect_policy_bytes_used}.to<i64>();
-    auto copy = [&](Str src, Str& dst) {
-        char* out = redirect_policy_bytes + cursor;
-        for (i64 i = 0; i < src.len.value(); i++) out[i] = src.ptr[i];
-        cursor += src.len.value();
-        dst = {out, src.len.value()};
-    };
-    auto& dst = redirect_policies[redirect_policy_count];
+    PolicyBytePlan<kRedirectPolicyBytesPoolBytes, 6> bytes;
+    if (!slot.try_set(count.value()) || !bytes.prepare(used, fields)) return 0;
+    auto& dst = slot.at(redirect_policies);
     dst.scheme = policy.scheme;
     dst.authority = policy.authority;
     dst.port = policy.port;
@@ -1304,42 +1463,48 @@ u16 RouteConfig::add_redirect_policy(const RedirectPolicySpec& policy) {
     dst.connection = policy.connection;
     dst.header_order = policy.header_order;
     dst.status_code = policy.status_code;
-    copy(policy.reason, dst.reason);
-    copy(policy.server, dst.server);
-    copy(policy.content_type, dst.content_type);
-    copy(policy.static_authority, dst.static_authority);
-    copy(policy.target_path, dst.target_path);
-    copy(policy.body, dst.body);
-    redirect_policy_bytes_used = end.to<u32>();
-    redirect_policy_count++;
-    return static_cast<u16>(redirect_policy_count);
+    Str* const destinations[] = {&dst.reason,
+                                 &dst.server,
+                                 &dst.content_type,
+                                 &dst.static_authority,
+                                 &dst.target_path,
+                                 &dst.body};
+    bytes.copy<false>(redirect_policy_bytes, fields, destinations);
+    redirect_policy_bytes_used = bytes.end.template to<NativeMetadataSize>();
+    const auto id = slot + range_constant<1>();
+    redirect_policy_count = id.to<NativeMetadataSize>();
+    return id.to<u16>();
 }
 
 bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32 count) {
     if (redirect_policy_count != 0 || redirect_policy_bytes_used != 0 ||
         !redirect_policy_table_valid(specs, count))
         return false;
-    i64 total = 0;
-    for (u32 i = 0; i < count; i++) {
-        const Str fields[] = {specs[i].reason,
-                              specs[i].server,
-                              specs[i].content_type,
-                              specs[i].static_authority,
-                              specs[i].target_path,
-                              specs[i].body};
-        for (const Str field : fields) {
-            if (range_int{field.len.value()}.template to<i64>() >
-                range_int{kRedirectPolicyBytesPoolBytes}.template to<i64>() - total)
-                return false;
-            total += field.len.value();
-        }
+    range_int<0, __int128_t{kMaxRedirectPolicies} + 1> length;
+    if (!length.try_set(count)) return false;
+    using Plan = PolicyBytePlan<kRedirectPolicyBytesPoolBytes, 6>;
+    Plan plans[kMaxRedirectPolicies];
+    Plan::Offset end;
+    range_int<0, __int128_t{kMaxRedirectPolicies} + 1> i;
+    while (i < length.value()) {
+        range_int<0, kMaxRedirectPolicies> index;
+        if (!index.try_set(i.value())) return false;
+        const auto& src = specs[index.index()];
+        const Str fields[] = {src.reason,
+                              src.server,
+                              src.content_type,
+                              src.static_authority,
+                              src.target_path,
+                              src.body};
+        auto& plan = index.at(plans);
+        if (!plan.prepare(end, fields)) return false;
+        end = plan.end;
+        if (!i.try_set_at_most(i + range_constant<1>(), length)) return false;
     }
-    range_int<0, __int128_t{kRedirectPolicyBytesPoolBytes} + 1> end;
-    if (!end.try_set(total)) return false;
-    i64 used = 0;
-    for (u32 i = 0; i < count; i++) {
-        const auto& src = specs[i];
-        auto& dst = redirect_policies[i];
+    range_int<0, kMaxRedirectPolicies> index;
+    while (index < length.value()) {
+        const auto& src = specs[index.index()];
+        auto& dst = index.at(redirect_policies);
         dst.scheme = src.scheme;
         dst.authority = src.authority;
         dst.port = src.port;
@@ -1355,21 +1520,17 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
                               src.static_authority,
                               src.target_path,
                               src.body};
-        Str* destinations[] = {&dst.reason,
-                               &dst.server,
-                               &dst.content_type,
-                               &dst.static_authority,
-                               &dst.target_path,
-                               &dst.body};
-        for (u32 field = 0; field < 6; field++) {
-            char* out = redirect_policy_bytes + used;
-            for (i64 j = 0; j < fields[field].len.value(); j++) out[j] = fields[field].ptr[j];
-            *destinations[field] = {out, fields[field].len.value()};
-            used += fields[field].len.value();
-        }
+        Str* const destinations[] = {&dst.reason,
+                                     &dst.server,
+                                     &dst.content_type,
+                                     &dst.static_authority,
+                                     &dst.target_path,
+                                     &dst.body};
+        index.at(plans).copy<false>(redirect_policy_bytes, fields, destinations);
+        if (!index.try_set((index + range_constant<1>()).value())) break;
     }
-    redirect_policy_bytes_used = end.to<u32>();
-    redirect_policy_count = count;
+    redirect_policy_bytes_used = end.to<NativeMetadataSize>();
+    redirect_policy_count = length.to<NativeMetadataSize>();
     return true;
 }
 
@@ -1387,25 +1548,30 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
 }
 
 bool RouteConfig::dispatch_accepts_path_shape(const char* path) const {
-    i64 plen = 0;
-    while (path[plen]) plen++;
-    if (!path_has_param_segment(Str{path, plen})) return true;
-    return dispatch_kind_ == DispatchKind::SegmentTrie;
+    if (!path) return false;
+    range_int<0, RouteEntry::kMaxPathLen> length;
+    while (path[length.index()]) {
+        if (!length.try_set((length + range_constant<1>()).value())) return false;
+    }
+    if (!path_has_param_segment(Str{path, length})) return true;
+    return dispatch_kind() == DispatchKind::SegmentTrie;
 }
 
 bool RouteConfig::param_count_fits(const char* path) const {
-    u32 count = 0;
+    if (!path) return false;
+    range_int<0, __int128_t{kMaxRouteParams} + 1> count;
+    range_int<0, RouteEntry::kMaxPathLen> i;
     bool at_start = true;
-    for (i64 i = 0; path[i]; i++) {
-        if (path[i] == '/') {
+    while (path[i.index()]) {
+        if (path[i.index()] == '/') {
             at_start = true;
-            continue;
+        } else {
+            if (at_start && path[i.index()] == ':' &&
+                !count.try_set((count + range_constant<1>()).value()))
+                return false;
+            at_start = false;
         }
-        if (at_start && path[i] == ':') {
-            count++;
-            if (count > kMaxRouteParams) return false;
-        }
-        at_start = false;
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
     }
     return true;
 }

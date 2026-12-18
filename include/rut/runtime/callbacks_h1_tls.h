@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/runtime/callbacks.h"
+#include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/h1_tls_upstream.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
@@ -362,11 +363,12 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     if (owner.h1_tls_upstream) h1_tls_detach(loop, owner);
     auto* transport = loop->alloc_conn();
     if (!transport) return false;
-    if (transport->handler_gen == 0xFFFFFFFFu) {
+    LiveHandlerGeneration next_generation;
+    if (!try_next_handler_generation(range_int{transport->handler_gen}, next_generation)) {
         loop->free_conn(*transport);
         return false;
     }
-    ++transport->handler_gen;
+    transport->handler_gen = next_generation.to<decltype(transport->handler_gen)>();
     SliceLease state_lease = loop->pool.alloc_lease();
     if (!state_lease) {
         loop->free_conn(*transport);

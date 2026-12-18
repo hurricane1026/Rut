@@ -31,8 +31,9 @@ struct BackgroundTimerDispatch {
             auto& sequence = sent[message.timer];
             if (sequence != acknowledged[message.timer].load(std::memory_order_acquire))
                 return Admission::Coalesced;
-            if (sequence == INT64_MAX) return Admission::SequenceExhausted;
-            message.sequence = sequence + 1;
+            range_int<INT64_MIN, INT64_MAX> previous;
+            if (!previous.try_set(sequence)) return Admission::SequenceExhausted;
+            message.sequence = (previous + range_constant<1>()).value();
             if (!ring.stage(message)) return Admission::Full;
             sequence = message.sequence;
             return Admission::Queued;

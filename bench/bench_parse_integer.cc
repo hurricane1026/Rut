@@ -1,5 +1,6 @@
 // See docs/parse-integers.md for standalone per-ISA builds.
 // CSV: corpus, implementation, best ns/call (five trials), consumed checksum.
+#include "rut/common/integer_conversion.h"
 #include "rut/runtime/parse_integer.h"
 
 #include <inttypes.h>

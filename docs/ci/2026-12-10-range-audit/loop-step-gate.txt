@@ -1,0 +1,54 @@
+Loop ++/-- gate follow-up
+
+Scope: detector/fixtures only; production counters and the migration baseline are unchanged.
+
+Accepted when the direction-specific native endpoint is excluded:
+- for (i64 n = start; n < upper; ++n), and inclusive comparisons whose upper
+  bound is strictly below INT64_MAX; analogous lower bounds for --.
+- while (n < upper) ++n; and a bounding if enclosing the step inside a loop.
+- Immediately preceding if with a direct return/break/continue (optionally in
+  a one-statement block), e.g. while (ready) { if (n == INT64_MAX) break; ++n; }.
+  The opposite branch also works: if (n < INT64_MAX) {} else break; ++n.
+
+The early-exit condition applies to the remaining block on this execution.
+The detector still requires no other counter writes/escape in that proof scope,
+rejects labels/jumps that can bypass the check, and stops at a nested loop.
+An outer check made once cannot bound an arbitrarily repeating loop.
+A for-body continue does not guard that loop's increment expression: continue
+executes the increment before checking the condition again. That negative case
+is explicitly tested. Setting ready=false without exiting does not skip the
+current step and remains diagnosed. Mutating the counter after checking also
+remains diagnosed.
+
+Validation:
+- Clang 22 plugin compiled; all integer_arithmetic_cases.cc expected diagnostics
+  passed, including new positive and negative early-exit loop cases.
+- Expanded independent endpoint oracle: 36,864 cases over i8/u8, all 256 bound
+  values, six comparisons, reversed operands, ++/--, and three guard forms
+  (enclosing if, while/break, for/continue). 18,432 unsafe cases diagnosed;
+  18,432 safe cases accepted. An unsigned wrap counts as unsafe exact counting
+  even though its native modular arithmetic is defined.
+- Four real-driver probes, 29 CI tests, lexical 32-bit gate, clang-format 20.1.8,
+  Python syntax and git diff --check passed.
+
+Runtime code did not change; runtime behavior tests were not repeated for this
+follow-up. Historical counts in other reports refer to their recorded source
+and detector snapshots, not a perpetual live count.
+
+Full production gate passed: 144 production / 321 total compile commands,
+4,860 native arithmetic inventory entries (14 local annotations, 4,846
+unannotated). Relative to the prior same-source detector: four entries proved,
+zero new entries. No baseline or local proof annotation was added.
+
+Manually checked newly proved expressions:
+- src/compiler/analyze.cc:32539 timer_count++: preceding capacity check returns
+  an error when timer_count >= kMaxTimers; remaining values have storage margin.
+- src/jit/jit_engine.cc:108 i++: preceding if returns when i >= name_len;
+  i < name_len <= SIZE_MAX excludes the size_t endpoint.
+- src/nginx/converter.cc:156 line++ and :160 col++: each rejects UINT32_MAX via
+  return before incrementing; the counter has no other writes in that scope.
+
+See loop-step-results.tar.gz for the production gate output, exhaustive property
+output, final arithmetic inventory and four newly proved sites. Its SHA-256
+manifest is loop-step-manifest.json. Earlier classifications are historical
+snapshots; their original 4,850-row archive remains unchanged.

@@ -66,31 +66,40 @@ int base64_value(char c) {
         encoded_len == 44;
     rut_crypto_clear_v1(digest, sizeof(digest));
     bool matches = false;
-    i64 begin = 0;
-    i64 count = 0;
-    while (valid && begin < signature.len.value()) {
-        if (++count > 16) {
+    range_int<0, 4097> sig_len;
+    if (!sig_len.try_set(signature.len.value())) {
+        rut_crypto_clear_v1(encoded, sizeof(encoded));
+        return false;
+    }
+    range_int<0, 4097> begin;
+    range_int<0, 18> count;
+    while (valid && begin.value() < sig_len.value()) {
+        if ((++count).value() > 16) {
             valid = false;
             break;
         }
-        i64 end = begin;
-        while (end < signature.len.value() && signature.ptr[end] != ' ') ++end;
-        i64 comma = begin;
-        while (comma < end && signature.ptr[comma] != ',') {
-            const char c = signature.ptr[comma];
+        range_int<0, 4097> end = begin;
+        while (end.value() < sig_len.value() && signature.ptr[end.index()] != ' ') {
+            if (!end.try_set((end + range_constant<1>()).value())) break;
+        }
+        range_int<0, 4097> comma = begin;
+        while (comma.value() < end.value() && signature.ptr[comma.index()] != ',') {
+            const char c = signature.ptr[comma.index()];
             if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
                 valid = false;
-            ++comma;
+            if (!comma.try_set((comma + range_constant<1>()).value())) break;
         }
-        if (comma == begin || comma == end || comma + 1 == end) {
+        const auto after_comma = comma + range_constant<1>();
+        if (comma.value() == begin.value() || comma.value() == end.value() ||
+            after_comma.value() == end.value()) {
             valid = false;
             break;
         }
-        for (i64 i = comma + 1; i < end; ++i)
+        for (i64 i = after_comma.value(); i < end.value(); ++i)
             if (signature.ptr[i] < 0x21 || signature.ptr[i] > 0x7e || signature.ptr[i] == ',')
                 valid = false;
-        if (signature.slice(begin, comma).eq(lit_str("v1"))) {
-            const Str value = signature.slice(comma + 1, end);
+        if (signature.slice(begin.value(), comma.value()).eq(lit_str("v1"))) {
+            const Str value = signature.slice(after_comma.value(), end.value());
             if (value.len.value() != 44 || value.ptr[43] != '=') {
                 valid = false;
                 break;
@@ -101,9 +110,12 @@ int base64_value(char c) {
             matches |=
                 rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), encoded, 44) != 0;
         }
-        if (end == signature.len.value()) break;
-        begin = end + 1;
-        if (begin == signature.len.value()) valid = false;
+        if (end.value() == sig_len.value()) break;
+        if (!begin.try_set((end + range_constant<1>()).value())) {
+            valid = false;
+            break;
+        }
+        if (begin.value() == sig_len.value()) valid = false;
     }
     rut_crypto_clear_v1(encoded, sizeof(encoded));
     return valid && matches;

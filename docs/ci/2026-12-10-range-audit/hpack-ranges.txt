@@ -1,0 +1,53 @@
+HPACK and HTTP/2 callback ranges
+
+Base 461a3e04a46feebb2b12a5b344d4c17106c7cfdc
+Scope src/runtime/hpack.cc, include/rut/runtime/hpack.h,
+include/rut/runtime/callbacks_h2.h and their focused tests.
+
+HPACK validates prefix width, continuation shifts, wire values, Huffman
+padding and output counts. The immutable Huffman table has compile-time
+width and code checks. Block cursors, dynamic table limits and indexed
+name copies retain bounds through insertion and eviction. The HTTP/2
+callbacks share checked response-space calculations. Control, gRPC and
+DATA output account for preceding writes. Typed mutation slots and a stable
+header compaction pass replace wrapping header moves. Synthesized requests
+reuse the SIMD terminator scan and integer formatter.
+
+The unchanged gate recorded 3,155 positions before and 3,067 after.
+HPACK removed 45 positions including four annotations. Callbacks removed
+43 positions. The combined delta includes 23 +=, 23 ++, 18 subtractions,
+12 additions, six left shifts, two -=, two -- and two right shifts.
+No additions to the inventory. Seven proof annotations and 3,060 unannotated
+positions remain. Historical member steps fell from 254 to 251 (196 ++,
+55 --). The inventory measures source locations pending classification.
+
+The integer gate covered 103,308 guard fixtures, 144 production commands
+and 321 total commands. Parameter coverage retained three platform exclusions
+for kqueue. Native Clang 22 Debug builds on Linux disabled JIT and eBPF.
+HPACK, nghttp2 differential, HTTP/2 and connection suites passed 231 tests
+and 52,230 checks. The runtime ELF test, lexical type gate and changed-region
+formatting passed. HTTP/2 failover and gRPC proxy also passed as separate
+network CTest targets.
+
+ASan, UBSan and bounds instrumentation covered hpack.cc and the HPACK and
+HTTP/2 connection test translation units including callbacks, linked with
+native libraries. Each char mode passed 52 HPACK tests and 133 selected
+connection tests. The full native connection suite included the wide-carrier
+test omitted from sanitizer runs. An independent instrumented probe checked
+all 65,536 two-byte inputs against the base for byte-identical Huffman
+encoding, length, round trip and rejection with one byte of output space.
+
+Local Clang 22 -O3 median thread CPU ns per call over nine alternating runs
+on one pinned CPU. Positive percentages indicate longer execution time.
+
+Case                   Base      Current    Change
+Integer decode          6.3123     5.8643    -7.1%
+Huffman size           25.3326    25.6075    +1.1%
+Huffman encode        170.0050   164.3415    -3.3%
+Huffman decode        274.6287   284.1261    +3.5%
+Header block decode   882.4193   922.7556    +4.6%
+Response encoding     506.5379   457.1280    -9.8%
+
+Other build tasks ran concurrently. These samples cover the selected inputs
+only. No server throughput measurement, full-server sanitizer run or
+cross-platform validation was performed.

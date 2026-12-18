@@ -1,5 +1,6 @@
 #include "rut/runtime/rsa_sign_worker.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 
@@ -28,31 +29,26 @@ namespace {
     if (fd < 0) return nullptr;
     struct stat info{};
     char bytes[16385];
-    i64 used = 0;
+    using FileSize = range_int<1, sizeof(bytes)>;
+    using FileCount = range_int<0, sizeof(bytes)>;
+    FileSize size;
+    FileCount used;
     bool ok = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
-              (info.st_mode & 077) == 0 && info.st_size > 0 && info.st_size <= 16384;
-    while (ok && used < info.st_size) {
-        range_int<0, 16385> remaining;
-        if (!remaining.try_set(info.st_size - used)) {
-            ok = false;
-            break;
-        }
-        const auto count = read(fd, bytes + used, remaining.to_u64());
+              (info.st_mode & 077) == 0 && size.try_set(info.st_size);
+    while (ok && used < size.value()) {
+        const auto remaining = (size - used).max(range_constant<1>());
+        const auto count = read(fd, bytes + used.index(), remaining.to_u64());
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0 || count > remaining.value()) {
+        FileSize copied;
+        if (!copied.try_set(count) || copied > remaining.value() ||
+            !used.try_set_at_most(used + copied, size)) {
             ok = false;
             break;
         }
-        used += count;
     }
     close(fd);
     EVP_PKEY* key = nullptr;
     if (ok) {
-        range_int<1, 16385> size;
-        if (!size.try_set(used)) {
-            OPENSSL_cleanse(bytes, sizeof(bytes));
-            return nullptr;
-        }
         BIO* input = BIO_new_mem_buf(bytes, size.to<int>());
         if (input) key = PEM_read_bio_PrivateKey(input, nullptr, no_password, nullptr);
         BIO_free(input);
@@ -161,7 +157,8 @@ RsaSignTask RsaSignWorker::submit(Str message) {
         if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
         __builtin_memcpy(slot.message, message.ptr, size.to_u64());
         slot.message_len = size.value();
-        slot.generation = next_generation++;
+        slot.generation = next_generation;
+        next_generation = wrapping_add(next_generation, u64{1});
         __atomic_store_n(&slot.state, Queued, __ATOMIC_RELEASE);
         return {this, slot.generation, i};
     }

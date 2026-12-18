@@ -30,10 +30,14 @@ namespace {
     }
     return true;
 }
-[[nodiscard]] bool b64(const char* data, i64 size, char* out, i64 capacity, i64* length) {
+using TokenPartLength = range_int<0, RsaSignWorker::kMaxMessageBytes + 1>;
+using TokenPartSlot = range_int<0, RsaSignWorker::kMaxMessageBytes>;
+
+[[nodiscard]] bool b64(
+    const char* data, i64 size, char* out, i64 capacity, TokenPartLength* length) {
     if (!length) return false;
-    *length = 0;
-    range_int<0, RsaSignWorker::kMaxMessageBytes + 1> input_size, output_size;
+    *length = {};
+    TokenPartLength input_size, output_size;
     if (!input_size.try_set(size) || !output_size.try_set(capacity)) return false;
     decltype(rut_crypto_span_v1::len) encoded = 0;
     if (!rut_crypto_base64_encode_v1(reinterpret_cast<const u8*>(data),
@@ -42,14 +46,19 @@ namespace {
                                      output_size.to<decltype(rut_crypto_span_v1::len)>(),
                                      &encoded))
         return false;
-    i64 count = encoded;
-    for (i64 i = 0; i < count; ++i) {
+    TokenPartLength count;
+    if (!count.try_set_at_most(range_int{encoded}, output_size)) return false;
+    for (i64 i = 0; i < count.value(); ++i) {
         if (out[i] == '+')
             out[i] = '-';
         else if (out[i] == '/')
             out[i] = '_';
     }
-    while (count && out[count - 1] == '=') --count;
+    while (count != 0) {
+        const auto last = count.max(range_constant<1>()) - range_constant<1>();
+        if (out[last.index()] != '=') break;
+        count = last;
+    }
     *length = count;
     return true;
 }
@@ -65,11 +74,12 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
                                  i64 now_seconds,
                                  u64 now_ms,
                                  i64 timeout_ms) {
+    i64 expires = 0;
     if (worker || !claim(subject, 8192) || !claim(policy.issuer, 8192) ||
         !claim(policy.audience, 8192) || !claim(policy.kid, 128) ||
         !jwt_scope_list_valid(policy.scope) || policy.ttl_seconds <= 0 ||
         policy.ttl_seconds > 86400 || now_seconds <= 0 ||
-        now_seconds > INT64_MAX - policy.ttl_seconds)
+        add_overflow(now_seconds, policy.ttl_seconds, &expires))
         return false;
     range_int<1, kMaxTimeoutMs + 1> timeout;
     if (!timeout.try_set(timeout_ms) || add_overflow(now_ms, timeout.to_u64(), &deadline))
@@ -103,16 +113,20 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
     p.text(lit_str(",\"iat\":"));
     number(p, now_seconds);
     p.text(lit_str(",\"exp\":"));
-    number(p, now_seconds + policy.ttl_seconds);
+    number(p, expires);
     p.put('}');
     if (!h.ok || !p.ok) return false;
-    i64 head = 0, body = 0;
-    if (!b64(header, h.len, input, sizeof(input), &head) ||
-        head >= RsaSignWorker::kMaxMessageBytes ||
-        !b64(payload, p.len, input + head + 1, RsaSignWorker::kMaxMessageBytes - head - 1, &body))
+    TokenPartLength head, body;
+    TokenPartSlot separator;
+    if (!b64(header, h.len, input, sizeof(input), &head) || !separator.try_set(head.value()))
         return false;
-    input[head] = '.';
-    input_len = head + 1 + body;
+    const auto body_start = separator + range_constant<1>();
+    TokenPartSlot body_slot;
+    if (!body_slot.try_set(body_start.value())) return false;
+    const auto room = range_constant<RsaSignWorker::kMaxMessageBytes>() - body_start;
+    if (!b64(payload, p.len, input + body_slot.index(), room.value(), &body)) return false;
+    input[separator.index()] = '.';
+    input_len = (body_start + body).value();
     task = signer.submit({input, input_len});
     if (!task.owner) {
         OPENSSL_cleanse(input, sizeof(input));
@@ -122,7 +136,7 @@ bool JwtRs256IssueRequest::begin(RsaSignWorker& signer,
     worker = &signer;
     started = now_ms;
     issued_at = now_seconds;
-    expires_at = now_seconds + policy.ttl_seconds;
+    expires_at = expires;
     return true;
 }
 bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
@@ -163,19 +177,21 @@ bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
         if (name.eq(lit_str("exp"))) exp = node;
         if (name.eq(lit_str("iat"))) iat = node;
     }
-    i64 expires = 0, issued = 0;
+    i64 expires = 0, issued = 0, age = 0, lifetime = 0;
     if (sub == json::kNone || exp == json::kNone || iat == json::kNone ||
         document.nodes[exp].kind != json::Kind::Number ||
         document.nodes[iat].kind != json::Kind::Number ||
         !json::integer(document.raw(exp), expires) || !json::integer(document.raw(iat), issued) ||
         issued <= 0 || issued > now_seconds || expires <= now_seconds ||
-        now_seconds - issued > 86400 || expires - issued > 86400)
+        sub_overflow(now_seconds, issued, &age) || age > 86400 ||
+        sub_overflow(expires, issued, &lifetime) || lifetime > 86400)
         return false;
     char subject[8192];
     json::Writer decoded{subject, sizeof(subject)};
     if (!document.string(sub, decoded)) return false;
     JwtRs256IssuePolicy bounded = target;
-    const i64 remaining = expires - now_seconds;
+    i64 remaining = 0;
+    if (sub_overflow(expires, now_seconds, &remaining)) return false;
     if (bounded.ttl_seconds > remaining) bounded.ttl_seconds = remaining;
     return begin(signer, bounded, {subject, decoded.len}, now_seconds, now_ms, timeout_ms);
 }
@@ -184,7 +200,9 @@ JwtRs256IssueStatus JwtRs256IssueRequest::poll(
     i64 now_seconds, u64 now_ms, char* output, i64 capacity, i64* output_len) {
     if (!output_len) return JwtRs256IssueStatus::Invalid;
     *output_len = 0;
-    if (!worker || !output || capacity < kMaxTokenBytes || input_len >= capacity - 1)
+    range_int<kMaxTokenBytes, kI64ExclusiveEnd> output_capacity;
+    if (!worker || !output || !output_capacity.try_set(capacity) ||
+        input_len >= (output_capacity - range_constant<1>()).value())
         return JwtRs256IssueStatus::Invalid;
     if (now_ms < started || now_ms >= deadline || now_seconds < issued_at ||
         now_seconds >= expires_at) {
@@ -201,23 +219,24 @@ JwtRs256IssueStatus JwtRs256IssueRequest::poll(
         cancel();
         return JwtRs256IssueStatus::Failed;
     }
-    i64 encoded = 0;
-    if (!b64(reinterpret_cast<const char*>(signature),
-             size,
-             output + input_len + 1,
-             capacity - input_len - 1,
-             &encoded)) {
-        cancel();
-        return JwtRs256IssueStatus::Failed;
-    }
-    range_int<0, RsaSignWorker::kMaxMessageBytes + 1> input_size;
+    TokenPartLength input_size, encoded;
     if (!input_size.try_set(input_len)) {
         cancel();
         return JwtRs256IssueStatus::Failed;
     }
+    const auto signature_start = input_size + range_constant<1>();
+    const auto room = output_capacity - signature_start;
+    if (!b64(reinterpret_cast<const char*>(signature),
+             size,
+             output + signature_start.index(),
+             room.value(),
+             &encoded)) {
+        cancel();
+        return JwtRs256IssueStatus::Failed;
+    }
     __builtin_memcpy(output, input, input_size.to_u64());
-    output[input_len] = '.';
-    *output_len = input_len + 1 + encoded;
+    output[input_size.index()] = '.';
+    *output_len = (signature_start + encoded).value();
     completed_issued = issued_at;
     completed_started = started;
     completed_expiry = expires_at;

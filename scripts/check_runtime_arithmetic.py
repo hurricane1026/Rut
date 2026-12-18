@@ -88,7 +88,7 @@ def unsigned_add_sub(scope):
             f' hasAnyOverloadedOperatorName("+", "-", "+=", "-="), hasAnyArgument({operand}))))')
 
 
-def matches(tool, file, query, flags):
+def match_queries(tool, file, queries, flags):
     target = f'{file} [{" ".join(flags)}]'
     validation_key = (str(file), tuple(flags))
     if validation_key not in VALIDATED:
@@ -105,13 +105,31 @@ def matches(tool, file, query, flags):
                                f'{syntax.stderr}\n{syntax.stdout[-2000:]}')
         VALIDATED.add(validation_key)
 
-    command = [tool, '-c', 'set traversal AsIs', '-c', 'match ' + query, str(file), *flags]
-    run = subprocess.run(command, text=True, capture_output=True)
-    locations = re.findall(r'^(.+?:\d+:\d+): note: "root" binds here', run.stdout, re.M)
-    count = re.search(r'^(\d+) match(?:es)?\.', run.stdout, re.M)
-    if run.returncode or not count or int(count[1]) != len(locations):
+    # Clang-query retains one AST for every -c matcher in this invocation.
+    # Keep syntax validation separate: clang-query can report matches even
+    # after a parse error, and its exit status alone does not reject those.
+    command = [tool, '-c', 'set traversal AsIs']
+    for query in queries:
+        command += ['-c', 'match ' + query]
+    run = subprocess.run([*command, str(file), *flags], text=True, capture_output=True)
+    # Each match command ends with its own count, including zero-match queries.
+    # A missing, malformed or extra result must fail instead of losing a gate.
+    sections = re.split(r'^(\d+) match(?:es)?\.\s*$', run.stdout, flags=re.M)
+    results = []
+    if not run.returncode and len(sections) == 2 * len(queries) + 1:
+        for index in range(len(queries)):
+            locations = re.findall(r'^(.+?:\d+:\d+): note: "root" binds here',
+                                   sections[2 * index], re.M)
+            if int(sections[2 * index + 1]) != len(locations):
+                break
+            results.append(locations)
+    if len(results) != len(queries):
         raise RuntimeError(f'{target}: clang-query failed\n{run.stderr}\n{run.stdout[-2000:]}')
-    return locations
+    return results
+
+
+def matches(tool, file, query, flags):
+    return match_queries(tool, file, [query], flags)[0]
 
 
 def self_test(tool):
@@ -169,8 +187,11 @@ bool volatile_reads(volatile int &n) { return n + 1 < n; }
 """)
         gate, bound, signed, inventory = queries('isExpansionInMainFile()')
         flags = ['--', '-std=c++23']
-        for query, expected in ((gate, [2, 3]), (bound, [7]), (signed, [9, 10]), (inventory, list(range(2, 13)))):
-            found = sorted(int(p.rsplit(':', 2)[1]) for p in matches(tool, file, query, flags))
+        expected_lines = ([2, 3], [7], [9, 10], list(range(2, 13)), [])
+        empty = 'expr(isExpansionInMainFile(), integerLiteral(equals(987654321)))'
+        results = match_queries(tool, file, [gate, bound, signed, inventory, empty], flags)
+        for hits, expected in zip(results, expected_lines):
+            found = sorted(int(p.rsplit(':', 2)[1]) for p in hits)
             if found != expected:
                 raise RuntimeError(f'clang-query self-test: expected lines {expected}, got {found}')
         if matches(tool, file, 'expr(isExpansionInMainFile(), integerLiteral(equals(987654321)))', flags):
@@ -323,12 +344,13 @@ def main():
     sites = set()
     for file in units:
         flags = ['-p', str(args.build.resolve())]
-        operands.update(matches(args.clang_query, file, unsigned, flags))
-        findings.update(matches(args.clang_query, file, gate, flags))
-        post_checks.update(matches(args.clang_query, file, signed, flags))
-        bounds.update(matches(args.clang_query, file, bound, flags))
+        checks = [unsigned, gate, signed, bound]
         if args.inventory:
-            sites.update(matches(args.clang_query, file, inventory, flags))
+            checks.append(inventory)
+        results = match_queries(args.clang_query, file, checks, flags)
+        for destination, locations in zip((operands, findings, post_checks, bounds, sites), results):
+            destination.update(locations)
+
     if args.inventory:
         sites.update(operands)
         args.inventory.write_text(''.join(p + '\n' for p in sorted(sites)))

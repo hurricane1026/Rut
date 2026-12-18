@@ -1,0 +1,93 @@
+Proxy callback arithmetic and response draining
+
+Base 026be849f0e6ff2f76e7fca640dcbad769fe8822
+Scope include/rut/runtime/callbacks_impl.h, callbacks.h and tests/test_network.cc
+
+Drain behavior
+The direct and staged HTTP/1 paths now share the body length selected from
+response framing. No-body responses forward zero body bytes. Fixed lengths
+are clipped to the declared size. Chunked responses use the parser's
+consumed length, excluding any bytes buffered after the chunk terminator.
+
+The bounded raw header cursor sees the last field's CRLF and fields beyond
+the semantic parser's retained array. The old scan stopped one byte short
+on the final Connection field, which could leave the final character of
+keep-alive in place. The new code replaces a fitting first value with
+close and spaces up to the CRLF. A shorter or absent field still uses a
+staged insertion if capacity permits. Insufficient capacity retains the
+existing direct send fallback. A staged send never copies bytes beyond
+the selected body. The two obsolete wire length constants were removed.
+
+Related callback arithmetic
+* Backend selection uses checked slots and the existing eight-entry mask
+  table. Retry count is bounded by the backend limit. A failed active-count
+  increment cannot leave a matching release obligation.
+* Cache key packing retains the low 16 route bits and the upstream id.
+  The throttle divisor must be positive. Status lengths are checked before
+  conversion and the shared integer formatter emits decimal digits.
+* Physical request header counts are bounded by the parser's array size.
+  A boolean records duplicate-sensitive response fields. The legacy
+  authority checks share one port parser. Both OWS trimming policies and
+  WebSocket token lengths have bounded offsets.
+* HTTP/2 forwarding reuses the Connection token iterator. Checked append
+  slots and stable compaction replace manual array shifts. The request and
+  response writers check the combined length against capacity before copying.
+* Completion witnesses, response sends and body consumption use checked
+  extents. Byte totals spanning many sends retain the signed 64-bit domain
+  and use checked addition. Invalid progress closes the connection before
+  publishing the next counts.
+
+Focused verification
+Two drain tests and a TLS partial-upload ownership test passed 22 checks
+per char mode under ASan, UBSan and
+bounds instrumentation. The isolated TLS test substitutes a trap for the
+connect callback, which is compared by address only. The network suite
+uses the real callback and also exercises the drain send path
+with surplus bytes after a chunk terminator. An independent byte model
+checked 16,384 generated responses per mode, including fields beyond the
+parser retention limit, varied body boundaries, mixed-case field names,
+and exact, short and spare capacities. Per mode, 8,863 cases rewrote in
+place, 5,016 staged and 2,505 retained the direct fallback. All matched.
+Each case also checked decimal output against snprintf and cache packing
+against the prior unsigned expression. The model compiled the SSE2 scanner
+with instrumentation. Linked native libraries were built in Debug mode.
+
+TLS partial upload admission
+The declared Content-Length can be INT64_MAX. Instead of adding the
+header length to received body bytes, compare the difference between
+declared and remaining body bytes with the initial send minus the header.
+Both operands of each subtraction have checked positive ranges. The new
+test accepts an eight-byte prefix at INT64_MAX and rejects a one-byte
+mismatch, a very large received length and remaining above declared.
+
+Inventory comparison
+The multiset comparison uses file, column, trimmed source and diagnostic
+text. Exact line matches take precedence. The drain branch accounts for
+21 removals. There are another 71 in callbacks_impl.h and two in
+callbacks.h. All 94 removed positions are recorded in inventory-delta.json.
+No new positions, baseline changes, exemptions or gate edits were needed.
+The three remaining callbacks_impl.h positions are a handler generation
+and two study counters. Neither lifetime nor rollover semantics follow
+from the size of one buffer or from the number of backends. Historical
+member steps fell from 251 to 250 (195 ++ and 55 --) with the retry counter.
+
+The full native inventory decreased from 2,871 to 2,777, including seven
+proof annotations. The 2,770 unannotated candidates still require review.
+categories.py uses rg on each source file and resolves the operator at
+the reported byte column. It labels the two CPU affinity macros by their
+expanded shift and distinguishes the two unary negations from subtraction.
+See categories.json for the per-file breakdown.
+
+Local verification
+Linux, Clang 22.1.8, Debug runtime, JIT and eBPF disabled. The integer gate
+ran 103,308 guard cases, checked 144 production compile commands and scanned
+321 commands for casts. Parameter coverage included 353 files and excluded
+three kqueue files specific to other platforms. See complete-policy.log.
+
+The complete network suite, nine other native suites and 22 selected
+integration cases passed (2,448 tests, 5,368,529 checks in this run).
+The integration filter selected epoll drain, upstream reuse, io_uring
+request body and TLS upload cases. See run-tests.sh for exact selection.
+The ELF dependency test, fixed-width type guard, changed-region format
+check and git diff --check passed. Remote CI and other OS configurations
+are outside this local evidence.

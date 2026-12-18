@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_types.h"
+#include "rut/common/range_int.h"
 
 #include <stdint.h>
 
@@ -24,13 +25,11 @@ struct WideIntegerBits {
     [[nodiscard]] constexpr __int128 value() const {
         const __int128 kLo = low;
         constexpr uint64_t kHighSignBit = uint64_t{1} << 63;
-        if (high < kHighSignBit) {
-            const __int128 kHi = high;
-            return (kHi << 64) + kLo;
-        }
-        const __int128 kHiOffset = high - kHighSignBit;
+        const auto magnitude = bounded_remainder<kHighSignBit>(high);
+        const __int128 kHi = magnitude.value();
+        if (high < kHighSignBit) return (kHi << 64) + kLo;
         constexpr __int128 kInt128Min = -(__int128{1} << 126) - (__int128{1} << 126);
-        return (kInt128Min + (kHiOffset << 64)) + kLo;
+        return (kInt128Min + (kHi << 64)) + kLo;
     }
 };
 
@@ -99,11 +98,12 @@ template <typename Dest, typename Src>
 
 template <typename Kind>
 [[nodiscard]] constexpr bool integer_fits(Kind kind, __int128 value) {
-    const unsigned bits = integer_bits(kind);
-    if (!bits) return false;
+    const auto bits = integer_bits(kind);
     if (bits == 128) return true;
-    if (unsigned_integer(kind)) return value >= 0 && value < (__int128{1} << bits);
-    const auto limit = __int128{1} << (bits - 1);
+    range_int<1, 65> width;
+    if (!width.try_set(bits)) return false;
+    if (unsigned_integer(kind)) return value >= 0 && value < (__int128{1} << width.value());
+    const auto limit = __int128{1} << (width.value() - 1);
     return value >= -limit && value < limit;
 }
 
@@ -278,7 +278,7 @@ struct IntervalArithResult {
                                                                    IntInterval a,
                                                                    IntInterval b) {
     IntervalArithResult out{};
-    if (!a.known || !b.known) return out;
+    if (!a.known || !b.known || a.lo > a.hi || b.lo > b.hi) return out;
     constexpr __int128 kInt128Min = canonical_int_min(IntStorage::Int);
     constexpr __int128 kInt128Max = canonical_int_max(IntStorage::Int);
     switch (op) {
@@ -320,6 +320,7 @@ struct IntervalArithResult {
             for (const __int128 y : ys) {
                 if (y == 0 || y < b.lo || y > b.hi) continue;
                 for (const __int128 x : xs) {
+                    if (x == kInt128Min && y == -1) return out;
                     const __int128 q = x / y;
                     if (!have_quotient) {
                         out.lo = q;

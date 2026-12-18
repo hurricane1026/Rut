@@ -3783,6 +3783,48 @@ TEST(response_parser, wide_content_length) {
     CHECK_EQ(resp.content_length, i64{UINT32_MAX} + 1);
 }
 
+TEST(response_parser, counts_only_content_length_and_saturates_after_truncation) {
+    HttpResponseParser parser;
+    ParsedResponse resp;
+    REQUIRE(parse_response("HTTP/1.1 200 OK\r\nXontent-Length: 1\r\ncontent-length: 2\r\n\r\n",
+                           &resp,
+                           &parser) == ParseStatus::Complete);
+    CHECK_EQ(resp.content_length_count, 1);
+    CHECK_EQ(resp.content_length, 2);
+    char wire[8192] = "HTTP/1.1 200 OK\r\n";
+    constexpr char field[] = "Content-Length: 2\r\n";
+    char* end = wire + strlen(wire);
+    for (i64 i = 0; i < 256; ++i) {
+        memcpy(end, field, sizeof(field) - 1);
+        end += sizeof(field) - 1;
+    }
+    memcpy(end, "\r\n", 3);
+    REQUIRE(parse_response(wire, &resp, &parser) == ParseStatus::Complete);
+    CHECK(resp.headers_truncated);
+    CHECK_EQ(resp.header_count, kMaxHeaders);
+    CHECK_EQ(resp.content_length_count, 255);
+    memcpy(end, "Content-Length: 3\r\n\r\n", sizeof("Content-Length: 3\r\n\r\n"));
+    CHECK(parse_response(wire, &resp, &parser) == ParseStatus::Error);
+}
+
+TEST(http_parser, content_length_unsigned_decimal_boundaries) {
+    HttpParser request;
+    HttpResponseParser response;
+    ParsedRequest req;
+    ParsedResponse resp;
+    REQUIRE(parse_one("POST / HTTP/1.1\r\nContent-Length: 0009223372036854775807\r\n\r\n",
+                      &req,
+                      &request) == ParseStatus::Complete);
+    CHECK_EQ(req.content_length, INT64_MAX);
+    CHECK(parse_one("POST / HTTP/1.1\r\nContent-Length: +1\r\n\r\n", &req, &request) ==
+          ParseStatus::Error);
+    CHECK(parse_response("HTTP/1.1 200\r\nContent-Length: -0\r\n\r\n", &resp, &response) ==
+          ParseStatus::Error);
+    CHECK(parse_response("HTTP/1.1 200\r\nContent-Length: 9223372036854775808\r\n\r\n",
+                         &resp,
+                         &response) == ParseStatus::Error);
+}
+
 TEST(response_parser, preserves_version_reason_raw_ows_and_cl_count) {
     HttpResponseParser parser;
     ParsedResponse resp;

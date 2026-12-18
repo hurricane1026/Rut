@@ -1,6 +1,8 @@
 #include "rut/native_artifact.h"
 
+#include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/jit/codegen.h"
 #include "rut/jit/runtime_helpers.h"
@@ -28,77 +30,155 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         ~Cleanup() { a.destroy(); }
     } cleanup{arena};
     auto& c = p.config;
-    if (c.upstream_count > RouteConfig::kMaxUpstreams) return false;
-    for (u32 i = 0; i < c.upstream_count; ++i)
-        if (!c.upstreams[i].failover_valid()) return false;
+    checked_index_range<RouteConfig::kMaxUpstreams> upstream_slots;
+    if (!decltype(upstream_slots)::try_make(c.upstream_count, &upstream_slots)) return false;
+    for (const auto slot : upstream_slots)
+        if (!slot.at(c.upstreams).failover_valid()) return false;
     // Route relocations are measured from config byte zero.
     if (reinterpret_cast<const void*>(&c) != static_cast<const void*>(c.routes)) return false;
-    u32 view_count = 0;
-    u64 string_bytes = 0;
-    const uintptr_t begin = reinterpret_cast<uintptr_t>(&c);
+    checked_index_range<RouteConfig::kMaxRoutes> route_slots;
+    checked_index_range<RouteConfig::kMaxResponsePolicies> response_policy_slots;
+    checked_index_range<RouteConfig::kMaxTimers> timer_slots;
+    checked_index_range<RouteConfig::kMaxResponseBodies> response_body_slots;
+    if (!decltype(route_slots)::try_make(c.route_count, &route_slots) ||
+        !decltype(response_policy_slots)::try_make(c.response_policy_count,
+                                                   &response_policy_slots) ||
+        !decltype(timer_slots)::try_make(c.timer_count, &timer_slots) ||
+        !decltype(response_body_slots)::try_make(c.response_body_count, &response_body_slots) ||
+        c.header_pool_used > RouteConfig::kMaxHeaderPoolEntries ||
+        c.failure_policy_count > kMaxForwardFailurePolicies ||
+        c.target_transform_count > kMaxForwardTargetTransforms ||
+        c.redirect_policy_count > RouteConfig::kMaxRedirectPolicies ||
+        c.strict_local_response_policy_count > RouteConfig::kMaxStrictLocalResponsePolicies ||
+        c.rs256_configuration_count > Rs256Policies::kMaxPolicies ||
+        c.es256_configuration_count > Es256Policies::kMaxPolicies)
+        return false;
+    for (const auto slot : response_policy_slots)
+        if (slot.at(c.response_policies).hide_header_count > kMaxResponsePolicyHideHeaders)
+            return false;
+
+    using ArtifactBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using ArtifactSlot = range_int<0, UINT32_MAX>;
+    ArtifactBytes views;
+    ArtifactBytes string_bytes;
+    constexpr auto kConfigBytes =
+        range_constant<sizeof(c)>().to<decltype(native::Header::config_size)>();
     auto internal = [&](const char* ptr, u32 len) {
-        auto addr = reinterpret_cast<uintptr_t>(ptr);
-        return addr >= begin && addr - begin <= sizeof(c) && len <= sizeof(c) - (addr - begin);
+        native::ArtifactConfigOffset offset;
+        return byte_span_offset_within(&c, kConfigBytes, ptr, len, &offset);
     };
     if (!native::visit_views(c, [&](const char* ptr, i64 length) {
-            range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+            ArtifactBytes checked;
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();
-            if (ptr) {
-                view_count++;
-                if (!internal(ptr, len)) string_bytes += checked.to_u64() + 1;
-            }
-            return ptr || len == 0;
+            if (!ptr) return len == 0;
+            if (!views.try_set((views + range_constant<1>()).value())) return false;
+            return internal(ptr, len) ||
+                   string_bytes.try_set((string_bytes + checked + range_constant<1>()).value());
         }))
         return false;
+
+    constexpr auto kMaxSymbols = range_constant<RouteConfig::kMaxRoutes>().scaled_by<4>() +
+                                 range_constant<RouteConfig::kMaxTimers>();
+    range_int<0, kMaxSymbols.value() + 1> counted_symbols = timer_slots.size();
+    for (const auto slot : route_slots) {
+        const auto& route = slot.at(c.routes);
+        const auto route_symbols = range_int{u8{route.fn != nullptr}} +
+                                   range_int{u8{route.ws_frame_handler != nullptr}} +
+                                   range_int{u8{route.ws_open_handler != nullptr}} +
+                                   range_int{u8{route.ws_close_handler != nullptr}};
+        if (!counted_symbols.try_set((counted_symbols + route_symbols).value())) return false;
+    }
+
     const u32 regex_count = p.engine.regex_slot_count;
+    if (regex_count > p.engine.regex_slot_cap || (regex_count != 0 && !p.engine.regex_slots))
+        return false;
+    constexpr auto kArtifactRegexCap =
+        range_constant<UINT32_MAX>().divided_by<sizeof(native::Regex)>();
+    checked_index_range<kArtifactRegexCap.value()> regex_slots;
+    if (!decltype(regex_slots)::try_make(regex_count, &regex_slots)) return false;
+    using EbpfPlanSize = decltype(native::Header::ebpf_plan_size);
+    const auto kEbpfBytes =
+        p.has_ebpf_plan ? range_constant<sizeof(ebpf::Plan)>().to<EbpfPlanSize>() : EbpfPlanSize{0};
+    constexpr auto header_extent = range_constant<sizeof(native::Header)>();
+    const auto route_extent = route_slots.size().scaled_by<sizeof(RouteEntry)>();
+    constexpr i64 kMaxMetadataSectionBytes = sizeof(c) - sizeof(c.routes) -
+                                             sizeof(c.backend_selection) - sizeof(c.trie) -
+                                             sizeof(c.art_state) - sizeof(c.host_scopes);
+    range_int<0, __int128_t{kMaxMetadataSectionBytes} + 1> metadata_extent;
+    if (!metadata_extent.try_set(native::metadata_size(c))) return false;
+    const auto aligned_metadata_extent = align_up<8>(metadata_extent);
+    // The checked fixed artifact extent bounds the entire relocation table.
+    constexpr auto kArtifactRelocationCap =
+        range_constant<UINT32_MAX>().divided_by<sizeof(native::Relocation)>();
+    const auto reloc_extent = views.scaled_by<sizeof(native::Relocation)>();
+    const auto symbol_extent = counted_symbols.scaled_by<sizeof(native::Symbol)>();
+    const auto regex_extent = regex_slots.size().scaled_by<sizeof(native::Regex)>();
+    const auto ebpf_extent = range_int{kEbpfBytes};
+    const auto fixed_extent = header_extent + route_extent + aligned_metadata_extent +
+                              reloc_extent + symbol_extent + regex_extent + ebpf_extent +
+                              string_bytes;
+    ArtifactBytes blob_size;
+    if (!blob_size.try_set(fixed_extent.value())) return false;
+    const auto regex_budget = range_constant<UINT32_MAX>() - blob_size;
+    for (const auto slot : regex_slots) {
+        const auto* regex = p.engine.regex_slots[slot.index()];
+        if (!regex || !regex->db) return false;
+    }
+
     struct Database {
         char* data;
         u64 size;
         void* handle;
     };
-    auto* databases = arena.alloc_array<Database>(regex_count);
+    auto* databases = arena.alloc_array<Database>(regex_slots.size());
     if (regex_count && !databases) return false;
     struct DatabaseCleanup {
         Database* databases;
-        u32 count;
+        decltype(regex_slots) slots;
         ~DatabaseCleanup() {
-            for (u32 i = 0; i < count; i++)
-                rut_helper_regex_serialized_free(
-                    databases[i].handle, databases[i].data, databases[i].size);
+            // A failed serializer can still leave bytes in its slot.
+            for (const auto slot : slots) {
+                const auto& database = databases[slot.index()];
+                rut_helper_regex_serialized_free(database.handle, database.data, database.size);
+            }
         }
-    } database_cleanup{databases, regex_count};
-    u64 regex_bytes = 0;
-    for (u32 i = 0; i < regex_count; i++) {
-        databases[i].handle = p.engine.regex_slots[i]->db;
-        if (!rut_helper_regex_serialize(
-                p.engine.regex_slots[i]->db, &databases[i].data, &databases[i].size))
+    } database_cleanup{databases, regex_slots};
+    ArtifactBytes regex_bytes;
+    for (const auto slot : regex_slots) {
+        auto& database = databases[slot.index()];
+        database.handle = p.engine.regex_slots[slot.index()]->db;
+        if (!rut_helper_regex_serialize(database.handle, &database.data, &database.size))
             return false;
-        if (databases[i].size > 0xffffffffu) return false;
-        regex_bytes += databases[i].size;
+        ArtifactBytes size;
+        if (!size.try_set(database.size) ||
+            !regex_bytes.try_set_at_most(regex_bytes + size, regex_budget))
+            return false;
     }
-    u32 symbol_count = c.timer_count;
-    for (u32 i = 0; i < c.route_count; i++) {
-        if (c.routes[i].fn) symbol_count++;
-        if (c.routes[i].ws_frame_handler) symbol_count++;
-        if (c.routes[i].ws_open_handler) symbol_count++;
-        if (c.routes[i].ws_close_handler) symbol_count++;
-    }
-    const u32 kEbpfBytes = p.has_ebpf_plan ? sizeof(ebpf::Plan) : 0;
-    u64 size = kEbpfBytes + sizeof(native::Header) + sizeof(RouteEntry) * c.route_count +
-               ((native::metadata_size(c) + 7u) & ~7u) + sizeof(native::Relocation) * view_count +
-               sizeof(native::Symbol) * symbol_count + sizeof(native::Regex) * regex_count +
-               string_bytes + regex_bytes;
-    if (size > 0xffffffffu) return false;
-    auto* bytes = static_cast<u8*>(arena.alloc(size));
+    if (!blob_size.try_set((blob_size + regex_bytes).value())) return false;
+    const auto view_count = views.to<decltype(native::Header::relocation_count)>();
+    const auto symbol_count = counted_symbols.to<decltype(native::Header::symbol_count)>();
+    const u64 size = blob_size.to_u64();
+    auto* bytes = reinterpret_cast<u8*>(arena.alloc(blob_size));
     if (!bytes) return false;
     memset(bytes, 0, size);
-    auto* h = reinterpret_cast<native::Header*>(bytes);
+    const auto reserve = [](ArtifactBytes& cursor, ArtifactBytes limit, auto extent) {
+        return cursor.try_set_at_most(cursor + extent, limit);
+    };
+    ArtifactBytes pos;
+    const auto take_section = [&](auto extent) -> u8* {
+        const auto start = pos;
+        if (!reserve(pos, blob_size, extent)) return nullptr;
+        ArtifactSlot origin;
+        return origin.try_set(start.value()) ? bytes + origin.index() : bytes + start.index();
+    };
+    auto* h = reinterpret_cast<native::Header*>(take_section(header_extent));
+    if (!h) return false;
     *h = {native::kMagic,
           native::kVersion,
           sizeof(c),
           size,
-          native::metadata_size(c),
+          metadata_extent.to<native::ArtifactMetadataSize>(),
           c.route_count,
           view_count,
           symbol_count,
@@ -108,71 +188,117 @@ bool write_native_program(LoadedProgram& p, const char* output) {
           p.has_listener,
           p.listener,
           p.access_log};
-    u64 pos = sizeof(*h);
-    memcpy(bytes + pos, c.routes, sizeof(RouteEntry) * c.route_count);
-    auto* routes = reinterpret_cast<RouteEntry*>(bytes + pos);
-    pos += sizeof(RouteEntry) * c.route_count;
-    auto* metadata = bytes + pos;
-    memcpy(metadata, reinterpret_cast<u8*>(&c) + native::metadata_offset(c), h->metadata_size);
-    pos += (h->metadata_size + 7u) & ~7u;
-    auto* relocs = reinterpret_cast<native::Relocation*>(bytes + pos);
-    pos += sizeof(*relocs) * view_count;
-    auto* symbols = reinterpret_cast<native::Symbol*>(bytes + pos);
-    pos += sizeof(*symbols) * symbol_count;
-    auto* regexes = reinterpret_cast<native::Regex*>(bytes + pos);
-    pos += sizeof(*regexes) * regex_count;
+    auto* routes = take_section(route_extent);
+    if (!routes) return false;
+    memcpy(routes, c.routes, route_extent.to_u64());
+    auto* metadata = take_section(aligned_metadata_extent);
+    if (!metadata) return false;
+    range_int<0, sizeof(c)> metadata_origin;
+    if (!metadata_origin.try_set(native::metadata_offset(c))) return false;
+    memcpy(metadata, reinterpret_cast<u8*>(&c) + metadata_origin.index(), h->metadata_size);
+    auto* relocs = reinterpret_cast<native::Relocation*>(take_section(reloc_extent));
+    if (!relocs) return false;
+    auto* symbols = reinterpret_cast<native::Symbol*>(take_section(symbol_extent));
+    if (!symbols) return false;
+    auto* regexes = reinterpret_cast<native::Regex*>(take_section(regex_extent));
+    if (!regexes) return false;
     if (kEbpfBytes) {
-        memcpy(bytes + pos, &p.ebpf_plan, kEbpfBytes);
-        pos += kEbpfBytes;
+        auto* plan = take_section(ebpf_extent);
+        if (!plan) return false;
+        memcpy(plan, &p.ebpf_plan, ebpf_extent.to_u64());
     }
+    ArtifactBytes string_pos = pos;
+    if (!reserve(pos, blob_size, string_bytes)) return false;
+    const auto string_end = pos;
+    ArtifactBytes regex_pos = pos;
+    if (!reserve(pos, blob_size, regex_bytes) || pos != blob_size.value()) return false;
+    const auto regex_end = pos;
     auto field = [&](const void* ptr) {
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        range_int<0, sizeof(c) + 1> checked;
-        if (addr < begin || !checked.try_set(addr - begin))
-            return range_constant<0>().to<decltype(relocs->field)>();
-        return checked.to<decltype(relocs->field)>();
+        decltype(relocs->field) offset;
+        if (!byte_span_offset_within(
+                &c, kConfigBytes, ptr, native::ArtifactConfigOffset{0}, &offset))
+            return decltype(offset){0};
+        return offset;
     };
-    auto clear_field = [&](u32 offset) {
-        if (offset < sizeof(RouteEntry) * c.route_count)
-            memset(reinterpret_cast<u8*>(routes) + offset, 0, sizeof(void*));
-        else
-            memset(metadata + offset - native::metadata_offset(c), 0, sizeof(void*));
+    auto field_address =
+        [&](native::ArtifactConfigOffset offset, auto width, bool metadata_only) -> u8* {
+        static_assert(decltype(width){}.value() > 0);
+        const auto absolute = range_int{offset};
+        if (!metadata_only && absolute < route_extent.value()) {
+            using RouteSectionSlot = range_int<0, sizeof(c.routes)>;
+            RouteSectionSlot slot;
+            if (!slot.try_set_at_most(absolute, route_extent - width)) return nullptr;
+            return routes + slot.index();
+        }
+        range_int<0, __int128_t{sizeof(c)} + 1> relative;
+        if (!relative.try_set((absolute - metadata_origin).value())) return nullptr;
+        using MetadataSectionSlot = range_int<0, kMaxMetadataSectionBytes>;
+        MetadataSectionSlot slot;
+        if (!slot.try_set_at_most(relative, metadata_extent - width)) return nullptr;
+        return metadata + slot.index();
     };
-    u32 r = 0;
+    auto clear_field = [&](native::ArtifactConfigOffset offset) {
+        constexpr auto width = range_constant<sizeof(void*)>();
+        auto* destination = field_address(offset, width, /*metadata_only=*/false);
+        if (!destination) return false;
+        memset(destination, 0, width.to_u64());
+        return true;
+    };
+    ArtifactBytes r;
     if (!native::visit_views(c, [&](const char* const& ptr, i64 length) {
-            range_int<0, __int128_t{UINT32_MAX} + 1> checked;
+            ArtifactBytes checked;
             if (!checked.try_set(length)) return false;
             const u32 len = checked.to<u32>();
             if (!ptr) return true;
-            auto& fix = relocs[r++];
-            fix.field = field(reinterpret_cast<const void*>(&ptr));
-            if (internal(ptr, len))
+            range_int<0, kArtifactRelocationCap.value()> index;
+            if (!index.try_set(r.value()) || !r.try_set_at_most(index + range_constant<1>(), views))
+                return false;
+            const auto offset = field(reinterpret_cast<const void*>(&ptr));
+            const bool in_config = internal(ptr, len);
+            const auto start = string_pos;
+            if (!in_config && !reserve(string_pos, string_end, checked + range_constant<1>()))
+                return false;
+            auto& fix = relocs[index.index()];
+            fix.field = offset;
+            if (in_config)
                 fix.config_offset = field(ptr);
             else {
-                fix.blob_offset = pos;
-                memcpy(bytes + pos, ptr, len);
-                pos += checked.to_u64() + 1;
+                ArtifactSlot destination;
+                if (!destination.try_set(start.value())) return false;
+                fix.blob_offset = start.to_u64();
+                // The reserved final byte stays zero from the blob initialization.
+                if (len != 0) memcpy(bytes + destination.index(), ptr, len);
             }
-            clear_field(fix.field);
-            return true;
+            return clear_field(fix.field);
         }))
         return false;
-    u32 s = 0;
+    const auto& module = p.rir.module;
+    checked_index_range<UINT32_MAX> function_slots;
+    if (module.func_count > module.func_cap || (module.func_count != 0 && !module.functions) ||
+        !decltype(function_slots)::try_make(module.func_count, &function_slots))
+        return false;
+    decltype(counted_symbols) s;
     auto add_symbol = [&](const void* slot, const char* name) {
-        auto& sym = symbols[s++];
+        range_int<0, kMaxSymbols.value()> index;
+        if (!index.try_set(s.value()) ||
+            !s.try_set_at_most(index + range_constant<1>(), counted_symbols))
+            return false;
+        auto& sym = symbols[index.index()];
         sym.field = field(slot);
         snprintf(sym.name, sizeof(sym.name), "%s", name);
-        clear_field(sym.field);
+        return clear_field(sym.field);
     };
-    for (u32 i = 0; i < c.route_count; i++) {
-        auto& route = c.routes[i];
+    decltype(route_slots)::count_type ws_ordinal;
+    for (const auto slot : route_slots) {
+        const auto& route = slot.at(c.routes);
         if (route.fn) {
             bool found = false;
-            for (u32 j = 0; j < p.rir.module.func_count; j++) {
+            for (const auto function_slot : function_slots) {
                 char name[256];
-                jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
+                jit::format_handler_symbol(
+                    module.functions[function_slot.index()].name, name, sizeof(name));
                 if (p.engine.lookup(name) == reinterpret_cast<void*>(route.fn)) {
-                    add_symbol(reinterpret_cast<const void*>(&route.fn), name);
+                    if (!add_symbol(reinterpret_cast<const void*>(&route.fn), name)) return false;
                     found = true;
                     break;
                 }
@@ -182,28 +308,33 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (route.ws_frame_handler) {
             char name[64];
             // WS handlers are emitted in dense HIR order and attached to routes in that order.
-            u32 id = 0;
-            for (u32 j = 0; j < i; j++)
-                if (c.routes[j].ws_frame_handler) id++;
+            const auto id = ws_ordinal.to<native::ArtifactRouteCount>();
             jit::format_ws_handler_symbol(id, name, sizeof(name));
-            add_symbol(reinterpret_cast<const void*>(&route.ws_frame_handler), name);
+            if (!add_symbol(reinterpret_cast<const void*>(&route.ws_frame_handler), name))
+                return false;
             if (route.ws_open_handler) {
                 jit::format_ws_callback_symbol(id, WsCallbackPhase::Open, name, sizeof(name));
-                add_symbol(reinterpret_cast<const void*>(&route.ws_open_handler), name);
+                if (!add_symbol(reinterpret_cast<const void*>(&route.ws_open_handler), name))
+                    return false;
             }
             if (route.ws_close_handler) {
                 jit::format_ws_callback_symbol(id, WsCallbackPhase::Close, name, sizeof(name));
-                add_symbol(reinterpret_cast<const void*>(&route.ws_close_handler), name);
+                if (!add_symbol(reinterpret_cast<const void*>(&route.ws_close_handler), name))
+                    return false;
             }
+            if (!ws_ordinal.try_set_at_most(ws_ordinal + range_constant<1>(), route_slots.size()))
+                return false;
         }
     }
-    for (u32 i = 0; i < c.timer_count; i++) {
+    for (const auto slot : timer_slots) {
+        const auto& timer = slot.at(c.timers);
         bool found = false;
-        for (u32 j = 0; j < p.rir.module.func_count; j++) {
+        for (const auto function_slot : function_slots) {
             char name[256];
-            jit::format_handler_symbol(p.rir.module.functions[j].name, name, sizeof(name));
-            if (p.engine.lookup(name) == reinterpret_cast<void*>(c.timers[i].fn)) {
-                add_symbol(reinterpret_cast<const void*>(&c.timers[i].fn), name);
+            jit::format_handler_symbol(
+                module.functions[function_slot.index()].name, name, sizeof(name));
+            if (p.engine.lookup(name) == reinterpret_cast<void*>(timer.fn)) {
+                if (!add_symbol(reinterpret_cast<const void*>(&timer.fn), name)) return false;
                 found = true;
                 break;
             }
@@ -211,28 +342,41 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         if (!found) return false;
     }
     // File descriptors are process local; the serving loader recreates them.
-    for (u32 i = 0; i < c.response_body_count; i++) {
-        u32 zero = 0;
-        memcpy(metadata + field(&c.response_bodies[i].file_ref) - native::metadata_offset(c),
-               &zero,
-               sizeof(zero));
+    for (const auto slot : response_body_slots) {
+        const decltype(RouteConfig::ResponseBody::file_ref) zero = 0;
+        constexpr auto width = range_constant<sizeof(zero)>();
+        auto* destination = field_address(
+            field(&slot.at(c.response_bodies).file_ref), width, /*metadata_only=*/true);
+        if (!destination) return false;
+        memcpy(destination, &zero, width.to_u64());
     }
-    for (u32 i = 0; i < regex_count; i++) {
-        auto& regex = regexes[i];
-        snprintf(regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[i]->symbol);
-        regex.database_offset = pos;
-        regex.database_size = static_cast<u32>(databases[i].size);
-        memcpy(bytes + pos, databases[i].data, databases[i].size);
-        pos += databases[i].size;
+    for (const auto slot : regex_slots) {
+        const auto& database = databases[slot.index()];
+        ArtifactBytes database_size;
+        if (!database_size.try_set(database.size)) return false;
+        const auto start = regex_pos;
+        if (!reserve(regex_pos, regex_end, database_size)) return false;
+        auto& regex = regexes[slot.index()];
+        snprintf(
+            regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slots[slot.index()]->symbol);
+        regex.database_offset = start.to_u64();
+        regex.database_size = database_size.to<decltype(regex.database_size)>();
+        if (database_size != 0) {
+            ArtifactSlot destination;
+            if (!destination.try_set(start.value())) return false;
+            memcpy(bytes + destination.index(), database.data, database_size.to_u64());
+        }
         auto db = LLVMGetNamedGlobal(p.native_module, regex.symbol);
         if (!db) return false;
         LLVMSetInitializer(db, LLVMConstNull(LLVMGlobalGetValueType(db)));
         LLVMSetGlobalConstant(db, 0);
     }
-    if (s != symbol_count || pos != size) return false;
+    if (r != views.value() || s != counted_symbols.value() || string_pos != string_end.value() ||
+        regex_pos != regex_end.value())
+        return false;
     auto ctx = LLVMGetModuleContext(p.native_module);
     auto data = LLVMConstStringInContext(
-        ctx, reinterpret_cast<const char*>(bytes), static_cast<u32>(size), 1);
+        ctx, reinterpret_cast<const char*>(bytes), blob_size.to<unsigned int>(), 1);
     auto global = LLVMAddGlobal(p.native_module, LLVMTypeOf(data), "rut_native_config");
     LLVMSetInitializer(global, data);
     LLVMSetGlobalConstant(global, 1);

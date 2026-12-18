@@ -1,0 +1,55 @@
+Compiler tail access, reverse scans and duration conversion
+
+Base 1522e898c5c247967e13781e1fb43c67bf0e63d4
+Scope FixedVec, NodePool, range_int, analyze.cc, lower_rir.cc, mir_build.cc and parser.cc
+
+Tail access
+The 413 direct length-minus-one expressions became 357 back() calls and
+56 last_index() calls. tails.py matches the collection name at every
+replacement against the base and searches src and include using rg.
+FixedVec admits counts from one through capacity. NodePool admits a positive
+compact count. The caller must still own a valid container and handle a
+failed append. Neither accessor allocates or changes the stored length.
+
+Reverse traversal and depth
+27 reverse scans in analysis and RIR lowering start at the count. try_decrement() leaves
+the cursor unchanged at its lower bound. The helper requires a lower bound
+above INT64_MIN so the mathematical predecessor always fits in signed storage.
+Signed scan counts are clamped at zero. Constant evaluation admits the local
+count before adding the recursion allowance and uses a countdown for the
+inclusive carrier walk. Related recursive lookups admit their depth before
+adding one. Existing cycle cutoffs and failed-lookup results are retained.
+
+Parsing
+Both wait forms use one bounded conversion. Unsuffixed integers still go
+through the existing integer literal parser. The largest possible scaled
+product is 4,294,967,295 times 3,600,000 and fits in signed 64-bit storage.
+The destination admits at most UINT32_MAX milliseconds. Timer configuration
+preserves its separate zero result for excessive raw digits or invalid units
+and its saturation policy when only the scaled result exceeds UINT32_MAX.
+The decimal field parser checks the caller's upper bound after every digit.
+
+Inventory
+2,777 -> 2,269 positions. 508 removed, zero added.
+Removed operations were 463 -, 5 --, 28 +, 1 ++, 9 *, 2 -=.
+2,262 positions are unannotated.
+The proof annotations and gate settings are unchanged. The 250 historical
+member steps remain open. categories.py uses rg and the diagnostic byte
+columns for all unannotated positions. The scope is arithmetic proof coverage.
+Reachability, allocation success and object lifetime require separate review.
+
+Local verification
+Linux Debug build with JIT and eBPF disabled. The integer policy checked
+103,308 guard cases, 144 production compile commands and 321 cast scan
+commands. See run-policy.sh for the scan flags and baseline commits.
+The fixed-width type and changed-region format checks passed.
+CTest passed test_types, test_compiler_node_pool, test_rir, test_parse_integer
+and test_runtime_no_cxx_dependencies. All eight frontend shards passed
+(1,774 tests and 30,606 checks).
+Under ASan, UBSan and bounds instrumentation, both signed and unsigned char
+builds passed 39 type tests and 7 node pool tests each. Instrumentation
+covered the test translation units and the header implementations. Linked
+static libraries used the Debug build. In each build 73,728 timer conversions
+matched the base commit, including the last valid hour, minute and second
+counts, oversized decimals, malformed suffixes and UINT64_MAX.
+Remote CI and other platforms are outside this local evidence.

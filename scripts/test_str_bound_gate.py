@@ -49,7 +49,7 @@ def main():
             if result.returncode:
                 raise RuntimeError(result.stderr)
         driver = [sys.executable, str(root / 'scripts' / 'check_u64_to_i64.py'),
-                  str(root / 'build'), str(plugin), '--clang', args.clang, '--jobs', '1',
+                  str(root / 'build'), str(plugin), '--clang', args.clang, '--skip-self-tests', '--jobs', '1',
                   '--overflow-base', 'HEAD', '--cast-base', 'HEAD', '--nodiscard-base', 'HEAD']
         negative = run(driver, cwd=root)
         if negative.returncode != 1 or MESSAGE not in negative.stdout:

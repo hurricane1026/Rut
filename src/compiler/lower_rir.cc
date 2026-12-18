@@ -1,5 +1,6 @@
 #include "rut/compiler/lower_rir.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
@@ -210,21 +211,18 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
     if (mod.target_transform_count >= kMaxForwardTargetTransforms)
         return frontend_error(FrontendError::TooManyItems, span);
 
-    i64 used = 0;
+    using TransformBytes = range_int<0, __int128_t{kForwardTargetTransformBytes} + 1>;
+    TransformBytes remaining = range_constant<kForwardTargetTransformBytes>();
+    const auto account_bytes =
+        [&remaining] [[nodiscard]] (const ForwardTargetTransformSpec& value) {
+            return remaining.try_set((remaining - value.strip_prefix.len).value()) &&
+                   remaining.try_set((remaining - value.replace_prefix.len).value());
+        };
     for (u32 i = 0; i < mod.target_transform_count; i++) {
-        const auto& existing = mod.target_transforms[i];
-        if (existing.strip_prefix.len.value() > kForwardTargetTransformBytes - used)
+        if (!account_bytes(mod.target_transforms[i]))
             return frontend_error(FrontendError::TooManyItems, span);
-        used += existing.strip_prefix.len.value();
-        if (existing.replace_prefix.len.value() > kForwardTargetTransformBytes - used)
-            return frontend_error(FrontendError::TooManyItems, span);
-        used += existing.replace_prefix.len.value();
     }
-    if (spec.strip_prefix.len.value() > kForwardTargetTransformBytes - used)
-        return frontend_error(FrontendError::TooManyItems, span);
-    used += spec.strip_prefix.len.value();
-    if (spec.replace_prefix.len.value() > kForwardTargetTransformBytes - used)
-        return frontend_error(FrontendError::TooManyItems, span);
+    if (!account_bytes(spec)) return frontend_error(FrontendError::TooManyItems, span);
 
     auto copy = [&](Str src, Str* out) -> bool {
         u32 size = 0;
@@ -240,12 +238,13 @@ static FrontendResult<u16> intern_target_transform(rir::Module& mod,
     if (!copy(spec.strip_prefix, &strip) || !copy(spec.replace_prefix, &replace))
         return frontend_error(FrontendError::OutOfMemory, span);
 
-    const u32 index = mod.target_transform_count;
-    mod.target_transforms[index] = {strip, replace, spec.mode};
-    mod.target_transform_count++;
-    range_int<0, kMaxForwardTargetTransforms> id;
-    if (!id.try_set(index)) return frontend_error(FrontendError::TooManyItems, span);
-    return (id + range_constant<1>()).to<u16>();
+    range_int<0, kMaxForwardTargetTransforms> index;
+    if (!index.try_set(mod.target_transform_count))
+        return frontend_error(FrontendError::TooManyItems, span);
+    index.at(mod.target_transforms) = {strip, replace, spec.mode};
+    const auto next_count = index + range_constant<1>();
+    mod.target_transform_count = next_count.to<decltype(mod.target_transform_count)>();
+    return next_count.to<u16>();
 }
 
 static Str payload_field_name(MirTypeKind kind) {
@@ -304,13 +303,23 @@ static const rir::Type* payload_opt_type(const VariantLoweringInfo& info, MirTyp
 [[nodiscard]] static FrontendResult<ErrorLoweringInfo> make_error_info(
     rir::Builder& builder, Str name, const rir::Type* error_type, const rir::Type* payload_inner) {
     ErrorLoweringInfo info{};
+    Str stable_name = name;
+    if (name.len.value() != 0) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> name_size;
+        if (!name.ptr || !name_size.try_set(name.len.value()))
+            return frontend_error(FrontendError::OutOfMemory);
+        char* name_copy = builder.mod->arena->alloc_array<char>(name_size);
+        if (!name_copy) return frontend_error(FrontendError::OutOfMemory);
+        __builtin_memcpy(name_copy, name.ptr, name_size.to_u64());
+        stable_name = {name_copy, name.len};
+    }
     auto error_opt_ty = builder.make_type(rir::TypeKind::Optional, error_type);
     if (!error_opt_ty) return frontend_error(FrontendError::OutOfMemory);
     auto payload_opt_ty = builder.make_type(rir::TypeKind::Optional, payload_inner);
     if (!payload_opt_ty) return frontend_error(FrontendError::OutOfMemory);
     rir::FieldDef fields[2] = {{error_field_name(), error_opt_ty.value()},
                                {error_payload_field_name(), payload_opt_ty.value()}};
-    auto sd = builder.create_struct(name, fields, 2);
+    auto sd = builder.create_struct(stable_name, fields, 2);
     if (!sd) return frontend_error(FrontendError::OutOfMemory);
     auto struct_ty = builder.make_type(rir::TypeKind::Struct, nullptr, sd.value());
     if (!struct_ty) return frontend_error(FrontendError::OutOfMemory);
@@ -417,8 +426,15 @@ static bool copy_str(MmapArena& arena, Str src, Str* out) {
     const u32 capacity = (length + range_int<1, 2>{}).to<u32>();
     char* mem = arena.alloc_array<char>(capacity);
     if (!mem) return false;
-    for (i64 i = 0; i < src.len.value(); i++) mem[i] = src.ptr[i];
-    mem[src.len.index()] = '\0';
+    if (length.value() != 0) {
+        constexpr auto kOne = range_constant<1>();
+        const auto last = length - kOne;
+        range_int<0, UINT32_MAX - 1> slot;
+        do {
+            mem[slot.index()] = src.ptr[slot.index()];
+        } while (slot.try_set_at_most(slot + kOne, last));
+    }
+    mem[length.index()] = '\0';
     out->ptr = mem;
     out->len = src.len;
     return true;
@@ -708,20 +724,25 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
     range_int<0, 65> pos = prefix_length;
     char tmp[10];
     range_int<0, 11> digits_used;
-    i64 n = bounded_index.value();
+    auto n = bounded_index;
     constexpr char digits[] = "0123456789";
     do {
-        if (digits_used.value() >= 10) return false;
-        tmp[digits_used.index()] =
-            digits[bounded_remainder<10>(range_int{n}.max(range_constant<0>()).to_u64()).index()];
-        if (!digits_used.try_set((digits_used + range_constant<1>()).value())) return false;
-        n /= 10;
+        range_int<0, sizeof(tmp)> slot;
+        if (!slot.try_set(digits_used.value())) return false;
+        tmp[slot.index()] = digits[bounded_remainder<10>(n.to_u64()).index()];
+        digits_used = slot + range_constant<1>();
+        const auto quotient = n.divided_by<10>();
+        if (!n.try_set(quotient.value())) return false;
     } while (n != 0);
     while (digits_used.value() != 0) {
-        if (!digits_used.try_set((digits_used - range_constant<1>()).value())) return false;
-        if (pos.value() >= 64) return false;
-        buf[pos.index()] = tmp[digits_used.index()];
-        if (!pos.try_set((pos + range_constant<1>()).value())) return false;
+        range_int<1, sizeof(tmp) + 1> remaining;
+        if (!remaining.try_set(digits_used.value())) return false;
+        const auto digit = remaining - range_constant<1>();
+        digits_used = digit;
+        range_int<0, sizeof(buf)> slot;
+        if (!slot.try_set(pos.value())) return false;
+        buf[slot.index()] = tmp[digit.index()];
+        pos = slot + range_constant<1>();
     }
     return copy_str(arena, {buf, pos.value()}, out);
 }
@@ -1089,8 +1110,11 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
         auto result = b.emit_const_bool(true, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         const auto& st = mir.structs[struct_slot.index()];
-        for (u32 i = 0; i < st.fields.len; i++) {
-            const auto& field = st.fields[i];
+        checked_index_range<MirStruct::kMaxFields> field_slots;
+        if (!checked_index_range<MirStruct::kMaxFields>::try_make(st.fields.len, &field_slots))
+            return frontend_error(FrontendError::TooManyItems, span);
+        for (const auto field_slot : field_slots) {
+            const auto& field = st.fields[field_slot.index()];
             const auto field_shape = resolved_shape(mir, field);
             if (field.is_error_type) {
                 const rir::Type* error_ty = error_scalar_infos.canonical[0].error_type;
@@ -1361,8 +1385,13 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         auto result = b.emit_const_bool(false, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         const auto& st = mir.structs[struct_slot.index()];
-        for (i32 i = static_cast<i32>(st.fields.len) - 1; i >= 0; i--) {
-            const auto& field = st.fields[i];
+        range_int<0, MirStruct::kMaxFields + 1> remaining;
+        if (!remaining.try_set(st.fields.len))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        while (remaining != 0) {
+            const auto i = remaining.max(range_constant<1>()) - range_constant<1>();
+            remaining = i;
+            const auto& field = st.fields[i.index()];
             const auto field_shape = resolved_shape(mir, field);
             if (field.is_error_type) return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto field_ty = rir_type_for_flat_shape(field_shape,
@@ -1438,12 +1467,17 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         if (!initial) return frontend_error(FrontendError::OutOfMemory, span);
         auto result = initial.value();
         const auto& variant = mir.variants[variant_slot.index()];
-        for (i32 i = static_cast<i32>(variant.cases.len) - 1; i >= 0; i--) {
-            const auto& c = variant.cases[i];
+        range_int<0, MirVariant::kMaxCases + 1> remaining;
+        if (!remaining.try_set(variant.cases.len))
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        while (remaining != 0) {
+            const auto i = remaining.max(range_constant<1>()) - range_constant<1>();
+            remaining = i;
+            const auto& c = variant.cases[i.index()];
             if (!c.has_payload) continue;
             const auto payload_shape = resolved_shape(mir, c);
             const auto payload_kind = payload_shape.type;
-            auto case_tag = b.emit_const_i32(i, {span.line, span.col});
+            auto case_tag = b.emit_const_i32(i.to<int>(), {span.line, span.col});
             if (!case_tag) return frontend_error(FrontendError::OutOfMemory, span);
             auto case_match = b.emit_cmp(
                 rir::Opcode::CmpEq, lhs_tag.value(), case_tag.value(), {span.line, span.col});
@@ -1622,7 +1656,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!result) return frontend_error(FrontendError::UnsupportedSyntax, span);
             return result.value();
         }
-        if (value.args.len != 1 || !value.args[0] || value.int_value < 1 || value.int_value > 64)
+        checked_index_range<64> slots;
+        if (value.args.len != 1 || !value.args[0] || value.int_value < 1 ||
+            !decltype(slots)::try_make(value.int_value, &slots))
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto array_type = rir_type_for_flat_shape(resolved_shape(mir, value),
                                                   variant_infos,
@@ -1633,8 +1669,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                   span);
         if (!array_type || array_type.value()->kind != rir::TypeKind::Array)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
-        auto allocated = b.emit_array_new(
-            array_type.value()->inner, static_cast<u32>(value.int_value), location);
+        auto allocated =
+            b.emit_array_new(array_type.value()->inner, slots.size().value(), location);
         if (!allocated) return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto fail = b.create_block(b.cur_func, lit("collect.fail"));
         auto success = b.create_block(b.cur_func, lit("collect.success"));
@@ -1652,7 +1688,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         // Compile the fixed work budget to a forward-only graph. The existing
         // automaton verifier therefore proves termination without a trusted
         // backedge annotation or hidden runtime callback/function pointer.
-        for (u32 iteration = 0; iteration < static_cast<u32>(value.int_value); ++iteration) {
+        for (const auto slot : slots) {
             const rir::Builder::ValueBinding state_binding{
                 value.rhs, state.value(), &input_binding};
             const auto* previous = b.value_bindings;
@@ -1685,17 +1721,15 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto stored = b.emit_array_push(array.value(), item.value(), location);
             auto committed = b.create_block(b.cur_func, lit("collect.committed"));
-            auto next = iteration + 1 == static_cast<u32>(value.int_value)
-                            ? fail
-                            : b.create_block(b.cur_func, lit("collect.next"));
+            const bool final_step = (slot + range_constant<1>()).value() == slots.size().value();
+            auto next = final_step ? fail : b.create_block(b.cur_func, lit("collect.next"));
             if (!stored || !committed || !next ||
                 !b.emit_br(stored.value(), committed.value(), fail.value(), location))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             b.set_insert_point(b.cur_func, committed.value());
             if (!b.emit_br(done.value(), success.value(), next.value(), location))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
-            if (iteration + 1 < static_cast<u32>(value.int_value))
-                b.set_insert_point(b.cur_func, next.value());
+            if (!final_step) b.set_insert_point(b.cur_func, next.value());
             state = next_state.value();
         }
         b.set_insert_point(b.cur_func, fail.value());
@@ -4937,8 +4971,10 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 // distinguish "sets table full" or "pool full" from
                 // "arena OOM mid-copy".
                 const bool sets_full = b.mod->header_set_count >= rir::Module::kMaxHeaderSets;
-                const bool pool_full = term.response_headers.len >
-                                       rir::Module::kMaxHeaderPoolEntries - b.mod->header_pool_used;
+                const bool pool_full = range_int{term.response_headers.len}.value() >
+                                       (range_constant<rir::Module::kMaxHeaderPoolEntries>() -
+                                        range_int{b.mod->header_pool_used})
+                                           .value();
                 const auto err = (sets_full || pool_full) ? FrontendError::TooManyItems
                                                           : FrontendError::OutOfMemory;
                 return frontend_error(err, term.span);
@@ -4965,10 +5001,13 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         u32 load_balance = 0;
         if (term.forward_load_balance.policy != LoadBalancePolicy::None) {
-            if (b.mod->forward_site_count >= kMaxForwardSites)
+            range_int<0, kMaxForwardSites> previous;
+            if (!previous.try_set(b.mod->forward_site_count))
                 return frontend_error(FrontendError::TooManyItems, term.span);
-            const u32 site = ++b.mod->forward_site_count;
-            load_balance = (site << 8) | static_cast<u8>(term.forward_load_balance.policy);
+            const auto site = previous + range_constant<1>();
+            b.mod->forward_site_count = site.to<decltype(b.mod->forward_site_count)>();
+            load_balance = site.scaled_by<256>().to<decltype(load_balance)>() |
+                           u8(term.forward_load_balance.policy);
         }
         if (term.forward_response_read_timeout_seconds != 0 &&
             !response_read_timeout_seconds_valid(term.forward_response_read_timeout_seconds))
@@ -5130,14 +5169,17 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 }
             }
             if (bundle_id == 0) {
-                if (b.mod->policy_bundle_count >= kMaxForwardFailurePolicies)
+                range_int<0, kMaxForwardFailurePolicies> slot;
+                if (!slot.try_set(b.mod->policy_bundle_count))
                     return frontend_error(FrontendError::TooManyItems, term.span);
-                bundle_id = static_cast<u16>(++b.mod->policy_bundle_count);
-                b.mod->policy_bundles[bundle_id - 1] = {term.forward_response_policy_id,
-                                                        term.forward_failure_policy_id,
-                                                        term.forward_timeout_failure_policy_id,
-                                                        term.forward_response_read_timeout_seconds,
-                                                        term.forward_response_buffering};
+                const auto next_count = slot + range_constant<1>();
+                b.mod->policy_bundle_count = next_count.to<decltype(b.mod->policy_bundle_count)>();
+                bundle_id = next_count.to<decltype(bundle_id)>();
+                slot.at(b.mod->policy_bundles) = {term.forward_response_policy_id,
+                                                  term.forward_failure_policy_id,
+                                                  term.forward_timeout_failure_policy_id,
+                                                  term.forward_response_read_timeout_seconds,
+                                                  term.forward_response_buffering};
             }
             auto bundle = b.emit_const_i32(i32{bundle_id}, {term.span.line, term.span.col});
             if (!bundle) return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -5246,7 +5288,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             if (race_ctx && race_ctx->result_type) *race_ctx->result_type = race_result_type;
         }
         rir::ValueId operands[6]{};
-        i64 operand_count = 0;
+        range_int<0, 7> operand_count;
         for (i64 arm = 0; arm < 2; arm++) {
             if (wait.arms[arm].kind == WaitArmKind::Timer) continue;
             const i64 ids[3] = {wait.arms[arm].policy_value_index,
@@ -5270,7 +5312,11 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                                       term.span,
                                                       race_ctx);
                 if (!materialized) return core::make_unexpected(materialized.error());
-                operands[operand_count++] = materialized.value();
+                range_int<0, 6> slot;
+                if (!slot.try_set(operand_count.value()))
+                    return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+                operand_count = slot + range_constant<1>();
+                slot.at(operands) = materialized.value();
             }
         }
         if (operand_count != 6 && operand_count != 3)
@@ -5285,7 +5331,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             }
         auto race_result = b.emit_yield_http_race(race_result_type,
                                                   operands,
-                                                  operand_count,
+                                                  operand_count.value(),
                                                   timer_arm,
                                                   timer_ms,
                                                   term.yield_next_state,
@@ -5336,14 +5382,18 @@ void FrontendRirModule::destroy() {
 static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
                                                        const MirFunction& function) {
     if (!forward_preflight_mode_valid(function.forward_preflight_mode)) return false;
+    checked_index_range<MirFunction::kMaxBlocks> block_slots;
+    if (!checked_index_range<MirFunction::kMaxBlocks>::try_make(function.blocks.len, &block_slots))
+        return false;
     const MirTerminator* timeout_term = nullptr;
-    u32 timeout_count = 0;
-    for (u32 bi = 0; bi < function.blocks.len; bi++) {
-        const auto& term = function.blocks[bi].term;
+    range_int<0, MirFunction::kMaxBlocks + 1> timeout_count;
+    for (const auto block_slot : block_slots) {
+        const auto& term = function.blocks[block_slot.index()].term;
         if (term.forward_response_read_timeout_seconds == 0 &&
             term.forward_response_buffering == ForwardResponseBufferingMode::None)
             continue;
-        timeout_count++;
+        const auto next_timeout_count = timeout_count + range_constant<1>();
+        if (!timeout_count.try_set(next_timeout_count.value())) return false;
         if (timeout_term == nullptr) timeout_term = &term;
     }
     if (timeout_term == nullptr)
@@ -5515,20 +5565,24 @@ static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
            policy_bundle_valid;
 }
 
+constexpr auto kMirOperationDepthLimit = range_constant<128>();
+using MirOperationDepth = range_int<0, kMirOperationDepthLimit.value() + 2>;
+
 template <typename Predicate>
 [[nodiscard]] static bool mir_has_operation(const MirValue& value,
                                             Predicate includes,
-                                            i64 depth = 0) {
-    if (depth > 128) return true;
+                                            MirOperationDepth depth = {}) {
+    if (depth > kMirOperationDepthLimit.value()) return true;
     if (value.kind == MirValueKind::BoundValue) return false;
     if (includes(value)) return true;
-    if (value.lhs && mir_has_operation(*value.lhs, includes, depth + 1)) return true;
-    if (value.rhs && mir_has_operation(*value.rhs, includes, depth + 1)) return true;
+    const auto next_depth = depth.min(kMirOperationDepthLimit) + range_constant<1>();
+    if (value.lhs && mir_has_operation(*value.lhs, includes, next_depth)) return true;
+    if (value.rhs && mir_has_operation(*value.rhs, includes, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && mir_has_operation(*value.args[i], includes, depth + 1)) return true;
+        if (value.args[i] && mir_has_operation(*value.args[i], includes, next_depth)) return true;
     for (i64 i = 0; i < value.field_inits.len; ++i) {
         auto field = value.field_inits[i].value;
-        if (field && mir_has_operation(*field, includes, depth + 1)) return true;
+        if (field && mir_has_operation(*field, includes, next_depth)) return true;
     }
     return false;
 }
@@ -6268,7 +6322,14 @@ template <typename Predicate>
         if (!err_int) return core::make_unexpected(err_int.error());
         error_scalar_infos.canonical[4] = err_int.value();
     }
-    for (u32 vi = 0; vi < mir.variants.len; vi++) {
+    checked_index_range<MirModule::kMaxVariants> variant_indices;
+    if (!checked_index_range<MirModule::kMaxVariants>::try_make(mir.variants.len,
+                                                                &variant_indices)) {
+        out.destroy();
+        return frontend_error(FrontendError::UnsupportedSyntax, Span{});
+    }
+    for (const auto variant_slot : variant_indices) {
+        const auto vi = variant_slot.index();
         const rir::Type* payload_inner = variant_infos[vi].struct_type;
         if (!payload_inner) {
             auto i32_ty = b.make_type(rir::TypeKind::I32);
@@ -6277,29 +6338,34 @@ template <typename Predicate>
         }
         char buf[32];
         constexpr Str kPrefix = lit_str("__error_variant_");
-        for (i64 i = 0; i < kPrefix.len.value(); i++) buf[i] = kPrefix.ptr[i];
+        __builtin_memcpy(buf, kPrefix.ptr, kPrefix.len.index());
         range_int<0, sizeof(buf) + 1> pos = range_constant<kPrefix.len.value()>();
         char tmp[10];
         range_int<0, sizeof(tmp) + 1> n{};
-        auto v = vi;
-        if (v == 0) {
-            tmp[0] = '0';
-            n = range_constant<1>();
-        } else {
-            while (v > 0) {
-                range_int<0, sizeof(tmp)> slot;
-                if (!slot.try_set(n.value())) break;
-                tmp[slot.index()] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-                n = slot + range_constant<1>();
-                v /= 10;
+        auto value = variant_slot;
+        do {
+            range_int<0, sizeof(tmp)> slot;
+            if (!slot.try_set(n.value())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.variants[vi].span);
             }
-        }
+            tmp[slot.index()] =
+                (range_constant<'0'>() + bounded_remainder<10>(value.to_u64())).to<char>();
+            n = slot + range_constant<1>();
+            const auto quotient = value.divided_by<10>();
+            if (!value.try_set(quotient.value())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.variants[vi].span);
+            }
+        } while (value != 0);
         while (n.value() > 0) {
             range_int<0, sizeof(buf)> out_index;
             range_int<0, sizeof(tmp)> tmp_index;
             if (!out_index.try_set(pos.value()) ||
-                !tmp_index.try_set((n - range_constant<1>()).value()))
-                break;
+                !tmp_index.try_set((n - range_constant<1>()).value())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.variants[vi].span);
+            }
             buf[out_index.index()] = tmp[tmp_index.index()];
             n = tmp_index;
             pos = out_index + range_constant<1>();
@@ -6329,7 +6395,10 @@ template <typename Predicate>
     }
 
     const rir::Type* http_race_result_type = nullptr;
-    for (u32 i = 0; i < mir.functions.len; i++) {
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> function_index;
+         function_index < mir.functions.len;
+         ++function_index) {
+        const auto i = function_index.to<decltype(mir.functions.len)>();
         if (mir.functions[i].is_ws_callback &&
             (mir.functions[i].blocks.len != 1 || mir.functions[i].waits.len != 0 ||
              mir.functions[i].is_timer || mir.functions[i].has_explicit_resume_blocks))
@@ -6351,7 +6420,7 @@ template <typename Predicate>
         constexpr i32 kMaxEffectBindings =
             static_cast<i32>(MirFunction::kMaxBlocks * MirBlock::kMaxEffects);
         rir::Builder::ValueBinding effect_bindings[kMaxEffectBindings]{};
-        i32 effect_binding_count = 0;
+        range_int<0, kMaxEffectBindings + 1> effect_binding_count;
         b.value_bindings = nullptr;
         auto fn = b.create_function(name, path, mir.functions[i].method);
         if (!fn) {
@@ -6371,19 +6440,33 @@ template <typename Predicate>
         fn.value()->timer_interval_ms = mir.functions[i].timer_interval_ms;
         fn.value()->timer_one_shot = mir.functions[i].timer_one_shot;
         fn.value()->timer_shard = mir.functions[i].timer_shard;
-        if (mir.functions[i].waits.len > 0) {
+        using WaitSlots = checked_index_range<MirFunction::kMaxWaits>;
+        using ResumeSlots = checked_index_range<MirFunction::kMaxWaits + 1>;
+        WaitSlots wait_slots;
+        ResumeSlots resume_slots;
+        if (!WaitSlots::try_make(mir.functions[i].waits.len, &wait_slots) ||
+            !ResumeSlots::try_make((wait_slots.size() + range_constant<1>()).value(),
+                                   &resume_slots)) {
+            out.destroy();
+            return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
+        }
+        if (wait_slots.size() != 0) {
             u32 ms_list[MirFunction::kMaxWaits]{};
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
-            for (i64 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                const auto& wait = mir.functions[i].waits[wi];
-                ms_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
-                kind_list[wi] = wait.kind == WaitKind::HttpRace ? rir::kUnloweredHttpRaceYieldKind
-                                                                : yield_kind_abi(wait.event_kind);
-                arm_mask_list[wi] = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
+            for (const auto slot : wait_slots) {
+                const auto& wait = slot.at(mir.functions[i].waits.data);
+                slot.at(ms_list) = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
+                slot.at(kind_list) = wait.kind == WaitKind::HttpRace
+                                         ? rir::kUnloweredHttpRaceYieldKind
+                                         : yield_kind_abi(wait.event_kind);
+                slot.at(arm_mask_list) = wait.kind == WaitKind::HttpRace ? 0 : wait.arm_mask;
             }
-            if (!b.set_yield_payload(
-                    fn.value(), ms_list, mir.functions[i].waits.len, kind_list, arm_mask_list)) {
+            if (!b.set_yield_payload(fn.value(),
+                                     ms_list,
+                                     wait_slots.size().to<decltype(fn.value()->yield_count)>(),
+                                     kind_list,
+                                     arm_mask_list)) {
                 out.destroy();
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
@@ -6939,7 +7022,10 @@ template <typename Predicate>
                     return true;
             }
             if (all_error_paths_safe(ci)) return true;
-            for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> block_index;
+                 block_index < mir.functions[i].blocks.len;
+                 ++block_index) {
+                const auto bi = block_index.to<decltype(mir.functions[i].blocks.len)>();
                 const auto& term = mir.functions[i].blocks[bi].term;
                 // A top-level guard/if-let condition (plain-branch cond OR match
                 // subject) counts as an unconditional recovery only when its
@@ -6991,57 +7077,63 @@ template <typename Predicate>
             // (a compare there masks the error as a plain value — the
             // masquerade the prelude exists to stop), as do eager local
             // inits: both evaluate with the error live.
+            using BlockSlots = checked_index_range<MirFunction::kMaxBlocks>;
+            using BlockSlot = BlockSlots::index_type;
+            const auto& function = mir.functions[i];
+            BlockSlots slots;
+            if (!BlockSlots::try_make(function.blocks.len, &slots)) return true;
             bool error_reachable[MirFunction::kMaxBlocks]{};
-            if (mir.functions[i].blocks.len > 0) {
-                u32 stack[MirFunction::kMaxBlocks]{};
-                u32 sp = 0;
-                error_reachable[0] = true;
-                stack[sp++] = 0;
-                while (sp > 0) {
-                    const u32 bi = stack[--sp];
-                    const auto& term = mir.functions[i].blocks[bi].term;
-                    u32 succ[2]{};
-                    u32 succ_count = 0;
-                    if (term.kind == MirTerminatorKind::Jump) {
-                        succ[succ_count++] = term.then_block;
-                    } else if (term.kind == MirTerminatorKind::LoopHeader) {
-                        succ[succ_count++] = term.then_block;
-                        succ[succ_count++] = term.else_block;
-                    } else if (term.kind == MirTerminatorKind::Branch) {
-                        bool err_then = true;
-                        bool err_else = true;
-                        bool outcome = false;
-                        if (!term.use_cmp &&
-                            RecoveryScan::fold_error_outcome(&term.cond, ci, &outcome)) {
-                            err_then = outcome;
-                            err_else = !outcome;
-                        } else if (term.use_cmp && term.rhs.kind == MirValueKind::BoolConst &&
-                                   RecoveryScan::fold_error_outcome(&term.lhs, ci, &outcome)) {
-                            // Match-subject form: branch taken when the folded
-                            // subject equals the arm's pattern.
-                            err_then = outcome == term.rhs.bool_value;
-                            err_else = !err_then;
-                        }
-                        if (err_then) succ[succ_count++] = term.then_block;
-                        if (err_else) succ[succ_count++] = term.else_block;
-                    } else if (is_mir_yield(term.kind)) {
-                        if (mir.functions[i].has_explicit_resume_blocks &&
-                            term.yield_next_state <= mir.functions[i].waits.len) {
-                            succ[succ_count++] =
-                                mir.functions[i].resume_blocks[term.yield_next_state];
-                        } else {
-                            // Resume target unknown — conservatively treat
-                            // every block as error-reachable.
-                            for (u32 all = 0; all < mir.functions[i].blocks.len; all++)
-                                error_reachable[all] = true;
-                            break;
-                        }
+            BlockSlot stack[MirFunction::kMaxBlocks]{};
+            BlockSlots::count_type pending;
+            auto enqueue = [&](i64 id) {
+                if (id >= slots.size().value()) return true;
+                BlockSlot node;
+                if (!node.try_set(id)) return false;
+                if (node.at(error_reachable)) return true;
+                BlockSlot slot;
+                if (!slot.try_set(pending.value())) return false;
+                node.at(error_reachable) = true;
+                slot.at(stack) = node;
+                pending = slot + range_constant<1>();
+                return true;
+            };
+            if (!enqueue(0)) return true;
+            while (pending != 0) {
+                const auto slot = pending.max(range_constant<1>()) - range_constant<1>();
+                pending = slot;
+                const auto bi = slot.at(stack);
+                const auto& term = bi.at(function.blocks.data).term;
+                if (term.kind == MirTerminatorKind::Jump) {
+                    if (!enqueue(term.then_block)) return true;
+                } else if (term.kind == MirTerminatorKind::LoopHeader) {
+                    if (!enqueue(term.then_block) || !enqueue(term.else_block)) return true;
+                } else if (term.kind == MirTerminatorKind::Branch) {
+                    bool err_then = true;
+                    bool err_else = true;
+                    bool outcome = false;
+                    if (!term.use_cmp &&
+                        RecoveryScan::fold_error_outcome(&term.cond, ci, &outcome)) {
+                        err_then = outcome;
+                        err_else = !outcome;
+                    } else if (term.use_cmp && term.rhs.kind == MirValueKind::BoolConst &&
+                               RecoveryScan::fold_error_outcome(&term.lhs, ci, &outcome)) {
+                        // Match-subject form: branch taken when the folded
+                        // subject equals the arm's pattern.
+                        err_then = outcome == term.rhs.bool_value;
+                        err_else = !err_then;
                     }
-                    for (u32 si = 0; si < succ_count; si++) {
-                        if (succ[si] >= mir.functions[i].blocks.len) continue;
-                        if (error_reachable[succ[si]]) continue;
-                        error_reachable[succ[si]] = true;
-                        stack[sp++] = succ[si];
+                    if ((err_then && !enqueue(term.then_block)) ||
+                        (err_else && !enqueue(term.else_block)))
+                        return true;
+                } else if (is_mir_yield(term.kind)) {
+                    if (function.has_explicit_resume_blocks &&
+                        term.yield_next_state <= function.waits.len) {
+                        if (!enqueue(function.resume_blocks[term.yield_next_state])) return true;
+                    } else {
+                        // Resume target unknown — conservatively treat
+                        // every block as error-reachable.
+                        for (const auto all : slots) all.at(error_reachable) = true;
+                        break;
                     }
                 }
             }
@@ -7054,9 +7146,9 @@ template <typename Predicate>
                         &mir.functions[i].locals[li].init, ci, /*top_level_cond=*/false))
                     return true;
             }
-            for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
-                if (!error_reachable[bi]) continue;
-                const auto& block = mir.functions[i].blocks[bi];
+            for (const auto bi : slots) {
+                if (!bi.at(error_reachable)) continue;
+                const auto& block = bi.at(function.blocks.data);
                 for (u32 ei = 0; ei < block.effects.len; ei++) {
                     const u32 value_index = block.effects[ei].value_index;
                     if (value_index >= mir.functions[i].values.len) continue;
@@ -7100,9 +7192,20 @@ template <typename Predicate>
             return !has_recovering_or_use(ci) || has_non_recovering_use(ci);
         };
 
-        i64 error_local_count = 0;
-        for (i64 li = 0; li < mir.functions[i].locals.len; li++) {
-            if (local_needs_error_prelude(mir.functions[i].locals[li])) error_local_count++;
+        using ErrorLocalSlots = checked_index_range<MirFunction::kMaxLocals>;
+        ErrorLocalSlots error_local_slots;
+        if (!ErrorLocalSlots::try_make(mir.functions[i].locals.len, &error_local_slots)) {
+            out.destroy();
+            return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+        }
+        ErrorLocalSlots::count_type error_local_count;
+        for (const auto slot : error_local_slots) {
+            if (local_needs_error_prelude(slot.at(mir.functions[i].locals.data)) &&
+                !error_local_count.try_set_at_most(error_local_count + range_constant<1>(),
+                                                   error_local_slots.size())) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+            }
         }
         bool checked_locals = false;
         for (i64 j = 0; j < mir.functions[i].locals.len; ++j)
@@ -7158,7 +7261,11 @@ template <typename Predicate>
                    local.init.tuple_types[1] == MirTypeKind::Bool;
         };
         if (persistent_frame_locals) {
-            i64 next_slot = kPersistentLocalSlotBase;
+            using FrameCursor =
+                range_int<kPersistentLocalSlotBase, __int128_t{kMaxJitHandlerSlots} + 1>;
+            using ScalarWidth = range_int<1, 3>;
+            using OverflowWidth = range_int<0, 2>;
+            FrameCursor next_slot;
             static_assert(MirFunction::kMaxLocals <= kMaxPersistentScalarLocals);
             for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
                 const auto& local = mir.functions[i].locals[li];
@@ -7174,18 +7281,19 @@ template <typename Predicate>
                                 "Bool, integer, checked result and timer-handle locals"));
                 if (!scalar && !checked_result) continue;
                 const auto type = checked_result ? local.init.tuple_types[0] : local.type;
-                const i64 scalar_slots = type == MirTypeKind::Int ? 2 : 1;
-                const i64 slots = scalar_slots + (checked_result ? 1 : 0);
-                if (slots > kMaxJitHandlerSlots - next_slot)
+                const auto scalar_slots = type == MirTypeKind::Int ? ScalarWidth::constant<2>()
+                                                                   : ScalarWidth::constant<1>();
+                const auto overflow_slots =
+                    checked_result ? OverflowWidth::constant<1>() : OverflowWidth::constant<0>();
+                const auto scalar_end = next_slot + scalar_slots;
+                FrameCursor end;
+                if (!end.try_set((scalar_end + overflow_slots).value()))
                     return frontend_error(FrontendError::TooManyItems,
                                           local.span,
                                           lit_str("timer wait locals exceed the handler frame"));
-                frame_slots[li] = next_slot;
-                next_slot += scalar_slots;
-                if (checked_result) {
-                    frame_overflow_slots[li] = next_slot;
-                    ++next_slot;
-                }
+                frame_slots[li] = next_slot.value();
+                if (checked_result) frame_overflow_slots[li] = scalar_end.value();
+                next_slot = end;
             }
         }
         const bool lexical_locals = callout_locals || timer_locals || lexical_checks;
@@ -7316,10 +7424,10 @@ template <typename Predicate>
         if (persistent_frame_locals) {
             if (!mir.functions[i].has_explicit_resume_blocks)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
-            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
+            for (const auto state : resume_slots) {
                 auto gate = b.create_block(fn.value(), lit("frame.check"));
                 if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-                frame_gate[ri] = gate.value();
+                state.at(frame_gate) = gate.value();
             }
             auto failure = b.create_block(fn.value(), lit("frame.missing"));
             if (!failure) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
@@ -7329,7 +7437,10 @@ template <typename Predicate>
         RaceLoweringContext race_ctx{};
         race_ctx.function = &mir.functions[i];
         race_ctx.result_type = &http_race_result_type;
-        for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> block_index;
+             block_index < mir.functions[i].blocks.len;
+             ++block_index) {
+            const auto bi = block_index.to<decltype(mir.functions[i].blocks.len)>();
             auto block = b.create_block(fn.value(), mir.functions[i].blocks[bi].label);
             if (!block) {
                 out.destroy();
@@ -7337,42 +7448,44 @@ template <typename Predicate>
             }
             block_ids[bi] = block.value();
         }
-        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
-            if (mir.functions[i].waits[wi].kind != WaitKind::HttpRace) continue;
-            if (mir.functions[i].resume_blocks[wi + 1] >= mir.functions[i].blocks.len)
+        for (const auto slot : wait_slots) {
+            if (slot.at(mir.functions[i].waits.data).kind != WaitKind::HttpRace) continue;
+            const auto state = slot + range_constant<1>();
+            const auto continuation = state.at(mir.functions[i].resume_blocks);
+            if (continuation >= mir.functions[i].blocks.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             auto gate = b.create_block(fn.value(), lit("http.race.resume"));
             if (!gate) return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-            race_ctx.waits[wi].resume_gate = gate.value();
-            race_ctx.waits[wi].continuation =
-                persistent_frame_locals ? frame_gate[wi + 1]
-                                        : block_ids[mir.functions[i].resume_blocks[wi + 1]];
+            auto& race = slot.at(race_ctx.waits);
+            race.resume_gate = gate.value();
+            race.continuation =
+                persistent_frame_locals ? state.at(frame_gate) : block_ids[continuation];
         }
         if (mir.functions[i].blocks.len == 0) {
             out.destroy();
             return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
         }
         if (mir.functions[i].has_explicit_resume_blocks) {
-            if (mir.functions[i].waits.len + 1 > rir::Function::kMaxResumeBlocks) {
-                out.destroy();
-                return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
-            }
             rir::BlockId resume_blocks[rir::Function::kMaxResumeBlocks]{};
-            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ri++) {
-                if (mir.functions[i].resume_blocks[ri] >= mir.functions[i].blocks.len) {
+            for (const auto state : resume_slots) {
+                const auto continuation = state.at(mir.functions[i].resume_blocks);
+                if (continuation >= mir.functions[i].blocks.len) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
-                resume_blocks[ri] =
-                    ri > 0 && ri - 1 < mir.functions[i].waits.len &&
-                            mir.functions[i].waits[ri - 1].kind == WaitKind::HttpRace
-                        ? race_ctx.waits[ri - 1].resume_gate
-                        : (persistent_frame_locals ? frame_gate[ri]
-                                                   : block_ids[mir.functions[i].resume_blocks[ri]]);
+                const auto wait_slot = state.max(range_constant<1>()) - range_constant<1>();
+                state.at(resume_blocks) =
+                    state != 0 &&
+                            wait_slot.at(mir.functions[i].waits.data).kind == WaitKind::HttpRace
+                        ? wait_slot.at(race_ctx.waits).resume_gate
+                        : (persistent_frame_locals ? state.at(frame_gate)
+                                                   : block_ids[continuation]);
             }
-            if (has_error_prelude) resume_blocks[0] = prelude_block;
+            if (has_error_prelude) range_constant<0>().at(resume_blocks) = prelude_block;
             if (!b.set_explicit_resume_blocks(
-                    fn.value(), resume_blocks, mir.functions[i].waits.len + 1)) {
+                    fn.value(),
+                    resume_blocks,
+                    resume_slots.size().to<decltype(fn.value()->yield_count)>())) {
                 out.destroy();
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
@@ -7390,8 +7503,8 @@ template <typename Predicate>
             b.set_insert_point(fn.value(), frame_failure);
             if (!b.emit_ret_status(503, location))
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
-            for (u32 ri = 0; ri <= mir.functions[i].waits.len; ++ri) {
-                b.set_insert_point(fn.value(), frame_gate[ri]);
+            for (const auto state : resume_slots) {
+                b.set_insert_point(fn.value(), state.at(frame_gate));
                 auto count = b.emit_ctx_slot_count(location);
                 auto required = b.emit_const_i32(static_cast<i32>(kMaxJitHandlerSlots), location);
                 if (!count || !required)
@@ -7399,7 +7512,7 @@ template <typename Predicate>
                 auto enough =
                     b.emit_cmp(rir::Opcode::CmpGe, count.value(), required.value(), location);
                 if (!enough || !b.emit_br(enough.value(),
-                                          block_ids[mir.functions[i].resume_blocks[ri]],
+                                          block_ids[state.at(mir.functions[i].resume_blocks)],
                                           frame_failure,
                                           location))
                     return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
@@ -7407,6 +7520,13 @@ template <typename Predicate>
         }
         rir::BlockId error_return_block{};
         rir::BlockId error_check_blocks[MirFunction::kMaxLocals]{};
+        ErrorLocalSlots error_check_slots;
+        const auto extra_checks = error_local_count.max(range_constant<1>()) - range_constant<1>();
+        if (has_error_prelude &&
+            !ErrorLocalSlots::try_make(extra_checks.value(), &error_check_slots)) {
+            out.destroy();
+            return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
+        }
         if (error_local_count != 0) {
             auto error_block = b.create_block(fn.value(), error_return_label());
             if (!error_block) {
@@ -7414,13 +7534,13 @@ template <typename Predicate>
                 return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
             }
             error_return_block = error_block.value();
-            for (i64 ei = 1; has_error_prelude && ei < error_local_count; ei++) {
+            for (const auto slot : error_check_slots) {
                 auto check_block = b.create_block(fn.value(), error_check_label());
                 if (!check_block) {
                     out.destroy();
                     return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
                 }
-                error_check_blocks[ei - 1] = check_block.value();
+                slot.at(error_check_blocks) = check_block.value();
             }
         }
 
@@ -7526,22 +7646,31 @@ template <typename Predicate>
         };
         const rir::BlockId kLocalContinuation = b.cur_block_id;
         if (has_error_prelude) {
-            u32 error_index = 0;
-            for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
-                const auto& local = mir.functions[i].locals[li];
+            ErrorLocalSlots::count_type emitted;
+            for (const auto slot : error_local_slots) {
+                const auto& local = slot.at(mir.functions[i].locals.data);
                 if (!local_needs_error_prelude(local)) continue;
                 if (local.ref_index >= MirFunction::kMaxLocals) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                 }
-                const rir::BlockId next_block = error_index + 1 < error_local_count
-                                                    ? error_check_blocks[error_index]
-                                                    : block_ids[0];
+                ErrorLocalSlots::index_type ordinal;
+                if (!ordinal.try_set(emitted.value()) || ordinal >= error_local_count.value()) {
+                    out.destroy();
+                    return frontend_error(FrontendError::UnsupportedSyntax, local.span);
+                }
+                const auto next = ordinal + range_constant<1>();
+                const bool more = next < error_local_count.value();
+                const rir::BlockId next_block =
+                    more ? ordinal.at(error_check_blocks) : block_ids[0];
                 auto checked = check_local_error(local, next_block);
                 if (!checked) return checked;
-                error_index++;
-                if (error_index < error_local_count)
-                    b.set_insert_point(fn.value(), error_check_blocks[error_index - 1]);
+                emitted = next;
+                if (more) b.set_insert_point(fn.value(), next_block);
+            }
+            if (emitted != error_local_count.value()) {
+                out.destroy();
+                return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             }
         }
         if (error_local_count != 0) {
@@ -7559,9 +7688,25 @@ template <typename Predicate>
                 if (action_managed_local_ref[li]) block_end_locals[bi][li] = rir::kNoValue;
         for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) rir_exit_block[bi] = block_ids[bi];
 
+        using CfgSlots = checked_index_range<MirFunction::kMaxBlocks>;
+        using CfgSlot = CfgSlots::index_type;
+        using CfgCount = CfgSlots::count_type;
+        CfgSlots cfg_blocks;
+        if (!CfgSlots::try_make(mir.functions[i].blocks.len, &cfg_blocks)) {
+            out.destroy();
+            return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
+        }
         struct CfgPreds {
-            i64 list[MirFunction::kMaxBlocks]{};
-            i64 count = 0;
+            CfgSlot list[MirFunction::kMaxBlocks]{};
+            CfgCount count;
+
+            [[nodiscard]] bool append(CfgSlot from) {
+                CfgSlot slot;
+                if (!slot.try_set(count.value())) return false;
+                slot.at(list) = from;
+                count = slot + range_constant<1>();
+                return true;
+            }
         };
         CfgPreds preds[MirFunction::kMaxBlocks]{};
         rir::BlockId edge_target[MirFunction::kMaxBlocks][MirFunction::kMaxBlocks]{};
@@ -7588,91 +7733,118 @@ template <typename Predicate>
 
         struct Trampoline {
             rir::BlockId blk{};
-            i64 pred_a_idx = 0;
-            i64 pred_b_idx = 0;
+            CfgSlot pred_a_idx;
+            CfgSlot pred_b_idx;
             bool pred_a_is_trampoline = false;
-            i64 pred_a_trampoline = 0;
+            CfgSlot pred_a_trampoline;
             rir::BlockId next_blk{};
         };
+        using JoinOffsets = checked_index_range<MirFunction::kMaxBlocks - 2>;
+        struct TrampolineRange {
+            CfgCount start;
+            JoinOffsets offsets;
+            CfgSlot last;
+
+            [[nodiscard]] CfgSlot slot_at(JoinOffsets::index_type offset) const {
+                CfgSlot slot;
+                if (!slot.try_set_at_most(start + offset, last))
+                    RUT_TRAP("RIR trampoline index exceeded the admitted join range");
+                return slot;
+            }
+        };
         Trampoline trampolines[MirFunction::kMaxBlocks]{};
-        i64 trampoline_start[MirFunction::kMaxBlocks]{};
-        i64 trampoline_count[MirFunction::kMaxBlocks]{};
-        i64 total_trampolines = 0;
+        TrampolineRange joins[MirFunction::kMaxBlocks]{};
 
         if (has_cfg_state) {
-            for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) {
-                const auto& t = mir.functions[i].blocks[bi].term;
-                if (t.kind == MirTerminatorKind::Branch ||
-                    t.kind == MirTerminatorKind::LoopHeader) {
-                    if (t.then_block < mir.functions[i].blocks.len) {
-                        auto& p = preds[t.then_block];
-                        p.list[p.count++] = bi;
-                    }
-                    if (t.else_block < mir.functions[i].blocks.len) {
-                        auto& p = preds[t.else_block];
-                        p.list[p.count++] = bi;
-                    }
-                } else if (t.kind == MirTerminatorKind::Jump) {
-                    if (t.then_block < mir.functions[i].blocks.len) {
-                        auto& p = preds[t.then_block];
-                        p.list[p.count++] = bi;
-                    }
+            using MirBlockTarget = range_int<0, __int128_t{UINT32_MAX} + 1>;
+            const auto append_pred = [&] [[nodiscard]] (MirBlockTarget raw_target, CfgSlot from) {
+                if (raw_target >= cfg_blocks.size().value()) return true;
+                CfgSlot target;
+                return target.try_set(raw_target.value()) && target.at(preds).append(from);
+            };
+            for (const auto bi : cfg_blocks) {
+                const auto& t = bi.at(mir.functions[i].blocks.data).term;
+                const bool branch =
+                    t.kind == MirTerminatorKind::Branch || t.kind == MirTerminatorKind::LoopHeader;
+                if ((branch || t.kind == MirTerminatorKind::Jump) &&
+                    (!append_pred(range_int{t.then_block}, bi) ||
+                     (branch && !append_pred(range_int{t.else_block}, bi)))) {
+                    out.destroy();
+                    return frontend_error(
+                        FrontendError::TooManyItems, t.span, lit_str("too many CFG predecessors"));
                 }
             }
-            for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) {
-                if (mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::LoopHeader ||
-                    preds[bi].count <= 2)
-                    continue;
-                trampoline_start[bi] = total_trampolines;
-                const i64 kTramp = preds[bi].count - 2;
-                trampoline_count[bi] = kTramp;
-                for (i64 ti = 0; ti < kTramp; ++ti) {
+
+            // All joins share the same fixed trampoline storage.
+            CfgCount total_trampolines;
+            for (const auto bi : cfg_blocks) {
+                const auto& term = bi.at(mir.functions[i].blocks.data).term;
+                const auto predecessors = bi.at(preds).count;
+                if (term.kind == MirTerminatorKind::LoopHeader || predecessors <= 2) continue;
+                auto& join = bi.at(joins);
+                join.start = total_trampolines;
+                if (!JoinOffsets::try_make((predecessors - range_constant<2>()).value(),
+                                           &join.offsets) ||
+                    !total_trampolines.try_set((join.start + join.offsets.size()).value())) {
+                    out.destroy();
+                    return frontend_error(FrontendError::TooManyItems,
+                                          term.span,
+                                          lit_str("too many CFG join trampolines"));
+                }
+                join.last = total_trampolines.max(range_constant<1>()) - range_constant<1>();
+            }
+
+            for (const auto bi : cfg_blocks) {
+                const auto& join = bi.at(joins);
+                for (const auto offset : join.offsets) {
                     auto tb = b.create_block(fn.value(), lit("loop"));
                     if (!tb) {
                         out.destroy();
                         return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
                     }
-                    trampolines[total_trampolines + ti].blk = tb.value();
+                    join.slot_at(offset).at(trampolines).blk = tb.value();
                 }
-                for (i64 ti = 0; ti < kTramp; ++ti) {
-                    auto& tr = trampolines[total_trampolines + ti];
-                    tr.next_blk = (ti + 1 < kTramp) ? trampolines[total_trampolines + ti + 1].blk
-                                                    : block_ids[bi];
-                    if (ti == 0) {
-                        tr.pred_a_idx = preds[bi].list[0];
-                        tr.pred_b_idx = preds[bi].list[1];
-                        edge_target[tr.pred_a_idx][bi] = tr.blk;
-                        edge_target[tr.pred_b_idx][bi] = tr.blk;
+                const auto& predecessors = bi.at(preds).list;
+                for (const auto offset : join.offsets) {
+                    const auto slot = join.slot_at(offset);
+                    auto& tr = slot.at(trampolines);
+                    CfgSlot next;
+                    tr.next_blk = next.try_set_at_most(slot + range_constant<1>(), join.last)
+                                      ? next.at(trampolines).blk
+                                      : bi.at(block_ids);
+                    tr.pred_b_idx = (offset + range_constant<1>()).at(predecessors);
+                    if (offset == 0) {
+                        tr.pred_a_idx = predecessors[0];
+                        bi.at(tr.pred_a_idx.at(edge_target)) = tr.blk;
                     } else {
                         tr.pred_a_is_trampoline = true;
-                        tr.pred_a_trampoline = total_trampolines + ti - 1;
-                        tr.pred_b_idx = preds[bi].list[ti + 1];
-                        edge_target[tr.pred_b_idx][bi] = tr.blk;
+                        tr.pred_a_trampoline = slot.max(range_constant<1>()) - range_constant<1>();
                     }
+                    bi.at(tr.pred_b_idx.at(edge_target)) = tr.blk;
                 }
-                total_trampolines += kTramp;
             }
         }
 
         auto restore_cfg_state = [&](i64 bi) -> FrontendResult<void> {
             if (preds[bi].count == 1) {
-                const i64 p0 = preds[bi].list[0];
+                const auto p0 = preds[bi].list[0];
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                    local_vals[li] = block_end_locals[p0][li];
+                    local_vals[li] = p0.at(block_end_locals)[li];
             } else if (preds[bi].count == 2) {
-                const i64 p0 = preds[bi].list[0];
-                const i64 p1 = preds[bi].list[1];
+                const auto p0 = preds[bi].list[0];
+                const auto p1 = preds[bi].list[1];
                 const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
                                          mir.functions[i].blocks[bi].term.span.col};
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                    local_vals[li] = block_end_locals[p0][li];
+                    local_vals[li] = p0.at(block_end_locals)[li];
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
-                    const rir::ValueId v0 = block_end_locals[p0][ref];
-                    const rir::ValueId v1 = block_end_locals[p1][ref];
+                    const rir::ValueId v0 = p0.at(block_end_locals)[ref];
+                    const rir::ValueId v1 = p1.at(block_end_locals)[ref];
                     if (v0 != v1) {
-                        auto pv = b.emit_phi(v0, rir_exit_block[p0], v1, rir_exit_block[p1], loc);
+                        auto pv =
+                            b.emit_phi(v0, p0.at(rir_exit_block), v1, p1.at(rir_exit_block), loc);
                         if (!pv) {
                             return frontend_error(FrontendError::OutOfMemory,
                                                   mir.functions[i].blocks[bi].term.span);
@@ -7684,22 +7856,23 @@ template <typename Predicate>
                 const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
                                          mir.functions[i].blocks[bi].term.span.col};
                 rir::ValueId tramp_locals[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
-                const i64 tstart = trampoline_start[bi];
-                const i64 tcount = trampoline_count[bi];
+                const auto& join = joins[bi];
                 const rir::BlockId saved_blk = b.cur_block_id;
-                for (i64 ti = 0; ti < tcount; ++ti) {
-                    const auto& tr = trampolines[tstart + ti];
+                for (const auto offset : join.offsets) {
+                    const auto slot = join.slot_at(offset);
+                    const auto& tr = slot.at(trampolines);
                     b.set_insert_point(fn.value(), tr.blk);
                     const rir::BlockId blk_a = tr.pred_a_is_trampoline
-                                                   ? trampolines[tr.pred_a_trampoline].blk
-                                                   : rir_exit_block[tr.pred_a_idx];
-                    const rir::BlockId blk_b = rir_exit_block[tr.pred_b_idx];
+                                                   ? tr.pred_a_trampoline.at(trampolines).blk
+                                                   : tr.pred_a_idx.at(rir_exit_block);
+                    const rir::BlockId blk_b = tr.pred_b_idx.at(rir_exit_block);
                     const rir::ValueId* vals_a = tr.pred_a_is_trampoline
-                                                     ? tramp_locals[tr.pred_a_trampoline]
-                                                     : block_end_locals[tr.pred_a_idx];
-                    const rir::ValueId* vals_b = block_end_locals[tr.pred_b_idx];
+                                                     ? tr.pred_a_trampoline.at(tramp_locals)
+                                                     : tr.pred_a_idx.at(block_end_locals);
+                    const rir::ValueId* vals_b = tr.pred_b_idx.at(block_end_locals);
+                    auto& slot_locals = slot.at(tramp_locals);
                     for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                        tramp_locals[tstart + ti][li] = vals_a[li];
+                        slot_locals[li] = vals_a[li];
                     for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                         if (!mir.functions[i].locals[li].is_mutable) continue;
                         const i64 ref = mir.functions[i].locals[li].ref_index;
@@ -7709,7 +7882,7 @@ template <typename Predicate>
                                 return frontend_error(FrontendError::OutOfMemory,
                                                       mir.functions[i].blocks[bi].term.span);
                             }
-                            tramp_locals[tstart + ti][ref] = pv.value();
+                            slot_locals[ref] = pv.value();
                         }
                     }
                     if (!b.emit_jmp(tr.next_blk, loc)) {
@@ -7718,18 +7891,19 @@ template <typename Predicate>
                     }
                 }
                 b.set_insert_point(fn.value(), saved_blk);
-                const auto& last_tr = trampolines[tstart + tcount - 1];
-                const rir::BlockId last_blk = last_tr.blk;
-                const i64 last_pred = preds[bi].list[preds[bi].count - 1];
-                const rir::ValueId* vals_a = tramp_locals[tstart + tcount - 1];
-                const rir::ValueId* vals_b = block_end_locals[last_pred];
+                const rir::BlockId last_blk = join.last.at(trampolines).blk;
+                const auto last_pred_slot =
+                    preds[bi].count.max(range_constant<1>()) - range_constant<1>();
+                const auto last_pred = last_pred_slot.at(preds[bi].list);
+                const rir::ValueId* vals_a = join.last.at(tramp_locals);
+                const rir::ValueId* vals_b = last_pred.at(block_end_locals);
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li) local_vals[li] = vals_a[li];
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (vals_a[ref] != vals_b[ref]) {
                         auto pv = b.emit_phi(
-                            vals_a[ref], last_blk, vals_b[ref], rir_exit_block[last_pred], loc);
+                            vals_a[ref], last_blk, vals_b[ref], last_pred.at(rir_exit_block), loc);
                         if (!pv) {
                             return frontend_error(FrontendError::OutOfMemory,
                                                   mir.functions[i].blocks[bi].term.span);
@@ -7786,7 +7960,10 @@ template <typename Predicate>
             return {};
         };
 
-        for (u32 bi = 0; bi < mir.functions[i].blocks.len; bi++) {
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> block_index;
+             block_index < mir.functions[i].blocks.len;
+             ++block_index) {
+            const auto bi = block_index.to<decltype(mir.functions[i].blocks.len)>();
             b.set_insert_point(fn.value(),
                                bi == 0 && !has_error_prelude && mir.functions[i].waits.len == 0 &&
                                        !mir.functions[i].has_explicit_resume_blocks
@@ -7794,23 +7971,19 @@ template <typename Predicate>
                                    : block_ids[bi]);
             if (mir.functions[i].has_explicit_resume_blocks) {
                 const Span store_span = mir.functions[i].blocks[bi].term.span;
-                for (u32 wi = 0; wi < mir.functions[i].waits.len; wi++) {
-                    WaitIndex wait_index;
-                    if (!wait_index.try_set(wi)) {
-                        out.destroy();
-                        return frontend_error(FrontendError::UnsupportedSyntax, store_span);
-                    }
-                    if (mir.functions[i]
-                            .resume_blocks[(wait_index + range_constant<1>()).index()] != bi)
+                for (const auto wait_index : wait_slots) {
+                    const auto state = wait_index + range_constant<1>();
+                    if (state.at(mir.functions[i].resume_blocks) != bi) continue;
+                    if (wait_index.at(mir.functions[i].waits.data).kind == WaitKind::HttpRace)
                         continue;
-                    if (mir.functions[i].waits[wi].kind == WaitKind::HttpRace) continue;
                     // Slot persistence is optional at runtime: some callers run
                     // handlers without frame slots by leaving ctx.slot_count==0.
                     // Codegen defends against this by guarding slot writes with
                     // the stored slot_count.
+                    using HandlerSlot = decltype(jit::HandlerCtx::slot_count);
                     auto kind = b.emit_resume_event_kind({store_span.line, store_span.col});
                     if (!kind ||
-                        !b.emit_ctx_store_slot_i32(wait_kind_slot(wait_index).to<decltype(wi)>(),
+                        !b.emit_ctx_store_slot_i32(wait_kind_slot(wait_index).to<HandlerSlot>(),
                                                    kind.value(),
                                                    {store_span.line, store_span.col})) {
                         out.destroy();
@@ -7818,7 +7991,7 @@ template <typename Predicate>
                     }
                     auto result = b.emit_resume_event_result({store_span.line, store_span.col});
                     if (!result ||
-                        !b.emit_ctx_store_slot_i32(wait_result_slot(wait_index).to<decltype(wi)>(),
+                        !b.emit_ctx_store_slot_i32(wait_result_slot(wait_index).to<HandlerSlot>(),
                                                    result.value(),
                                                    {store_span.line, store_span.col})) {
                         out.destroy();
@@ -7888,10 +8061,11 @@ template <typename Predicate>
             if (persistent_frame_locals && checked_wait_locals && bi != 0) {
                 bool is_resume_block = false;
                 Span current_wait{};
-                for (i64 ri = 1; ri <= mir.functions[i].waits.len; ++ri) {
-                    if (mir.functions[i].resume_blocks[ri] != bi) continue;
+                for (const auto slot : wait_slots) {
+                    const auto state = slot + range_constant<1>();
+                    if (state.at(mir.functions[i].resume_blocks) != bi) continue;
                     is_resume_block = true;
-                    current_wait = mir.functions[i].waits[ri - 1].span;
+                    current_wait = slot.at(mir.functions[i].waits.data).span;
                     break;
                 }
                 if (is_resume_block) {
@@ -7922,12 +8096,12 @@ template <typename Predicate>
                     }
                 }
             }
-            i64 next_local = 0;
+            range_int<0, __int128_t{UINT32_MAX} + 1> next_local;
             auto emit_locals_before = [&](i64 start) -> FrontendResult<void> {
                 if (!lexical_locals) return {};
                 for (; next_local < mir.functions[i].locals.len; ++next_local) {
                     const auto li = next_local;
-                    if (local_blocks[li] != bi) continue;
+                    if (local_blocks[li.index()] != bi) continue;
                     bool action_managed = false;
                     for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
                         for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
@@ -7936,8 +8110,8 @@ template <typename Predicate>
                                 mir.functions[i].blocks[abi].actions[xi].local_slot == li)
                                 action_managed = true;
                     if (action_managed) continue;
-                    const auto& local = mir.functions[i].locals[li];
-                    if (local_order_start[li] > start) break;
+                    const auto& local = mir.functions[i].locals[li.index()];
+                    if (local_order_start[li.index()] > start) break;
                     auto val = materialize_local_init(local,
                                                       mir,
                                                       variant_infos,
@@ -7959,14 +8133,15 @@ template <typename Predicate>
                         return core::make_unexpected(val.error());
                     }
                     local_vals[local.ref_index] = val.value();
-                    if (lexical_checks && error_local_count && local_needs_error_prelude(local)) {
+                    if (lexical_checks && error_local_count != 0 &&
+                        local_needs_error_prelude(local)) {
                         auto next = b.create_block(fn.value(), error_check_label());
                         if (!next) return frontend_error(FrontendError::OutOfMemory, local.span);
                         auto checked = check_local_error(local, next.value());
                         if (!checked) return checked;
                         b.set_insert_point(fn.value(), next.value());
                     }
-                    auto persisted = persist_local(li, val.value());
+                    auto persisted = persist_local(li.value(), val.value());
                     if (!persisted) return persisted;
                 }
                 return {};
@@ -7982,10 +8157,11 @@ template <typename Predicate>
             if (has_cfg_state &&
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::LoopHeader) {
                 const auto& term = mir.functions[i].blocks[bi].term;
-                const i64 pre_idx =
-                    preds[bi].list[0] != term.latch_block ? preds[bi].list[0] : preds[bi].list[1];
+                const auto& predecessors = preds[bi].list;
+                const auto pre_idx =
+                    predecessors[0] != term.latch_block ? predecessors[0] : predecessors[1];
                 for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
-                    local_vals[li] = block_end_locals[pre_idx][li];
+                    local_vals[li] = pre_idx.at(block_end_locals)[li];
                 const bool is_int =
                     term.lhs.type == MirTypeKind::Int || term.rhs.type == MirTypeKind::Int;
                 const bool is_i64 = !is_int && (term.lhs.type == MirTypeKind::I64 ||
@@ -7994,14 +8170,18 @@ template <typename Predicate>
                 const rir::ValueId zero_val = is_int   ? cfg_zero_int
                                               : is_i64 ? cfg_zero_i64
                                                        : cfg_zero_i32;
-                auto iter_phi_res = b.emit_phi(
-                    zero_val, rir_exit_block[pre_idx], zero_val, block_ids[term.latch_block], loc);
+                auto iter_phi_res = b.emit_phi(zero_val,
+                                               pre_idx.at(rir_exit_block),
+                                               zero_val,
+                                               block_ids[term.latch_block],
+                                               loc);
                 if (!iter_phi_res) {
                     out.destroy();
                     return frontend_error(FrontendError::OutOfMemory, term.span);
                 }
                 loop_iter_phi[bi] = iter_phi_res.value();
-                loop_iter_phi_inst[bi] = b.cur_block->inst_count - 1;
+                // emit_phi publishes this exact instruction index with the value.
+                loop_iter_phi_inst[bi] = b.cur_func->values[iter_phi_res.value().id].def_inst;
                 loop_is_i64[bi] = is_i64;
                 loop_is_int[bi] = is_int;
                 for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
@@ -8009,7 +8189,7 @@ template <typename Predicate>
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (local_vals[ref] == rir::kNoValue) continue;
                     auto vphi = b.emit_phi(local_vals[ref],
-                                           rir_exit_block[pre_idx],
+                                           pre_idx.at(rir_exit_block),
                                            local_vals[ref],
                                            block_ids[term.latch_block],
                                            loc);
@@ -8018,7 +8198,7 @@ template <typename Predicate>
                         return frontend_error(FrontendError::OutOfMemory, term.span);
                     }
                     loop_var_phi[bi][ref] = vphi.value();
-                    loop_var_phi_inst[bi][ref] = b.cur_block->inst_count - 1;
+                    loop_var_phi_inst[bi][ref] = b.cur_func->values[vphi.value().id].def_inst;
                     local_vals[ref] = vphi.value();
                 }
                 auto bound_res =
@@ -8431,10 +8611,12 @@ template <typename Predicate>
                     return core::make_unexpected(emitted.error());
                 }
                 if (effect.binds_value) {
-                    if (effect_binding_count >= kMaxEffectBindings ||
+                    range_int<0, kMaxEffectBindings> slot;
+                    if (!slot.try_set(effect_binding_count.value()) ||
                         emitted.value() == rir::kNoValue)
                         return frontend_error(FrontendError::TooManyItems, effect.span);
-                    auto& binding = effect_bindings[effect_binding_count++];
+                    auto& binding = slot.at(effect_bindings);
+                    effect_binding_count = slot + range_constant<1>();
                     binding.key = &mir.functions[i].values[effect.value_index];
                     binding.value = emitted.value();
                     binding.parent = b.value_bindings;

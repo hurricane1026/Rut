@@ -92,23 +92,22 @@ public:
     void construct_to(u32 n) {
         if (n > count_) n = count_;
         if (constructed_ >= n) return;
-        const i64 first = range_int{constructed_}.value();
-        const i64 limit = range_int{n}.value();
-        for (i64 i = first; i < limit; ++i) new (&ptr_[i]) T{};
+        const auto limit = range_int{n};
+        for (auto i = range_int{constructed_}; i.value() < limit.value(); ++i)
+            new (&ptr_[i.index()]) T{};
         constructed_ = n;
     }
     u32 constructed() const { return constructed_; }
 
     void destroy() {
         if (!ptr_) return;
-        for (i64 i = constructed_; i > 0;) {
+        for (auto i = range_int{constructed_}; i.value() > 0;) {
             --i;
-            ptr_[i].~T();
+            ptr_[i.index()].~T();
         }
         constructed_ = 0;
         // init_lazy checked the byte count before creating this mapping.
-        const size_t count = range_int{count_}.to<u32>();
-        munmap(ptr_, count * sizeof(T));
+        munmap(ptr_, range_int{count_}.to_u64() * sizeof(T));
         ptr_ = nullptr;
         count_ = 0;
     }

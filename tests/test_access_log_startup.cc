@@ -992,9 +992,9 @@ u32 count_occurrences(const std::string& text, const std::string& needle) {
     }
 }
 
-std::string source_with_sink(const std::string& sink) {
+std::string source_with_sink(const std::string& sink, const char* listener = "") {
     return "accessLog { path: \"" + sink +
-           "\", format: downstreamRequestBytes, publication: live }\n"
+           "\", format: downstreamRequestBytes, publication: live }\n" + listener +
            "route GET \"/\" { return 204 }\n";
 }
 
@@ -1233,6 +1233,55 @@ TEST(access_log_startup, public_main_conflicts_before_creating_any_source_sink) 
         REQUIRE(exited_one(result));
         CHECK(result.output.find(conflicts[i].diagnostic) != std::string::npos);
         CHECK(result.output.find("Listening on") == std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(sink));
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST(access_log_startup, public_main_access_log_level_bounds_decimal_prefix) {
+    const std::string dir = make_temp_dir("/tmp/rut-access-log-level-XXXXXX");
+    REQUIRE_FALSE(dir.empty());
+    const std::string program = dir + "/app.rut";
+    const std::string sink = dir + "/source.log";
+    REQUIRE(write_file(program, source_with_sink(sink, "listen 127.0.0.1:0\n")));
+    const auto run_level = [&](const char* value) {
+        std::vector<std::string> command = {RUT_SERVER_BINARY,
+                                            program,
+                                            "--shards",
+                                            "1",
+                                            "--no-pin",
+                                            "--drain",
+                                            "0",
+                                            "--access-log-level"};
+        if (value != nullptr) command.push_back(value);
+        return run_rut(command, false, true);
+    };
+
+    for (const char* value : {"0", "2147483647", "2147483647suffix9"}) {
+        const ProcessResult result = run_level(value);
+        REQUIRE(exited_one(result));
+        CHECK_MSG(result.output.find("Conflicting source accessLog and --access-log-level\n") !=
+                      std::string::npos,
+                  result.output.c_str());
+        CHECK(result.output.find("Listening on") == std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(sink));
+    }
+
+    struct InvalidLevel {
+        const char* value;
+        const char* diagnostic;
+    };
+    constexpr char kOverflow[] = "--access-log-level must be at most 2147483647\n";
+    const InvalidLevel invalid[] = {
+        {"2147483648", kOverflow},
+        {"9999999999999999999999999999999999999999999999999999999999999999", kOverflow},
+        {"not-numeric", "--access-log-level requires a numeric argument\n"},
+        {nullptr, "--access-log-level requires an argument\n"},
+    };
+    for (const auto& level : invalid) {
+        const ProcessResult result = run_level(level.value);
+        REQUIRE(exited_one(result));
+        CHECK_EQ(result.output, level.diagnostic);
         CHECK_FALSE(std::filesystem::exists(sink));
     }
     std::filesystem::remove_all(dir);

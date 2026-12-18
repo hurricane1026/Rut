@@ -35,7 +35,21 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
         memcpy(data + end, " x \t", 4);
         CHECK(trim_ascii_string({data + end, 4}).eq(lit_str("x")));
     }
-    CHECK_EQ(trim_ascii_string({data + page, 0}).len.value(), 0u);
+    const Str empty = trim_ascii_string({data + page, 0});
+    CHECK(empty.ptr == data + page);
+    CHECK_EQ(empty.len.value(), 0u);
+    memset(data, ' ', page);
+    const Str all_space = trim_ascii_string({data, page});
+    CHECK(all_space.ptr == data + page);
+    CHECK_EQ(all_space.len.value(), 0u);
+    const i64 boundary_bytes[] = {0, range_int{page}.value() - 1};
+    for (const auto index : boundary_bytes) {
+        data[index] = '\0';
+        const Str one_byte = trim_ascii_string({data, page});
+        CHECK(one_byte.ptr == data + index);
+        CHECK(one_byte.eq(lit_str("\0")));
+        data[index] = ' ';
+    }
     CHECK_EQ(munmap(raw, page * 3), 0);
 }
 
@@ -104,6 +118,50 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
     REQUIRE(transform_string(&arena, lit_str("a\0b\0"), lit_str("\0"), {}, 2, &output));
     CHECK(output.eq(lit_str("ab")));
     arena.destroy();
+    pool.destroy();
+}
+
+TEST(string_ops, literal_replacement_handles_maximum_needle_and_output) {
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 1));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+
+    char text[kStringInputLimit];
+    char needle[kStringNeedleLimit];
+    memset(text, 'a', sizeof(text));
+    memset(needle, 'a', sizeof(needle));
+    needle[sizeof(needle) - 1] = 'b';
+    text[sizeof(text) / 2] = 'c';
+    text[sizeof(text) - 1] = 'b';
+    const auto replacement = lit_str("x\0y");
+    constexpr auto kLeading = sizeof(text) - sizeof(needle);
+    Str output;
+    REQUIRE(transform_string(
+        &arena, {text, sizeof(text)}, {needle, sizeof(needle)}, replacement, 2, &output));
+    REQUIRE_EQ(output.len.value(), kLeading + replacement.len.value());
+    CHECK_EQ(memcmp(output.ptr, text, kLeading), 0);
+    CHECK(Str(output.ptr + kLeading, replacement.len).eq(replacement));
+    REQUIRE(transform_string(
+        &arena, {needle, sizeof(needle)}, {needle, sizeof(needle)}, {}, 2, &output));
+    CHECK(output.ptr != nullptr);
+    CHECK_EQ(output.len.value(), 0u);
+
+    // A current bulk block supplies enough contiguous payload for the exact cap.
+    REQUIRE(arena.alloc_bulk(kStringOutputLimit) != nullptr);
+    const Str long_replacement{text, sizeof(text)};
+    REQUIRE(transform_string(&arena, lit_str("aa"), lit_str("a"), long_replacement, 2, &output));
+    REQUIRE_EQ(output.len.value(), kStringOutputLimit);
+    CHECK_EQ(memcmp(output.ptr, text, sizeof(text)), 0);
+    CHECK_EQ(memcmp(output.ptr + sizeof(text), text, sizeof(text)), 0);
+    const auto used = arena.space_used();
+    CHECK_FALSE(
+        transform_string(&arena, lit_str("a!a"), lit_str("a"), long_replacement, 2, &output));
+    CHECK(output.ptr == nullptr);
+    CHECK_EQ(output.len.value(), 0u);
+    CHECK_EQ(arena.space_used(), used);
+    arena.destroy();
+    CHECK_EQ(pool.in_use(), 0u);
     pool.destroy();
 }
 

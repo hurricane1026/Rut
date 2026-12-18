@@ -1,4 +1,5 @@
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/platform/socket.h"
@@ -32,6 +33,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #ifdef __linux__
 #include <linux/io_uring.h>
 #endif
@@ -87,53 +89,75 @@ u32 live_dns_active = RouteConfig::kMaxUpstreams;
 }
 void live_dns_tick() {
     if (!live_dns_config) return;
+    using Upstreams = checked_index_range<RouteConfig::kMaxUpstreams>;
+    Upstreams upstreams;
+    range_int<1, RouteConfig::kMaxUpstreams + 1> upstream_count;
+    if (!Upstreams::try_make(live_dns_config->upstream_count, &upstreams) ||
+        !upstream_count.try_set(upstreams.size().value()))
+        return;
     if (live_dns_pending) {
+        Upstreams::index_type pending;
+        if (!pending.try_set(live_dns_pending_message.upstream) ||
+            pending.value() >= upstream_count.value())
+            return;
         if (!live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message)) {
-            live_dns_next[live_dns_pending_message.upstream] =
-                live_dns_pending_message.next_refresh;
+            pending.at(live_dns_next) = live_dns_pending_message.next_refresh;
             live_dns_pending = false;
         } else
             return;
     }
-    const u64 now = monotonic_us() / 1000;
+    using Milliseconds = decltype(bounded_quotient<1000>(u64{}));
+    const auto now = bounded_quotient<1000>(monotonic_us());
     if (live_dns_active == RouteConfig::kMaxUpstreams) {
-        for (u32 n = 0; n < live_dns_config->upstream_count; ++n) {
-            const u32 i = (live_dns_cursor + n) % live_dns_config->upstream_count;
-            if (live_dns_control.slots[i].enabled && now >= live_dns_next[i]) {
-                live_dns_active = i;
-                live_dns_cursor = (i + 1) % live_dns_config->upstream_count;
-                live_dns_started = now;
+        Upstreams::index_type cursor;
+        if (!cursor.try_set(live_dns_cursor) || cursor.value() >= upstream_count.value()) return;
+        for (auto offset : upstreams) {
+            Upstreams::index_type slot;
+            if (!slot.try_set((cursor + offset).value() % upstream_count.value())) return;
+            if (slot.at(live_dns_control.slots).enabled && now.to_u64() >= slot.at(live_dns_next)) {
+                Upstreams::index_type next;
+                if (!next.try_set((slot + range_constant<1>()).value() % upstream_count.value()))
+                    return;
+                live_dns_active = slot.to<decltype(live_dns_active)>();
+                live_dns_cursor = next.to<decltype(live_dns_cursor)>();
+                live_dns_started = now.to_u64();
                 break;
             }
         }
     }
     if (live_dns_active == RouteConfig::kMaxUpstreams) return;
-    const u32 i = live_dns_active;
+    Upstreams::index_type slot;
+    Milliseconds started;
+    if (!slot.try_set(live_dns_active) || slot.value() >= upstream_count.value() ||
+        !started.try_set(live_dns_started))
+        return;
     u64 expires = 0;
     int result = live_dns_resolver.resolve(live_dns_query,
-                                           live_dns_config->upstreams[i].dns_host,
+                                           slot.at(live_dns_config->upstreams).dns_host,
                                            live_dns_server,
                                            live_dns_port,
                                            1,
-                                           now,
+                                           now.to_u64(),
                                            &expires);
-    if (result == 0 && now - live_dns_started < 3000) return;
+    const auto elapsed = (now - started).max(range_constant<0>());
+    if (result == 0 && elapsed < 3000) return;
+    const auto retry = (now + range_constant<1000>()).to_u64();
     LiveDnsSnapshot snapshot{};
     if (result == 1 && !live_dns_query.result.overflow &&
         snapshot.set(live_dns_query.result.addresses,
                      live_dns_query.result.count,
                      live_dns_deadline(expires))) {
-        live_dns_control.slots[i].snapshot = snapshot;
+        slot.at(live_dns_control.slots).snapshot = snapshot;
         live_dns_pending_message = {LiveDnsConfigToken::from_config(live_dns_config),
-                                    i,
+                                    slot.to<decltype(LiveDnsMessage::upstream)>(),
                                     snapshot,
-                                    expires > now ? expires : now + 1000};
+                                    expires > now.to_u64() ? expires : retry};
         const bool delivered =
             !live_dns_dispatch || live_dns_dispatch->publish(live_dns_pending_message);
         live_dns_pending = !delivered;
-        live_dns_next[i] = delivered ? live_dns_pending_message.next_refresh : now + 1000;
+        slot.at(live_dns_next) = delivered ? live_dns_pending_message.next_refresh : retry;
     } else {
-        live_dns_next[i] = now + 1000;
+        slot.at(live_dns_next) = retry;
     }
     live_dns_query.close();
     live_dns_query = DnsQuery{};
@@ -151,14 +175,14 @@ static void write_str(const char* s) {
 }
 
 static void write_u64(u64 val) {
-    char buf[21];
-    char* cursor = buf + sizeof(buf);
-    *--cursor = '\0';
-    do {
-        *--cursor = last_decimal_digit(val);
-        val /= 10;
-    } while (val);
-    write_str(cursor);
+    char digits[kFormatIntegerBufferSize];
+    const Str formatted = format_unsigned_integer(val, digits);
+    range_int<1, kFormatIntegerBufferSize + 1> length;
+    if (!length.try_set(formatted.len.value())) return;
+    char buf[kFormatIntegerBufferSize + 1];
+    __builtin_memcpy(buf, formatted.ptr, length.index());
+    buf[length.index()] = '\0';
+    write_str(buf);
 }
 
 static void write_u32(u32 val) {
@@ -290,28 +314,37 @@ static bool has_cap_ipc_lock() {
     char buf[4096];
     const ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
-    if (n <= 0) return false;
-    buf[n] = '\0';
-    static const char kKey[] = "CapEff:";
-    for (ssize_t i = 0; i + 7 < n; i++) {
-        if ((i == 0 || buf[i - 1] == '\n') && memcmp(buf + i, kKey, 7) == 0) {
-            u64 caps = 0;
-            for (const char* p = buf + i + 7; *p; p++) {
-                const char c = *p;
-                if (c == ' ' || c == '\t') continue;
-                range_int<'0', '9' + 1> digit;
-                range_int<'a', 'f' + 1> hex;
-                u64 nibble = 0;
-                if (digit.try_set(byte_value(c)))
-                    nibble = (digit - range_constant<'0'>()).to_u64();
-                else if (hex.try_set(byte_value(c)))
-                    nibble = (hex - range_constant<'a'>() + range_constant<10>()).to_u64();
-                else
-                    break;
-                caps = (caps << 4) | nibble;
-            }
-            return (caps >> 14) & 1;
+    range_int<1, sizeof(buf)> length;
+    if (!length.try_set(n)) return false;
+    length.at(buf) = '\0';
+
+    static constexpr char kKey[] = "CapEff:";
+    constexpr auto key_size = range_constant<sizeof(kKey) - 1>();
+    checked_index_range<sizeof(buf) - key_size.value()> candidates;
+    if (!decltype(candidates)::try_make((length - key_size).value(), &candidates)) return false;
+    for (const auto start : candidates) {
+        if (start != 0 && (start.max(range_constant<1>()) - range_constant<1>()).at(buf) != '\n')
+            continue;
+        if (memcmp(buf + start.index(), kKey, key_size.to_u64()) != 0) continue;
+
+        // Only bit 14 is observed, so retain the low 16 bits even for long runs.
+        range_int<0, 65536> caps;
+        const auto digits = start + key_size;
+        for (const char* p = buf + digits.index(); *p; p++) {
+            const char c = *p;
+            if (c == ' ' || c == '\t') continue;
+            range_int<'0', '9' + 1> digit;
+            range_int<'a', 'f' + 1> hex;
+            range_int<0, 16> nibble;
+            if (digit.try_set(byte_value(c)))
+                nibble = digit - range_constant<'0'>();
+            else if (hex.try_set(byte_value(c)))
+                nibble = hex - range_constant<'a'>() + range_constant<10>();
+            else
+                break;
+            caps = bounded_remainder<65536>((caps.scaled_by<16>() + nibble).to_u64());
         }
+        return (caps.to<u16>() & 0x4000u) != 0;
     }
     return false;
 }
@@ -337,20 +370,15 @@ static void report_io_uring_enomem(u32 failed_shard,
     // shards start, so the advertised startup minimum includes that overlap.
     const u64 required_per_shard_bytes = io_uring_shard_required_locked_bytes(
         sizes.sq_entries, sizes.cq_entries, kProvidedBufCount, page_bytes);
-    const u64 required_per_shard_kib = required_per_shard_bytes / 1024;
-    const u64 per_shard_kib = io_uring_shard_locked_bytes(sizes.sq_entries,
-                                                          sizes.cq_entries,
-                                                          kProvidedBufCount,
-                                                          kLargeProvidedBufCount,
-                                                          page_bytes) /
-                              1024;
+    const auto required_per_shard_kib = bounded_quotient<1024>(required_per_shard_bytes);
+    const auto per_shard_kib = bounded_quotient<1024>(io_uring_shard_locked_bytes(
+        sizes.sq_entries, sizes.cq_entries, kProvidedBufCount, kLargeProvidedBufCount, page_bytes));
     const u64 optional_per_shard_bytes =
         io_uring_pbuf_ring_locked_bytes(kLargeProvidedBufCount, page_bytes);
-    const u64 required_total_kib =
-        io_uring_startup_min_locked_bytes(
-            shard_count, required_per_shard_bytes, optional_per_shard_bytes) /
-        1024;
-    const u64 total_kib = per_shard_kib * shard_count;
+    const auto required_total_kib = bounded_quotient<1024>(io_uring_startup_min_locked_bytes(
+        shard_count, required_per_shard_bytes, optional_per_shard_bytes));
+    const u64 total_kib =
+        iouring_memlock_detail::saturating_mul(per_shard_kib.to_u64(), shard_count);
     write_str("io_uring ring creation failed with ENOMEM at shard ");
     write_u32(failed_shard);
     write_str("; ");
@@ -374,15 +402,15 @@ static void report_io_uring_enomem(u32 failed_shard,
         write_str("\n");
     }
     write_str("  io_uring needs at least ");
-    write_u64(required_total_kib);
+    write_u64(required_total_kib.to_u64());
     write_str(" KiB for ");
     write_u32(shard_count);
     write_str(" shard(s) to start (");
-    write_u64(required_per_shard_kib);
+    write_u64(required_per_shard_kib.to_u64());
     write_str(" KiB per shard), ");
     write_u64(total_kib);
     write_str(" KiB (");
-    write_u64(per_shard_kib);
+    write_u64(per_shard_kib.to_u64());
     write_str(" KiB per shard: SQ ");
     write_u32(sizes.sq_entries);
     write_str(" / CQ ");
@@ -400,7 +428,7 @@ static void report_io_uring_enomem(u32 failed_shard,
         write_str(" (KiB, in the launching shell); systemd LimitMEMLOCK=");
         write_u64(total_kib);
         write_str("K; container --ulimit memlock=");
-        write_u64(total_kib * 1024);
+        write_u64(iouring_memlock_detail::saturating_mul(total_kib, 1024));
         write_str("\n");
         if (have_limit && rl.rlim_cur != rl.rlim_max) {
             write_str("  (the soft limit can be raised up to the hard limit without privileges)\n");
@@ -521,6 +549,20 @@ template <typename EventLoopType>
                                                  const RouteConfig* route_config,
                                                  bool serve_metrics,
                                                  bool relay_stats_enabled) {
+    using ShardSlots = checked_index_range<kMaxShards>;
+    ShardSlots shard_slots;
+    if (!ShardSlots::try_make(shard_count, &shard_slots)) {
+        write_str("Invalid shard count for startup\n");
+        return {RunShardsOutcomeKind::Failure};
+    }
+    using UpstreamSlots = checked_index_range<RouteConfig::kMaxUpstreams>;
+    UpstreamSlots live_upstreams;
+    if (live_dns_config &&
+        (route_config != live_dns_config ||
+         !UpstreamSlots::try_make(live_dns_config->upstream_count, &live_upstreams))) {
+        write_str("Invalid configuration for live upstream DNS shard startup\n");
+        return {RunShardsOutcomeKind::Failure};
+    }
     u16 port = listener.port;
     ListenerContext bound_listener_context{};
     // The control thread owns both generations until all shard threads join.
@@ -565,117 +607,128 @@ template <typename EventLoopType>
     static UpstreamConcurrency upstream_cc;
     upstream_cc.reset();
 
+    const auto rollback_initialized_shards = [&shards](ShardSlots::index_type current) {
+        ShardSlots initialized;
+        if (!ShardSlots::try_make(current.value(), &initialized))
+            RUT_TRAP("Invalid initialized shard count");
+        for (const auto slot : initialized) {
+            auto& shard = slot.at(shards);
+            shard.stop();
+            shard.join();
+            shard.shutdown();
+        }
+    };
+
     // A single shard binds exclusively. Multiple shards use SO_REUSEPORT.
     // If port==0 (ephemeral), create shard 0 first to get the assigned port,
     // then create remaining sockets on that concrete port.
-    for (u32 i = 0; i < shard_count; i++) {
+    for (const auto slot : shard_slots) {
+        const auto shard_id = slot.to<decltype(Shard<EventLoopType>::id)>();
         ListenerContext derived_context{};
-        const ListenerContext* expected_context = i == 0 ? nullptr : &bound_listener_context;
+        const ListenerContext* expected_context = slot == 0 ? nullptr : &bound_listener_context;
         auto lfd_result = bind_listener_shard(
             listener, port, expected_context, &derived_context, shard_count > 1);
         if (!lfd_result) {
             write_str("Failed to create listen socket for shard ");
-            write_u32(i);
+            write_u32(shard_id);
             write_error("", lfd_result.error());
-            // Cleanup already-initialized shards
-            for (u32 j = 0; j < i; j++) {
-                shards[j].stop();
-                shards[j].join();
-                shards[j].shutdown();
-            }
+            rollback_initialized_shards(slot);
             return {RunShardsOutcomeKind::Failure};
         }
         i32 lfd = lfd_result.value();
-        if (i == 0) {
+        if (slot == 0) {
             bound_listener_context = derived_context;
             port = bound_listener_context.port;
         }
-        shards[i].owns_listen_fd = true;
+        auto& shard = slot.at(shards);
+        shard.owns_listen_fd = true;
 
         auto rc =
-            shards[i].init(i, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
+            shard.init(shard_id, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
         if (rc) {
             if (signing_startup_config)
-                shards[i].automatic_password_gateway.configure_signer(signing_startup_config->key,
-                                                                      signing_startup_config->id);
-            shards[i].upstream->idle_timeout_configured = upstream_idle_timeout_set;
-            shards[i].upstream->idle_timeout_sec = upstream_idle_timeout;
-            shards[i].upstream->max_requests = upstream_max_requests;
+                shard.automatic_password_gateway.configure_signer(signing_startup_config->key,
+                                                                  signing_startup_config->id);
+            shard.upstream->idle_timeout_configured = upstream_idle_timeout_set;
+            shard.upstream->idle_timeout_sec = upstream_idle_timeout;
+            shard.upstream->max_requests = upstream_max_requests;
         }
         if (!rc) {
             write_str("Failed to init shard ");
-            write_u32(i);
+            write_u32(shard_id);
             write_error("", rc.error());
 #ifdef __linux__
             if (rc.error().source == Error::Source::IoUring) {
                 write_str("io_uring startup initialization failed (detail=");
-                write_str(io_uring_init_failure_detail_name(shards[i].init_failure_detail()));
+                write_str(io_uring_init_failure_detail_name(shard.init_failure_detail()));
                 write_str(")\n");
             }
             if (rc.error().source == Error::Source::IoUring && rc.error().code == ENOMEM)
                 report_io_uring_enomem(
-                    i, shard_count, connection_capacity, allow_io_uring_fallback);
+                    shard_id, shard_count, connection_capacity, allow_io_uring_fallback);
 #endif
             close(lfd);
-            for (u32 j = 0; j < i; j++) {
-                shards[j].stop();
-                shards[j].join();
-                shards[j].shutdown();
-            }
+            rollback_initialized_shards(slot);
             const RunShardsOutcomeKind outcome = rc.error().source == Error::Source::IoUring
                                                      ? RunShardsOutcomeKind::IoUringStartupFailure
                                                      : RunShardsOutcomeKind::Failure;
             return {outcome};
         }
-        if constexpr (requires { shards[i].loop->tls_server; }) {
-            shards[i].loop->tls_server = tls_server;
+        if constexpr (requires { shard.loop->tls_server; }) {
+            shard.loop->tls_server = tls_server;
         }
         // Point every shard at the one shared limiter for @rateLimit(scope: global).
-        if constexpr (requires { shards[i].loop->global_rl; }) {
-            shards[i].loop->global_rl = &global_rl;
+        if constexpr (requires { shard.loop->global_rl; }) {
+            shard.loop->global_rl = &global_rl;
         }
         // …and at the one shared per-upstream concurrency gauge.
-        if constexpr (requires { shards[i].loop->upstream_cc; }) {
-            shards[i].loop->upstream_cc = &upstream_cc;
+        if constexpr (requires { shard.loop->upstream_cc; }) {
+            shard.loop->upstream_cc = &upstream_cc;
         }
-        shards[i].loop->listener_context = bound_listener_context;
+        shard.loop->listener_context = bound_listener_context;
 
         // Hand the compiled routes to the shard. Read-only and shared by
         // every shard (share-nothing applies to mutable per-request
         // state, not the immutable config). spawn() seeds active_config
         // from this pointer. A null config keeps the legacy route-less
         // behavior (every request falls through to the default action).
-        shards[i].route_config = PinnedConfigSlot::borrowed(route_config);
-        shards[i].loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
-        shards[i].loop->live_dns_config = PinnedConfigSlot::borrowed(live_dns_config);
-        if (live_dns_config)
-            for (u32 j = 0; j < route_config->upstream_count; ++j) {
-                shards[i].loop->live_dns_slots[j].enabled = live_dns_control.slots[j].enabled;
-                shards[i].loop->live_dns_slots[j].snapshot = live_dns_control.slots[j].snapshot;
-                shards[i].upstream->disabled_upstreams[j] = live_dns_control.slots[j].enabled;
-            }
+        shard.route_config = PinnedConfigSlot::borrowed(route_config);
+        shard.loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
+        shard.loop->live_dns_config = PinnedConfigSlot::borrowed(live_dns_config);
+        for (const auto upstream : live_upstreams) {
+            const auto& seed = upstream.at(live_dns_control.slots);
+            auto& destination = upstream.at(shard.loop->live_dns_slots);
+            destination.enabled = seed.enabled;
+            destination.snapshot = seed.snapshot;
+            upstream.at(shard.upstream->disabled_upstreams) = seed.enabled;
+        }
     }
 
-    for (u32 i = 0; i < shard_count; ++i) {
-        if (shards[i].loop->attach_shard_work(
+    for (const auto slot : shard_slots) {
+        if (slot.at(shards).loop->attach_shard_work(
                 timer_dispatch, notify, live_dns_config ? &live_dns_dispatch_storage : nullptr))
             continue;
         write_str("Failed to initialize cross-shard wakeup for shard ");
-        write_u32(i);
+        write_u64(slot.to_u64());
         write_str("\n");
-        for (u32 j = 0; j < shard_count; ++j) shards[j].shutdown();
+        for (const auto initialized : shard_slots) initialized.at(shards).shutdown();
         return {RunShardsOutcomeKind::Failure};
     }
+
+    const auto shutdown_all_initialized = [&]() {
+        for (const auto slot : shard_slots) slot.at(shards).shutdown();
+    };
 
     // Wire the cross-shard metrics registry so any shard can serve an
     // aggregated GET /metrics. Done after all shards init (loops valid) and
     // before spawn (threads see a fully-built registry).
     if (serve_metrics) {
-        for (u32 i = 0; i < shard_count; i++) metrics_ptrs[i] = &shards[i].shard_metrics;
-        for (u32 i = 0; i < shard_count; i++) {
-            if constexpr (requires { shards[i].loop->all_shard_metrics; }) {
-                shards[i].loop->all_shard_metrics = metrics_ptrs;
-                shards[i].loop->shard_metrics_count = shard_count;
+        for (const auto slot : shard_slots) slot.at(metrics_ptrs) = &slot.at(shards).shard_metrics;
+        for (const auto slot : shard_slots) {
+            auto* loop = slot.at(shards).loop;
+            if constexpr (requires { loop->all_shard_metrics; }) {
+                loop->all_shard_metrics = metrics_ptrs;
+                loop->shard_metrics_count = shard_count;
             }
         }
         write_str("Metrics: built-in GET /metrics enabled (reserved path — shadows user routes)\n");
@@ -683,12 +736,12 @@ template <typename EventLoopType>
 
     if ((access_log_path || access_log_syslog) && source_live_fd) {
         write_str("Conflicting legacy and SourceLive access log modes\n");
-        for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+        shutdown_all_initialized();
         return {RunShardsOutcomeKind::Failure};
     }
     if (source_live_fd != nullptr && !*source_live_fd) {
         write_str("Invalid SourceLive access log descriptor\n");
-        for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+        shutdown_all_initialized();
         return {RunShardsOutcomeKind::Failure};
     }
 
@@ -702,7 +755,7 @@ template <typename EventLoopType>
                 open_access_log_syslog(access_log_syslog, access_log_syslog_format, destination);
             if (!fd) {
                 write_error("Invalid or unavailable access log syslog endpoint", fd.error());
-                for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+                shutdown_all_initialized();
                 return {RunShardsOutcomeKind::Failure};
             }
             access_log_fd = fd.value();
@@ -713,18 +766,18 @@ template <typename EventLoopType>
             write_str("Failed to open access log: ");
             write_str(access_log_path);
             write_str("\n");
-            for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+            shutdown_all_initialized();
             return {RunShardsOutcomeKind::Failure};
         }
         // Allocate per-shard access log rings.
-        for (u32 i = 0; i < shard_count; i++) {
-            auto rc = shards[i].init_access_log(access_log_path_only);
+        for (const auto slot : shard_slots) {
+            auto rc = slot.at(shards).init_access_log(access_log_path_only);
             if (!rc) {
                 write_str("Failed to init access log ring for shard ");
-                write_u32(i);
+                write_u32(slot.to<decltype(shard_count)>());
                 write_error("", rc.error());
                 close(access_log_fd);
-                for (u32 j = 0; j < shard_count; j++) shards[j].shutdown();
+                shutdown_all_initialized();
                 return {RunShardsOutcomeKind::Failure};
             }
         }
@@ -732,9 +785,7 @@ template <typename EventLoopType>
             log_flusher.init_syslog(access_log_fd, destination);
         else
             log_flusher.init(access_log_fd, access_log_compress, access_log_level);
-        for (u32 i = 0; i < shard_count; i++) {
-            log_flusher.add_ring(shards[i].log_ring);
-        }
+        for (const auto slot : shard_slots) log_flusher.add_ring(slot.at(shards).log_ring);
     }
 
     SourceLiveAccessLogSession source_live_session;
@@ -742,55 +793,61 @@ template <typename EventLoopType>
     SourceLiveAccessLogHostRingBinding source_live_host_bindings[kMaxShards]{};
     const bool source_live_host_profile =
         source_live_format == AccessLogFormatProfile::DownstreamHost;
-    u32 source_live_ring_count = 0u;
+    range_int<0, kMaxShards + 1> source_live_ring_count;
     bool source_live_started = false;
     auto release_source_live_rings = [&]() {
+        checked_index_range<kMaxShards> rings;
+        if (!decltype(rings)::try_make(source_live_ring_count.value(), &rings))
+            RUT_TRAP("SourceLive ring count outside shard capacity");
         bool success = true;
-        for (u32 i = 0; i < source_live_ring_count; i++) {
-            auto released = shards[i].release_live_access_log();
+        for (const auto i : rings) {
+            auto released = i.at(shards).release_live_access_log();
             if (!released) {
                 write_str("Failed to release SourceLive access log ring for shard ");
-                write_u32(i);
+                write_u64(i.to_u64());
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(released.error()));
                 write_str(")\n");
                 success = false;
             }
         }
-        source_live_ring_count = 0u;
+        source_live_ring_count = range_constant<0>();
         return success;
     };
     const auto fail_source_live_startup = [&]() -> RunShardsOutcome {
         if (!release_source_live_rings())
             write_str("SourceLive access log startup cleanup was incomplete\n");
-        for (u32 i = 0; i < shard_count; i++) shards[i].shutdown();
+        shutdown_all_initialized();
         return {RunShardsOutcomeKind::Failure};
     };
     if (source_live_fd != nullptr) {
-        for (u32 i = 0; i < shard_count; i++) {
-            auto ring = shards[i].init_live_access_log_ring();
+        for (const auto i : shard_slots) {
+            const auto next_count = i + range_constant<1>();
+            auto& shard = i.at(shards);
+            auto ring = shard.init_live_access_log_ring();
             if (!ring) {
                 write_str("Failed to init SourceLive access log ring for shard ");
-                write_u32(i);
+                write_u64(i.to_u64());
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(ring.error()));
                 write_str(")\n");
                 return fail_source_live_startup();
             }
-            source_live_ring_count++;
+            // Rollback owns the base ring even if the Host sidecar allocation fails.
+            source_live_ring_count = next_count;
             if (source_live_host_profile) {
-                auto host_ring = shards[i].init_live_access_log_host_ring();
+                auto host_ring = shard.init_live_access_log_host_ring();
                 if (!host_ring) {
                     write_str("Failed to init SourceLive Host sidecar for shard ");
-                    write_u32(i);
+                    write_u64(i.to_u64());
                     write_str(" (reason=");
                     write_u32(static_cast<u32>(host_ring.error()));
                     write_str(")\n");
                     return fail_source_live_startup();
                 }
-                source_live_host_bindings[i] = shards[i].live_access_log_host_binding();
+                i.at(source_live_host_bindings) = shard.live_access_log_host_binding();
             } else {
-                source_live_bindings[i] = shards[i].live_access_log_binding();
+                i.at(source_live_bindings) = shard.live_access_log_binding();
             }
         }
     }
@@ -805,26 +862,29 @@ template <typename EventLoopType>
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
+        const auto ring_count = source_live_ring_count.to<decltype(shard_count)>();
         auto started =
             source_live_host_profile
                 ? source_live_session.start_host(static_cast<SourceAccessLogFd&&>(*source_live_fd),
                                                  source_live_host_bindings,
-                                                 source_live_ring_count)
+                                                 ring_count)
                 : source_live_session.start(static_cast<SourceAccessLogFd&&>(*source_live_fd),
                                             source_live_bindings,
-                                            source_live_ring_count);
+                                            ring_count);
         if (!started) {
             report_source_live_start_error(started.error());
             return fail_source_live_startup();
         }
         source_live_started = true;
-        for (u32 i = 0; i < shard_count; i++) {
+        for (const auto slot : shard_slots) {
+            auto& shard = slot.at(shards);
+            const auto shard_id = slot.to<decltype(shard_count)>();
             auto attached = source_live_host_profile
-                                ? shards[i].attach_live_access_log_host(&source_live_session, i)
-                                : shards[i].attach_live_access_log(&source_live_session, i);
+                                ? shard.attach_live_access_log_host(&source_live_session, shard_id)
+                                : shard.attach_live_access_log(&source_live_session, shard_id);
             if (!attached) {
                 write_str("Failed to attach SourceLive access log producer for shard ");
-                write_u32(i);
+                write_u32(shard_id);
                 write_str(" (reason=");
                 write_u32(static_cast<u32>(attached.error()));
                 write_str(")\n");
@@ -884,10 +944,10 @@ template <typename EventLoopType>
                 u64 admissions = 0;
                 u64 pulled = 0;
                 u64 written = 0;
-                for (u32 i = 0; i < shard_count; ++i) {
-                    admissions += shards[i].loop->relay_admissions;
-                    pulled += shards[i].loop->relay_pulled_bytes;
-                    written += shards[i].loop->relay_written_bytes;
+                for (const auto i : shard_slots) {
+                    admissions = wrapping_add(admissions, i.at(shards).loop->relay_admissions);
+                    pulled = wrapping_add(pulled, i.at(shards).loop->relay_pulled_bytes);
+                    written = wrapping_add(written, i.at(shards).loop->relay_written_bytes);
                 }
                 write_str("RUT_RELAY_STATS admissions=");
                 write_u64(admissions);
@@ -900,23 +960,29 @@ template <typename EventLoopType>
         }
         if (relay_stats_enabled) {
             if constexpr (requires { shards[0].loop->study_relay_turns; }) {
-                for (u32 i = 0; i < shard_count; ++i) {
-                    const auto& loop = *shards[i].loop;
+                for (const auto i : shard_slots) {
+                    const auto& loop = *i.at(shards).loop;
                     write_str("RUT_SMALL_PHASE_SAMPLES count=");
                     write_u64(loop.study_small_phase_samples);
                     write_str(" drops=");
                     write_u64(loop.study_small_phase_drops);
                     write_str("\n");
-                    for (u32 kind = 0; kind < 4; ++kind) {
+                    checked_index_range<4> small_phase_kinds;
+                    if (!checked_index_range<4>::try_make(4, &small_phase_kinds))
+                        RUT_TRAP("small phase kind range invariant violated");
+                    checked_index_range<32> histogram_bins;
+                    if (!checked_index_range<32>::try_make(32, &histogram_bins))
+                        RUT_TRAP("small phase bin range invariant violated");
+                    for (const auto kind : small_phase_kinds) {
                         write_str("RUT_SMALL_PHASE kind=");
-                        write_u32(kind);
+                        write_u64(kind.to_u64());
                         write_str(" sum_us=");
-                        write_u64(loop.study_small_phase_sum_us[kind]);
+                        write_u64(kind.at(loop.study_small_phase_sum_us));
                         write_str(" max_us=");
-                        write_u64(loop.study_small_phase_max_us[kind]);
+                        write_u64(kind.at(loop.study_small_phase_max_us));
                         write_str(" hist=");
-                        for (u32 bin = 0; bin < 32; ++bin) {
-                            write_u64(loop.study_small_phase_hist[kind][bin]);
+                        for (const auto bin : histogram_bins) {
+                            write_u64(bin.at(kind.at(loop.study_small_phase_hist)));
                             write_str(",");
                         }
                         write_str("\n");
@@ -950,26 +1016,32 @@ template <typename EventLoopType>
                     write_str(" budget_write_polls=");
                     write_u64(loop.study_write_budget_polls);
                     write_str("\n");
-                    for (u32 kind = 0; kind < 3; ++kind) {
+                    checked_index_range<3> wait_kinds;
+                    if (!checked_index_range<3>::try_make(3, &wait_kinds))
+                        RUT_TRAP("wait kind range invariant violated");
+                    for (const auto kind : wait_kinds) {
                         write_str("RUT_WAIT_STATS kind=");
-                        write_u32(kind);
+                        write_u64(kind.to_u64());
                         write_str(" sum_ns=");
-                        write_u64(loop.study_wait_sum_ns[kind]);
+                        write_u64(kind.at(loop.study_wait_sum_ns));
                         write_str(" max_ns=");
-                        write_u64(loop.study_wait_max_ns[kind]);
+                        write_u64(kind.at(loop.study_wait_max_ns));
                         write_str(" hist=");
-                        for (u32 bin = 0; bin < 32; ++bin) {
-                            write_u64(loop.study_wait_hist[kind][bin]);
+                        for (const auto bin : histogram_bins) {
+                            write_u64(bin.at(kind.at(loop.study_wait_hist)));
                             write_str(",");
                         }
                         write_str("\n");
                     }
-                    for (u32 kind = 0; kind < 2; ++kind) {
+                    checked_index_range<2> syscall_kinds;
+                    if (!checked_index_range<2>::try_make(2, &syscall_kinds))
+                        RUT_TRAP("syscall kind range invariant violated");
+                    for (const auto kind : syscall_kinds) {
                         write_str("RUT_SYSCALL_STATS kind=");
-                        write_u32(kind);
+                        write_u64(kind.to_u64());
                         write_str(" hist=");
-                        for (u32 bin = 0; bin < 32; ++bin) {
-                            write_u64(loop.study_syscall_hist[kind][bin]);
+                        for (const auto bin : histogram_bins) {
+                            write_u64(bin.at(kind.at(loop.study_syscall_hist)));
                             write_str(",");
                         }
                         write_str("\n");
@@ -985,38 +1057,48 @@ template <typename EventLoopType>
                     write_str(" inspected=");
                     write_u64(loop.study_cq_entries);
                     write_str(" types=");
-                    for (u32 j = 0; j <= static_cast<u32>(IoEventType::Count); ++j) {
-                        write_u64(loop.study_yield_types[j]);
+                    constexpr auto kYieldTypeSlots =
+                        range_constant<sizeof(loop.study_yield_types) /
+                                       sizeof(loop.study_yield_types[0])>();
+                    checked_index_range<kYieldTypeSlots.value()> yield_types;
+                    if (!decltype(yield_types)::try_make(kYieldTypeSlots.value(), &yield_types))
+                        RUT_TRAP("yield type range invariant violated");
+                    for (const auto type : yield_types) {
+                        write_u64(type.at(loop.study_yield_types));
                         write_str(",");
                     }
                     write_str("\n");
                 }
             }
         }
-        for (u32 i = 0; i < shard_count; i++) shards[i].shutdown();
+        for (const auto i : shard_slots) i.at(shards).shutdown();
         return success;
     };
 
-    const i64 kConsumerShardCount = shard_count;
     auto publish_consumers = [&]() {
-        for (i64 i = 0; i < kConsumerShardCount; ++i)
-            shards[i].control.pending_consumers.store(active_consumers, std::memory_order_release);
+        for (const auto i : shard_slots)
+            i.at(shards).control.pending_consumers.store(active_consumers,
+                                                         std::memory_order_release);
     };
     bool adopting = consumer_file_path != nullptr;
     bool reload_requested = false;
     if (adopting) publish_consumers();
 
     // Spawn shard threads
-    for (u32 i = 0; i < shard_count; i++) {
-        i32 pin = pin_cpus ? static_cast<i32>(i) : -1;
-        auto rc = shards[i].spawn(pin);
+    for (const auto i : shard_slots) {
+        auto pin = -1;
+        if (pin_cpus) pin = i.template to<decltype(pin)>();
+        auto rc = i.at(shards).spawn(pin);
         if (!rc) {
             write_str("Failed to spawn shard ");
-            write_u32(i);
+            write_u32(i.template to<decltype(shard_count)>());
             write_error("", rc.error());
             // Stop all already-spawned shards
-            for (u32 j = 0; j < i; j++) shards[j].stop();
-            for (u32 j = 0; j < i; j++) shards[j].join();
+            ShardSlots spawned;
+            if (!ShardSlots::try_make(i.value(), &spawned))
+                RUT_TRAP("spawned shard prefix exceeds startup range");
+            for (const auto j : spawned) j.at(shards).stop();
+            for (const auto j : spawned) j.at(shards).join();
             if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
@@ -1027,8 +1109,8 @@ template <typename EventLoopType>
         auto flusher_rc = log_flusher.start();
         if (!flusher_rc) {
             write_error("Failed to start access log flusher", flusher_rc.error());
-            for (u32 i = 0; i < shard_count; i++) shards[i].stop();
-            for (u32 i = 0; i < shard_count; i++) shards[i].join();
+            for (const auto i : shard_slots) i.at(shards).stop();
+            for (const auto i : shard_slots) i.at(shards).join();
             if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
@@ -1041,8 +1123,8 @@ template <typename EventLoopType>
     write_str(" shard(s)\n");
 
     auto stop_all_shards = [&]() {
-        for (u32 i = 0; i < shard_count; i++) shards[i].stop();
-        for (u32 i = 0; i < shard_count; i++) shards[i].join();
+        for (const auto i : shard_slots) i.at(shards).stop();
+        for (const auto i : shard_slots) i.at(shards).join();
         return finish_access_logs_and_shutdown();
     };
 
@@ -1061,10 +1143,10 @@ template <typename EventLoopType>
     };
     auto observe_backend_failure = [&]() {
         if (backend_error != 0) return true;
-        for (u32 i = 0; i < shard_count; i++) {
-            const i32 code = shards[i].backend_failure_code();
+        for (const auto i : shard_slots) {
+            const auto code = i.at(shards).backend_failure_code();
             if (code != 0) {
-                failed_shard = i;
+                failed_shard = i.template to<decltype(failed_shard)>();
                 backend_error = code;
                 return true;
             }
@@ -1123,8 +1205,8 @@ template <typename EventLoopType>
         if (consumer_file_path && sig == SIGHUP) reload_requested = true;
         if (adopting) {
             bool pending_adoption = false;
-            for (i64 i = 0; i < kConsumerShardCount; ++i) {
-                if (shards[i].control.pending_consumers.load(std::memory_order_acquire))
+            for (const auto i : shard_slots) {
+                if (i.at(shards).control.pending_consumers.load(std::memory_order_acquire))
                     pending_adoption = true;
             }
             if (!pending_adoption) {
@@ -1164,10 +1246,10 @@ template <typename EventLoopType>
     // Each shard will: respond with Connection: close on new requests,
     // probabilistically close idle connections, and exit when empty or
     // when the drain deadline is reached.
-    for (u32 i = 0; i < shard_count; i++) shards[i].drain(drain_secs);
+    for (const auto i : shard_slots) i.at(shards).drain(drain_secs);
 
     // Wait for all shard threads to finish (they exit after drain completes).
-    for (u32 i = 0; i < shard_count; i++) shards[i].join();
+    for (const auto i : shard_slots) i.at(shards).join();
     const bool source_live_failed_during_drain = observe_source_live_failure();
     const bool backend_failed_during_drain = observe_backend_failure();
 
@@ -1234,13 +1316,20 @@ int main(int argc, char** argv) {
     BackendSelection backend_selection = BackendSelection::Auto;
     bool backend_specified = false;
     bool live_dns_enabled = false;
-    u32 upstream_dns_stale_ttl = 0;
+    range_int<0, 3601> upstream_dns_stale_ttl;
     u32 upstream_dns_server = 0;
     u16 upstream_dns_port = 53;
     bool upstream_dns_specified = false;
     bool ebpf_plan_requested = false;
     const char* ebpf_output_prefix = nullptr;
     [[maybe_unused]] u32 opt_level = 2;  // JIT IR optimization level (0=low/fast-start .. 3=high)
+
+    using ArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
+    const auto next_argument = [](ArgumentIndex index) -> ArgumentIndex {
+        range_int<1, INT_MAX> body;
+        if (!body.try_set(index.value())) RUT_TRAP("CLI argument cursor is terminal");
+        return body + range_constant<1>();
+    };
 
     // Simple arg parsing: [port] [program.rut | --compile PATH]
     //                      [--shards N] [--no-pin] [--drain N]
@@ -1256,16 +1345,19 @@ int main(int argc, char** argv) {
     //   NOTE: this RESERVES the /metrics path — GET /metrics (and /metrics/,
     //   /metrics?…) is served by the built-in endpoint ahead of route matching,
     //   shadowing any user route on that path. Non-GET methods are unaffected.
-    for (int i = 1; i < argc; i++) {
-        if (str_eq(argv[i], "--upstream-keepalive-max-requests")) {
-            if (upstream_max_requests_specified || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+    for (auto i = ArgumentIndex::constant<1>(); i < argc; i = next_argument(i)) {
+        const auto next = next_argument(i);
+        if (str_eq(argv[i.index()], "--upstream-keepalive-max-requests")) {
+            if (upstream_max_requests_specified || next >= argc ||
+                !is_all_digits(argv[next.index()])) {
                 write_str(
                     "--upstream-keepalive-max-requests requires one integer from 0 to "
                     "2147483647\n");
                 return 1;
             }
             range_int<0, __int128_t{INT32_MAX} + 1> value;
-            for (const char* p = argv[++i]; *p; ++p) {
+            i = next;
+            for (const char* p = argv[i.index()]; *p; ++p) {
                 if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-max-requests must be at most 2147483647\n");
                     return 1;
@@ -1275,15 +1367,16 @@ int main(int argc, char** argv) {
             upstream_max_requests_specified = true;
             continue;
         }
-        if (str_eq(argv[i], "--upstream-keepalive-idle-timeout")) {
-            if (upstream_idle_timeout_set || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+        if (str_eq(argv[i.index()], "--upstream-keepalive-idle-timeout")) {
+            if (upstream_idle_timeout_set || next >= argc || !is_all_digits(argv[next.index()])) {
                 write_str(
                     "--upstream-keepalive-idle-timeout requires one integer from 0 to "
                     "2147483647\n");
                 return 1;
             }
             range_int<0, __int128_t{INT32_MAX} + 1> value;
-            for (const char* p = argv[++i]; *p; ++p) {
+            i = next;
+            for (const char* p = argv[i.index()]; *p; ++p) {
                 if (!append_cli_digit(value, *p)) {
                     write_str("--upstream-keepalive-idle-timeout must be at most 2147483647\n");
                     return 1;
@@ -1293,33 +1386,42 @@ int main(int argc, char** argv) {
             upstream_idle_timeout_set = true;
             continue;
         }
-        if (str_eq(argv[i], "--upstream-dns-stale-ttl")) {
-            if (live_dns_enabled || i + 1 >= argc || !is_all_digits(argv[i + 1])) {
+        if (str_eq(argv[i.index()], "--upstream-dns-stale-ttl")) {
+            if (live_dns_enabled || next >= argc || !is_all_digits(argv[next.index()])) {
                 write_str("--upstream-dns-stale-ttl requires one integer from 0 to 3600\n");
                 return 1;
             }
             range_int<0, 3601> value;
-            for (const char* p = argv[++i]; *p; ++p) {
+            i = next;
+            for (const char* p = argv[i.index()]; *p; ++p) {
                 if (!append_cli_digit(value, *p)) {
                     write_str("invalid --upstream-dns-stale-ttl\n");
                     return 1;
                 }
             }
-            upstream_dns_stale_ttl = value.to<u32>();
+            upstream_dns_stale_ttl = value;
             live_dns_enabled = true;
             continue;
         }
-        if (str_eq(argv[i], "--upstream-dns-resolver")) {
-            if (upstream_dns_specified || i + 1 >= argc) {
+        if (str_eq(argv[i.index()], "--upstream-dns-resolver")) {
+            if (upstream_dns_specified || next >= argc) {
                 write_str("--upstream-dns-resolver requires one IPv4:port argument\n");
                 return 1;
             }
-            const char* value = argv[++i];
+            i = next;
+            const char* value = argv[i.index()];
             const char* colon = strrchr(value, ':');
             char address[16]{};
             range_int<1, sizeof(address)> len;
-            const i64 diff = colon ? colon - value : 0;
-            if (!colon || !len.try_set(diff) || !parse_cli_port(colon + 1, upstream_dns_port) ||
+            const auto admit_host_length = [&] [[nodiscard]] {
+                uintptr_t distance;
+                return colon &&
+                       !sub_overflow(reinterpret_cast<uintptr_t>(colon),
+                                     reinterpret_cast<uintptr_t>(value),
+                                     &distance) &&
+                       len.try_set(distance);
+            };
+            if (!admit_host_length() || !parse_cli_port(colon + 1, upstream_dns_port) ||
                 upstream_dns_port == 0) {
                 write_str("invalid --upstream-dns-resolver IPv4:port\n");
                 return 1;
@@ -1334,16 +1436,18 @@ int main(int argc, char** argv) {
             upstream_dns_specified = true;
             continue;
         }
-        if (str_eq(argv[i], "--backend")) {
+        if (str_eq(argv[i.index()], "--backend")) {
             if (backend_specified) {
                 write_str("--backend specified twice\n");
                 return 1;
             }
-            if (i + 1 >= argc || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+            if (next >= argc || !argv[next.index()][0] ||
+                starts_with_dash_dash(argv[next.index()])) {
                 write_str("--backend requires auto, epoll or io_uring\n");
                 return 1;
             }
-            const char* value = argv[++i];
+            i = next;
+            const char* value = argv[i.index()];
             if (str_eq(value, "auto"))
                 backend_selection = BackendSelection::Auto;
             else if (str_eq(value, "epoll"))
@@ -1363,12 +1467,13 @@ int main(int argc, char** argv) {
             backend_specified = true;
             continue;
         }
-        if (str_eq(argv[i], "--ebpf-plan")) {
+        if (str_eq(argv[i.index()], "--ebpf-plan")) {
             ebpf_plan_requested = true;
             continue;
         }
-        if (str_eq(argv[i], "--emit-ebpf")) {
-            if (i + 1 >= argc || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+        if (str_eq(argv[i.index()], "--emit-ebpf")) {
+            if (next >= argc || !argv[next.index()][0] ||
+                starts_with_dash_dash(argv[next.index()])) {
                 write_str("--emit-ebpf requires an output prefix\n");
                 return 1;
             }
@@ -1376,85 +1481,88 @@ int main(int argc, char** argv) {
                 write_str("--emit-ebpf specified twice\n");
                 return 1;
             }
-            ebpf_output_prefix = argv[++i];
+            i = next;
+            ebpf_output_prefix = argv[i.index()];
             ebpf_plan_requested = true;
             continue;
         }
-        if (is_all_digits(argv[i])) {
-            if (!parse_cli_port(argv[i], cli_port)) {
+        if (is_all_digits(argv[i.index()])) {
+            if (!parse_cli_port(argv[i.index()], cli_port)) {
                 write_str("CLI listen port must be between 0 and 65535\n");
                 return 1;
             }
             cli_port_present = true;
-        } else if (argv[i][0] != '-') {
+        } else if (argv[i.index()][0] != '-') {
             // A bare positional that isn't a pure number is the .rut program
-            // path (e.g. "404.rut"). Flag values are consumed via i++ in the
-            // blocks below, so they never reach here.
-            config_path = argv[i];
+            // path (e.g. "404.rut"). Flag handlers advance past their values below.
+            config_path = argv[i.index()];
         }
-        if (i + 1 < argc) {
-            if (str_eq(argv[i], "--compile")) {
-                if (!argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+        if (next < argc) {
+            if (str_eq(argv[i.index()], "--compile")) {
+                if (!argv[next.index()][0] || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--compile requires a program path\n");
                     return 1;
                 }
-                config_path = argv[++i];
+                i = next;
+                config_path = argv[i.index()];
                 continue;
-            } else if (str_eq(argv[i], "--consumer-registry-file")) {
-                if (consumer_file_path || !argv[i + 1][0] || starts_with_dash_dash(argv[i + 1])) {
+            } else if (str_eq(argv[i.index()], "--consumer-registry-file")) {
+                if (consumer_file_path || !argv[next.index()][0] ||
+                    starts_with_dash_dash(argv[next.index()])) {
                     write_str("--consumer-registry-file requires one private snapshot path\n");
                     return 1;
                 }
-                consumer_file_path = argv[++i];
+                i = next;
+                consumer_file_path = argv[i.index()];
                 continue;
-            } else if (str_eq(argv[i], "--shards")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--shards")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--shards requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--shards value is out of range\n");
                         return 1;
                     }
                 }
                 if (!parsed.to(&shard_count)) return 1;
-            } else if (str_eq(argv[i], "--drain")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--drain")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--drain requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--drain value is out of range\n");
                         return 1;
                     }
                 }
                 if (!parsed.to(&drain_secs)) return 1;
-            } else if (str_eq(argv[i], "--pool-prealloc")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--pool-prealloc")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--pool-prealloc requires a numeric argument\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--pool-prealloc value is out of range\n");
                         return 1;
                     }
                 }
                 if (!parsed.to(&pool_prealloc)) return 1;
-            } else if (str_eq(argv[i], "--max-connections-per-shard")) {
-                if (i + 1 >= argc) {
+            } else if (str_eq(argv[i.index()], "--max-connections-per-shard")) {
+                if (next >= argc) {
                     write_str("--max-connections-per-shard capacity requires an argument\n");
                     return 1;
                 }
-                const char* value = argv[i + 1];
+                const char* value = argv[next.index()];
                 if (!is_all_digits(value)) {
                     write_str(
                         "--max-connections-per-shard capacity requires a non-negative decimal "
@@ -1485,14 +1593,14 @@ int main(int argc, char** argv) {
                 }
 #endif
                 connection_capacity = parsed.to<u32>();
-                i++;
-            } else if (str_eq(argv[i], "--upstream-keepalive-pool-size")) {
+                i = next;
+            } else if (str_eq(argv[i.index()], "--upstream-keepalive-pool-size")) {
                 if (upstream_pool_capacity_specified) {
                     write_str("--upstream-keepalive-pool-size specified twice\n");
                     return 1;
                 }
                 upstream_pool_capacity_specified = true;
-                const char* value = argv[i + 1];
+                const char* value = argv[next.index()];
                 if (!is_all_digits(value)) {
                     write_str(
                         "--upstream-keepalive-pool-size requires a decimal integer between 0 and "
@@ -1502,31 +1610,31 @@ int main(int argc, char** argv) {
                 using Capacity = range_int<0, range_int{UpstreamPool::kMaxConns}.to<i64>() + 1>;
                 Capacity parsed;
                 for (const char* p = value; *p; ++p) {
-                    range_int<0, 10> digit;
-                    if (!digit.try_set(*p - '0') ||
-                        !parsed.try_set((parsed.scaled_by<10>() + digit).value())) {
+                    if (!append_cli_digit(parsed, *p)) {
                         write_str("--upstream-keepalive-pool-size must be between 0 and 4096\n");
                         return 1;
                     }
                 }
                 upstream_pool_capacity = parsed.to<u32>();
-                ++i;
-            } else if (str_eq(argv[i], "--access-log")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+            } else if (str_eq(argv[i.index()], "--access-log")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--access-log requires a path argument\n");
                     return 1;
                 }
-                i++;
-                access_log_path = argv[i];
+                i = next;
+                access_log_path = argv[i.index()];
                 cli_access_log_path_present = true;
-            } else if (str_eq(argv[i], "--access-log-syslog")) {
-                if (starts_with_dash_dash(argv[i + 1])) {
+            } else if (str_eq(argv[i.index()], "--access-log-syslog")) {
+                if (starts_with_dash_dash(argv[next.index()])) {
                     write_str("--access-log-syslog requires an endpoint argument\n");
                     return 1;
                 }
-                access_log_syslog = argv[++i];
-            } else if (str_eq(argv[i], "--access-log-syslog-format")) {
-                const char* format = argv[++i];
+                i = next;
+                access_log_syslog = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--access-log-syslog-format")) {
+                i = next;
+                const char* format = argv[i.index()];
                 if (str_eq(format, "rfc3164"))
                     access_log_syslog_format = AccessLogSyslogFormat::Rfc3164;
                 else if (str_eq(format, "rfc5424"))
@@ -1535,64 +1643,73 @@ int main(int argc, char** argv) {
                     write_str("--access-log-syslog-format requires rfc3164 or rfc5424\n");
                     return 1;
                 }
-            } else if (str_eq(argv[i], "--jwt-signing-key-file")) {
-                if (jwt_signing_key_file || i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+            } else if (str_eq(argv[i.index()], "--jwt-signing-key-file")) {
+                if (jwt_signing_key_file || next >= argc ||
+                    starts_with_dash_dash(argv[next.index()])) {
                     write_str("--jwt-signing-key-file requires one path\n");
                     return 1;
                 }
-                jwt_signing_key_file = argv[++i];
-            } else if (str_eq(argv[i], "--jwt-signing-key-id")) {
-                if (jwt_signing_key_id || i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                jwt_signing_key_file = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--jwt-signing-key-id")) {
+                if (jwt_signing_key_id || next >= argc ||
+                    starts_with_dash_dash(argv[next.index()])) {
                     write_str("--jwt-signing-key-id requires one ID\n");
                     return 1;
                 }
-                jwt_signing_key_id = argv[++i];
-            } else if (str_eq(argv[i], "--tls-cert")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                jwt_signing_key_id = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-cert")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-cert requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_cert_path = argv[i];
-            } else if (str_eq(argv[i], "--tls-key")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                tls_cert_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-key")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-key requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_key_path = argv[i];
-            } else if (str_eq(argv[i], "--tls-client-ca")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                tls_key_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-client-ca")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-client-ca requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_client_ca_path = argv[i];
-            } else if (str_eq(argv[i], "--tls-client-crl")) {
-                if (i + 1 >= argc || starts_with_dash_dash(argv[i + 1])) {
+                i = next;
+                tls_client_ca_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-client-crl")) {
+                if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-client-crl requires a path argument\n");
                     return 1;
                 }
-                i++;
-                tls_client_crl_path = argv[i];
-            } else if (str_eq(argv[i], "--access-log-level")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+                i = next;
+                tls_client_crl_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--access-log-level")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--access-log-level requires a numeric argument\n");
                     return 1;
                 }
-                i++;
-                access_log_level = 0;
+                i = next;
+                range_int<0, __int128_t{INT32_MAX} + 1> parsed;
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str("--access-log-level must be at most 2147483647\n");
+                        return 1;
+                    }
+                }
+                access_log_level = parsed.to<decltype(access_log_level)>();
                 cli_access_log_level_present = true;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++)
-                    access_log_level = access_log_level * 10 + i32{*p - '0'};
-            } else if (str_eq(argv[i], "--opt")) {
-                if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            } else if (str_eq(argv[i.index()], "--opt")) {
+                if (argv[next.index()][0] < '0' || argv[next.index()][0] > '9') {
                     write_str("--opt requires a numeric argument (0-3)\n");
                     return 1;
                 }
-                i++;
+                i = next;
                 range_int<0, 4> parsed;
-                for (const char* p = argv[i]; *p >= '0' && *p <= '9'; p++) {
+                for (const char* p = argv[i.index()]; *p >= '0' && *p <= '9'; p++) {
                     if (!append_cli_digit(parsed, *p)) {
                         write_str("--opt must be between 0 and 3\n");
                         return 1;
@@ -1601,32 +1718,37 @@ int main(int argc, char** argv) {
                 if (!parsed.to(&opt_level)) return 1;
             }
         }
-        if (str_eq(argv[i], "--no-pin")) pin_cpus = false;
-        if (str_eq(argv[i], "--access-log-compress")) {
+        if (str_eq(argv[i.index()], "--no-pin")) pin_cpus = false;
+        if (str_eq(argv[i.index()], "--access-log-compress")) {
             access_log_compress = true;
             cli_access_log_compress_present = true;
         }
-        if (str_eq(argv[i], "--access-log-path-only")) cli_access_log_path_only = true;
-        if (str_eq(argv[i], "--tls-client-crl-verify-issuer")) tls_client_crl_verify_issuer = true;
-        if (str_eq(argv[i], "--h2")) offer_h2 = true;
-        if (str_eq(argv[i], "--metrics")) serve_metrics = true;
+        if (str_eq(argv[i.index()], "--access-log-path-only")) cli_access_log_path_only = true;
+        if (str_eq(argv[i.index()], "--tls-client-crl-verify-issuer"))
+            tls_client_crl_verify_issuer = true;
+        if (str_eq(argv[i.index()], "--h2")) offer_h2 = true;
+        if (str_eq(argv[i.index()], "--metrics")) serve_metrics = true;
         // Catch flags that require a value but appear as the last argument.
-        if (i + 1 >= argc) {
-            if (str_eq(argv[i], "--compile") || str_eq(argv[i], "--shards") ||
-                str_eq(argv[i], "--drain") || str_eq(argv[i], "--pool-prealloc") ||
-                str_eq(argv[i], "--tls-cert") || str_eq(argv[i], "--tls-key") ||
-                str_eq(argv[i], "--jwt-signing-key-file") ||
-                str_eq(argv[i], "--jwt-signing-key-id") || str_eq(argv[i], "--tls-client-ca") ||
-                str_eq(argv[i], "--tls-client-crl") || str_eq(argv[i], "--access-log") ||
-                str_eq(argv[i], "--access-log-level") || str_eq(argv[i], "--access-log-syslog") ||
-                str_eq(argv[i], "--access-log-syslog-format") || str_eq(argv[i], "--opt") ||
-                str_eq(argv[i], "--consumer-registry-file") ||
-                str_eq(argv[i], "--max-connections-per-shard") ||
-                str_eq(argv[i], "--upstream-keepalive-pool-size")) {
-                if (str_eq(argv[i], "--max-connections-per-shard"))
+        if (next_argument(i) >= argc) {
+            if (str_eq(argv[i.index()], "--compile") || str_eq(argv[i.index()], "--shards") ||
+                str_eq(argv[i.index()], "--drain") || str_eq(argv[i.index()], "--pool-prealloc") ||
+                str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
+                str_eq(argv[i.index()], "--jwt-signing-key-file") ||
+                str_eq(argv[i.index()], "--jwt-signing-key-id") ||
+                str_eq(argv[i.index()], "--tls-client-ca") ||
+                str_eq(argv[i.index()], "--tls-client-crl") ||
+                str_eq(argv[i.index()], "--access-log") ||
+                str_eq(argv[i.index()], "--access-log-level") ||
+                str_eq(argv[i.index()], "--access-log-syslog") ||
+                str_eq(argv[i.index()], "--access-log-syslog-format") ||
+                str_eq(argv[i.index()], "--opt") ||
+                str_eq(argv[i.index()], "--consumer-registry-file") ||
+                str_eq(argv[i.index()], "--max-connections-per-shard") ||
+                str_eq(argv[i.index()], "--upstream-keepalive-pool-size")) {
+                if (str_eq(argv[i.index()], "--max-connections-per-shard"))
                     write_str("--max-connections-per-shard capacity requires an argument\n");
                 else {
-                    write_str(argv[i]);
+                    write_str(argv[i.index()]);
                     write_str(" requires an argument\n");
                 }
                 return 1;
@@ -1811,14 +1933,25 @@ int main(int argc, char** argv) {
             return ok ? 0 : 1;
         }
         if (live_dns_enabled) {
-            live_dns_stale_ms = static_cast<u64>(upstream_dns_stale_ttl) * 1000;
+            using UpstreamSlots = checked_index_range<RouteConfig::kMaxUpstreams>;
+            UpstreamSlots upstreams;
+            if (!UpstreamSlots::try_make(program.config.upstream_count, &upstreams)) {
+                write_str("invalid upstream count for live DNS\n");
+                program.destroy();
+                destroy_tls_server_context(tls_server);
+                return 1;
+            }
+            live_dns_stale_ms = upstream_dns_stale_ttl.scaled_by<1000>().to_u64();
             live_dns_server = upstream_dns_server;
             live_dns_port = upstream_dns_port;
             live_dns_resolver.init();
-            for (u32 i = 0; i < program.config.upstream_count; ++i) {
-                const auto& target = program.config.upstreams[i];
+            for (const auto upstream : upstreams) {
+                const auto& target = upstream.at(program.config.upstreams);
                 if (!target.dns_host[0]) continue;
-                if (target.addr_count == 0 || target.addr_count > UpstreamTarget::kMaxBackends ||
+                using AddressSlots = checked_index_range<UpstreamTarget::kMaxBackends>;
+                AddressSlots address_slots;
+                if (target.addr_count == 0 ||
+                    !AddressSlots::try_make(target.addr_count, &address_slots) ||
                     target.addrs[0].sin_addr.s_addr == 0 || target.tls.enabled || target.http2 ||
                     target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
                     target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
@@ -1829,19 +1962,21 @@ int main(int argc, char** argv) {
                     destroy_tls_server_context(tls_server);
                     return 1;
                 }
-                auto& slot = live_dns_control.slots[i];
+                auto& slot = upstream.at(live_dns_control.slots);
                 slot.enabled = true;
                 u32 addresses[UpstreamTarget::kMaxBackends]{};
-                for (u32 j = 0; j < target.addr_count; ++j)
-                    addresses[j] = target.addrs[j].sin_addr.s_addr;
-                if (!slot.snapshot.set(
-                        addresses, target.addr_count, live_dns_deadline(program.dns_expires[i]))) {
+                for (const auto address : address_slots)
+                    address.at(addresses) = address.at(target.addrs).sin_addr.s_addr;
+                const auto expires = upstream.at(program.dns_expires);
+                if (!slot.snapshot.set(addresses,
+                                       address_slots.size().to<decltype(slot.snapshot.count)>(),
+                                       live_dns_deadline(expires))) {
                     write_str("invalid live upstream DNS addresses\n");
                     program.destroy();
                     destroy_tls_server_context(tls_server);
                     return 1;
                 }
-                live_dns_next[i] = program.dns_expires[i];
+                upstream.at(live_dns_next) = expires;
             }
             live_dns_config = &program.config;
         }

@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_preflight.h"
 #include "rut/common/forward_target_transform.h"
@@ -130,18 +131,20 @@ struct UpstreamTarget {
 
     bool failover_valid() const {
         if (failover_mask == 0) return true;
-        if (addr_count == 0 || addr_count > kMaxBackends ||
-            (static_cast<u32>(failover_mask) >> addr_count) != 0)
+        range_int<1, __int128_t{kMaxBackends} + 1> count;
+        if (!count.try_set(addr_count) ||
+            (range_int{failover_mask}.to_u64() >> count.to_u64()) != 0)
             return false;
-        for (i64 i = 0; i < addr_count; ++i)
+        for (i64 i = 0; i < count.value(); ++i)
             for (i64 j = 0; j < i; ++j)
                 if (addrs[i].sin_addr.s_addr == addrs[j].sin_addr.s_addr &&
                     addrs[i].sin_port == addrs[j].sin_port)
                     return false;
         bool regular = false, backup = false;
-        for (i64 i = 0; i < addr_count; ++i) {
-            if (weights[i] == 0) continue;
-            if (failover_mask & (1u << i))
+        for (i64 i = 0; i < count.value(); ++i) {
+            range_int<0, kMaxBackends> slot;
+            if (!slot.try_set(i) || weights[slot.index()] == 0) continue;
+            if (failover_mask & (1ULL << slot.to_u64()))
                 backup = true;
             else
                 regular = true;
@@ -163,13 +166,15 @@ struct UpstreamTarget {
     // Append a backend endpoint from IP (host order) + port (host order).
     // Returns false if the backend list is full.
     [[nodiscard]] bool add_addr(IPv4AddressBits ip, u16 port) {
-        if (addr_count >= kMaxBackends) return false;
-        weights[addr_count] = 1;
-        struct sockaddr_in& a = addrs[addr_count++];
+        range_int<0, kMaxBackends> slot;
+        if (!slot.try_set(addr_count)) return false;
+        slot.at(weights) = 1;
+        struct sockaddr_in& a = slot.at(addrs);
         memset(&a, 0, sizeof(a));
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(ip);
         a.sin_port = htons(port);
+        addr_count = (slot + range_constant<1>()).to<NativeUpstreamSize>();
         return true;
     }
 
@@ -246,7 +251,7 @@ struct RouteEntry {
     const auto* bytes = static_cast<const u8*>(data);
     for (i64 i = 0; i < len; i++) {
         hash ^= bytes[i];
-        hash *= 1099511628211ull;
+        hash = wrapping_mul(hash, u64{1099511628211ull});
     }
     return hash;
 }
@@ -382,15 +387,13 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         if (rule.max == 0 || rule.window_sec == 0) {
             if (rule.emit_interval_us != 0 || rule.tau_us != 0) return false;
         } else {
-            if (rule.burst == 0) return false;
+            PositiveRateLimitValue burst;
+            if (!burst.try_set(rule.burst)) return false;
             if (!rate_limit_params_representable(rule.max, rule.window_sec, rule.burst))
                 return false;
             const u64 emit = rate_limit_emit_interval_us(rule.max, rule.window_sec);
-            const i64 burst = rule.burst;
-            const i64 tolerance_intervals = burst - 1;
-            const __int128_t tolerance_wide = __int128_t{tolerance_intervals} * emit;
             u64 expected_tolerance = 0;
-            if (!rate_limit_u128_to_u64(tolerance_wide, &expected_tolerance) ||
+            if (!rate_limit_tolerance_us(burst, emit, &expected_tolerance) ||
                 rule.emit_interval_us != emit || rule.tau_us != expected_tolerance)
                 return false;
         }
@@ -408,21 +411,27 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 
 [[nodiscard]] inline bool rate_limit_route_ids_match(const RouteEntry& route) {
     if (!rate_limit_route_shape_valid(route)) return false;
+    using RuleSlots = checked_index_range<kMaxRateLimitRules>;
+    RuleSlots live;
+    if (!RuleSlots::try_make(route.rate_limit.count, &live)) return false;
     u64 expected[kMaxRateLimitRules]{};
     const u64 route_id = rate_limit_route_id(route);
-    for (i64 i = 0; i < route.rate_limit.count; i++) {
-        i64 duplicate_rank = 0;
-        for (i64 previous = 0; previous < i; previous++)
-            if (rate_limit_rule_identity_equal(route.rate_limit.rules[previous],
-                                               route.rate_limit.rules[i]))
-                duplicate_rank++;
-        range_int<0, __int128_t{kMaxRateLimitRules} + 1> bounded_rank;
-        if (!bounded_rank.try_set(duplicate_rank)) return false;
-        expected[i] = rate_limit_rule_id(
-            route_id, route.rate_limit.rules[i], bounded_rank.to<RateLimitHashWord>());
+    for (const auto slot : live) {
+        RuleSlots prefix;
+        if (!RuleSlots::try_make(slot.value(), &prefix)) return false;
+        const auto& rule = slot.at(route.rate_limit.rules);
+        RuleSlots::count_type rank;
+        for (const auto prior : prefix) {
+            if (rate_limit_rule_identity_equal(prior.at(route.rate_limit.rules), rule) &&
+                !rank.try_set_at_most(rank + range_constant<1>(), slot))
+                return false;
+        }
+        slot.at(expected) = rate_limit_rule_id(route_id, rule, rank.to<RateLimitHashWord>());
     }
-    for (i64 i = 0; i < kMaxRateLimitRules; i++)
-        if (route.rate_limit_ids[i] != expected[i]) return false;
+    RuleSlots all;
+    if (!RuleSlots::try_make(kMaxRateLimitRules, &all)) return false;
+    for (const auto slot : all)
+        if (slot.at(route.rate_limit_ids) != slot.at(expected)) return false;
     return true;
 }
 
@@ -749,22 +758,34 @@ struct RouteConfig {
         // zeroed configs never name fd 0). Set by the loader for large bodies
         // so plaintext responses can sendfile() them instead of copying.
         u32 file_ref = 0;
-        [[nodiscard]] i32 file_fd() const { return static_cast<i32>(file_ref) - 1; }
+        [[nodiscard]] int file_fd() const {
+            range_int<1, __int128_t{INT32_MAX} + 2> encoded;
+            if (!encoded.try_set(file_ref)) return -1;
+            return (encoded - range_constant<1>()).to<int>();
+        }
     };
     ResponseBody response_bodies[kMaxResponseBodies];
     using NativeResponseBodyCount = u32;  // RUT_32BIT: ABI Native route metadata layout.
     NativeResponseBodyCount response_body_count = 0;
 
-    [[nodiscard]] i64 route_index_of(const RouteEntry* entry) const {
-        if (entry == nullptr) return -1;
+    [[nodiscard]] range_int<-1, kMaxRoutes> route_ordinal_of(const RouteEntry* entry) const {
+        if (entry == nullptr) return range_constant<-1>();
         const i64 count = range_int{route_count}.value();
         constexpr i64 kLimit = range_constant<kMaxRoutes>().value();
         for (i64 i = 0; i < count && i < kLimit; ++i) {
             range_int<0, kLimit> idx;
-            if (!idx.try_set(i)) return -1;
-            if (&routes[idx.index()] == entry) return i;
+            if (!idx.try_set(i)) return range_constant<-1>();
+            if (&routes[idx.index()] == entry) return idx;
         }
-        return -1;
+        return range_constant<-1>();
+    }
+
+    [[nodiscard]] i64 route_index_of(const RouteEntry* entry) const {
+        return route_ordinal_of(entry).value();
+    }
+
+    [[nodiscard]] i64 route_ref_of(const RouteEntry* entry) const {
+        return (route_ordinal_of(entry) + range_constant<1>()).value();
     }
 
     [[nodiscard]] const RouteEntry* route_at(i64 index) const {
@@ -775,16 +796,30 @@ struct RouteConfig {
         return &routes[idx.index()];
     }
 
-    [[nodiscard]] i64 response_body_index_of(const u8* body) const {
-        if (body == nullptr) return -1;
+    [[nodiscard]] const RouteEntry* route_from_ref(i64 reference) const {
+        range_int<1, kI64ExclusiveEnd> ref;
+        if (!ref.try_set(reference)) return nullptr;
+        return route_at((ref - range_constant<1>()).value());
+    }
+
+    [[nodiscard]] range_int<-1, kMaxResponseBodies> response_body_ordinal_of(const u8* body) const {
+        if (body == nullptr) return range_constant<-1>();
         const i64 count = range_int{response_body_count}.value();
         constexpr i64 kLimit = range_constant<kMaxResponseBodies>().value();
         for (i64 i = 0; i < count && i < kLimit; ++i) {
             range_int<0, kLimit> idx;
-            if (!idx.try_set(i)) return -1;
-            if (reinterpret_cast<const u8*>(response_bodies[idx.index()].data) == body) return i;
+            if (!idx.try_set(i)) return range_constant<-1>();
+            if (reinterpret_cast<const u8*>(response_bodies[idx.index()].data) == body) return idx;
         }
-        return -1;
+        return range_constant<-1>();
+    }
+
+    [[nodiscard]] i64 response_body_index_of(const u8* body) const {
+        return response_body_ordinal_of(body).value();
+    }
+
+    [[nodiscard]] i64 response_body_ref_of(const u8* body) const {
+        return (response_body_ordinal_of(body) + range_constant<1>()).value();
     }
 
     [[nodiscard]] const u8* response_body_at(i64 index) const {
@@ -793,6 +828,11 @@ struct RouteConfig {
         range_int<0, kLimit> idx;
         if (index < 0 || index >= count || !idx.try_set(index)) return nullptr;
         return reinterpret_cast<const u8*>(response_bodies[idx.index()].data);
+    }
+    [[nodiscard]] const u8* response_body_from_ref(i64 reference) const {
+        range_int<1, kI64ExclusiveEnd> ref;
+        if (!ref.try_set(reference)) return nullptr;
+        return response_body_at((ref - range_constant<1>()).value());
     }
     char body_pool[kResponseBodyPoolBytes];
     NativeMetadataSize body_pool_used = 0;
@@ -945,16 +985,14 @@ public:
     // Validate counts/mappings before indexing, then require every byte view
     // and exact path to live inside this RouteConfig.
     bool strict_local_response_table_is_valid() const {
-        const u32 exact_count = exact_strict_local_response_binding_count;
+        range_int<0, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> exact_count;
         if (strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
             strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes ||
-            exact_count > kMaxExactStrictLocalResponseBindings)
+            !exact_count.try_set(exact_strict_local_response_binding_count))
             return false;
-        const i64 exact_count_signed = range_int{exact_count}.template to<i64>();
         if (!exact_strict_local_response_binding_range_is_neutral(
-                exact_strict_local_response_bindings + exact_count_signed,
-                range_int{kMaxExactStrictLocalResponseBindings}.template to<i64>() -
-                    exact_count_signed))
+                exact_strict_local_response_bindings + exact_count.value(),
+                (range_constant<kMaxExactStrictLocalResponseBindings>() - exact_count).value()))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
         for (i64 i = 0; i < strict_local_response_policy_count; i++) {
@@ -1886,6 +1924,17 @@ public:
     }
 
 private:
+    [[nodiscard]] static constexpr bool try_firewall_cidr_mask(u8 prefix_len,
+                                                               IPv4AddressBits* mask) {
+        range_int<0, 33> prefix;
+        if (!prefix.try_set(prefix_len)) return false;
+        const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
+        range_int<0, 0x100000000LL> host_mask;
+        if (!host_mask.try_set((1LL << shift.value()) - 1)) return false;
+        *mask = prefix == 0 ? 0u : ~host_mask.to<IPv4AddressBits>();
+        return true;
+    }
+
     template <typename T>
     [[nodiscard]] static bool erase_firewall_rule(T (&rules)[kMaxFirewallRules],
                                                   NativeFirewallCount* count,
@@ -2039,9 +2088,8 @@ public:
         return false;
     }
     [[nodiscard]] bool add_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
@@ -2123,9 +2171,8 @@ public:
                                            ntohl(end_ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
             const auto& r = firewall_allow_cidrs[i];
@@ -2149,9 +2196,8 @@ public:
         return remove_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
     [[nodiscard]] bool add_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
@@ -2233,9 +2279,8 @@ public:
                                           ntohl(end_ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        if (prefix_len > 32) return false;
-        const IPv4AddressBits mask =
-            prefix_len == 0 ? 0u : (0xffffffffu << (32 - range_int{prefix_len}.template to<i64>()));
+        IPv4AddressBits mask;
+        if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
             const auto& r = firewall_deny_cidrs[i];
@@ -2400,9 +2445,9 @@ private:
         }
         if (digit_count == 0 || octet != 3) return false;
         octets[3] = current.to<u8>();
-        *out_ip = (range_int{octets[0]}.to<IPv4AddressBits>() << 24) |
-                  (range_int{octets[1]}.to<IPv4AddressBits>() << 16) |
-                  (range_int{octets[2]}.to<IPv4AddressBits>() << 8) | octets[3];
+        *out_ip = range_int{octets[0]}.scaled_by<0x01000000>().to<IPv4AddressBits>() |
+                  range_int{octets[1]}.scaled_by<0x00010000>().to<IPv4AddressBits>() |
+                  range_int{octets[2]}.scaled_by<0x00000100>().to<IPv4AddressBits>() | octets[3];
         return true;
     }
 
@@ -2415,11 +2460,14 @@ private:
                 slash_idx = i;
             }
         }
-        if (slash_idx <= 0 || slash_idx + 1 >= s.len.value()) return false;
+        range_int<1, 0x7fffffffffffffffLL> slash_pos;
+        if (!slash_pos.try_set(slash_idx)) return false;
+        const auto prefix_start = slash_pos + range_constant<1>();
+        if (prefix_start.value() >= s.len.value()) return false;
         IPv4AddressBits address = 0;
-        if (!parse_ipv4_dotted({s.ptr, slash_idx}, &address)) return false;
+        if (!parse_ipv4_dotted({s.ptr, slash_pos.value()}, &address)) return false;
         range_int<0, 33> prefix;
-        for (i64 i = slash_idx + 1; i < s.len.value(); ++i) {
+        for (i64 i = prefix_start.value(); i < s.len.value(); ++i) {
             range_int<'0', '9' + 1> digit;
             if (!digit.try_set(byte_value(s.ptr[i])) ||
                 !prefix.try_set((prefix.scaled_by<10>() + digit - range_constant<'0'>()).value()))
@@ -2441,11 +2489,14 @@ private:
                 dash_idx = i;
             }
         }
-        if (dash_idx <= 0 || dash_idx + 1 >= s.len.value()) return false;
+        range_int<1, 0x7fffffffffffffffLL> dash_pos;
+        if (!dash_pos.try_set(dash_idx)) return false;
+        const auto second_start = dash_pos + range_constant<1>();
+        if (second_start.value() >= s.len.value()) return false;
         IPv4AddressBits first = 0;
         IPv4AddressBits last = 0;
-        if (!parse_ipv4_dotted({s.ptr, dash_idx}, &first) ||
-            !parse_ipv4_dotted(s.slice(dash_idx + 1, s.len.value()), &last) || first > last)
+        if (!parse_ipv4_dotted({s.ptr, dash_pos.value()}, &first) ||
+            !parse_ipv4_dotted(s.slice(second_start.value(), s.len.value()), &last) || first > last)
             return false;
         *out_start_ip = first;
         *out_end_ip = last;
@@ -2583,10 +2634,12 @@ public:
     HostScope host_scopes[kMaxHostScopes];
     [[nodiscard]]
     u32 metadata_snapshot_size() const {
-        const i64 diff =
-            reinterpret_cast<const u8*>(&host_scopes) - reinterpret_cast<const u8*>(this);
-        decltype(route_count) size = 0;
-        return range_int{diff}.to(&size) ? size : 0;
+        using Size = decltype(route_count);
+        constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<Size>();
+        constexpr auto extent = range_constant<sizeof(host_scopes)>().to<Size>();
+        Size offset;
+        if (!byte_span_offset_within(this, limit, &host_scopes, extent, &offset)) return 0;
+        return offset;
     }
 };
 

@@ -58,6 +58,14 @@ using namespace rut;
 
 namespace {
 
+struct ScopedLoadedProgramResources {
+    LoadedProgram& program;
+    explicit ScopedLoadedProgramResources(LoadedProgram& loaded) : program(loaded) {}
+    ScopedLoadedProgramResources(const ScopedLoadedProgramResources&) = delete;
+    ScopedLoadedProgramResources& operator=(const ScopedLoadedProgramResources&) = delete;
+    ~ScopedLoadedProgramResources() { program.destroy(); }
+};
+
 // Write `contents` to a fresh file under a unique per-test directory and
 // return its path. The directory is created if needed.
 std::string write_file(const std::string& dir, const char* name, const char* contents) {
@@ -264,6 +272,20 @@ TEST(serve_loader, ordinary_byte_body_rejection_publishes_no_partial_config) {
         CHECK_EQ(program.config.response_body_count, 0u);
         program.destroy();
     }
+}
+
+TEST(serve_loader, response_body_file_ref_decodes_only_the_descriptor_domain) {
+    RouteConfig::ResponseBody body{};
+    CHECK_EQ(body.file_fd(), -1);
+    body.file_ref = 1;
+    CHECK_EQ(body.file_fd(), 0);
+    constexpr auto kMaxEncoded = range_constant<INT32_MAX>() + range_constant<1>();
+    body.file_ref = kMaxEncoded.to<decltype(body.file_ref)>();
+    CHECK_EQ(body.file_fd(), INT32_MAX);
+    body.file_ref = (kMaxEncoded + range_constant<1>()).to<decltype(body.file_ref)>();
+    CHECK_EQ(body.file_fd(), -1);
+    body.file_ref = UINT32_MAX;
+    CHECK_EQ(body.file_fd(), -1);
 }
 
 TEST(serve_loader, large_response_body_gets_a_sealed_file_closed_on_destroy) {
@@ -6442,6 +6464,7 @@ route POST "/http" {
         source += " else { return 403 }\nreturn 200\n}\n";
         auto path = write_file(dir, "app.rut", source.c_str());
         auto program = std::make_unique<LoadedProgram>();
+        const ScopedLoadedProgramResources kCleanup{*program};
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), *program, err));
         std::filesystem::remove(path);
@@ -6481,6 +6504,7 @@ route GET "/ws" { return websocket(ws) { msg in
 } })rut";
     auto path = write_file(dir, "pointer.rut", source);
     auto program = std::make_unique<LoadedProgram>();
+    const ScopedLoadedProgramResources kCleanup{*program};
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), *program, err));
     std::filesystem::remove(path);
@@ -6505,6 +6529,7 @@ TEST(serve_loader, websocket_scalar_helpers_survive_source_removal) {
     const auto dir = (std::filesystem::temp_directory_path() / "rut_ws_scalar_helpers").string();
     auto path = write_file(dir, "app.rut", test::ws_scalar_helpers::kSource);
     LoadedProgram program;
+    const ScopedLoadedProgramResources kCleanup{program};
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     std::filesystem::remove(path);
@@ -6528,6 +6553,7 @@ route GET "/ws" { return websocket(ws) { msg in
 route POST "/http" { guard scalar.allowed(req.body) else { return 403 } return 200 }
 )rut");
     LoadedProgram program;
+    const ScopedLoadedProgramResources kCleanup{program};
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     std::filesystem::remove(path);
@@ -6553,6 +6579,7 @@ TEST(serve_loader, websocket_bool_select_survives_source_removal) {
     const auto dir = (std::filesystem::temp_directory_path() / "rut_ws_bool_select").string();
     auto path = write_file(dir, "app.rut", test::ws_bool_select::kSource);
     LoadedProgram program;
+    const ScopedLoadedProgramResources kCleanup{program};
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     std::filesystem::remove(path);
@@ -6563,6 +6590,7 @@ TEST(serve_loader, websocket_borrowed_binary_survives_source_removal) {
     const auto dir = (std::filesystem::temp_directory_path() / "rut_ws_borrowed_binary").string();
     auto path = write_file(dir, "app.rut", test::ws_borrowed_binary::kSource);
     LoadedProgram program;
+    const ScopedLoadedProgramResources kCleanup{program};
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     std::filesystem::remove(path);
@@ -6573,6 +6601,7 @@ TEST(serve_loader, websocket_optional_values_survive_source_removal) {
     const auto dir = (std::filesystem::temp_directory_path() / "rut_ws_optional_values").string();
     auto path = write_file(dir, "app.rut", test::ws_optional_values::kSource);
     LoadedProgram program;
+    const ScopedLoadedProgramResources kCleanup{program};
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     std::filesystem::remove(path);

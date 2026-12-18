@@ -327,6 +327,997 @@ as canonical aliases of `Int<Min...Max>`:
 
 See [docs/range-integers.md](docs/range-integers.md) for the full specification.
 
+The C++ implementation's arithmetic gate separately proves unary negation
+and native binary addition/subtraction in their actual promoted computation
+types. It propagates dominating branch and
+return guards through immutable local integers and read-only integer fields
+of local by-value aggregates with constant field initializers, including
+ordered bounds and exclusion of signed MIN. It unions all visible assignment
+values for eligible mutable locals; only immutable values receive contextual
+narrowing. Constant-return function bodies can supply finite bounds; virtual dispatch and unknown returns cannot.
+Each intermediate native operation must fit its type before its interval is
+used. Escapes, reference bindings, captures, field mutation, volatile storage,
+unsafe jumps, assembly, and exhausted analysis budgets keep diagnostics.
+This is a conservative source proof, with no function-name exemptions.
+Const native local values retain their nondependent initializer interval only
+when it fits the declared storage and computation types. Parameter default
+arguments, references, volatile storage and mutable snapshots supply no such
+proof. Native left-shift summaries require nonnegative operands, an in-width
+count and a result representable in the actual computation type before reuse.
+Division/remainder can use dominating zero guards and a separate exclusion of
+the exact signed MIN/-1 pair. Both scalar operands must remain unmodified and
+unescaped; direct continue guards apply only to subsequent statements in their
+loop body. A guard in a completed nested loop supplies no outer proof.
+WideIntegerBits reconstructs every 128-bit pattern with a typed 63-bit high
+magnitude, an unsigned low word widened to i128 and an optional MIN128 offset.
+integer_fits admits non-128 widths in [1,65) before shifting; 128-bit input
+retains its full domain. Interval division also excludes MIN128/-1 adjacent
+to each native division, independently of its interval-level early guard.
+AST failure/strict-local/redirect body pools admit their native counts and
+body lengths before typed remaining-capacity subtraction and indexed copying.
+Retain the non-null owned empty-body view and unchanged partial writes on failure.
+RIR password/profile counters include the rejecting second/seventeenth event;
+network operand counts retain [1,4) through timeout predecessor lookup.
+Verified configuration copies retain typed table indices and one-based IDs,
+positive transform IDs and bounded pre-bound backend indices. Existing module
+preflight limits, destination layouts and publication/error ordering remain.
+Runtime local cardinalities retain range_int witnesses without changing public
+records: HTTP duplicate-header checks include the rejecting second event,
+webhook signatures include the seventeenth, custom headers stop at sixteen,
+and HTTP batch reservations publish each admitted arm into the existing two-slot
+record in the original order. JWT scope cursors include the terminal delimiter
+and post-delimiter position within their validated byte budgets; positive i64
+issued/expiry/current times retain typed differences without narrowing dates.
+SPSC cursors admit [0,Capacity+1) before typed successor/wrap; draining holds at
+most Capacity messages while retaining negative/zero limit behavior and cursor
+publication ordering. Host/unique-header counts retain the full u32 domain;
+TLS issuer matches retain [0,INT_MAX] from the OpenSSL object-count bound.
+Password active counts and eBPF candidates use their existing physical limits.
+JIT-only type-cache counts retain their 256-entry bound, call-frame field
+indices include the 1030-field terminal state after the eight reserved fields,
+and emitted-block counts retain the full u32 domain. Scalar conversion occurs
+at the existing LLVM/native frame-field ABI. Symbol-format cursors retain the
+existing 254-byte clamp; constant yield labels and callback suffix lengths use
+compile-time literal sizes. WebSocket forest validation records parent presence
+rather than incrementing a discarded rejection count; validated disjoint trees
+bound generated regex sequence IDs by kMaxConditions. Sequential root ranges
+include the existing rejecting event. Generated field order, symbol bytes,
+frame layouts and malformed-forest rejection remain unchanged.
+Parser literal radices carry [2,17), byte-unit multipliers retain their finite
+[0,2^30] domain across the helper boundary, and each division admits a positive
+multiplier. ByteSize/throttle intermediates retain the product of the full u32
+amount and 1 GiB: totals can exceed 4 GiB before window division. Decimal tuple
+slots, status bitmap indices/bits, four-octet IPv4 assembly and duration suffix
+cursors carry bounded intermediate values through publication. Full 128-bit
+negative-literal encoding and language wrapping folds deliberately use modulo
+2^128; extend the existing unsigned-only wrapping builtins to unsigned i128,
+without changing exact/checked arithmetic or permitting signed wrapping inputs.
+The modulo helpers compile to the same native add/sub/mul bodies; bounded
+counters continue to use range_int rather than modulo arithmetic.
+MappedArray construction/destruction snapshots keep their full u32 count domain
+through typed forward/reverse cursors, preserving contiguous initialized-prefix
+and reverse-destruction order. Trie child admission retains packed u8/u16 metadata
+and publishes the next count before its scalar child store. SlicePool study
+maintenance includes the eighth terminal step; local rate-limit result counts
+use the existing four-rule capacity without changing native result arrays.
+Password CLI signal rollback carries its four-install bound through partial
+failure and reverse restoration. The mandatory timer-list proof keeps all 120
+original transitions and checks that exact total. Native helper lookup generates
+length bytes from the same symbol macro list, retaining the exported table ABI;
+129 marks names too long for the existing 128-byte query cap, so no new identifier
+limit or runtime string-count loop is needed.
+Analyzer constant-folding bit widths and shift distances retain bounded ranges
+through normalization. Dynamic unsigned wrapping shifts require the entire
+count interval inside the operand width at compile time; full i128 bit patterns
+remain modulo 2^128, while ordinary signed arithmetic keeps checked semantics.
+Canonical narrow types admit widths [1,65), and full-width branches retain 128.
+Division/remainder guards can independently exclude either member of the signed
+MIN/-1 exceptional pair, in addition to excluding zero. Facts require stable
+operands and dominating structured control flow: braced switch arms preserve
+local guards; a later case label must not inherit guards it can bypass.
+HTTP-cache control/token cursors retain the full nonnegative i64 string domain,
+including terminal positions. Host counts use the parser's physical header
+limit; buffered response lengths admit both operands before typed addition and
+final total admission. EC JWKS scanning uses a sixteen-entry count and a separate
+[0,16) array slot for compile-time .at() checks. Its base64 accumulator and cache
+hash mixing retain explicit unsigned modulo semantics. Cache registry seqlock
+publication keeps its native u32 wrap, memory orders and odd-before-descriptor /
+even-after-descriptor ordering, including rollover through zero; narrowing or
+saturating generations would change the existing protocol.
+RIR lowering keeps native table counts at storage boundaries while carrying
+transform/policy slots, six call-operand counts and full-u32 function/block/local
+cursors in bounded values. PHI patch tables reuse the instruction index already
+published by emit_phi in Value::def_inst, rather than reconstructing it from a
+mutable count. Header-pool failure classification widens before subtraction so
+an over-capacity internal count cannot wrap into apparent headroom. eBPF route
+and candidate counts include the 128-entry terminal state; its instruction look-
+ahead remains typed before adding one. JIT regex rollback admits a positive full-
+u32 count before deriving its last slot; LLVM context publication uses the
+existing 64-slot array bound. ART edge chunk widths stay [1,9), byte iterators
+[0,8), packing shifts [0,57), and path intermediates retain full-u32 domains until
+LLVM ABI conversion. Native records, cleanup and publication order stay intact.
+Fixed iteration budgets can use checked_index_range::constant<Count>(), whose
+constraints reject negative and over-capacity counts at compile time. Mandatory
+I/O wire/generation proofs retain exact body-bit ranges without runtime loops.
+Timer staging admits every native signed sequence except INT64_MAX before typed
+successor calculation; preserve coalescing/full/exhaustion order and native fields.
+JWKS retry doubling carries an admitted u32-half range through multiplication.
+Wide formatting exposes its negative-value guard directly to range inference.
+The gate may prove a positive, adjacent native-member decrement only when guard
+and update name the same stable object and field, with no intervening operation.
+Preserve implicit base-cast paths, reject volatile/call bases and comparison casts
+that lose signed negatives. Enum-to-integer summaries retain the complete
+underlying storage range only through representable conversions.
+LLVM regex extraction requires ConstantDataSequential string data before calling
+LLVMGetAsString: an i8 array can instead be ConstantAggregateZero. Reject invalid
+representations and roll back earlier prepared regex slots. A bounded trim count
+includes UINT32_MAX+1 before optional trailing-NUL removal; oversized inputs are
+rejected without losing any native-u32-representable result.
+A loop-scoped step proof may accept direct outgoing cleanup gotos while still
+rejecting every label inside the loop, indirect/asm jumps and counter aliases or
+other writes. No direct jump can then enter its body/progress without the guard;
+function/branch-scoped proofs retain the stricter control-flow rule. C relational
+and logical expressions carry their semantic [0,1] range despite int storage.
+Unsigned remainder by a fixed nonzero constant carries [0,divisor); nonnegative
+OR summaries cover every available bit, rather than assuming max(a)|max(b)
+bounds all results. Inner arithmetic keeps its own proof obligation.
+Owned EC glue normalizes BN_is_bit_set's truth values before combining the two
+selection bits; fixed 32-byte coordinate copies use a counter type whose full
+range keeps offset arithmetic representable. Native crypto signatures, public
+key byte layout and big-integer algorithms remain unchanged.
+Binary subtraction also preserves direct operand ordering, so an immutable
+unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
+checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must
+first be representable at the comparison. A comparison of an already
+wrapped sum does not provide this proof. Each nested operation is still
+checked independently, and destination narrowing retains its separate gate.
+Function/control-flow and variable-use facts are cached. Binary inference
+has an additional traversal budget of 8,192 AST statement/expression nodes
+per function; exceeding it retains diagnostics rather than accepting an
+unproved expression.
+Integer loop variables carry their body bounds in `range_int`, and offsets
+remain interval arithmetic until indexing or a boundary conversion. For a
+fixed nonempty loop over `[0,N)`, the next value is computed as
+`i + range_constant<1>()` in `[1,N+1)`; `try_set` admits it back into the body
+range or rejects the upper-bound value and ends the loop without changing the
+counter. This allows `.at()` to verify the complete array index statically,
+including constant offsets, without teaching the gate a loop invariant.
+Empty/dynamic loops need an appropriate entry check; loops that publish a
+terminal counter state must include that state and narrow before indexing.
+Intermediate implementation values keep their `range_int` bounds through
+arithmetic; scalar extraction is reserved for checked APIs and final boundary
+values. For example, bounded response release adds typed remainders, takes a
+typed bounded remainder again, then subtracts and clamps while retaining the
+interval. Accumulated counts use a proven iteration/capacity bound and checked
+admission before advancing. Path normalization validates the input before its
+bounded counting pass, so count overflow fails before output writes; the write
+count is admitted against the computed physical length before each byte store.
+A body index and its endpoint can have distinct intervals to represent the
+last valid index and the one-past endpoint without native integer overflow.
+Resource pools retain their compact native count fields at storage boundaries.
+Carry the free-stack position and next count in `range_int` while borrowing or
+returning a slot: decrement only a positive count, and admit an increment
+against the actual capacity before writing the stack. Slice cache counts and
+bulk loan counts obey the same rule; ordinary growth admits each published
+free count against the newly committed extent. Cached-prefix boundaries stay
+typed until indexing. Preserve LIFO/cache ordering, duplicate-return checks,
+zeroing and lazy mapping behavior. An invalid internal count traps rather than
+wrapping; ordinary exhaustion and rejected returns keep their existing result.
+Fixed ART node pools and child tables keep packed native lengths for the
+runtime/JIT layout contract. Admit the current count to `[0,capacity)` before
+indexing, derive the next endpoint with typed `+1`, and convert only when
+publishing the length or packed reference. Epoll admits a positive harvested
+batch against its 16 physical entries; body indices exclude the endpoint while
+its published cursor may reach it. Yield-heap helpers admit counts against the
+validated connection-capacity ceiling plus 256, retain compaction counters and
+parent/child arithmetic as ranges, and check dynamic mapped capacity at the
+owner boundary. Shared native size-pointer APIs convert at entry/exit; preserve
+heap order and removal of every matching owner without widening stored fields.
+Connection free and deferred-slot stacks share bounded count admission against
+the initialized connection capacity. Their push/pop helpers keep positions,
+predecessors and next endpoints in `range_int`, validate each slot against that
+same capacity, and convert only at compact storage boundaries. Deferred scans
+retain typed original endpoints and kept counts; tail-swap removal pops through
+the same checked boundary. Only the existing lifetime predicates authorize a
+return: outstanding kernel/timer/relay owners and quarantined slots retain their
+prior treatment. Numerical bounds do not replace single-return ownership.
+Active-count differences use admitted capacity/free witnesses rather than
+modular subtraction. Backends keep their existing stored field/array layouts.
+FixedVec and NodePool callers use `back()` or `last_index()` after a
+successful append or an explicit nonempty check. Both admit a positive count
+before subtracting one. An empty tail access is an internal invariant violation.
+Reverse scans start with the element count and use `try_decrement()` to select
+the preceding index. A failed step leaves the lower bound unchanged.
+Forward counts use `try_increment()` when the exclusive upper bound fits in
+signed storage. A failed step preserves the last admitted value. The analyzer
+checks the successor before publishing a compact count and rejects capacity
+errors. For timeout classification, three or more terms share one rejection
+case. Source budgets retain the full unsigned 64-bit domain and check addition
+before committing the total. Constant folding retains 128-bit operands and
+validates the integer width before calculating a sign bit.
+io_uring response accounting validates nonnegative intervals before computing
+distances. Terminal-custody beginnings use checked full-i64 addition and publish
+only representable results; combined-send staging lengths are admitted before
+timer, send or origin ownership changes. Deferred-receive scans retain a positive
+word divisor and bounded budget; body-pump word/lane indices prove connection IDs
+and use an equivalent bit-mask expression without a shift by 64. Idle-trim owner,
+range and chunk cursors retain their physical table limits, and examined/queued
+budgets are checked before compact publication. Existing scheduling, fallback,
+retirement and quarantine rules remain unchanged.
+ResponseBodyChain retains its logical size in `[0,kMaxBody]` throughout append,
+commit, consume and release. The range storage keeps the previous i64 size and
+alignment, with compile-time checks. Typed front and combined-length accessors
+carry physical u32 node extents and the retained-body bound into connection
+arithmetic, while scalar accessors remain at existing ABI boundaries. Host
+header counts, episode advancement and saturated downstream completion updates
+likewise retain their bounds through arithmetic. Nonnegative interval validation
+is shared by response accounting and positive copy witnesses. Full-width metrics
+use checked subtraction; intentional unsigned PRNG shifts use a modulo operation
+whose distance is constrained at compile time. No field is narrowed to discard
+valid full-width state.
+io_uring exact-header and date scans carry the parser's 64-header bound through
+iteration and match counts. Batch pin/owner counts, deferred accepts and relay
+queue positions retain their fixed storage capacities; relay call budgets keep
+the 16-call turn ceiling. Deferred receive counts use the connection-capacity
+range. Their compact fields are published from statically representable typed
+results after admission. Exact positive response-copy predicates share the
+bounded I/O copy-span validator. Health bitmap word division uses compile-time
+range propagation without a second runtime admission.
+Connection completion accounting uses one `record_completed_op` operation in
+both generic asynchronous dispatch and io_uring-specific ownership paths. It
+admits a positive pending count, subtracts within range_int and publishes the
+statically representable compact result. Existing stale/duplicate-event guards,
+quarantine, fatal-error and close-ledger ordering remain in place; a violated
+internal positive-count precondition traps before changing the count, matching
+submitted-operation overflow handling.
+Health-status bitmaps admit HTTP 200–599 before computing their zero-based
+word and bit positions, retaining range_int through the subtraction and index.
+Borrowed buffer re-anchoring admits nonnegative destination sizes and offsets
+before computing remaining capacity. Positive I/O copy witnesses likewise keep
+both endpoints in the nonnegative i64 range through their distance calculation.
+These checks preserve the existing rejection and view-clearing behavior.
+The simulation engine carries manifest-file positions and output cursors in
+the full unsigned 32-bit range, with terminal positions included. Fixed route
+patterns, segment depths and parameter counts retain their array bounds through
+matching, including predecessor access and static-precedence mask construction.
+Manifest token and record counts are admitted before compact publication, and
+fixed strings use bounded scans. Formatting reserves its terminator and admits
+newline successors before advancing. Capture summaries retain the full unsigned
+64-bit domain using the existing checked arithmetic helpers; impossible count
+rollover traps, and missing-entry reconciliation publishes its failed/total
+update together. It follows the replay reader's existing failure convention.
+The nginx lexer retains source positions in `[0,UINT32_MAX)`; public parse
+entry points reject source lengths at or above UINT32_MAX, so the range also
+contains the final cursor. Each byte advance checks its successor. Canonical
+IPv4 parsing carries the 16-byte address-and-colon prefix limit through cursor
+and digit-distance arithmetic, admits each base-256 address accumulation into
+the unsigned 32-bit domain, and preserves canonical octet rejection. Location
+counts retain the existing two-location ceiling. Quoted token interiors and
+redirect subspans convert range arithmetic only at the compact Span boundary;
+HTTP envelope offsets use the same checked publication rule.
+The nginx parser carries bounded proxy, exact-response and access-log path
+indices through `checked_index_range`. Segment starts and lengths retain
+`range_int` bounds through dot-segment checks and successor indexing. Access-log
+scanning includes the endpoint in a wider iterator range; the endpoint is never
+read. Quoted local-return body scans admit the existing 1–4093 byte limit and
+retain the enclosing quote length through terminal-space checks.
+The nginx converter checks keyword-end and delimiter positions in the full
+unsigned 32-bit source-offset range before borrowing bytes. It forms a widened
+candidate, rejects an invalid predecessor or successor through the existing
+syntax-error path, and publishes only admitted compact offsets. Whole machine
+addresses retain their separate provenance and overflow checks. Source-base
+subtraction and address addition use checked arithmetic in the full uintptr_t
+domain. Coherence predicates and frontend validators return failure before
+using an overflow result. The trusted read helper checks its admitted source
+offset and address addition as internal invariants before forming a pointer.
+JIT query helpers share a request-target scanner whose positions admit the
+full unsigned 32-bit request-length domain. The scanner returns borrowed
+slices and preserves empty values, fragments, raw key spelling and ordering.
+Counts are admitted before their signed ABI return, and an unrepresentable
+count returns the existing failure value. Collection overflow rejects the
+whole result. Header occurrence counters retain the parser's header bound.
+Cookie scans and path fallback extraction carry positions in the same request
+range. General string trims preserve the full nonnegative i64 length domain
+and form checked slices. HTTP frame counters admit their existing signed
+call-count ceilings before advancement. Hash and JWT budget comparisons keep
+output-length bounds until comparison with unsigned arena usage.
+
+NodePool shares one append-preparation path for push and emplace. Native
+compact lengths remain storage boundaries; typed positions, directory-growth
+requests, search endpoints and memmove extents carry their ranges until access
+or publication. Admit doubled directory capacity before allocation and preserve
+sticky failure, stable chunks, truncation and in-place default initialization.
+Address lookup keeps its binary-search indices typed and uses checked native
+address differences/products at pointer boundaries. Regex scratch-cache index
+capacities carry their 64–2^31 bound; bucket positions carry [0,2^31), and probe
+counters include the 2^31 terminal state. Capacity subtraction and
+probe/successor addition retain these ranges before the existing bit-mask
+reduction, including deletion-chain repair and reserve-time rehash.
+Regex scratch-cache counts retain their 2^30 slot ceiling: compute/admit the
+next count before reserve, carry typed growth through allocation sizing, and
+publish the compact count
+only after successful slot/index installation. Failed scratch/cache allocations
+retain their existing cleanup path. Hash mixing retains explicit modulo
+multiplication; index arithmetic uses the separate bounds above.
+JSON byte cursors distinguish `[0,INT64_MAX)` readable indices from the
+nonnegative endpoint domain that includes `INT64_MAX`. Document positions and
+UTF-8/UTF-16 helpers retain `range_int`; native `i64*` decoder interfaces validate
+on entry and publish partial advancement on both success and failure. Preserve
+Unicode rejection, forward input/output overlap, partial output on codec failure
+and Writer's whole-text capacity preflight. Writer storage keeps its existing
+signed fields and aggregate ABI so negative state still fails normally. Custom
+external workspaces may exceed default JSON limits; range admission does not
+impose a new 8 KiB ceiling. Admit node/depth increments before publication or
+recursion, keep pointer/query progression typed, and bound size traversal by
+node count so corrupt cyclic child lists return zero rather than overflow.
+Backend health counters retain their compact native fields. Snapshot count and
+threshold as ranges, advance only below the threshold, and admit the typed `+1`
+back into the stored domain before writing. A count already above a newly
+lowered threshold stays unchanged. Apply the same boundary to selected passive
+and active classification counters without moving disabled-threshold returns,
+reset/latch decisions or cooldown updates. Numerical saturation does not alter
+health-policy generation, probe ownership or success/failure state transitions.
+Rate-limit key/rule lists keep their compact native counts. Admit append slots
+against the fixed array capacity, retain typed slot-plus-one through count
+publication, and leave the list unchanged on validation/capacity failure.
+Request-buffer requirement scans carry checked list lengths and terminal loop
+positions; malformed lengths conservatively require the request buffer before
+any out-of-bounds access. GCRA wide precomputation is a separate numerical
+contract from these bounded list operations.
+Timer, cache, authentication-configuration and upstream endpoint appends admit
+native counts as fixed-capacity range_int slots, use typed array access and
+publish the typed next count. Keep descriptor fields and byte pools unchanged.
+Carry duplicate/name-copy loop bounds as ranges; a full authentication table
+still accepts a duplicate before refusing a new entry. Preserve timer generation
+allocation, validation order and failure ownership at the original boundaries.
+Response-body and target-transform tables retain typed append slots through
+one-based ID/count publication. Owned byte copies keep range_int source indices
+and destination offsets, including terminal pool positions and empty inputs.
+Preflight both transform-string endpoints before writing either string; keep
+forward-copy ordering and borrowed response-body pointer/lifetime semantics.
+Full transform tables still deduplicate before refusing a new slot. Byte-pool
+and compact descriptor layouts stay unchanged.
+Strict-local, forward-failure and redirect policy registration share a bounded
+byte plan: admit the existing count/usage, retain typed duplicate-scan indices,
+and preflight each field length and cumulative endpoint before any copy. Keep
+field offsets and lengths typed through copying and one-based ID publication.
+Preserve strict-local memcpy preconditions, forward-copy ordering for the other
+two families, ownership checks, validation order and full-table deduplication.
+All native policy layouts and pool capacities remain unchanged.
+Dynamic response-policy hide-header lists use the same typed byte plan, with
+zero-length inactive planning slots and copies restricted to active fields.
+Preserve unused destination slots and server/count/header copy order. Admit the
+native policy count before scanning; keep valid duplicate lookup ahead of pool
+admission. Policy bundles retain all role/timeout/buffering checks and carry
+bounded duplicate/append indices through one-based count/ID publication.
+Complete redirect-table installation preflights one typed byte plan per entry
+before copying any policy, retaining cumulative endpoints and terminal scan
+positions. Preserve whole-table validation, uniqueness and forward-copy order.
+Exact strict-response bindings admit the append count before access, retain typed
+duplicate indices and copy the full fixed path array with a bounded counter.
+Keep duplicate-key refusal, policy ownership/remapping and HEAD rules unchanged.
+Proxy, static and verified-JIT route appends admit native route_count as a
+fixed-capacity slot, share bounded forward path copying and publish typed next
+counts only after dispatch insertion succeeds. Preserve prior metadata writes
+and dispatch failure ownership. Path-shape/parameter scans use the physical
+128-byte route-path bound; retain segment-start behavior and admit each next
+parameter count against the 16-parameter limit before storing it.
+Route-table residual counters keep typed witnesses at each mutation: recompute
+atomic generation bounds on every relaxed CAS retry, bound duplicate-rule ranks
+by the preceding-rule count, and admit host-scope search/append indices before
+array access. Preserve scope publication before its route insert, including
+failed inserts. Cache TTL changes preflight the route index and next active
+count within route_count, then publish both fields; reject inconsistent zero,
+underflow/overflow and malformed capacity states without partial mutation.
+FixedVec push admits the native count as a physical append slot before writing.
+After nontrivial element assignment, re-admit the observed count before typed +1
+publication: it may mutate the public count through an alias. Trivial assignment
+only touches the admitted array element, so its original witness remains valid.
+Preserve
+in-range assignment observations, refuse an invalid post-assignment count before
+incrementing, and keep zero-capacity refusal plus native data/count layouts.
+This does not make arbitrary external count mutations or unchecked reads safe.
+RIR builder counters retain their native layout and reserve the all-ones ID
+sentinel. Admit append slots before allocation/publication, carry positive
+rollback counts through typed subtraction, and retain typed operand spill sizes
+and offsets through arena allocation/copying. Capacity doubling admits a nonzero
+capacity within kMaxCap and a count no larger than that capacity before copying;
+block relocation still refreshes the insertion pointer. Invalid growth states
+fail before allocation. Keep the historical committed struct emit/count when a
+later operand allocation fails, and retain partial arena/pool writes without
+publishing header counts on copy failure. Response interning validates physical
+counts/endpoints, deduplicates before full-table refusal, and publishes typed
+one-based IDs and flat-pool endpoints. HTTP yield counts refuse exhaustion before
+emitting; race immediates retain bounded state/arm/duration components until the
+final scalar store. Negative race timers are invalid, matching verifier semantics.
+These checks assume that backing pointers really cover their declared capacities.
+The finite concurrency explorer carries range_int witnesses for admitted actor,
+state, edge, action and invariant limits, table growth, flattened locations,
+state interning and SCC/trace stacks. Preserve compact graph/result records,
+ordered successors, hash collision resolution and one-based table IDs. Stack
+pushes admit the next slot against the actual state capacity; positive pops
+retain typed predecessors, and loop ranges include their terminal state. Loop
+progression checks its range and treats an impossible internal step as a trap.
+Trace truncation and construction failures never turn a failed check into proof.
+The work counter is bounded by 2^20 states times (2^20 actions + 1024 invariants):
+each state visits each invariant and at most each action once. Carry that bound
+through the next count, retain the failed-check increment, and keep the full u64
+budget domain without narrowing it. Hash multiplication intentionally wraps in
+u64; bounded counters and table-index advancement do not use that wrap semantics.
+The arithmetic gate retains the specialization's interval through range_int's
+zero-argument value/index/to/to_u64 getters when it fits both the getter result
+and computation type. Use that interval for native shifts, products and division
+or remainder checks; still reject negative/out-of-width shifts, overflowing
+products, zero divisors and signed MIN / -1. Similar names on other types do not
+supply a range proof.
+Remove the former HPACK/HTTP-token/WebSocket shift annotation markers once
+these getter bounds prove their shifts automatically; retain their explanatory
+comments. No new annotation or baseline exemption is introduced.
+Protocol model builders carry range_int counts through action/invariant append
+slots, actor rebasing, handler/wait locations and flag offsets. The wait model
+keeps its 64-action/eight-invariant records; two generations with one or two
+arms generate at most 45 actions and five invariants. Fixed typed mask tables
+retain operation/arm bounds through bit packing. Handler action capacity stays
+2*nodes + 2*bindings + peer_actions (up to 2^20 + 4*4096), with lookup/copy order,
+borrowed peer invariants and model publication unchanged. Building remains
+separate from checking; do not cap generated actions at the explorer's input
+limit. Body-range counters use checked for advancement so continue cannot skip
+a step. Failure traces keep bounded copy/count/cycle positions and clamp to the
+32-entry issue trace without widening records. Preserve reset-before-validation
+and existing arena ownership on early versus later failure.
+Automaton verification carries bounded node/edge counts, positive stack lengths
+and typed predecessors through DFS and phi-dominance walks. Scratch stacks use
+existing BlockId records and checked FixedVec pushes; public records retain their
+width. Admit node counts and successor degrees before array access, including
+explicit resume slots and bounded-loop exit annotations. The builder generates
+at most two runtime transitions of each kind per node; externally supplied
+runtime metadata retains its full byte count, so runtime checking allows up to
+4096*(1+2*255) transitions. Preserve partial failure counters and the negative
+depth domain of the recursive phi type helper while proving its next depth.
+Function verification carries the same node bounds through HTTP-race SSA and
+cycle walks, resume-root ranges and the reachability queue. Mark nodes when
+enqueuing, so at most 4096 entries and 8192 visited edges are published. Keep
+instruction/operand/field counters valid over their full declared u32 domains;
+positive instruction witnesses provide the last index without native subtraction.
+The timeout-return shape counter distinguishes zero, one, two and more than two,
+so saturate it at three. Module summary addition checks the full u32 destination
+range in a temporary record and publishes all fields together; an unrepresentable
+total returns TooManyBlocks with the preceding aggregate, never a wrapped proof.
+Deterministic schedules retain full u32 cursor/count domains and full u64 clocks.
+Timer deltas carry their u32-millisecond bounds through range_int scaling;
+checked u64 addition admits the result against the deadline before publishing.
+Reject an already-exceeded deadline and an over-budget synthetic timer without
+changing the clock, cursor or output. Scripted completion/fault/data counts are
+range_int members bounded by their physical 256/32/65536 capacities. Completion
+orders keep all u32 values plus an explicit one-past exhausted state; refuse the
+next append instead of wrapping. Retain partial unused-byte copies on failed
+recv publication and allow a zero-length one-past data view. Retry-After rounding
+uses bounded quotient/remainder witnesses across the full u64 duration domain.
+The pure environment implementations live in rut_harness_core so capacity,
+clock and fault tests run with JIT disabled and do not require LLVM linkage.
+Harness adapters share an array-bound diagnostic copier and a checked compact
+counter publisher. Preserve sequence-before-increment observations, rejected
+observer counts, and input-byte publication before the backend-completion limit.
+The handler input witness admits UINT32_MAX initial request bytes plus at most
+UINT32_MAX resumes, each carrying a nonnegative i32 byte result. Its maximum is
+UINT32_MAX*(INT32_MAX+1), below INT64_MAX; adding one more recv length still fits
+the intermediate i64 computation before admission. Reject nonzero recv lengths
+that do not fit their signed result ABI, and compare the typed sum with the full
+u64 input budget rather than subtracting an unstable budget from prior usage.
+Timer advancement uses bounded payload scaling and checked deadline publication.
+SourceTarget generation is an equality token with intentional u64 rollover:
+use named wrapping arithmetic and skip zero. It is distinct from bounded counts.
+Guard-prefix rollback is a shortening operation: use the smaller of the
+current checked count and the saved count, then convert to the existing
+container-length field. Keep guard snapshots and operand-guard endpoints in
+`range_int<0,kMaxGuards+1>`; reverse guard lifting derives `remaining-1` only
+under a positive remaining count and accesses the fixed array with `.at()`.
+No guard element is destroyed by reducing the logical prefix. Exact speculative
+restores remain distinct from shortening. Optional cross-call sentinel values
+remain scalar until their presence check selects an active count for admission.
+The parser keeps its position, token-count witness and backtracking snapshots
+as bounded integers. Validate the nonempty token count and final EOF before
+reading token storage. Derive current/lookahead indices with `.at()` against
+the fixed token array and the actual endpoint; lookahead beyond that endpoint
+selects EOF, while advancing admits at most the terminal token-count state.
+A checked rewind refuses position zero. Keep previous-token subtraction and
+two-token skips in interval arithmetic instead of reconstructing proof after
+ordinary integer updates. These internal representation changes add no DSL
+syntax or language capability.
+Internal member state can carry `range_int` directly when its lifetime bound
+is established by the owning object. A fixed-capacity heap includes the full
+count in its size range and derives admitted push/pop indices before array
+access; ordering state also includes its terminal refusal value. Dynamic text
+cursors carry the validated `Str` endpoint through each guarded step, so their
+full nonnegative i64 domain does not require computing an overflowing MAX+1.
+Logical output lengths use the public result domain and fail before exceeding
+it, even after output truncation. Check object size/alignment and relevant
+field offsets when migrating storage; preserve protocol/ABI and compact record
+widths using checked conversions at the boundary.
+Lambda captures retain the same interval obligations across all calls.
+Copies of a by-reference closure share its counter; value-captured copies
+own separate counts and cannot independently account for a shared resource
+budget. Keep
+bounded shared counters as `range_int` in the owning scope, admit a candidate
+before committing a count or writing its indexed element, and return failure
+through the existing caller contract. Distinct candidate/reference counts are
+bounded by the validated source cardinality, not by a single invocation.
+Recursive visitation counters use their existing global visit budget as the
+range and reject further admission; on failure retain the count and propagate
+the existing conservative result. A callback with no return channel records
+admission failure for its enclosing operation before output publication.
+A `for` induction variable can carry both the body range and its terminal
+state. For a checked positive endpoint `n`, `i < n` permits progression as
+`i.min(n - range_constant<1>()) + range_constant<1>()`; `i <= n` permits
+`i.min(n) + range_constant<1>()`. The min preserves the value under the
+loop condition while carrying its upper bound into the progression type.
+Comparisons use `n.value()`; arithmetic retains the typed endpoint.
+The counter must admit `n` or `n+1`, respectively. Body updates must preserve
+the progression's bound; percent-escape skipping admits its next position
+against `n-1` before the regular step. `continue` still runs the for step.
+Formatting scratch uses the array capacity as the counter bound: admit the
+next count in `[1,N+1)` before storing at `next-1` in `[0,N)`. On a reverse
+traversal guarded by `count > 0`, `count.max(range_constant<1>())` carries the
+positive lower bound into the type; subtracting one yields an index suitable
+for `.at()` and the next count. The max operation preserves the actual value
+under that guard. Full-width values being formatted retain their native
+numeric type; only their bounded counts, digits and indices use these ranges.
+The compiler interval-arithmetic entry point rejects inverted known bounds
+(`lo > hi`) before computing results, preserving the ordering needed by its
+remainder bounds and signed-MIN checks.
+
+Harness capability and connection-invariant bit construction admits the enum's
+underlying byte into `range_int<0,64>` before shifting a u64 bit. Positions 0–63
+retain their mask even when unnamed; spec validation still rejects unknown
+capabilities. Positions 64–255 produce an all-ones invalid marker without a
+shift. Capability queries return false for these out-of-width values, and the
+capability enum reserves at least one unknown bit so the marker cannot pass
+spec validation. An invalid connection invariant likewise produces a nonzero
+violation mask rather than appearing clean. No record layout changes.
+
+Synthetic traffic replay carries header-read offsets and fragments in the
+capture-header range, and admits request header lengths against the physical
+8192-byte capture array before accepting a connection. Each backend drain is
+bounded by its eight-event array; the two drains and two direct completions
+carry a maximum count of 18 through `range_int` until native publication.
+Connection lookup retains the loop's full u32 capacity domain. Send completion
+lengths must fit their nonnegative signed I/O result before injection; refusal
+reclaims the connection through the existing cleanup path.
+
+File replay summaries use the capture header's full u64 count domain (the
+internal summary grows from 24 to 48 bytes; capture/connection/harness records
+retain their layouts). Classification publication is checked and atomic.
+Sequential replay releases each connection before advancing its synthetic
+descriptor in `[10000,INT32_MAX]`; exhausting this namespace reuses 10000
+instead of overflowing or limiting the number of file entries.
+The harness admits at most UINT32_MAX semantic events plus one final attempted
+entry, so input accumulation carries the bound
+`(UINT32_MAX+1)*UINT16_MAX` in `range_int`. It compares the prospective total
+with the current full-u64 budget, including after observer callbacks. Output
+and backend totals likewise use checked addition and compare the current
+budgets without unsigned subtraction. Representable over-budget partial totals
+remain charged, with output failure taking precedence; if a native counter
+cannot represent the result, it retains its preceding value and reports the
+corresponding limit. No wrapped counter can turn a failed replay into success.
+
+Access-log formatting accumulates in an array-bound `range_int` length. A
+checked append admits the whole span before copying; failure remains recorded
+until final publication, leaving caller storage untouched. Decimal scratch
+holds the full twenty-digit u64 domain, timestamps use their fixed 24 positions,
+and IPv4/host hex indices carry their physical array bounds. Target-state,
+padding and output-size validation retain the existing byte-level schema.
+Entry, ring and flusher layouts remain unchanged.
+
+The access-log batch length carries the 64 KiB buffer bound through prospective
+addition and copies. Ring registration and traversal admit native counts against
+the physical 64 slots. Producers may replenish rings during a flush, so total
+drained entries are not bounded by ring capacity: `flush_once()` instead
+preserves streaming consumption through UINT32_MAX entries, its native result
+limit, flushes the pending batch and lets the next call resume. It never pops
+another entry after exhausting that result domain. Syslog failure counts
+saturate at INT64_MAX using an admitted predecessor; poll-stall counts compute
+their next value before comparing the caller's full signed limit. Decimal
+syslog port accumulation carries `[0,65536)` and rejects the next value before
+publication, including arbitrarily long nonzero numbers. Leading zeros retain
+their existing semantics.
+
+Rate-limit key extraction carries the admitted full-u32 request/path extent in
+`range_int`, including its terminal position. Header-line continuation uses a
+wider position that also admits the two-byte state past that extent; malformed
+or truncated CRLF handling is preserved. Byte advancement checks its typed
+next position under the existing `position < end` guard. Spans carry typed
+ordered endpoints through trimming and length derivation, and source indices
+use `.index()`. Equality and FNV byte traversal retain their separate full
+nonnegative i64 length domain; their body positions exclude the final i64
+endpoint so computing the terminal step remains representable. FNV-1a uses
+explicit `wrapping_mul` for its intentional modulo-2^64 hash, without reducing
+the hash or extracted value domain. First-value selection, unique Authorization,
+trusted-path fallback, empty-view pointer identity and borrowed lifetimes remain.
+
+Rate-limit configuration keeps positive counts/capacities in `range_int` until
+native wide arithmetic. The microsecond ceiling expression promotes its unit
+constant to signed i128 before multiplication and retains the range getters in
+the expression, since its full result can exceed i64. Tolerance derives the
+nonnegative capacity predecessor in `range_int`, checks the signed-i128 product,
+then admits the final full-u64 result. This replaces duplicate
+`intervals <= UINT64_MAX / emit` checks with the equivalent product boundary;
+it preserves disabled rules, full signed configuration inputs, full unsigned
+emit/tolerance values and atomic refusal before rule publication.
+
+URI normalization admits its existing 8192-byte input bound into local range
+types. Plain path runs are located with bounded `memchr` and copied with
+`memmove`; percent decoding carries two hexadecimal nibbles through typed base-16
+arithmetic. Decoded output is admitted against the consumed input endpoint
+before writing, so exact in-place decoding cannot overwrite unread bytes.
+Segment compaction likewise admits separators before the source segment and
+the copied endpoint against the consumed decoded prefix. Parent traversal uses
+guarded typed predecessors, preserving the root. The final trailing slash and
+opaque query suffix are admitted against the decoded/input extents before
+publication. Admitted counts and the final output length stay within the caller's
+input span. Full nonnegative i64 capacity arguments remain valid; input and
+capacity rejection still happen before output writes. Exact input/output alias
+remains supported, and other overlapping views remain outside the contract.
+
+Response-header classification carries the parser's 64-slot physical array
+bound into local `range_int` counts and indices. Reject an impossible stored
+header count before indexing. Content-Range, Server, Date, Content-Type and
+Connection occurrence counts cannot wrap. The compact Content-Type view keeps
+its native count layout and preserves failure outputs: a rejected duplicate
+publishes count two while retaining the first accepted value. Canonical raw
+value checking uses a typed length difference instead of adding one to a full
+signed extent. Content-Range digit and separator cursors carry the full
+nonnegative signed length domain; only an in-span cursor below INT64_MAX may
+advance. Parsing keeps full-u64 numbers and leaves both scalar outputs unchanged
+on failure. Header-only timeout validation retains its exact field requirements.
+
+Response-read frame checks retain typed buffer-capacity differences for successor
+stash admission. Combined sends admit positive body and original-header lengths
+into the existing full-u32 buffer domain, compute both complete spans in a wider
+range, and admit each total against its actual buffer capacity before comparing
+body bytes. Staged body storage may extend beyond the header buffer's logical
+length but must remain within capacity; the original body must match exactly.
+Owner and post-commit accounting carry submitted/completed values in full
+nonnegative-i64 ranges. Their differences, sent-minus-header framing and
+selected/declared remaining bytes stay typed through the final comparisons.
+This adds no limit to streamed cumulative counts and changes no compact state
+layout, callback, generation or ownership contract.
+
+DNS name decoding retains the full unsigned 32-bit wire cursor, a bounded
+254-byte destination cursor and a compression-jump counter through each
+advance. The existing backward-pointer rule and sixteen-jump limit remain.
+Hostname normalization includes the terminator in a wider iterator domain;
+it keeps the original order of lowercasing and label rejection. Configured
+server insertion admits an actual array slot. CNAME follow-up admits counters
+zero through eight before incrementing and publishing the ninth, rejected
+attempt; an already invalid narrow counter is rejected without wrapping or
+retaining its socket. Query and cache layouts are unchanged.
+
+OAuth resource validation admits the existing 9–1024-byte input domain once
+and retains it in authority, host, port and percent-escape calculations.
+IPv6 text uses its actual array range, and hostname labels admit the rejected
+64th character before returning failure. Basic authorization admits written
+and capacity as nonnegative signed-64-bit ranges before subtracting them.
+URI policy, input/output limits and failure-before-write behavior are unchanged.
+
+gRPC header filtering retains a count in [0, kMaxHeadersPerReq]. Appending
+admits an actual array slot and transfers the typed successor back to the
+count. Response mutation accepts fixed arrays, validates the requested
+capacity against their extent, and keeps removal cursors and positive counts
+through compaction. Scalar callers use an adapter that publishes the bounded
+count on success or failure, preserving partial mutation behavior. Connection
+snapshots retain the stream-slot bound across deduplication and later callback
+re-entry checks. Open-stream counts and access-log look-ahead use the same
+finite-domain approach; no connection/exchange layout or callback ordering
+changes.
+
+FlightLedger state encodings carry their finite 0–999 domain, with -1 reserved
+for invalid lane combinations. Two-lane compression retains its 0–199 range.
+The exhaustive traversal uses bounded state indices, queue counts and typed
+queue elements; each enqueue/dequeue transfers a proven successor. The
+mandatory compile-time safety/conservation/liveness assertion is compiled once
+in `src/runtime/flight_ledger.cc`, an unconditional `rut_runtime` source,
+instead of re-evaluating the same proof in every including translation unit.
+The callable model verifier and the full three-lane test remain available.
+
+Main-program shard lifecycle loops reuse the single startup-admitted shard
+range for statistics, consumer publication/adoption, spawning, failure
+observation, draining and shutdown. A failed spawn constructs the already
+spawned prefix and stops every member before joining any member, preserving
+the original cleanup order. Physical CPU and diagnostic shard IDs convert
+from typed slots only at their existing ABI boundaries.
+
+Parser delimiter depth retains its token-budget range, and each nested
+scope restores the captured prior value on all exits. Byte-literal decoding
+uses checked indices across the full nonnegative i64 source-length domain.
+Normal stepping, backslash stepping and hexadecimal skipping retain their
+bounds; the second hexadecimal byte must lie inside the source before the
+iterator advances. Route-group emitted counts retain the AST item-pool bound.
+The decoded-byte capacities, EOF/error precedence and owned body storage are
+unchanged; no grammar, source limit or artifact version changes.
+
+`range_int` prefix/postfix increment and decrement first admit the operand
+into a subrange excluding the endpoint that cannot be updated. The arithmetic
+therefore fits i64 even for a full signed-i64 destination, and its result
+widens back into the original range. Invalid runtime steps trap before
+arithmetic; invalid constant-evaluated steps fail compilation. Singleton
+ranges expose no mutating steps. Prefix returns the updated operand reference;
+postfix returns its previous value. Conventional mutable-lvalue counter
+operators returning that same type may discard their result. Status/result
+returns, const/by-value operations and explicit nodiscard contracts remain
+checked by the gate.
+
+Epoll pending-stack and burst-quota arithmetic retains their actual bounds
+without changing packed backend fields. The output count uses a nonnegative
+i64 range, matching the wait API, and the one-record readiness snapshot is
+iterated directly. State capacity retains the 24-bit connection bound when
+doubled for the FD table. Event flags preserve all 32 bits through a bounded
+bias/subtract conversion to the existing signed result; timer ticks preserve
+their existing INT32_MAX saturation. Queue publication, stale-event filtering
+and completion ordering are unchanged.
+
+Shared event-loop arithmetic retains bounded intermediate values through idle-timeout
+unit conversion, detached JIT batches, timer dispatch masks and health-probe sweeps.
+Dynamic remainder requires a positive typed divisor, accepts the full unsigned
+64-bit dividend domain and returns a range bounded by the divisor type. Zero
+never reaches division, and signed minimum/-1 division is absent. Probe budgets,
+rotating indices and in-flight counts retain their capacity bounds; the latter
+reserves both the initial snapshot and every possible admission in a sweep.
+ABI counters, timer IDs and durations convert only at publication boundaries.
+These changes preserve callback order, budget exhaustion, saturation and the
+existing timeout rounding policy.
+
+Route-trie traversal keeps source positions in the full nonnegative i64 domain,
+registration/visited paths within the 64-segment budget, and parameter movement
+within child capacity. Backtracking admits a nonempty bounded stack count before
+pop/index subtraction; child continuation retains the one-past-last sentinel.
+Capture counts remain bounded even when output is truncated. Specificity-mask
+shifts admit depths 1–63 and preserve the depth-64 zero-bit convention. Insertion
+rollback, literal/parameter ordering and deepest winning captures are unchanged.
+
+ART insertion carries separate typed source/edge cursors, avoiding a potentially
+unbounded i+k intermediate. Matching admits an edge end once, then compares the
+borrowed edge span through Str::eq. Each nonnegative i64 operand widens to u64
+before addition: the compile-time sum bound is UINT64_MAX-1. Admission back to
+StrLength and the input-length check precede span construction. This retains the
+full source domain and removes per-byte checked advancement from the hot path.
+Both uniform Node4 and heterogeneous-node traversal preserve prefix boundaries.
+
+Request metadata carries its physical receive-buffer count into bounded CONNECT
+and fallback target indices. Percent escapes and port digits retain bounded
+intermediates; connection-field counting retains its existing 255 saturation.
+Response reason tables keep independent status admission domains and return a
+literal-derived bounded length. Every literal length is checked at compile time;
+writers preserve the existing public pointer API without rescanning constants.
+JWT policy key/selection/revocation slots and activation cleanup retain their
+array capacities. Publication counts still include every constructed policy
+before a failing load is cleaned up. The buffered-byte static proof keeps an
+independent widened-i128 arithmetic oracle, including i64 endpoint samples.
+
+Typed Arena allocation honors alignof(T) for both objects and arrays. The ordinary
+eight-byte path is unchanged. Over-aligned requests reserve at most alignof(T)-1
+extra bytes inside the existing per-block allocation budget, then derive bounded
+padding from the full pointer address before placement construction. Invalid or
+oversized padded requests fail before allocation/accounting changes. This covers
+64-byte NativeProgram alignment as well as custom backend payload addresses;
+block growth, reset, SlicePool ownership and destructor responsibility are
+unchanged. Over-aligned allocations may reserve additional padding; no new heap
+allocator or block ownership path is introduced.
+
+ES256/RS256 token decoding retains the encoded-token byte budget in delimiter
+positions and decoded output counts. Signature/payload extraction uses admitted
+slices. Base64url sextets carry 0–63, pending bits carry 0–7, and accumulation
+widens before scaling by 64. An explicit modulo 2^32 preserves the existing
+rolling accumulator semantics without an overflowing intermediate. Modulo eight
+retains the next pending-bit range; emitted bytes are stored through unsigned
+byte aliases, preserving all octets on either plain-char ABI. Canonical tail
+checks, partial failure writes, signature verification and publication order are
+unchanged; no cryptographic algorithm or token-size limit changes.
+
+Native loading preserves the one-GiB artifact limit and transfers it in bounded
+64-KiB chunks. Reads/writes admit positive results within the requested room;
+partial-transfer positions and remaining counts retain their ranges. Compiler
+path capacity must be positive before reserving its terminator. Process-group
+cancellation admits a positive PID before computing its negative group ID.
+The fixed configuration prefix has a compile-time budget derived from the header,
+route capacity, full uint32 record counts and record sizes. Only that finite
+cursor narrows; blob sizes and regex offsets retain their full uint64 domain.
+Regex span checks use stable local values so the preceding guard proves unsigned
+subtraction. Regex handle ownership and rebuilt route/cache counts publish in
+the same order as before, preserving cleanup of partially loaded programs.
+
+Consumer administration uses nonnegative typed document counters without
+narrowing the document domain. Policy bitmap slots are admitted inside the actual
+rule array, with a compile-time bound of 32 rules. HIR loader WebSocket/HTTP
+ordinals retain the complete route-vector capacity, including timer entries,
+and convert only at existing JIT/runtime ID boundaries. The eBPF output writer
+admits byte counts before I/O and positive writes within remaining room before
+pointer advancement. Short writes, EINTR and terminal failure preserve prior
+output and publication behavior.
+
+Loader test fixtures explicitly own LoadedProgram resources independently of
+C++ object storage. Scoped cleanup releases JIT modules, contexts and regex
+handles for both stack objects and unique_ptr-held programs, including assertion
+exits. Six WebSocket cases previously left 13 program instances alive; their
+regression run and the complete loader suite retain leak detection. Loader suites
+run serially because some existing fixtures use fixed /tmp paths.
+
+Collected-element layout uses bounded local widths, alignments and string counts
+while preserving the physical layout record. Successful children contribute at
+most 512 bytes, alignment 16 and 16 strings. Padding and the next field addition
+retain their wider intermediate ranges before the existing 512-byte/16-string
+rejection. Partial failure outputs and depth admission are unchanged. Block
+terminator indexing admits a positive full-u32 instruction count before taking
+its predecessor. The yield-heap mandatory exhaustive cancellation proof retains
+its existing state set and identity/order assertions, with typed mask, index and
+survivor domains; no production heap algorithm or assertion is removed.
+
+HPACK integers use a one-to-eight-bit prefix and at most five continuation
+bytes. Each contribution must fit the 32-bit wire value before publication.
+Huffman encoding retains at most seven pending bits between symbols. The code
+table is checked at compile time and the bit budget reserves seven bits for
+padding. An indexed name is copied before a dynamic-table insertion can evict
+its storage.
+
+HTTP/2 response writers validate the cursor against capacity before writing
+and commit only a byte count within the remaining space. The gRPC and DATA
+pumps share the send slice with control frames. Each pump uses the smaller
+of remaining staging space and remaining wire space, accounting for all
+preceding writes. Deferred header mutations retain the same array limit
+during capture and replay.
+
+HTTP/1 requests and responses share a single-pass header scanner. Offsets
+stay in the SIMD scanner's unsigned 32-bit range. Each line admits its CRLF
+before publishing the next cursor. Raw field values retain whitespace after
+the colon, while semantic values trim only spaces and tabs. An ambiguous
+partial line uses the existing end-of-headers scan to distinguish incomplete
+input from malformed input.
+
+All six HTTP SIMD implementations retain typed ranges for vector cursors,
+look-ahead offsets, candidate lanes and canonical URI markers. A final SVE
+predicated window can advance past the input: its internal cursor therefore
+covers twice the unsigned 32-bit position domain, while markers cover four
+times that domain. The vector stride is admitted as a positive unsigned
+32-bit value. Position-plus-stride and position-plus-look-ahead fit signed
+64-bit arithmetic at compile time; external positions keep their existing
+unsigned 32-bit contract. Intrinsic masks preserve their physical lane width,
+including the signed high bit of an AVX2 movemask. A nonempty mask yields a
+bounded first lane; low-prefix masks shift only by lanes in [0, 64), and their
+subtraction uses explicit unsigned modular arithmetic. NEON nibble positions
+use bounded division by four. Scalar output conversion happens only at the
+scanner boundary. Invalid URI input still leaves canonical output untouched.
+
+Requests reject header storage overflow. Responses record truncation and
+continue processing semantic headers. Only a complete, case-insensitive
+Content-Length name and a valid unsigned decimal value contribute to the
+response count, which saturates at 255. Conflicting duplicates still fail
+after saturation. Both directions reject signs before calling the shared
+integer parser. Strict request transfer-coding classification remains
+separate from the legacy chunked token flag.
+
+HTTP/1 path replacement, header overrides and WebSocket extension removal
+share one bounded edit of a half-open byte span. When a parsed header end
+is available, it bounds the edit. Each edit checks the resulting receive
+length, destination, header end and initial send length before moving the
+tail. The tail includes buffered body bytes, pipelined requests and opaque
+upgrade frames. Replacement bytes must remain valid across the move and
+cannot alias the receive slice. Each override commits separately. A later
+failure stops forwarding and does not roll back prior overrides.
+
+During an in-flight upload, the overflow handler inspects only the suffix
+beyond the pending send. It probes chunk completion on a parser copy so
+the send completion callback retains ownership of live parser progress.
+
+HTTP/1 response rewriting scans the complete upstream header span, including
+fields beyond the parser's retained array. The final blank line must end at
+the supplied boundary. The first pass validates line boundaries and retains
+the first Connection value. When more Connection fields occur, nomination
+checks also scan the suffix starting at the second one. A 101 response skips
+upstream nomination suppression to preserve the upgrade handshake.
+
+Connection options are comma-separated with outer spaces and tabs trimmed.
+For a draining HTTP/1 proxy without other header rewrites, the first
+Connection field is located with the same bounded wire cursor. When the
+value has at least five bytes after leading spaces, the proxy writes
+`close` in place and pads the rest with spaces up to the CRLF. Otherwise
+it inserts a close field before the final blank line if the complete send
+fits in scratch. With insufficient space it retains the direct send path.
+Both paths use the same initial body extent, excluding bytes beyond the
+declared Content-Length or the parsed chunk terminator. A bodyless
+response contributes zero body bytes.
+
+Unchanged lines retain their original bytes. A rewritten list omits stale
+nominations, and a nomination of a framing field preserves the field and
+forces downstream close. Local header replacement compacts matching entries
+in source order and publishes a count only after all mutations fit.
+
+HTTP/1 upload accounting separates physical buffer extents from cumulative
+request sizes. A fixed upload must fit both the 32-bit extent and the actual
+receive slice, including its headers. Buffered JIT and request-policy reads
+validate the new request boundary and both signed 64-bit counters before
+publishing them together. Fixed uploads use the cumulative receive delta so
+multiple completions for the same bytes cannot increment the counters twice.
+
+Chunked uploads and local response reuse share a cursor over raw framing and
+data. Streaming can forward a partial chunk. Reuse requires the terminal
+chunk to end exactly at the claimed boundary. Ordinary and suspended JIT
+sends both check the next cursor against the submitted length before advancing.
+A zero-byte completion is accepted only at the end of the span.
+
+HTTP/2 connection processing keeps the 24-bit frame payload separate from
+the nine-byte frame header. The input cursor advances only after a complete
+frame has been handled. Control writers reserve from the unused output
+suffix, so backpressure can leave a frame unconsumed even with an i64-sized
+input. Stream and request header counts admit a new slot before indexing
+the corresponding fixed array. Stream flow-control windows remain signed.
+
+A 32-bit HPACK string length takes one to six octets. The field bound includes
+the literal marker, both length prefixes and both strings before encoding.
+The response writer reserves a full 19-digit Content-Length in its 8192-byte
+block when required. Encoded counts must be nonnegative and fit the block
+or frame. The shared integer parser accepts leading zeros for Content-Length
+after the HTTP layer rules out signs. The decimal formatter returns a view
+into caller-owned storage that remains live through the encoder call.
+
+WebSocket termination keeps per-call input and output cursors in the
+nonnegative i64 domain. A window validates the used prefix against capacity,
+subtracts a transfer from the available suffix, then derives the next cursor
+from the unused suffix. The header and payload counts stay bounded separately
+so even a maximum-sized payload plus framing fits the intermediate sum.
+
+Inspection and closing reads share the partial data-frame calculation.
+Only a new frame consumes header bytes. Subtract the previous payload count
+from the declared length and take at most the available input after the header.
+Compute the next cursor before copying and publish it only after successful
+processing of that chunk. Control frames require the complete payload and
+cannot inherit a partial data count. Backpressure leaves the next frame
+unconsumed.
+
+WebSocket extension rewrites accept the full nonnegative i64 capacity range.
+The line cursor reserves one byte for LF. The first pass subtracts removed
+lines from the original header length. Before any mutation, reserve the
+opaque frame tail and subtract retained bytes, field framing and replacement
+bytes from the remaining capacity. This avoids forming an overflowing sum
+even at INT64_MAX. During compaction the write cursor trails the read cursor
+by the length of the removed lines. The agreed deflate value has a separate
+compile-time length bound derived from the longest supported field value.
+
+WebSocket handshakes share a comma-list cursor that retains empty items,
+including the item after a trailing comma. Offsets cover nonnegative i64
+lengths. Only an index strictly below the end may advance. A single presence
+flag per mandatory singleton field rejects duplicates. The HTTP/2 request
+and HTTP/1 translation paths check the physical header count before scanning.
+
+The HTTP/2 WebSocket bridge uses the same list cursor for case-sensitive
+subprotocols and case-insensitive Connection field names. Translation reserves
+five pseudo-header slots and checks each additional slot and name against
+the physical arrays. Response serialization debits the remaining capacity
+before copying. Output views and consumption share the offset and remaining
+length validated against the session's ordinary or bulk slice.
+
+WebSocket extended lengths require the complete eight-byte network word.
+Copying to a local u64 allows unaligned input. After byte-order conversion,
+the nonnegative i64 range rejects the reserved high bit and the minimum
+length check rejects noncanonical encodings.
+
+Subprotocol restriction keeps read and write positions within one 16 KiB
+slice. The CR search leaves room for LF. A lone CR advances the search by
+one byte. Before copying, each output line must fit the consumed input prefix.
+This permits in-place compaction while preserving unread lines. The opaque
+frame suffix moves only after its destination fits the original total length.
+The returned length covers the rewritten header alone.
+
+HTTP token/origin list parsing carries its existing 4096-byte input limit and
+64-token capacity through local range types, including checked progress against
+the admitted input extent. Token views publish only after an in-capacity slot
+is admitted. Both lists are fully validated before membership testing, so a
+successful token comparison can stop the inner search without admitting an
+invalid suffix. Serialized Origin cursors retain the existing 2048-byte limit,
+IPv6 scratch bounds and checked 16-bit port accumulation. Origin lists admit
+at most 32 entries, locate commas with bounded `memchr`, and derive nonnegative
+predecessors while trimming trailing SP/HTAB. Every Origin entry remains
+validated even after a match, preserving wildcard, credential and exact-byte
+matching rules. No caller storage is retained or modified.
+
 `time.nowMicros()` returns monotonic microseconds as i64, latched per
 handler invocation (all uses within one request observe the same value —
 required for correctness of rate-limit algorithms, and a consequence of
@@ -1728,6 +2719,19 @@ is introduced. New RCU configurations begin at zero. Native artifact version
 19 records the new layout and rejects earlier artifacts for recompilation.
 
 
+Backend rotation normalizes a saved cursor against the current nonempty
+pool once per selection. Each full pass visits every slot exactly once.
+The eight possible slots map to individual mask bits. The maximum configured
+or healthy weight is 8 × 65,535, and the capacity threshold compares exact
+integer products. Strict selection requires a healthy candidate. Fail-open
+selection can reuse ready, enabled candidates when none are healthy.
+
+HTTP health probes measure the formatted IPv4 address and port or the
+configured Host value before writing. The request builder checks the path,
+header count and field lengths against their storage and checks the complete
+wire length against the remaining slice. A short slice receives no partial
+request.
+
 Consistent hashing uses weighted rendezvous hashing with deterministic integer
 Q32.32 exponential-race costs, HMAC-SHA256 key digests and SHA256 endpoint scores.
 It reuses the existing eligibility mask, excluding zero-weight, unavailable,
@@ -2735,6 +3739,17 @@ entry, and
 requires exactly the original five strip names; `host: .preserve` (ID4)
 rejects `content_length_position`/`retained_header_value` and requires
 `header_names`/`forwarded_proto` plus all six strip names.
+
+`host: .upstream` (ID1/ID2/ID3) serializes the request from the parser's
+ordered field views. ID1 and ID2 use the OWS-trimmed values. ID3 checks
+each raw name, colon, value and CRLF against the parsed header boundary
+and trims only spaces, preserving tabs. ID3 runs the same serializer in
+measurement mode before writing scratch. Both passes use the smaller of
+the receive and scratch capacities. The serializer formats IPv4 octets
+in network order, omits port 80 and uses the shared integer formatter
+for octets, ports and Content-Length. The initial send covers the new
+header and declared body. Buffered successor bytes stay beyond that
+boundary and count toward the total capacity check.
 
 `host: .preserve` (ID4) additionally: drops every header nominated by the
 client's `Connection` header value (RFC 7230-style hop-by-hop stripping, not
@@ -5851,12 +6866,12 @@ The runtime supports two I/O backends behind a compile-time interface (no virtua
 struct IoEvent {
     u32 conn_id;
     u8  type;     // ACCEPT, RECV, SEND, UPSTREAM_CONNECT, UPSTREAM_RECV, TIMEOUT
-    i32 result;   // bytes transferred or error code
+    i32 result;   // nonnegative operation result, or negative errno on failure
     u16 buf_id;   // provided buffer id (io_uring only, 0 for epoll)
 };
 
 // Backend interface (satisfied by both IoUringBackend and EpollBackend):
-//   void init(u32 shard_id);
+//   core::Expected<void, Error> init(u32 shard_id, i32 listen_fd, u32 capacity);
 //   void add_accept(int listen_fd);
 //   void add_recv(int fd, u32 conn_id, void* buf, u32 len);
 //   void add_send(int fd, u32 conn_id, const void* buf, u32 len);
@@ -5864,6 +6879,57 @@ struct IoEvent {
 //   void cancel(int fd, u32 conn_id);
 //   u32  wait(IoEvent* events, u32 max_events);  // returns event count
 ```
+
+#### Error representation and completion results
+
+Ordinary runtime `Error` objects carry a positive error code and a `Source`
+identifying where the failure occurred. Internal initialization and syscall
+wrappers use the existing `core::Expected<T, Error>` to separate a successful
+value from an error. A successful value may be zero; success must not be
+inferred from the numeric value of `T`. A zero error code is not a valid failure.
+Libc syscall failures return `-1` with a positive `errno`; wrappers capture that
+`errno` immediately into `Error` instead of encoding it as a negative integer
+and later decoding it again.
+
+Completed I/O uses a different, shared result convention:
+
+- `IoEvent.result >= 0` is an operation-specific successful result, such as a
+  byte count or an accepted file descriptor. Zero means EOF only for receive-like
+  operations; it can mean ordinary success for other operations.
+- `IoEvent.result < 0` is negative errno. This follows the native io_uring CQE
+  convention and permits one result field to carry either a successful value or
+  an error. Epoll and kqueue adapters produce the same completion semantics, so
+  callbacks do not depend on the selected backend.
+
+The negative-result convention is a completion boundary contract, not the
+storage convention for `Error`. Preserve it when forwarding kernel completions;
+compare negative results directly with constants such as `-EAGAIN`. Do not
+negate an arbitrary dynamic result just to inspect its error.
+
+The named errno constants used by the runtime are checked with `static_assert`
+in `error.h`: each must be positive, fit the error-code storage type, and have
+an exact negative result after integer promotion. Constant comparisons such as
+`result == -EAGAIN` therefore need no runtime validation. This compile-time
+proof does not establish the range of a dynamic `errno` or CQE result; those
+values still follow the checked boundary conversion below.
+
+When a boundary requires conversion, use `Error::negative_result()` for a
+positive error code and `Error::from_negative_result()` for an error-only
+negative result. These methods use checked `range_int` subtraction. Zero,
+wrong-sign inputs, and magnitudes whose positive code cannot fit in the signed
+code type produce `EPROTO` (or `-EPROTO` in a negative-result destination).
+In particular, `INT32_MIN` must never be negated as an `i32`.
+
+Legacy synchronous epoll registration/TLS adapters retain their compatible
+zero-or-negative result convention and use the same checked boundary methods.
+New internal wrappers should use `Expected<T, Error>` instead of adding further
+mixed value/error integer interfaces. Logs, initialization diagnostics and
+sticky backend failure codes retain positive error codes. This design does not
+introduce mixed-sign `Error` storage or a new custom error-code domain.
+
+The language-facing wait result exposes the raw completion result and defines
+`ok` as `result >= 0`; see [Wait](docs/wait.md). Changing completion signs would
+therefore change observable language behavior, not just backend implementation.
 
 #### io_uring Backend (Linux 6.0+, preferred)
 
@@ -11490,7 +12556,14 @@ verified subject, requested resource/action, delegated scope and expiry before
 forwarding. The decision fields use the application's trusted HTTPS schema.
 
 MIR reserves 32 blocks for the existing eight route guards, call continuations
-and terminal control. Callout codegen persists only values live across a call,
+and terminal control. The MIR block plan uses a bounded count in [0, 32].
+A nonempty reservation starts below capacity. Planning records the first
+failed reservation and its source span, and lowering rejects the plan before
+using its indices. Match arms share the same test, body, guard and fallback
+layout across route shapes. Static loops retain source order for equal
+positions and validate relative step offsets before resolving loop targets.
+
+Callout codegen persists only values live across a call,
 including arguments reused during polling and edge-specific Phi inputs. Other
 values use ordinary LLVM SSA storage. This keeps pure validation/parser work
 out of the suspension frame without raising its 8 KiB runtime bound or replaying

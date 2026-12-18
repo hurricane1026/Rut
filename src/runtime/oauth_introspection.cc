@@ -41,62 +41,89 @@ bool hex_byte(char byte) {
            (byte >= 'A' && byte <= 'F');
 }
 
+template <i64 Step = 1, i64 Begin, __int128_t End>
+void advance_resource_cursor(range_int<Begin, End>& cursor) {
+    if (!cursor.try_set((cursor + range_constant<Step>()).value()))
+        RUT_TRAP("OAuth resource cursor exceeds its bounded input");
+}
+
 bool resource_identifier_valid(Str resource) {
-    if (!resource.ptr || resource.len.value() > 1024 || resource.len.value() <= 8 ||
+    range_int<9, 1025> length;
+    if (!resource.ptr || !length.try_set(resource.len.value()) ||
         !http_header_name_eq_ci(resource.ptr, 8, "https://", 8))
         return false;
-    i64 end = 8;
-    while (end < resource.len.value() && resource.ptr[end] != '/' && resource.ptr[end] != '?')
-        ++end;
+    using ResourceCursor = range_int<8, 1027>;
+    using ResourceByteIndex = range_int<0, 1024>;
+    const auto last = length - range_constant<1>();
+    ResourceByteIndex idx;
+    ResourceCursor end;
+    while (idx.try_set_at_most(end, last) && resource.ptr[idx.index()] != '/' &&
+           resource.ptr[idx.index()] != '?')
+        advance_resource_cursor(end);
     if (end == 8) return false;
-    i64 port;
+    ResourceCursor port;
     if (resource.ptr[8] == '[') {
-        i64 close = 9;
-        while (close < end && resource.ptr[close] != ']') ++close;
+        range_int<9, 1026> close;
+        while (close < end.value() && idx.try_set_at_most(close, last) &&
+               resource.ptr[idx.index()] != ']')
+            advance_resource_cursor(close);
         char address[INET6_ADDRSTRLEN];
-        const i64 address_len = close - 9;
-        if (close == end || close == 9 ||
-            address_len >= range_int<(sizeof(address)), __int128_t{(sizeof(address))} + 1>{}
-                               .template to<i64>())
+        range_int<0, sizeof(address)> address_len;
+        if (close.value() == end.value() || close == 9 ||
+            !address_len.try_set((close - range_constant<9>()).value()))
             return false;
-        for (i64 i = 9; i < close; ++i) {
-            const char kByte = resource.ptr[i];
+        for (range_int<0, sizeof(address)> i; i < address_len.value(); advance_resource_cursor(i)) {
+            if (!idx.try_set_at_most(range_constant<9>() + i, last)) return false;
+            const char kByte = resource.ptr[idx.index()];
             if (!hex_byte(kByte) && kByte != ':' && kByte != '.') return false;
-            address[i - 9] = kByte;
+            i.at(address) = kByte;
         }
-        address[address_len] = 0;
+        address_len.at(address) = 0;
         struct in6_addr parsed{};
         if (inet_pton(AF_INET6, address, &parsed) != 1) return false;
-        port = close + 1;
-        if (port != end && resource.ptr[port] != ':') return false;
+        port = close + range_constant<1>();
+        if (port != end.value() &&
+            (!idx.try_set_at_most(port, last) || resource.ptr[idx.index()] != ':'))
+            return false;
     } else {
-        i64 host_end = 8;
-        while (host_end < end && resource.ptr[host_end] != ':') ++host_end;
-        if (host_end == 8 || host_end - 8 > 253) return false;
-        i64 label = 0;
-        for (i64 i = 8; i < host_end; ++i) {
-            const char kByte = resource.ptr[i];
+        ResourceCursor host_end;
+        while (host_end < end.value() && idx.try_set_at_most(host_end, last) &&
+               resource.ptr[idx.index()] != ':')
+            advance_resource_cursor(host_end);
+        if (host_end == 8 || (host_end - range_constant<8>()).value() > 253) return false;
+        range_int<0, 65> label;
+        for (ResourceCursor i; i < host_end.value() && idx.try_set_at_most(i, last);
+             advance_resource_cursor(i)) {
+            const char kByte = resource.ptr[idx.index()];
             if (kByte == '.') {
-                if (!label || resource.ptr[i - 1] == '-') return false;
-                label = 0;
+                ResourceByteIndex prev;
+                if (label == 0 || !prev.try_set_at_most(i - range_constant<1>(), last) ||
+                    resource.ptr[prev.index()] == '-')
+                    return false;
+                label = {};
             } else {
                 const bool kLetter =
                     (kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z');
                 const bool kDigit = kByte >= '0' && kByte <= '9';
                 if (!kLetter && !kDigit && kByte != '-') return false;
-                if (!label && kByte == '-') return false;
-                ++label;
+                if (label == 0 && kByte == '-') return false;
+                if (!label.try_set((label + range_constant<1>()).value())) return false;
                 if (label > 63) return false;
             }
         }
-        if (!label || resource.ptr[host_end - 1] == '-') return false;
+        ResourceByteIndex host_last;
+        if (label == 0 || !host_last.try_set_at_most(host_end - range_constant<1>(), last) ||
+            resource.ptr[host_last.index()] == '-')
+            return false;
         port = host_end;
     }
-    if (port < end) {
-        if (++port == end) return false;
+    if (port < end.value()) {
+        advance_resource_cursor(port);
+        if (port == end.value()) return false;
         range_int<0, 65536> number;
-        for (; port < end; ++port) {
-            const char kByte = resource.ptr[port];
+        for (; port < end.value() && idx.try_set_at_most(port, last);
+             advance_resource_cursor(port)) {
+            const char kByte = resource.ptr[idx.index()];
             if (kByte < '0' || kByte > '9') return false;
             range_int<0, 10> digit;
             const auto code = range_int{byte_value(kByte)};
@@ -108,13 +135,15 @@ bool resource_identifier_valid(Str resource) {
     }
     // RFC 3986 pchar plus path/query separators; percent escapes are preserved,
     // not decoded. No userinfo, fragment, raw control, Unicode or backslash.
-    for (i64 i = end; i < resource.len.value(); ++i) {
-        const char kByte = resource.ptr[i];
+    for (ResourceCursor i = end; idx.try_set_at_most(i, last); advance_resource_cursor(i)) {
+        const char kByte = resource.ptr[idx.index()];
         if (kByte == '%') {
-            if (resource.len.value() - i < 3 || !hex_byte(resource.ptr[i + 1]) ||
-                !hex_byte(resource.ptr[i + 2]))
+            ResourceByteIndex h1, h2;
+            if (!h1.try_set_at_most(i + range_constant<1>(), last) ||
+                !h2.try_set_at_most(i + range_constant<2>(), last) ||
+                !hex_byte(resource.ptr[h1.index()]) || !hex_byte(resource.ptr[h2.index()]))
                 return false;
-            i += 2;
+            advance_resource_cursor<2>(i);
         } else {
             const bool kAllowed =
                 (kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
@@ -246,8 +275,10 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
                                      &native_encoded_length))
         return false;
     const auto encoded_length = range_int{native_encoded_length};
-    if (!output.ok || output.len < 0 || output.cap < 0 || output.len > output.cap ||
-        (encoded_length + range_constant<6>()).value() > output.cap - output.len)
+    range_int<0, __int128_t{INT64_MAX} + 1> capacity, written;
+    if (!output.ok || !written.try_set(output.len) || !capacity.try_set(output.cap) ||
+        written > capacity.value() ||
+        (encoded_length + range_constant<6>()).value() > (capacity - written).value())
         return false;
     output.text(lit_str("Basic "));
     output.text({reinterpret_cast<const char*>(scratch.encoded), encoded_length.value()});

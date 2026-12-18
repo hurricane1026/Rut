@@ -319,6 +319,34 @@ TEST_F(MetricsLoopF, rate_limit_retry_after_h1_wire) {
                         "Retry-After: 60\r\n"));
 }
 
+TEST_F(MetricsLoopF, headers_only_content_length_handles_unsigned_boundaries) {
+    REQUIRE(self.accept_and_recv());
+    auto check_length = [&](decltype(RouteConfig::ResponseBody::len) length, const char* expected) {
+        self.c->send_buf.reset();
+        REQUIRE(format_response_with_body_and_headers(*self.c,
+                                                      200,
+                                                      nullptr,
+                                                      length,
+                                                      nullptr,
+                                                      0,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      true,
+                                                      false,
+                                                      HttpVersion::Http11));
+        CHECK(prom_contains(reinterpret_cast<const char*>(self.c->send_buf.data()),
+                            self.c->send_buf.len(),
+                            expected));
+    };
+    check_length(0, "Content-Length: 0\r\n");
+    check_length(9, "Content-Length: 9\r\n");
+    check_length(10, "Content-Length: 10\r\n");
+    check_length(99, "Content-Length: 99\r\n");
+    check_length(100, "Content-Length: 100\r\n");
+    check_length(UINT32_MAX, "Content-Length: 4294967295\r\n");
+}
+
 TEST(callback_metrics, no_crash_without_metrics) {
     SmallLoop loop;
     loop.setup();
@@ -504,6 +532,67 @@ TEST_F(MetricsLoopF, 502_response_records_correct_status) {
 }
 
 // === Prometheus text-format serializer ===
+
+TEST(prometheus, member_length_rejects_the_public_result_endpoint_before_writing) {
+    char output[] = {'a', 'b'};
+    prom_detail::Writer writer{output, 0};
+    writer.len = range_constant<UINT32_MAX - 1>();
+    writer.ch('x');
+    CHECK_FALSE(writer.ok);
+    CHECK_EQ(writer.len, UINT32_MAX);
+    writer.ch('y');
+    CHECK_EQ(writer.len, UINT32_MAX);
+    CHECK_EQ(output[0], 'a');
+    CHECK_EQ(output[1], 'b');
+    prom_detail::Writer null_writer{nullptr, 0};
+    null_writer.len = range_constant<UINT32_MAX>();
+    null_writer.ch('x');
+    CHECK_FALSE(null_writer.ok);
+    CHECK_EQ(null_writer.len, UINT32_MAX);
+}
+
+TEST(prometheus, decimal_scratch_boundaries_and_fraction_padding) {
+    struct DecimalHolder {
+        char before;
+        char bytes[20];
+        char after;
+    } holder{'L', {}, 'R'};
+    memset(holder.bytes, 0x5a, sizeof(holder.bytes));
+    prom_detail::Writer short_writer{holder.bytes, 19};
+    short_writer.u64v(UINT64_MAX);
+    CHECK_FALSE(short_writer.ok);
+    CHECK_EQ(short_writer.len, 20u);
+    CHECK_EQ(memcmp(holder.bytes, "1844674407370955161", 19), 0);
+    CHECK_EQ(holder.bytes[19], 0x5a);
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
+    memset(holder.bytes, 0x5a, sizeof(holder.bytes));
+    prom_detail::Writer exact_writer{holder.bytes, 20};
+    exact_writer.u64v(UINT64_MAX);
+    REQUIRE(exact_writer.ok);
+    CHECK_EQ(exact_writer.len, 20u);
+    CHECK_EQ(memcmp(holder.bytes, "18446744073709551615", 20), 0);
+    CHECK_EQ(holder.before, 'L');
+    CHECK_EQ(holder.after, 'R');
+
+    char output[128]{};
+    prom_detail::Writer writer{output, sizeof(output)};
+    writer.u64v(0);
+    writer.ch(' ');
+    writer.u64v(UINT64_MAX);
+    writer.ch(' ');
+    writer.seconds_from_us(1);
+    writer.ch(' ');
+    writer.seconds_from_us(999999);
+    writer.ch(' ');
+    writer.seconds_from_us(1000000);
+    writer.ch(' ');
+    writer.seconds_from_us(UINT64_MAX);
+    REQUIRE(writer.ok);
+    CHECK((Str{output, writer.len})
+              .eq(lit_str(
+                  "0 18446744073709551615 0.000001 0.999999 1.000000 18446744073709.551615")));
+}
 
 TEST(prometheus, counters_and_histogram) {
     ShardMetrics m;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/json.h"
@@ -128,11 +129,18 @@ inline bool rir_function_buffers_h2_forward_body(const rir::Function& fn, const 
                 inst.imm.i32_val == 1)
                 return true;
             if (inst.op == rir::Opcode::ReqSetBody) return true;
-            if (inst.op == rir::Opcode::ReqSetTargetTransform && inst.imm.i32_val > 0 &&
-                static_cast<u32>(inst.imm.i32_val) <= mod.target_transform_count &&
-                mod.target_transforms[inst.imm.i32_val - 1].mode !=
-                    ForwardTargetTransformMode::CleanPrefix)
-                return true;
+            if (inst.op == rir::Opcode::ReqSetTargetTransform && inst.imm.i32_val > 0) {
+                range_int<1, __int128_t{INT32_MAX} + 1> transform_id;
+                if (!transform_id.try_set(inst.imm.i32_val)) return false;
+                if (transform_id <= mod.target_transform_count) {
+                    range_int<0, kMaxForwardTargetTransforms> transform_slot;
+                    if (!transform_slot.try_set((transform_id - range_constant<1>()).value()))
+                        return false;
+                    if (transform_slot.at(mod.target_transforms).mode !=
+                        ForwardTargetTransformMode::CleanPrefix)
+                        return true;
+                }
+            }
         }
     }
     return false;
@@ -149,16 +157,18 @@ inline bool configure_route_dispatch(RouteConfig& cfg, const rir::Module& mod) {
     // paths[] when func_count exceeds kMaxRoutes (routes + timers can reach
     // kMaxRoutes + kMaxTimers), and (b) let a timer name influence trie selection.
     Str paths[RouteConfig::kMaxRoutes];
-    u32 route_count = 0;
+    range_int<0, RouteConfig::kMaxRoutes + 1> route_count;
     for (u32 i = 0; i < mod.func_count; i++) {
         if (mod.functions[i].is_timer) continue;
-        if (route_count >= RouteConfig::kMaxRoutes) return false;
-        paths[route_count] = mod.functions[i].route_pattern;
-        if (paths[route_count].len.value() > 0 && paths[route_count].ptr == nullptr) return false;
-        route_count++;
+        range_int<0, RouteConfig::kMaxRoutes> index;
+        if (!index.try_set(route_count.value())) return false;
+        auto& path = index.at(paths);
+        path = mod.functions[i].route_pattern;
+        if (path.len.value() > 0 && path.ptr == nullptr) return false;
+        route_count = index + range_constant<1>();
     }
 
-    if (needs_segment_aware(paths, route_count)) return cfg.use_segment_trie();
+    if (needs_segment_aware(paths, route_count.value())) return cfg.use_segment_trie();
     return cfg.use_art();
 }
 
@@ -266,6 +276,17 @@ inline bool strict_local_response_activation_matches_for_internal_propagation(
 
 namespace detail {
 
+template <size_t Capacity>
+void copy_config_text(char (&destination)[Capacity],
+                      const char* source,
+                      range_int<0, __int128_t{Capacity}> end) {
+    checked_index_range<Capacity - 1> slots;
+    if (!decltype(slots)::try_make(end.value(), &slots))
+        RUT_TRAP("Config text copy length invariant violated");
+    for (const auto slot : slots) slot.at(destination) = source[slot.index()];
+    end.at(destination) = '\0';
+}
+
 inline bool register_verified_jit_routes(RouteConfig& cfg,
                                          const rir::Module& mod,
                                          jit::JitEngine& engine) {
@@ -325,9 +346,9 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             }
 
             char path[RouteEntry::kMaxPathLen];
-            for (i64 j = 0; j < fn.route_pattern.len.value(); j++)
-                path[j] = fn.route_pattern.ptr[j];
-            path[fn.route_pattern.len.index()] = '\0';
+            range_int<0, sizeof(path)> path_end;
+            if (!path_end.try_set(fn.route_pattern.len.value())) return false;
+            copy_config_text(path, fn.route_pattern.ptr, path_end);
 
             if (!target.add_verified_jit_handler(path,
                                                  fn.http_method,
@@ -337,9 +358,13 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
                                                  fn.preflight_forward_policy_bundle_id,
                                                  fn.route_host))
                 return false;
-            target.routes[target.route_count - 1].h2_buffer_forward_body =
-                rir_function_buffers_h2_forward_body(fn, mod);
-            target.routes[target.route_count - 1].needs_password_gateway =
+            range_int<1, __int128_t{RouteConfig::kMaxRoutes} + 1> route_count;
+            if (!route_count.try_set(target.route_count)) return false;
+            const auto route_slot = route_count - range_constant<1>();
+            auto& route = route_slot.at(target.routes);
+            const auto route_index = route_slot.to<decltype(target.route_count)>();
+            route.h2_buffer_forward_body = rir_function_buffers_h2_forward_body(fn, mod);
+            route.needs_password_gateway =
                 (rir::function_uses_password(fn) || rir::function_uses_http_call(fn) ||
                  rir::function_uses_http_race(fn))
                     ? 1
@@ -347,25 +372,23 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             // @rateLimit decorators → stacked token-bucket rules, each with its own
             // metering key (the route just added is at index route_count - 1).
             if (fn.rate_limit.count > 0) {
-                const u32 kRouteIdx = target.route_count - 1;
                 for (u32 ri = 0; ri < fn.rate_limit.count; ri++) {
                     const RateLimitRule& rule = fn.rate_limit.rules[ri];
                     if (!target.add_route_rate_limit_rule(
-                            kRouteIdx, rule.max, rule.window_sec, rule.scope, rule.burst))
+                            route_index, rule.max, rule.window_sec, rule.scope, rule.burst))
                         return false;
                     for (u32 ki = 0; ki < rule.key.count; ki++) {
                         const RateLimitKeyComponent& kc = rule.key.comps[ki];
                         if (!target.add_route_rate_limit_key(
-                                kRouteIdx, kc.kind, kc.name, range_int{kc.name_len}.to<i64>()))
+                                route_index, kc.kind, kc.name, range_int{kc.name_len}.to<i64>()))
                             return false;
                     }
                 }
             }
-            target.routes[target.route_count - 1].request_body_limit = fn.request_body_limit;
-            if (!target.set_route_http_cache(target.route_count - 1, fn.http_cache_ttl))
-                return false;
+            route.request_body_limit = fn.request_body_limit;
+            if (!target.set_route_http_cache(route_index, fn.http_cache_ttl)) return false;
             if (fn.throttle_down_bps > 0 &&
-                !target.set_route_throttle(target.route_count - 1, fn.throttle_down_bps))
+                !target.set_route_throttle(route_index, fn.throttle_down_bps))
                 return false;
         }
         return true;
@@ -477,7 +500,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     if (mod.upstream_count > rir::Module::kMaxUpstreams) return false;
     if (mod.response_body_count > rir::Module::kMaxResponseBodies) return false;
     if (mod.header_set_count > rir::Module::kMaxHeaderSets) return false;
-    if (mod.header_pool_used > rir::Module::kMaxHeaderPoolEntries) return false;
+    range_int<0, __int128_t{rir::Module::kMaxHeaderPoolEntries} + 1> header_pool_end;
+    if (!header_pool_end.try_set(mod.header_pool_used)) return false;
     if (mod.response_policy_count > kMaxResponsePolicies) return false;
     for (u32 i = 0; i < mod.response_policy_count; i++) {
         if (!response_policy_spec_valid(mod.response_policies[i])) return false;
@@ -635,18 +659,16 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // a hard limit belongs as a frontend diagnostic, not here.
             char name_buf[UpstreamTarget::kMaxUpstreamNameLen];
             if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
-            i64 copy_len = up.name.len.value();
-            if (copy_len >= sizeof(name_buf)) copy_len = sizeof(name_buf) - 1;
-            for (i64 j = 0; j < copy_len; j++) name_buf[j] = up.name.ptr[j];
-            name_buf[copy_len] = '\0';
+            const auto name_end = up.name.len.min(range_constant<sizeof(name_buf) - 1>());
+            copy_config_text(name_buf, up.name.ptr, name_end);
             auto r = cfg.add_upstream(name_buf, up.ip, up.port);
             if (!r.has_value()) return false;
             if (r.value() != i) return false;
             if (up.dns_host.len.value() != 0) {
                 auto& target = cfg.upstreams[i];
-                for (i64 j = 0; j < up.dns_host.len.value(); ++j)
-                    target.dns_host[j] = up.dns_host.ptr[j];
-                target.dns_host[up.dns_host.len.index()] = 0;
+                range_int<0, sizeof(target.dns_host)> host_end;
+                if (!host_end.try_set(up.dns_host.len.value())) return false;
+                copy_config_text(target.dns_host, up.dns_host.ptr, host_end);
                 if (!dns_hostname(target.dns_host)) return false;
                 target.dns_port = up.port;
                 target.addr_count = 0;
@@ -728,15 +750,22 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             }
             if (up.failover_mask != 0) {
                 auto target = cfg.upstreams[i];
-                if (target.addr_count != up.extra_count + 1) return false;
-                for (u32 j = 0; j < target.addr_count; ++j) {
-                    const u32 ip = j == 0 ? up.ip : up.extra_ips[j - 1];
-                    const u16 port = j == 0 ? up.port : up.extra_ports[j - 1];
-                    if (target.addrs[j].sin_family != AF_INET ||
-                        target.addrs[j].sin_addr.s_addr != htonl(ip) ||
-                        target.addrs[j].sin_port != htons(port))
+                range_int<0, UpstreamTarget::kMaxBackends> extras;
+                if (!extras.try_set(up.extra_count) ||
+                    (extras + range_constant<1>()) != target.addr_count)
+                    return false;
+                for (range_int<0, UpstreamTarget::kMaxBackends + 1> j; j < target.addr_count; ++j) {
+                    range_int<0, UpstreamTarget::kMaxBackends> extra_slot;
+                    if (j.value() != 0 && !extra_slot.try_set((j - range_constant<1>()).value()))
                         return false;
-                    if (up.weight_count != 0) target.weights[j] = up.backend_weights[j];
+                    const auto ip = j.value() == 0 ? up.ip : up.extra_ips[extra_slot.index()];
+                    const auto port = j.value() == 0 ? up.port : up.extra_ports[extra_slot.index()];
+                    if (target.addrs[j.index()].sin_family != AF_INET ||
+                        target.addrs[j.index()].sin_addr.s_addr != htonl(ip) ||
+                        target.addrs[j.index()].sin_port != htons(port))
+                        return false;
+                    if (up.weight_count != 0)
+                        target.weights[j.index()] = up.backend_weights[j.index()];
                 }
                 target.failover_mask = up.failover_mask;
                 if (!target.failover_valid()) return false;
@@ -797,8 +826,12 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // Response bodies (1-based index preserved). Empty bodies don't
     // appear in the module table (lower_rir skips them), so we can
     // feed the bytes straight through.
-    for (u32 i = 0; i < mod.response_body_count; i++) {
-        const auto& body = mod.response_bodies[i];
+    for (range_int<0, __int128_t{rir::Module::kMaxResponseBodies} + 1> i;
+         i < mod.response_body_count;
+         ++i) {
+        range_int<0, rir::Module::kMaxResponseBodies> slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& body = slot.at(mod.response_bodies);
         u16 idx = retain_response_body_views
                       ? cfg.add_response_body_view(body.ptr, body.len.value())
                       : cfg.add_response_body(body.ptr, body.len.value());
@@ -807,49 +840,66 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         // callers that packed body_idx at compile time still resolve
         // correctly. add_response_body assigns sequentially, so this
         // invariant holds iff we start from an empty cfg.
-        if (idx != i + 1) return false;
+        if ((i + range_constant<1>()) != idx) return false;
     }
 
     // Response header sets (1-based index preserved). Materialise the
     // (key, value) pointer tables add_response_header_set expects.
-    for (u32 i = 0; i < mod.header_set_count; i++) {
-        const auto& ref = mod.header_sets[i];
+    for (range_int<0, __int128_t{rir::Module::kMaxHeaderSets} + 1> i; i < mod.header_set_count;
+         ++i) {
+        range_int<0, rir::Module::kMaxHeaderSets> header_set_slot;
+        if (!header_set_slot.try_set(i.value())) return false;
+        const auto& ref = header_set_slot.at(mod.header_sets);
         const char* keys[RouteConfig::kMaxHeadersPerSet];
         u32 key_lens[RouteConfig::kMaxHeadersPerSet];
         const char* vals[RouteConfig::kMaxHeadersPerSet];
         u32 val_lens[RouteConfig::kMaxHeadersPerSet];
-        if (ref.count > RouteConfig::kMaxHeadersPerSet) return false;
-        for (u16 j = 0; j < ref.count; j++) {
-            const auto& k = mod.header_keys[ref.offset + j];
-            const auto& v = mod.header_values[ref.offset + j];
-            keys[j] = k.ptr;
-            if (!k.len.to(&key_lens[j])) return false;
-            vals[j] = v.ptr;
-            if (!v.len.to(&val_lens[j])) return false;
+        checked_index_range<RouteConfig::kMaxHeadersPerSet> entries;
+        if (!decltype(entries)::try_make(ref.count, &entries)) return false;
+        const auto start = range_int{ref.offset};
+        for (auto slot : entries) {
+            range_int<0, rir::Module::kMaxHeaderPoolEntries> pool_slot;
+            if (!pool_slot.try_set_at_most(start + slot, header_pool_end - range_constant<1>()))
+                return false;
+            const auto& k = pool_slot.at(mod.header_keys);
+            const auto& v = pool_slot.at(mod.header_values);
+            slot.at(keys) = k.ptr;
+            if (!k.len.to(&slot.at(key_lens))) return false;
+            slot.at(vals) = v.ptr;
+            if (!v.len.to(&slot.at(val_lens))) return false;
         }
         u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         if (idx == 0) return false;
-        if (idx != i + 1) return false;
+        if ((i + range_constant<1>()) != idx) return false;
     }
 
     // Response policies (1-based IDs preserved). RouteConfig copies every
     // string into its own pool before the RIR/compiler arena can be released.
-    for (u32 i = 0; i < mod.response_policy_count; i++) {
-        u16 idx = cfg.add_response_policy(mod.response_policies[i]);
-        if (idx == 0 || idx != i + 1) return false;
+    for (range_int<0, __int128_t{kMaxResponsePolicies} + 1> i; i < mod.response_policy_count; ++i) {
+        range_int<0, kMaxResponsePolicies> slot;
+        if (!slot.try_set(i.value())) return false;
+        u16 idx = cfg.add_response_policy(slot.at(mod.response_policies));
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
-    for (u32 i = 0; i < mod.failure_policy_count; i++) {
-        u16 idx = cfg.add_failure_policy(mod.failure_policies[i]);
-        if (idx == 0 || idx != i + 1) return false;
+    for (range_int<0, __int128_t{kMaxForwardFailurePolicies} + 1> i; i < mod.failure_policy_count;
+         ++i) {
+        range_int<0, kMaxForwardFailurePolicies> slot;
+        if (!slot.try_set(i.value())) return false;
+        u16 idx = cfg.add_failure_policy(slot.at(mod.failure_policies));
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
-    for (u32 i = 0; i < mod.policy_bundle_count; i++) {
-        const auto& bundle = mod.policy_bundles[i];
+    for (range_int<0, __int128_t{RouteConfig::kMaxForwardPolicyBundles} + 1> i;
+         i < mod.policy_bundle_count;
+         ++i) {
+        range_int<0, RouteConfig::kMaxForwardPolicyBundles> slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& bundle = slot.at(mod.policy_bundles);
         u16 idx = cfg.add_policy_bundle(bundle.response_policy_id,
                                         bundle.failure_policy_id,
                                         bundle.timeout_failure_policy_id,
                                         bundle.response_read_timeout_seconds,
                                         bundle.response_buffering);
-        if (idx == 0 || idx != i + 1) return false;
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     // Cache instance descriptors — declaration order defines the instance
     // index compiled into CacheGet/CacheSet, so the copy must be exact and
@@ -865,9 +915,13 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // Target-transform metadata is copied last.  Every operation above can
     // still fail; keeping this final means a failed population never leaves
     // partially published transform metadata in the destination config.
-    for (u32 i = 0; i < mod.target_transform_count; i++) {
-        u16 idx = cfg.add_target_transform(mod.target_transforms[i]);
-        if (idx == 0 || idx != i + 1) return false;
+    for (range_int<0, __int128_t{kMaxForwardTargetTransforms} + 1> i;
+         i < mod.target_transform_count;
+         ++i) {
+        range_int<0, kMaxForwardTargetTransforms> slot;
+        if (!slot.try_set(i.value())) return false;
+        u16 idx = cfg.add_target_transform(slot.at(mod.target_transforms));
+        if (idx == 0 || (i + range_constant<1>()) != idx) return false;
     }
     if (!cfg.add_redirect_policy_table(mod.redirect_policies, mod.redirect_policy_count))
         return false;

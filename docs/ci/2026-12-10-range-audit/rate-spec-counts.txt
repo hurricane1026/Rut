@@ -1,0 +1,105 @@
+Range-carrying rate-limit list operations (2026-12-13)
+===================================================
+
+RateLimitKeySpec::add and RateLimitRuleSet::add_rule admit the compact native
+count as a [0,4) append slot. Use slot.at(array) for writes and retain typed
+slot+1 through u8 count publication. Return the original slot as the rule id.
+Full/invalid counts and validation failures preserve all existing list state.
+Fields, layout, GCRA arithmetic, input/error priority and default key semantics
+remain unchanged. No detector change, dependency, API, proof annotation or
+migration-baseline expansion. DESIGN.md records the bounded-list contract.
+
+The request-buffer requirement scan carries both list lengths and terminal loop
+positions as ranges. Admit array-body slots before each access, use typed +1
+and checked admission against the list length, and retain empty/full lists.
+Only Header/Cookie components require the buffer for valid lists as before.
+If the outer count or a visited component count exceeds capacity, return true
+before out-of-bounds access: conservatively require the request buffer. This
+helper does not replace validation of malformed specs in unrelated consumers.
+
+Verification
+------------
+Clang 22 Debug rut and four related test binaries built with JIT/eBPF disabled
+and pinned static OpenSSL. Final native runs passed:
+  all rate-limit tests:        29 /   286 checks
+  all RIR tests:              104 / 2,562 checks
+  selected integration tests:  23 /   196 checks (393 skipped; filter=rate_limit)
+  all rate-limit table tests:   6 /   592 checks
+Total: 162 tests / 3,636 checks, zero failures. Two new native cases cover
+full/invalid appends without mutation, final-slot key detection, empty lists
+and malformed lengths. Runtime no-C++ dependency CTest, lexical, changed-region
+clang-format 20.1.8 and diff checks passed. Existing compile warnings recorded.
+
+Full production integer gate passed 144 production / 321 total compile commands,
+observing 353 Linux production files with the existing three kqueue exclusions.
+All 103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. New/changed arithmetic and indices require no migration expansion.
+An initial compile rejected range-to-range comparison (unsupported API); the
+final code reads only scalar comparison operands and retains typed arithmetic.
+Initial failed build/gate logs are archived separately from final passing runs.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+  48,384 key-append comparisons
+   9,004 rule-append comparisons
+   2,975 valid request-buffer scans
+   1,255 malformed-length scan refusals
+Complete before/after headers execute in separate namespaces with shared core
+range/types/checked-arithmetic definitions. Compare each logical rule/key field
+and all inline name bytes, without comparing padding. Check native struct size
+and alignment at compile time. Key cases exhaust all 256 count values, seven
+kind values, null/external/self-referential names and lengths including 0/32/33
+and signed extrema. Rule cases include all count values, capacity endpoints,
+signed extrema, disabled/default burst, both scopes, wide intervals and tau
+refusal. Independent widened arithmetic computes ceil by quotient/remainder,
+checks representability before multiplication, and verifies published counts,
+ids, interval, tolerance and reset key. The first probe's independent oracle
+multiplied before rejecting an oversized quotient; that harness overflow was
+fixed, and both final sanitizer runs passed. The initial oracle log is retained.
+Production GCRA arithmetic was not changed.
+
+Valid scan cases cover every outer/inner length from 0 through 4, each possible
+component position and seven kinds against an independent Header/Cookie rule.
+Malformed cases cover every invalid u8 length 5..255, both outer count and each
+of four visited inner lists. Old undefined out-of-bounds behavior is not run as
+a differential input; check the new conservative result under sanitizers.
+
+Probe headers and harness receive sanitizers; the linked runtime archive is
+not a whole-runtime sanitizer build. Full network/frontend/integration/LLVM,
+cloud workflows, native macOS/kqueue and enabled kernel eBPF were not repeated.
+No timing or whole-CI speed claim is made for this numerical follow-up.
+
+Inventory
+---------
+3,919 -> 3,917 native arithmetic locations = 15 existing proof annotations +
+3,902 unannotated candidates. Source/column-normalized comparison removes two
+member ++ sites and adds none, exclusively in rate_limit_key_spec.h. Rows in
+all other files match exactly. The two native scan-loop increments were already
+accepted by the detector; their range migration does not reduce inventory.
+
+Current steps: 1,118 ++ / 102 -- = 1,220. Other totals remain: binary +/- 2,063;
++=/-= 288; multiplication 136; division 12; remainder 24; left shifts 144;
+right shifts 13; unary negation two. These are unresolved proof candidates,
+not confirmed vulnerabilities. A green migration gate does not establish that
+all legacy arithmetic is safe or every operation uses range_int.
+
+Mapped member steps: 356 -> 354 (295 ++ / 59 --). Historical routing/auth/policy
+purpose group: 38 -> 36. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Historical AST
+metadata is mapped through diff hunks to the current diagnostics, not freshly
+extracted from all ASTs. The 499-row CSV remains a historical snapshot.
+
+Eight native GCRA precomputation candidates remain in this header. They include
+wide multiply/add/division and capacity-minus-one calculations; this list-focused
+change supplies no new proof or exemption for those separate operations.
+
+Reproduce
+---------
+Extract the archive with matching checkout and native runtime build:
+  RUT_RATE_SPEC_REPO=/path/to/checkout RUT_RATE_SPEC_BUILD=/path/to/native-build \
+    bash run-probe.sh
+prepare-probes.py uses archived prior header and current checkout. run-tests.sh
+records test commands; build with cmake targets rut/test_rate_limit/test_rir/
+test_integration/test_rate_limit_table. The gate driver has absolute local
+plugin/database paths requiring substitution elsewhere. Manifest hashes cover
+evidence, report, archive and final source. Prior source commit:
+9b7e15db552dd85ceb251d35d18ecda023f790a5.

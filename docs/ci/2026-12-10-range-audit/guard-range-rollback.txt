@@ -1,0 +1,101 @@
+Range-carrying guard-prefix rollback (2026-12-12)
+================================================
+
+Replace all 24 operand-guard shortening loops in analyze.cc with one helper.
+Snapshot/operand endpoints involved in these paths retain HirGuardCount =
+range_int<0,HirRoute::kMaxGuards+1>, where HirRoute::kMaxGuards is eight.
+Scalar counts are admitted at their storage/API boundary. Fixed arrays of
+begin/end snapshots, intermediate endpoint copies and helper parameters keep
+the same typed witness. No new range_int API, gate inference, annotation,
+exemption, baseline expansion, dependency or language behavior change.
+
+Semantics and representation
+----------------------------
+rollback_guard_prefix sets the existing FixedVec length to min(current,saved),
+with both counts checked against capacity before conversion to the existing
+u32 field. The previous while loops only shortened; a saved count larger than
+current must not restore removed entries. Neither implementation destroys or
+rewrites guard elements when shortening. The helper performs no allocation.
+HirRoute, HirGuard, their container fields and public/serialized layouts are
+unchanged. This is not a migration of every other saved_guards exact restore.
+The existing speculative exact restore near Bytes slice/find remains an exact
+assignment, using the newly typed snapshot at its conversion boundary.
+
+embed_operand_guards takes typed endpoints, constructs its response chain in
+the original reverse order, and derives the index as max(remaining,1)-1 only
+while remaining>begin>=0. The result fits the actual eight-element array and
+uses .at(); remaining stays typed. Empty and begin>end intervals remain no-ops.
+The route.exprs NodePool behavior, header allocation, response status checks
+and error priority remain unchanged. Native first_arg_guard_begin/end optional
+API parameters retain their negative absent sentinel. Only after presence
+checks select active values are those values admitted to HirGuardCount.
+Absent optional arguments use default-zero typed endpoints internally.
+Invalid internal counts outside 0..8 trap at admission; no untrusted count is
+silently clamped into a valid storage domain. DESIGN.md records these rules.
+
+Verification
+------------
+Native Clang 22 Debug builds of rut and test_frontend passed, using pinned
+static OpenSSL with JIT/eBPF disabled. Selected frontend guard/respond/bitwise/
+checked_int/fallback/string filters passed 330 tests / 6,865 checks; 1,444 tests
+were skipped by those filters. These include response guard order, chained
+operands, guarded calls, string operations and checked arithmetic. The complete
+frontend suite was not repeated for this follow-up. Runtime no-C++ dependency
+CTest, lexical checks, clang-format 20.1.8 on changed regions and diff check
+passed.
+
+Full integer gate passed 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 independent guard cases passed (55,158 unsafe diagnosed / 48,150 safe
+accepted). All changed paths pass without new proof exemptions.
+
+Standalone Clang 22 ASan/UBSan/bounds differential compiled the actual old/new
+embed_operand_guards definitions and supporting generated-header owner helper,
+extracted from source. Rollback compares the old decrement operation against
+the actual new helper for all 81 current/saved pairs in 0..8; every guard
+storage byte remains unchanged. A further 2,916 old/new embedding cases cover
+all begin/end/current counts in 0..8 with valid guards, unsupported term kind,
+invalid status and a forced NodePool capacity refusal. Every physical guard
+slot is initialized, including intervals beyond the selected logical length;
+this additionally checks physical capacity access rather than asserting those
+logical intervals are produced by normal analysis. Acceptance/error code,
+diagnostic span/detail, expression-pool length, response nesting/order/status,
+body and copied header facts agree. Empty/reversed intervals stay no-ops even
+under the injected failure modes. Two rejected admission endpoints exercise
+-1 and capacity+1. The invalid-count trap itself is not invoked by the probe.
+
+Only the extracted helpers and harness are sanitizer-instrumented; the existing
+runtime archive is not a whole-runtime sanitizer build. Default char mode only.
+Cloud/macOS, LLVM execution, enabled kernel eBPF and whole-runtime sanitizer
+suites were not repeated. No timing or whole-CI performance claim is made.
+
+Inventory
+---------
+4,063 -> 4,038 native arithmetic positions = 15 existing proof annotations +
+4,023 unannotated candidates. Source/column-normalized comparison removes
+exactly 25 rows and adds none: 24 member -- and one binary subtraction.
+The old embed loop's --gi was already accepted by the gate. All unchanged-file
+rows are identical. Current steps: 1,186 ++ / 117 -- = 1,303. Other totals:
+binary +/- 2,093; +=/-= 290; multiplication 141; division 12; remainder 24;
+left shift 145; right shift 13; unary negation two. These are unresolved proof
+candidates, not confirmed vulnerabilities; a passing migration gate does not
+prove all legacy arithmetic safe.
+
+Mapping the previous 439-member inventory through diff hunks removes only the
+24 route->guards.len decrements, leaving 415 (343 ++ / 72 --). Current sites
+and historical AST metadata are archived; this is not a fresh whole-AST member
+classification. The prior 499-row/12-category report stays a historical snapshot.
+The separate 16 captured-step obligations are unchanged.
+
+Reproduce
+---------
+Extract the evidence and build the native runtime archive, then run:
+  RUT_GUARD_REPO=/path/to/checkout RUT_GUARD_BUILD=/path/to/native-build \
+    bash run-probe.sh
+The script regenerates exact helper extracts from analyze-before.cc and the
+current source. The checkout must match the manifest source hashes. The gate
+driver contains absolute local database/plugin paths requiring substitution
+in another environment. The archive includes the previous source, logs,
+selected test list, full inventories, delta/member mapping and reproduction
+scripts. Every archived file and the two changed source/document files are
+hashed in the manifest.

@@ -179,10 +179,16 @@ rut_crypto_flag_v1 rut_crypto_digest_parts_v1(rut_crypto_digest_id_v1 algorithm,
         key_len > 4096 || (!key && key_len))
         return 0;
     int64_t total = 0;
+    const int64_t max_total = 1024 * 1024 + 4096;
     for (uint32_t i = 0; i < count; ++i) {
+        const int64_t current = total;
         const int64_t part_size = parts[i].len;
-        total += part_size;
-        if ((!parts[i].data && part_size) || total > 1024 * 1024 + 4096) return 0;
+        if (!parts[i].data && part_size) return 0;
+        if (current < 0 || current > max_total) return 0;
+        if (part_size < 0 || part_size > max_total) return 0;
+        const int64_t next_total = current + part_size;
+        if (next_total > max_total) return 0;
+        total = next_total;
     }
     return rut_crypto_digest_unbounded_internal(
         algorithm, parts, count, key, key_len, keyed, output, capacity, output_len);

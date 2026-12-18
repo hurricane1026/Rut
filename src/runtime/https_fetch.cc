@@ -114,7 +114,10 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
     if (result_ != Result::More || (bytes.len.value() && !bytes.ptr) ||
         !appended.try_set(bytes.len.value()) || !end.try_set((cursor + appended).value()))
         return result_ = Result::Error;
-    if (bytes.len.value()) __builtin_memcpy(wire_ + cursor.index(), bytes.ptr, bytes.len.value());
+    if (bytes.len.value()) {
+        const auto start = cursor.min(range_constant<__int128_t{kMaxWire} - 1>());
+        __builtin_memcpy(wire_ + start.index(), bytes.ptr, appended.to_u64());
+    }
     wire_len_ = end.to<u32>();
     return result_ = consume();
 }
@@ -141,7 +144,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
             (response.content_length > body_limit.value() &&
              !((callout_ || conditional_jwks_) && response.status_code == 304)))
             return Result::Error;
-        u32 transfer_count = 0, type_count = 0, encoding_count = 0;
+        range_int<0, 3> transfer_count, type_count, encoding_count;
         for (u32 i = 0; i < response.header_count; ++i) {
             const auto& header = response.headers[i];
             if (authorization_ && equal_ci(header.name, lit_str("Connection")) &&
@@ -149,21 +152,22 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                 !equal_ci(header.value, lit_str("keep-alive")))
                 return Result::Error;
             if (equal_ci(header.name, lit_str("Transfer-Encoding"))) {
-                if (++transfer_count != 1 || !equal_ci(header.value, lit_str("chunked")))
+                if ((++transfer_count).value() != 1 || !equal_ci(header.value, lit_str("chunked")))
                     return Result::Error;
             } else if (equal_ci(header.name, lit_str("Content-Encoding"))) {
-                if (++encoding_count != 1 || !equal_ci(header.value, lit_str("identity")))
+                if ((++encoding_count).value() != 1 || !equal_ci(header.value, lit_str("identity")))
                     return Result::Error;
             } else if (equal_ci(header.name, lit_str("Content-Type"))) {
-                if (++type_count != 1) return Result::Error;
+                if ((++type_count).value() != 1) return Result::Error;
                 i64 end = 0;
                 while (end < header.value.len.value() && header.value.ptr[end] != ';') ++end;
                 while (end) {
-                    StrLength last_offset;
-                    if (!last_offset.try_set(end - 1)) return Result::Error;
+                    range_int<1, kI64ExclusiveEnd> prefix;
+                    if (!prefix.try_set(end)) return Result::Error;
+                    const auto last_offset = prefix - range_constant<1>();
                     const char last = header.value.ptr[last_offset.index()];
                     if (last != ' ' && last != '\t') break;
-                    --end;
+                    end = last_offset.value();
                 }
                 const Str kType{header.value.ptr, end};
                 if (dns_ && !equal_ci(header.value, lit_str("application/dns-message")))
@@ -173,7 +177,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                     return Result::Error;
             }
         }
-        if ((kNeedsType && type_count != 1) || (transfer_count && response.has_content_length))
+        if ((kNeedsType && type_count != 1) || (transfer_count != 0 && response.has_content_length))
             return Result::Error;
         status_ = response.status_code;
         headers_ = true;
@@ -196,7 +200,10 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
             const auto cursor = range_int{offset_};
             u32 available;
             if (!(wire_size - cursor).to(&available)) return Result::Error;
-            const char* const input = wire_ + cursor.index();
+            range_int<0, kMaxWire> input_start;
+            const char* const input = input_start.try_set(cursor.value())
+                                          ? wire_ + input_start.index()
+                                          : wire_ + cursor.index();
             i64 consumed = 0, start = 0, length = 0;
             const auto kStatus = chunks_.feed(
                 reinterpret_cast<const u8*>(input), available, &consumed, &start, &length);
@@ -217,9 +224,13 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                 next_input_value > wire_size || !next_input.try_set(next_input_value) ||
                 (length && (source_start + copied).value() > consumed))
                 return Result::Error;
-            if (length)
+            if (length) {
+                const auto destination =
+                    body_cursor.min(range_constant<__int128_t{kMaxBody} - 1>());
+                const auto source = source_start.min(range_constant<__int128_t{kMaxWire} - 1>());
                 __builtin_memcpy(
-                    body_ + body_cursor.index(), input + source_start.index(), copied.to_u64());
+                    body_ + destination.index(), input + source.index(), copied.to_u64());
+            }
             body_len_ = next_body.to<u32>();
             offset_ = next_input.to<u32>();
             if (kStatus == ChunkStatus::Done)
@@ -238,9 +249,11 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     const i64 next_body_value = (body_cursor + available).value();
     if (next_body_value < 0 || next_body_value > limit || !next_body.try_set(next_body_value))
         return Result::Error;
-    if (available.value() > 0)
-        __builtin_memcpy(
-            body_ + body_cursor.index(), wire_ + input_cursor.index(), available.to_u64());
+    if (available.value() > 0) {
+        const auto destination = body_cursor.min(range_constant<__int128_t{kMaxBody} - 1>());
+        const auto source = input_cursor.min(range_constant<__int128_t{kMaxWire} - 1>());
+        __builtin_memcpy(body_ + destination.index(), wire_ + source.index(), available.to_u64());
+    }
     body_len_ = next_body.to<u32>();
     offset_ = wire_len_;
     return sized_ && body_len_ == expected_ ? Result::Complete : Result::More;
@@ -261,7 +274,7 @@ Str BoundedJsonResponse::unique_header(Str name) const {
         ParseStatus::Complete)
         return {};
     Str value{};
-    u32 count = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> count;
     for (u32 i = 0; i < response.header_count; ++i) {
         if (!equal_ci(response.headers[i].name, name)) continue;
         value = response.headers[i].value;
@@ -489,7 +502,8 @@ bool HttpsFetch::write(HttpsFetch& self) {
     RequestLength remaining;
     if (!remaining.try_set((length - cursor).value()) || remaining.value() == 0) return self.fail();
     ERR_clear_error();
-    const int kResult = SSL_write(self.ssl_, self.request_ + cursor.index(), remaining.to<i32>());
+    const auto start = cursor.min(range_constant<sizeof(self.request_) - 1>());
+    const int kResult = SSL_write(self.ssl_, self.request_ + start.index(), remaining.to<int>());
     if (kResult <= 0) return retry_ssl(self.ssl_, kResult) ? false : self.fail();
     const auto end = cursor + range_int{kResult};
     RequestLength sent;

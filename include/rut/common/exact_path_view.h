@@ -54,28 +54,39 @@ enum class ExactPathNormalizationResult : u8 {
 
     if (raw.ptr[0] != '/') return ExactPathNormalizationResult::InvalidInput;
 
-    i64 path_end = 0;
-    while (path_end < raw.len.value() && raw.ptr[path_end] != '?') {
-        const u8 byte = byte_value(raw.ptr[path_end]);
-        if (raw.ptr[path_end] == '#' || byte < 0x20 || byte == 0x7f)
+    // Body indices exclude INT64_MAX; the separate endpoint can represent it.
+    using PathIndex = range_int<0, INT64_MAX>;
+    StrLength path_end;
+    PathIndex path_index;
+    do {
+        if (raw.ptr[path_index.index()] == '?') {
+            path_end = path_index;
+            break;
+        }
+        const u8 byte = byte_value(raw.ptr[path_index.index()]);
+        if (raw.ptr[path_index.index()] == '#' || byte < 0x20 || byte == 0x7f)
             return ExactPathNormalizationResult::InvalidInput;
-        path_end++;
-    }
-    if (path_end > 1 && raw.ptr[1] == '/') return ExactPathNormalizationResult::InvalidInput;
+        path_end = path_index + range_constant<1>();
+    } while (path_index.try_set((path_index + range_constant<1>()).value()) &&
+             path_index < raw.len.value());
+    if (path_end <= 0 || (path_end > 1 && raw.ptr[1] == '/'))
+        return ExactPathNormalizationResult::InvalidInput;
 
-    i64 normalized_len = 0;
+    using OutputLength = range_int<0, __int128_t{kMaxExactPathViewLen} + 1>;
+    OutputLength normalized_len;
     bool previous_slash = false;
-    for (i64 i = 0; i < path_end; i++) {
-        const bool slash = raw.ptr[i] == '/';
-        if (!slash || !previous_slash) normalized_len++;
+    PathIndex count_index;
+    do {
+        const bool slash = raw.ptr[count_index.index()] == '/';
+        if ((!slash || !previous_slash) &&
+            !normalized_len.try_set_at_most(normalized_len + range_constant<1>(),
+                                            range_constant<kMaxExactPathViewLen>()))
+            return ExactPathNormalizationResult::OutputOverflow;
         previous_slash = slash;
-    }
-    if (normalized_len > kMaxExactPathViewLen || normalized_len > output_capacity)
-        return ExactPathNormalizationResult::OutputOverflow;
-
-    range_int<0, __int128_t{kMaxExactPathViewLen} + 1> physical_length;
-    if (!physical_length.try_set(normalized_len))
-        return ExactPathNormalizationResult::OutputOverflow;
+    } while (count_index.try_set((count_index + range_constant<1>()).value()) &&
+             count_index < path_end.value());
+    if (normalized_len > output_capacity) return ExactPathNormalizationResult::OutputOverflow;
+    const auto physical_length = normalized_len;
 
     // Refuse aliased storage so the transactional input/output guarantees are
     // preserved even when a caller accidentally supplies an in-place range.
@@ -99,14 +110,22 @@ enum class ExactPathNormalizationResult : u8 {
         ranges_overlap(output_begin, output_end, output_len_begin, output_len_end))
         return ExactPathNormalizationResult::InvalidInput;
 
-    i64 written = 0;
+    OutputLength written;
     previous_slash = false;
-    for (i64 i = 0; i < path_end; i++) {
-        const bool slash = raw.ptr[i] == '/';
-        if (!slash || !previous_slash) output[written++] = raw.ptr[i];
+    PathIndex write_index;
+    do {
+        const bool slash = raw.ptr[write_index.index()] == '/';
+        if (!slash || !previous_slash) {
+            range_int<1, __int128_t{kMaxExactPathViewLen} + 1> next;
+            if (!next.try_set_at_most(written + range_constant<1>(), physical_length))
+                return ExactPathNormalizationResult::OutputOverflow;
+            output[(next - range_constant<1>()).index()] = raw.ptr[write_index.index()];
+            written = next;
+        }
         previous_slash = slash;
-    }
-    if (!range_int{written}.to(output_len)) return ExactPathNormalizationResult::OutputOverflow;
+    } while (write_index.try_set((write_index + range_constant<1>()).value()) &&
+             write_index < path_end.value());
+    if (!written.to(output_len)) return ExactPathNormalizationResult::OutputOverflow;
     return ExactPathNormalizationResult::Success;
 }
 

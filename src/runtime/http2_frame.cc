@@ -139,28 +139,36 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 }
 
 [[nodiscard]] Http2SettingsFrameBytes write_settings_frame(u8* out, const Http2Settings& s) {
-    u8* p = out + kHeaderLength.index();
-    u8 count = 0;
+    constexpr i64 kMaxSettings = 6;
+    range_int<0, kMaxSettings + 1> count;
     auto append = [&](Http2SettingId id, i64 value) {
-        write_u16(p, std::to_underlying(id));
-        write_u32(p + 2, value);
-        p += 6;
-        ++count;
+        range_int<1, kMaxSettings + 1> next;
+        if (!next.try_set((count + range_constant<1>()).value())) return false;
+        const auto position = kHeaderLength + (next - range_constant<1>()).scaled_by<6>();
+        write_u16(out + position.index(), std::to_underlying(id));
+        write_u32(out + (position + range_constant<2>()).index(), value);
+        count = next;
+        return true;
     };
-    if (s.enable_connect_protocol)
-        append(Http2SettingId::EnableConnectProtocol, s.enable_connect_protocol);
+    if (s.enable_connect_protocol &&
+        !append(Http2SettingId::EnableConnectProtocol, s.enable_connect_protocol))
+        return {};
     // Advertise the settings that differ from protocol defaults.
-    if (s.header_table_size != kDefaultHeaderTableSize)
-        append(Http2SettingId::HeaderTableSize, s.header_table_size);
-    if (s.enable_push != 1u) append(Http2SettingId::EnablePush, s.enable_push);
-    if (s.has_max_concurrent_streams)
-        append(Http2SettingId::MaxConcurrentStreams, s.max_concurrent_streams);
-    if (s.initial_window_size != kDefaultInitialWindowSize)
-        append(Http2SettingId::InitialWindowSize, s.initial_window_size);
-    if (s.max_frame_size != kDefaultMaxFrameSize)
-        append(Http2SettingId::MaxFrameSize, s.max_frame_size);
+    if (s.header_table_size != kDefaultHeaderTableSize &&
+        !append(Http2SettingId::HeaderTableSize, s.header_table_size))
+        return {};
+    if (s.enable_push != 1u && !append(Http2SettingId::EnablePush, s.enable_push)) return {};
+    if (s.has_max_concurrent_streams &&
+        !append(Http2SettingId::MaxConcurrentStreams, s.max_concurrent_streams))
+        return {};
+    if (s.initial_window_size != kDefaultInitialWindowSize &&
+        !append(Http2SettingId::InitialWindowSize, s.initial_window_size))
+        return {};
+    if (s.max_frame_size != kDefaultMaxFrameSize &&
+        !append(Http2SettingId::MaxFrameSize, s.max_frame_size))
+        return {};
 
-    const auto payload = range_int(count).scaled_by<6>();
+    const auto payload = count.scaled_by<6>();
     Http2FrameHeader header{payload, 0, std::to_underlying(Http2FrameType::Settings), 0};
     if (write_frame_header(out, header) != kFrameHeaderSize) return {};
     return kHeaderLength + payload;

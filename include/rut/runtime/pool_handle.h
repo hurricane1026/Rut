@@ -251,7 +251,7 @@ using H2Handle = PoolHandle<Http2Conn>;
 // ConnectionBase's cache-line layout and guarantees that ConnectionBase::reset()
 // can never clear or forge a slot's generation counter.
 struct ConnGenerationTable {
-    using SlotIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using SlotIndex = range_int<0, UINT32_MAX>;
 
     MappedArray<i64> generations;
     MappedArray<u8> in_use;

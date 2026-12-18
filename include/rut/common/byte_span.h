@@ -5,6 +5,14 @@
 
 namespace rut {
 
+// Byte-count intervals use the nonnegative signed domain. Keeping both
+// endpoints bounded makes their difference representable before comparison.
+[[nodiscard]] constexpr bool nonnegative_interval_has_size(i64 begin, i64 end, i64 size) {
+    range_int<0, kI64ExclusiveEnd> first, last;
+    return first.try_set(begin) && last.try_set(end) && last >= first.value() &&
+           (last - first).value() == size;
+}
+
 // For boundaries that must reject raw addresses whose exclusive end wraps.
 // Use relative offsets when checking containment in a live buffer.
 [[nodiscard]] inline bool raw_byte_span_address_end(const void* data,

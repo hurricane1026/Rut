@@ -1,6 +1,7 @@
 #include "rut/runtime/remote_jwks.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
@@ -17,6 +18,8 @@
 
 namespace rut {
 namespace {
+using AllowedAddressSlots = checked_index_range<RemoteJwks::kMaxDnsAddresses>;
+
 template <size_t Capacity>
 [[nodiscard]] Str ctext(const char (&text)[Capacity]) {
     using Length = range_int<0, Capacity>;
@@ -54,50 +57,104 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
 }
 
 [[nodiscard]] bool discovery_issuer_valid(Str issuer) {
-    const i64 length = range_int{issuer.len.value()}.value();
+    const i64 length = issuer.len.value();
     const char* value = issuer.ptr;
-    if (length <= 8 || memcmp(value, "https://", 8) != 0) return false;
-    i64 authority_end = 8;
-    while (authority_end < length && value[authority_end] != '/') ++authority_end;
-    i64 host_end = 8;
-    while (host_end < authority_end && value[host_end] != ':') ++host_end;
-    if (host_end == 8 || host_end - 8 > 253) return false;
-    u32 label = 0;
-    for (i64 i = 8; i < host_end; ++i) {
-        const char byte = value[i];
+    if (!value || length <= 8 || memcmp(value, "https://", 8) != 0) return false;
+
+    using Cursor = range_int<0, kI64ExclusiveEnd>;
+    using BodyCursor = range_int<0, INT64_MAX>;
+    constexpr auto kOne = range_constant<1>();
+    Cursor length_cursor;
+    if (!length_cursor.try_set(length)) return false;
+    Cursor authority_end;
+    if (!authority_end.try_set(8)) return false;
+    while (authority_end < length) {
+        BodyCursor body;
+        if (!body.try_set(authority_end.value())) return false;
+        if (value[body.index()] == '/') break;
+        if (!authority_end.try_set((body + kOne).value())) return false;
+    }
+
+    Cursor host_end;
+    if (!host_end.try_set(8)) return false;
+    while (host_end.value() < authority_end.value()) {
+        BodyCursor body;
+        if (!body.try_set(host_end.value())) return false;
+        if (value[body.index()] == ':') break;
+        if (!host_end.try_set((body + kOne).value())) return false;
+    }
+    range_int<1, 254> host_length;
+    if (!host_length.try_set((host_end - range_constant<8>()).value())) return false;
+
+    range_int<0, 64> label;
+    Cursor host_index;
+    if (!host_index.try_set(8)) return false;
+    while (host_index.value() < host_end.value()) {
+        BodyCursor body;
+        if (!body.try_set(host_index.value())) return false;
+        const char byte = value[body.index()];
         if (byte == '.') {
-            if (!label || value[i - 1] == '-') return false;
-            label = 0;
+            if (label.value() == 0) return false;
+            BodyCursor previous;
+            if (!previous.try_set((body - kOne).value()) || value[previous.index()] == '-')
+                return false;
+            label = range_constant<0>();
         } else {
             if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                   (byte >= '0' && byte <= '9') || byte == '-') ||
-                (!label && byte == '-'))
+                (label.value() == 0 && byte == '-'))
                 return false;
-            if (++label > 63) return false;
+            if (!label.try_set((label + kOne).value())) return false;
         }
+        if (!host_index.try_set((body + kOne).value())) return false;
     }
-    if (!label || value[host_end - 1] == '-') return false;
-    if (host_end < authority_end) {
+    if (label.value() == 0) return false;
+    BodyCursor last_host;
+    if (!last_host.try_set((host_end - kOne).value()) || value[last_host.index()] == '-')
+        return false;
+    if (host_end.value() < authority_end.value()) {
+        Cursor port_start = host_end;
+        BodyCursor port_begin;
+        if (!port_begin.try_set(port_start.value()) ||
+            !port_start.try_set((port_begin + kOne).value()) ||
+            port_start.value() >= authority_end.value())
+            return false;
         range_int<0, 65536> port;
-        for (i64 i = host_end + 1; i < authority_end; ++i)
-            if (!append_decimal_digit(value[i], &port)) return false;
+        while (port_start.value() < authority_end.value()) {
+            BodyCursor body;
+            if (!body.try_set(port_start.value()) ||
+                !append_decimal_digit(value[body.index()], &port))
+                return false;
+            if (!port_start.try_set((body + kOne).value())) return false;
+        }
         if (port.value() == 0) return false;
     }
     const auto hex = [](char byte) {
         return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') ||
                (byte >= 'A' && byte <= 'F');
     };
-    for (i64 i = authority_end; i < length; ++i) {
-        const char byte = value[i];
+    Cursor path_index = authority_end;
+    while (path_index < length) {
+        BodyCursor body;
+        if (!body.try_set(path_index.value())) return false;
+        const char byte = value[body.index()];
         if (byte == '%') {
-            if (length - i < 3 || !hex(value[i + 1]) || !hex(value[i + 2])) return false;
-            i += 2;
+            if ((length_cursor - path_index).value() < 3) return false;
+            using TripletCursor = range_int<0, INT64_MAX - 2>;
+            TripletCursor triplet;
+            if (!triplet.try_set(body.value())) return false;
+            const auto high = triplet + kOne;
+            const auto low = high + kOne;
+            if (!hex(value[high.index()]) || !hex(value[low.index()])) return false;
+            if (!path_index.try_set((low + kOne).value())) return false;
+            continue;
         } else if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                      (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' ||
                      byte == '~' || byte == '!' || byte == '$' || byte == '&' || byte == '\'' ||
                      byte == '(' || byte == ')' || byte == '*' || byte == '+' || byte == ',' ||
                      byte == ';' || byte == '=' || byte == ':' || byte == '@' || byte == '/'))
             return false;
+        if (!path_index.try_set((body + kOne).value())) return false;
     }
     return true;
 }
@@ -118,14 +175,17 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             if (document.nodes[entry].kind != json::Kind::Array) return false;
             for (i64 n = document.nodes[entry].child; n != json::kNone;
                  n = document.nodes[n].next) {
-                if (next.allowed_count == 8) return false;
-                auto& address = next.allowed_addresses[next.allowed_count++];
+                AllowedAddressSlots::index_type slot;
+                if (!slot.try_set(next.allowed_count)) return false;
+                auto& address = slot.at(next.allowed_addresses);
+                next.allowed_count =
+                    (slot + range_constant<1>()).to<decltype(next.allowed_count)>();
                 json::Writer value{address, sizeof(address) - 1};
-                if (!document.string(n, value) || !value.ok || !value.len) return false;
-                address[value.len] = 0;
-                StrLength value_length;
-                if (!value_length.try_set(value.len) || strlen(address) != value_length.to_u64())
+                range_int<1, sizeof(address)> value_length;
+                if (!document.string(n, value) || !value.ok || !value_length.try_set(value.len))
                     return false;
+                address[value_length.index()] = 0;
+                if (strlen(address) != value_length.to_u64()) return false;
             }
             fields |= 256;
             continue;
@@ -310,13 +370,15 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     if ((fields & (256 | 512 | 4096 | 8192 | 262144 | kDnsTrustMask | 2097152 | kDnsHttpsMask)) ||
         next.dns_cache_seconds || next.dns_timeout_seconds) {
         sockaddr_storage resolver{};
-        if (!(fields & 256) || !(fields & 512) || !next.allowed_count ||
+        AllowedAddressSlots allowed;
+        if (!(fields & 256) || !(fields & 512) ||
+            !AllowedAddressSlots::try_make(next.allowed_count, &allowed) || allowed.size() == 0 ||
             !platform::ip_socket_address(next.dns_address, next.dns_port, resolver))
             return false;
         bool has_ipv4 = false;
         bool has_ipv6 = false;
-        for (u32 i = 0; i < next.allowed_count; ++i) {
-            auto& address = next.allowed_addresses[i];
+        for (const auto slot : allowed) {
+            auto& address = slot.at(next.allowed_addresses);
             // Scope IDs are unsupported throughout endpoint and allowlist parsing.
             if (strchr(address, '%')) return false;
             if (next.dns_aaaa || (next.dns_dual_stack && strchr(address, ':'))) {
@@ -330,8 +392,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                 if (inet_pton(AF_INET, address, &ipv4) != 1) return false;
                 has_ipv4 = true;
             }
-            for (u32 j = 0; j < i; ++j)
-                if (strcmp(address, next.allowed_addresses[j]) == 0) return false;
+            for (const auto prior : allowed) {
+                if (prior == slot.value()) break;
+                if (strcmp(address, prior.at(next.allowed_addresses)) == 0) return false;
+            }
         }
         if (next.dns_dual_stack && !(has_ipv4 && has_ipv6)) return false;
     }
@@ -385,7 +449,11 @@ u32 JwksRetry::failure(const RemoteJwks& policy, u32 server_hint) {
     if (!kCap || !local_seconds_) {
         local_seconds_ = policy.retry_seconds;
     } else {
-        local_seconds_ = local_seconds_ > kCap / 2 ? kCap : local_seconds_ * 2;
+        range_int<0, 1LL << 31> half;
+        if (local_seconds_ > kCap / 2 || !half.try_set(local_seconds_))
+            local_seconds_ = kCap;
+        else
+            local_seconds_ = half.scaled_by<2>().to<decltype(local_seconds_)>();
     }
     return server_hint > local_seconds_ ? server_hint : local_seconds_;
 }
@@ -415,31 +483,37 @@ Str JwksValidator::matching(Str selected_address) const {
 }
 bool jwks_response_etag(const ParsedResponse& response, Str& entity_tag) {
     entity_tag = {};
-    u32 count = 0;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& kHeader = response.headers[i];
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(response.header_count, &headers)) return false;
+    bool seen = false;
+    for (const auto i : headers) {
+        const auto& kHeader = i.at(response.headers);
         if (!http_header_name_eq_ci(kHeader.name.ptr, kHeader.name.len.value(), "ETag", 4))
             continue;
-        if (++count > 1 || !strong_etag_valid(kHeader.value)) return false;
+        if (seen || !strong_etag_valid(kHeader.value)) return false;
         entity_tag = kHeader.value;
+        seen = true;
     }
     return true;
 }
 u32 jwks_response_retry_after(const ParsedResponse& response, u32 cap_seconds) {
     if (!cap_seconds || (response.status_code != 429 && response.status_code != 503)) return 0;
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(response.header_count, &headers)) return 0;
     bool seen = false;
     range_int<0, __int128_t{UINT32_MAX} + 1> delay;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& kHeader = response.headers[i];
+    for (const auto i : headers) {
+        const auto& kHeader = i.at(response.headers);
         if (!http_header_name_eq_ci(kHeader.name.ptr, kHeader.name.len.value(), "Retry-After", 11))
             continue;
         const Str kValue = kHeader.value;
-        if (seen || !kValue.ptr || !kValue.len.value() || kValue.len.value() > 10 ||
-            (kValue.len.value() > 1 && kValue.ptr[0] == '0'))
+        checked_index_range<10> digits;
+        if (seen || !kValue.ptr || !decltype(digits)::try_make(kValue.len.value(), &digits) ||
+            digits.size() == 0 || (digits.size() > 1 && kValue.ptr[0] == '0'))
             return 0;
         seen = true;
-        for (i64 j = 0; j < kValue.len.value(); ++j)
-            if (!append_decimal_digit(kValue.ptr[j], &delay)) return 0;
+        for (const auto j : digits)
+            if (!append_decimal_digit(kValue.ptr[j.index()], &delay)) return 0;
     }
     return delay.value() < cap_seconds ? delay.to<u32>() : cap_seconds;
 }
@@ -459,6 +533,7 @@ u16 read16(const u8* data) {
 [[nodiscard]] bool jwks_dns_name(
     const u8* packet, i64 length, i64* offset, bool (&known)[512], char (&out)[254]) {
     using PacketOffset = range_int<0, 513>;
+    using PacketSlot = range_int<0, 512>;
     PacketOffset wire_size, initial;
     if (!wire_size.try_set(length) || !initial.try_set(*offset) || initial.value() >= length)
         return false;
@@ -470,16 +545,18 @@ u16 read16(const u8* data) {
     range_int<0, 17> jumps;
     for (i64 labels = 0; labels < 128; ++labels) {
         if (cursor >= limit) return false;
-        PacketOffset start;
+        PacketSlot start;
         if (!start.try_set(cursor - packet)) return false;
         const u8 count = *cursor;
         cursor += range_constant<1>().index();
         if ((count & 0xc0) == 0xc0) {
             if (cursor >= limit || !jumps.try_set((jumps + range_constant<1>()).value()))
                 return false;
-            const auto target = bounded_remainder<64>(count).scaled_by<256>() + range_int{*cursor};
+            const auto pointer = bounded_remainder<64>(count).scaled_by<256>() + range_int{*cursor};
             cursor += range_constant<1>().index();
-            if (target < 12 || target.value() >= start.value() || !known[target.index()])
+            range_int<12, 512> target;
+            if (!target.try_set(pointer.value()) || target >= start.value() ||
+                !known[target.index()])
                 return false;
             known[start.index()] = true;
             if (!compressed_end) compressed_end = cursor;
@@ -626,8 +703,9 @@ bool jwks_dns_answer(Str packet,
     constexpr i64 kMaxAnswers = 8;
     static_assert(kMaxAnswers <= range_constant<RemoteJwks::kMaxDnsAddresses>().value());
     range_int<1, kMaxAnswers + 1> answers;
+    AllowedAddressSlots allowed_addresses;
     if (!answers.try_set(read16(bytes + 6)) ||
-        configuration.allowed_count > RemoteJwks::kMaxDnsAddresses)
+        !AllowedAddressSlots::try_make(configuration.allowed_count, &allowed_addresses))
         return false;
     const auto query_tail = query_size - range_int<4, 5>{};
     const u16 kRecordType = read16(bytes + query_tail.index());
@@ -691,8 +769,9 @@ bool jwks_dns_answer(Str packet,
                     family, bytes + record_data.index(), record.address, sizeof(record.address)))
                 return false;
             bool allowed = false;
-            for (u32 n = 0; n < configuration.allowed_count; ++n)
-                allowed |= ctext(record.address).eq(ctext(configuration.allowed_addresses[n]));
+            for (const auto slot : allowed_addresses)
+                allowed |=
+                    ctext(record.address).eq(ctext(slot.at(configuration.allowed_addresses)));
             if (!allowed) return false;
             offset = end.value();
         } else {
@@ -828,7 +907,7 @@ bool JwksFetch::fail() {
 bool JwksFetch::begin_http(u64 now) {
     discovering_ = configuration_.discovery_path[0] != 0;
     if (addresses_.count) {
-        const Str kAddress = ctext(addresses_.values[address_index_]);
+        const Str kAddress = selected_address();
         if (!keys_.set_address(kAddress) || (discovering_ && !configuration_.discovery_separate &&
                                              !discovery_.set_address(kAddress)))
             return fail();
@@ -840,14 +919,22 @@ bool JwksFetch::begin_http(u64 now) {
     auto& fetch = discovering_ ? discovery_ : keys_;
     return start_http(fetch, now);
 }
-bool JwksFetch::can_try_next_address(const HttpsFetch& fetch) const {
-    if (&fetch == &discovery_ && configuration_.discovery_separate) return false;
-    const auto next = range_int{address_index_} + range_int<1, 2>{};
-    return fetch.connect_failed() && next.value() < addresses_.count;
+bool JwksFetch::next_address(const HttpsFetch& fetch, AddressSlot* next) const {
+    if ((&fetch == &discovery_ && configuration_.discovery_separate) || !fetch.connect_failed())
+        return false;
+    AddressCount count;
+    AddressSlot current;
+    if (!count.try_set(addresses_.count) || !current.try_set(address_index_)) return false;
+    const auto candidate = current + range_constant<1>();
+    return candidate < count.value() && next->try_set(candidate.value());
 }
 Str JwksFetch::selected_address() const {
-    return addresses_.count ? ctext(addresses_.values[address_index_])
-                            : ctext(configuration_.endpoint.address);
+    if (!addresses_.count) return ctext(configuration_.endpoint.address);
+    AddressCount count;
+    AddressSlot slot;
+    if (!count.try_set(addresses_.count) || !slot.try_set(address_index_) || slot >= count.value())
+        return {};
+    return ctext(slot.at(addresses_.values));
 }
 Str JwksFetch::discovery_selected_address() const {
     return configuration_.discovery_separate ? ctext(configuration_.discovery_endpoint.address)
@@ -882,7 +969,8 @@ bool JwksFetch::start_http(HttpsFetch& fetch, u64 now) {
     if (&fetch == &discovery_ && kDiscoveryTimeout && kDiscoveryTimeout < stage_timeout)
         stage_timeout = kDiscoveryTimeout;
     // A synchronous connect error uses the same next-address path as SO_ERROR.
-    if (fetch.start(now, stage_timeout) || can_try_next_address(fetch)) return true;
+    AddressSlot next;
+    if (fetch.start(now, stage_timeout) || next_address(fetch, &next)) return true;
     if (fetch.connect_failed()) clear_dns_cache();
     return fail();
 }
@@ -909,34 +997,48 @@ bool JwksFetch::start(u64 now,
     __builtin_memset(query_, 0, sizeof(query_));
     query_[2] = 1;
     query_[5] = 1;
+    using HostBytes = checked_index_range<sizeof(configuration_.endpoint.tls.server_name) - 1>;
+    const Str host = ctext(configuration_.endpoint.tls.server_name);
+    HostBytes host_bytes;
+    if (!HostBytes::try_make(host.len.value(), &host_bytes)) return fail();
+
     using QueryLength = range_int<0, sizeof(query_) + 1>;
-    QueryLength query_length;
-    if (!query_length.try_set(12)) return fail();
-    const char* host = configuration_.endpoint.tls.server_name;
-    i64 begin = 0;
-    for (i64 end = 0;; ++end) {
-        if (host[end] && host[end] != '.') continue;
+    QueryLength query_length = range_constant<12>();
+    QueryLength final_length;
+    HostBytes::count_type label_begin;
+    auto append_label = [&] [[nodiscard]] (HostBytes::count_type label_end) {
         using LabelLength = range_int<1, 64>;
         LabelLength label;
         QueryLength next;
-        const auto label_start = query_length + range_int<1, 2>{};
-        if (!label.try_set(end - begin) || !next.try_set((label_start + label).value()) ||
-            (next + range_int<5, 6>{}).to_u64() > sizeof(query_))
-            return fail();
-        query_[query_length.index()] = label.to<u8>();
-        __builtin_memcpy(query_ + label_start.index(), host + begin, label.to_u64());
+        range_int<0, sizeof(query_)> label_slot;
+        if (!label_slot.try_set(query_length.value())) return false;
+        range_int<1, sizeof(query_)> label_start;
+        HostBytes::body_type source_start;
+        if (!label.try_set((label_end - label_begin).value()) ||
+            !label_start.try_set((label_slot + range_constant<1>()).value()) ||
+            !source_start.try_set(label_begin.value()) ||
+            !next.try_set((label_start + label).value()) ||
+            !final_length.try_set((next + range_constant<5>()).value()))
+            return false;
+        label_slot.at(query_) = label.to<u8>();
+        __builtin_memcpy(
+            query_ + label_start.index(), host.ptr + source_start.index(), label.to_u64());
         query_length = next;
-        if (!host[end]) break;
-        begin = end + 1;
+        return true;
+    };
+    for (const auto offset : host_bytes) {
+        if (host.ptr[offset.index()] != '.') continue;
+        if (!append_label(offset)) return fail();
+        label_begin = offset + range_constant<1>();
     }
-    const auto kTailStart = query_length;
-    QueryLength final_length;
-    if (!final_length.try_set((kTailStart + range_int<5, 6>{}).value())) return fail();
-    query_[kTailStart.index()] = 0;
-    query_[(kTailStart + range_int<1, 2>{}).index()] = 0;
-    query_[(kTailStart + range_int<2, 3>{}).index()] = 0;
-    query_[(kTailStart + range_int<3, 4>{}).index()] = 0;
-    query_[(kTailStart + range_int<4, 5>{}).index()] = 1;
+    if (!append_label(host_bytes.size())) return fail();
+    range_int<0, sizeof(query_) - 4> tail_start;
+    if (!tail_start.try_set(query_length.value())) return fail();
+    tail_start.at(query_) = 0;
+    (tail_start + range_constant<1>()).at(query_) = 0;
+    (tail_start + range_constant<2>()).at(query_) = 0;
+    (tail_start + range_constant<3>()).at(query_) = 0;
+    (tail_start + range_constant<4>()).at(query_) = 1;
     query_length_ = final_length.to<decltype(query_length_)>();
     if (configuration_.dns_transport == RemoteJwks::DnsTransport::Udp) {
         sockaddr_storage resolver{};
@@ -1100,14 +1202,19 @@ bool JwksFetch::advance_dns_https(u64 now) {
         return false;
 
     // RFC 8484: an HTTP cache's age consumes the DNS record lifetime.
+    checked_index_range<kMaxHeaders> headers;
+    if (!decltype(headers)::try_make(response.header_count, &headers)) return false;
     bool seen_age = false;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& header = response.headers[i];
+    for (const auto i : headers) {
+        const auto& header = i.at(response.headers);
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "Age", 3)) continue;
-        if (seen_age || !header.value.len.value() || header.value.len.value() > 10) return false;
+        checked_index_range<10> digits;
+        if (seen_age || !decltype(digits)::try_make(header.value.len.value(), &digits) ||
+            digits.size() == 0)
+            return false;
         range_int<0, __int128_t{UINT32_MAX} + 1> age;
-        for (i64 j = 0; j < header.value.len.value(); ++j) {
-            if (!append_decimal_digit(header.value.ptr[j], &age)) return false;
+        for (const auto j : digits) {
+            if (!append_decimal_digit(header.value.ptr[j.index()], &age)) return false;
         }
         if (age.value() != 0 && age.value() >= result.ttl_seconds) return false;
         if (!(range_int{result.ttl_seconds} - age).to(&result.ttl_seconds)) return false;
@@ -1116,6 +1223,9 @@ bool JwksFetch::advance_dns_https(u64 now) {
     return accept_dns_result(result, now);
 }
 bool JwksFetch::accept_dns_result(const JwksDnsAddresses& result, u64 now) {
+    using AddressSlots = checked_index_range<RemoteJwks::kMaxDnsAddresses>;
+    AddressSlots incoming;
+    if (!AddressSlots::try_make(result.count, &incoming)) return false;
     if (configuration_.dns_dual_stack) {
         using QueryLength = range_int<17, sizeof(query_) + 1>;
         QueryLength query_size;
@@ -1125,14 +1235,21 @@ bool JwksFetch::accept_dns_result(const JwksDnsAddresses& result, u64 now) {
             return send_dns_query(false, now);
         }
     }
-    if ((range_int{addresses_.count} + range_int{result.count}).value() >
-        RemoteJwks::kMaxDnsAddresses)
+    AddressSlots::count_type existing;
+    AddressSlots merged;
+    if (!existing.try_set(addresses_.count) ||
+        !AddressSlots::try_make((existing + incoming.size()).value(), &merged))
         return false;
-    if (!addresses_.count || result.ttl_seconds < addresses_.ttl_seconds)
+    if (existing == 0 || result.ttl_seconds < addresses_.ttl_seconds)
         addresses_.ttl_seconds = result.ttl_seconds;
-    for (u32 i = 0; i < result.count; ++i)
-        __builtin_memcpy(
-            addresses_.values[addresses_.count++], result.values[i], sizeof(result.values[i]));
+    auto source = incoming.begin();
+    for (const auto destination : merged) {
+        if (destination < existing.value()) continue;
+        const auto& address = (*source).at(result.values);
+        addresses_.count = (destination + range_constant<1>()).to<decltype(addresses_.count)>();
+        __builtin_memcpy(destination.at(addresses_.values), address, sizeof(address));
+        ++source;
+    }
     close_dns();
     if (configuration_.dns_cache_seconds) {
         const u32 kTtl = addresses_.ttl_seconds < configuration_.dns_cache_seconds
@@ -1170,8 +1287,10 @@ bool JwksFetch::accept_discovery(u64 now) {
     }
     if (configuration_.discovery_cache_seconds) {
         const Str kAddress = discovery_selected_address();
-        __builtin_memcpy(discovery_address_, kAddress.ptr, kAddress.len.value());
-        discovery_address_[kAddress.len.index()] = 0;
+        range_int<0, sizeof(discovery_address_)> end;
+        if (!end.try_set(kAddress.len.value())) return false;
+        if (end != 0) __builtin_memcpy(discovery_address_, kAddress.ptr, end.to_u64());
+        discovery_address_[end.index()] = 0;
     }
     if (configuration_.conditional_discovery || configuration_.discovery_cache_seconds)
         discovery_accepted_at_ = now;
@@ -1215,8 +1334,9 @@ void JwksFetch::advance(u64 now) {
     fetch.advance(now);
     if (fetch.state() == State::Busy) return;
     if (fetch.state() != State::Done) {
-        if (can_try_next_address(fetch)) {
-            ++address_index_;
+        AddressSlot next;
+        if (next_address(fetch, &next)) {
+            address_index_ = next.to<decltype(address_index_)>();
             if (!begin_http(now)) return;
         } else {
             if (fetch.connect_failed()) clear_dns_cache();

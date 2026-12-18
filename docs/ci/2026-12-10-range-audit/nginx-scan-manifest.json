@@ -1,0 +1,135 @@
+{
+  "base_commit": "faf4ed4c576d162779d234f5080c53db7079a649",
+  "archive": {
+    "bytes": 241775,
+    "sha256": "9dc1c0e27a1306afc1e01a9febbc9c3c677228c78082e24dcce67d54eda2c92c"
+  },
+  "files": {
+    "build.py": {
+      "bytes": 1063,
+      "sha256": "17e19050fc44ce3ee1c555ade54d4421131cf7ec36382dbe1e707ed870fd740e"
+    },
+    "build.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "san.py": {
+      "bytes": 1235,
+      "sha256": "594260121b96d574f09c8598df24a993f819fe1966491ed42383a9f6c30cb5e3"
+    },
+    "san-build.log": {
+      "bytes": 1071,
+      "sha256": "b211dfde9abf0f1544e4e183e75d4a22444d15ca8a3eede1d2cb16bc8abbef03"
+    },
+    "tests.sh": {
+      "bytes": 201,
+      "sha256": "fefb4947f7e7ad3b622468c9f31f55ebb0b144ee593b83e23d6628d31ae5e5c7"
+    },
+    "api.log": {
+      "bytes": 29718,
+      "sha256": "0be56b2baae26e056558d186babe6a95162d02d5f55f9fa5ba73553d8cd0dfa3"
+    },
+    "cli.log": {
+      "bytes": 1973,
+      "sha256": "7b3a41468db6ab041f56b836769b4ce6cd7c2754c09e65897a423017586dca71"
+    },
+    "san.log": {
+      "bytes": 29718,
+      "sha256": "0be56b2baae26e056558d186babe6a95162d02d5f55f9fa5ba73553d8cd0dfa3"
+    },
+    "gate.sh": {
+      "bytes": 10620,
+      "sha256": "3a66696d42f0448a9f64d386edde01c15c53dda7e9006026f3953f1a27fcfe9e"
+    },
+    "policy.log": {
+      "bytes": 4870,
+      "sha256": "2eb665855d38abccfe574ceb9a05be35edafaa283a99a0cf98b63aa7f0c62828"
+    },
+    "focus.py": {
+      "bytes": 1320,
+      "sha256": "e2de5ca5415a30ea7e8b73cbc938f5e2294c7b7b78e66ff1ba20a492b6a42e6e"
+    },
+    "focus.log": {
+      "bytes": 57,
+      "sha256": "63bb6c0602ec9d812242a82316a1a40bfae9d3402314b04c93fabd4cc98c1dc8"
+    },
+    "format.py": {
+      "bytes": 808,
+      "sha256": "91591d468785904c08c834f62720c772cbc0d6b24a7f36588b98ee4a4bd70a77"
+    },
+    "format.log": {
+      "bytes": 42,
+      "sha256": "c8a4f287f2c5bd184f20b44570b13cefa8581dae9799b7f56a858693189a28f4"
+    },
+    "width.log": {
+      "bytes": 141,
+      "sha256": "48356ce3bb5c626b283b4c213b29102edb272ed6781427d993399b5c3698078d"
+    },
+    "width.jsonl": {
+      "bytes": 5511910,
+      "sha256": "3a668655a18d962080824ae2e0fc81f8e1449239990bd8a4288f5932353f4b49"
+    },
+    "compare.py": {
+      "bytes": 1410,
+      "sha256": "e50ef036ffa0772163b0a2dd9420457a6af074878e3d0852b9bc6e068d24b1d0"
+    },
+    "delta.json": {
+      "bytes": 2911,
+      "sha256": "d7c0cc3e4e1a326f6f30d2546f65d4dd0f1741e213e285966a204fe43fcefb91"
+    },
+    "categories.py": {
+      "bytes": 1249,
+      "sha256": "af3a3f10632b9c6f4eb70fb26178d59dbddf0c7bbb1a8a526f6ad29e4909fdfb"
+    },
+    "categories.json": {
+      "bytes": 14539,
+      "sha256": "f0eecdcaee6023ab57b2d063cc49e65f569aba92b9f72010b18561d84192861e"
+    },
+    "before": {
+      "bytes": 63094,
+      "sha256": "32b4d72a4b69f4e7973695e8502d71773464ea6fbe083d6383226a71d56d37cf"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 61886,
+      "sha256": "b35d5acdfca5c5803cf021326211641f7abcedde1ce98e5768f629c9323acd3b"
+    },
+    "compile_commands.json": {
+      "bytes": 547680,
+      "sha256": "2b7318591120c40c781f4eb906f2510e0f8af769e1165c0b1f500cd0b6e29755"
+    },
+    "publish.py": {
+      "bytes": 5264,
+      "sha256": "12aea14aae064bb2f078b5663d9ccbc96996f9a5728c93a26efe830093d3d062"
+    }
+  },
+  "sources": {
+    "src/nginx/parser.cc": {
+      "bytes": 65940,
+      "sha256": "7e0a92d0d44e2db35e496f5c451a04f3b61d5cd51ce9fa007c87be4e8b1e8a4c"
+    },
+    "src/nginx/converter.cc": {
+      "bytes": 157874,
+      "sha256": "85770587c4ff41f8a06e3f75fdc588deda81c7dbceb52a7b77894102ac233093"
+    },
+    "tests/test_nginx_parser.cc": {
+      "bytes": 1165401,
+      "sha256": "31da2f17c606587aff04814e9bc96d1b8755b8e8ef9488286ce6a95cbd10f57b"
+    },
+    "tests/test_nginx_convert.cc": {
+      "bytes": 37056,
+      "sha256": "6f2b50d47abfbcd662463fc1dd7c45dd45c3f95490ef43649fa7377f80cd3204"
+    },
+    "DESIGN.md": {
+      "bytes": 684036,
+      "sha256": "2947a443793dba5adcf8913ce20fa0864e37ed6434e29dac6cc910b36dc80dd2"
+    },
+    "docs/ci/2026-12-10-range-audit/nginx-scan.md": {
+      "bytes": 2621,
+      "sha256": "4e3de9ddbb5293cfc407dafd6832e9bf4112b13ffe4dff8217bb8d8c853cbb6c"
+    },
+    "docs/ci/2026-12-10-range-audit/nginx-scan-sites.json": {
+      "bytes": 3120,
+      "sha256": "efd9a3f91798ac2d18005d10740efd7ca1a03ba30f55a17bae48be6809b95690"
+    }
+  }
+}

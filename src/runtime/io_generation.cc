@@ -1,4 +1,5 @@
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/runtime/io_event.h"
 
@@ -23,8 +24,8 @@ consteval bool allocation_contract(u32 maximum) {
         !allocation_matches(maximum, maximum) || !allocation_matches(0xffffffffu, maximum))
         return false;
     // Exercise every carry length, and both sides of every power of two.
-    for (u32 bit = 0; bit < 32; ++bit) {
-        const u32 kPivot = 1u << bit;
+    for (const auto bit : checked_index_range<32>::constant<32>()) {
+        const auto kPivot = 1u << bit.value();
         if (!allocation_matches(wrapping_sub(kPivot, 1u), maximum) ||
             !allocation_matches(kPivot, maximum) ||
             !allocation_matches(wrapping_add(kPivot, 1u), maximum))

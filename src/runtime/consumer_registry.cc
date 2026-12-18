@@ -14,6 +14,11 @@ namespace {
 thread_local const ConsumerFile* shard_consumers = nullptr;
 constexpr u32 kMaxConsumers = 32;
 constexpr u32 kMaxCredentials = 64;
+using ConsumerCount = range_int<0, __int128_t{kMaxConsumers} + 1>;
+using ConsumerSlot = range_int<0, kMaxConsumers>;
+using CredentialCount = range_int<0, __int128_t{kMaxCredentials} + 1>;
+using CredentialSlot = range_int<0, kMaxCredentials>;
+using FullCount = range_int<0, kI64ExclusiveEnd>;
 struct Consumer {
     i64 id = json::kNone;
     i64 groups = json::kNone;
@@ -34,16 +39,20 @@ struct Credential {
 struct Registry {
     Consumer consumers[kMaxConsumers]{};
     Credential credentials[kMaxCredentials]{};
-    u32 consumer_count = 0;
-    u32 credential_count = 0;
+    ConsumerCount consumer_count;
+    CredentialCount credential_count;
     bool has_windows = false;
     bool has_hashed_keys = false;
     bool has_hashed_bearer = false;
     bool has_hashed_header = false;
     ~Registry() {
-        for (u32 i = 0; i < kMaxCredentials; ++i)
-            rut_crypto_clear_v1(credentials[i].verifier_sha256,
-                                sizeof(credentials[i].verifier_sha256));
+        for (CredentialSlot i;;) {
+            rut_crypto_clear_v1(credentials[i.index()].verifier_sha256,
+                                sizeof(credentials[i.index()].verifier_sha256));
+            const auto next = i + range_constant<1>();
+            if (next.value() == range_constant<kMaxCredentials>().value()) break;
+            if (!i.try_set(next.value())) break;
+        }
     }
 };
 struct SensitiveDigest {
@@ -51,30 +60,65 @@ struct SensitiveDigest {
     ~SensitiveDigest() { rut_crypto_clear_v1(bytes, sizeof(bytes)); }
 };
 [[nodiscard]] i64 field(json::Document& doc, i64 object, Str name) {
-    if (object < 0 || object >= doc.count || doc.nodes[object].kind != json::Kind::Object)
+    json::detail::NodeCursor object_node;
+    if (!doc.node_cursor(object, object_node) || !object_node.has_value ||
+        doc.nodes[object_node.index.index()].kind != json::Kind::Object)
         return json::kNone;
-    for (i64 n = doc.nodes[object].child; n != json::kNone; n = doc.nodes[n].next) {
+    json::detail::NodeCursor n;
+    if (!doc.node_cursor(doc.nodes[object_node.index.index()].child, n)) return json::kNone;
+    while (n.has_value) {
+        const auto current = n.index;
         json::Writer text{doc.scratch};
-        if (!doc.string(doc.nodes[n].key, text)) return json::kNone;
-        if (name.eq({text.data, text.len})) return n;
+        if (!doc.string(doc.nodes[current.index()].key, text)) return json::kNone;
+        if (name.eq({text.data, text.len})) return current.value();
+        json::detail::NodeCursor next;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, next)) return json::kNone;
+        n = next;
     }
     return json::kNone;
 }
 [[nodiscard]] bool members(json::Document& doc, i64 object, i64 count) {
-    if (object < 0 || object >= doc.count || doc.nodes[object].kind != json::Kind::Object)
+    json::detail::NodeCursor object_node;
+    if (!doc.node_cursor(object, object_node) || !object_node.has_value ||
+        doc.nodes[object_node.index.index()].kind != json::Kind::Object)
         return false;
-    i64 found = 0;
-    for (i64 n = doc.nodes[object].child; n != json::kNone; n = doc.nodes[n].next) ++found;
-    return found == count;
+    FullCount found;
+    json::detail::NodeCursor n;
+    if (!doc.node_cursor(doc.nodes[object_node.index.index()].child, n)) return false;
+    while (n.has_value) {
+        const auto current = n.index;
+        range_int<0, INT64_MAX> body;
+        if (!body.try_set(found.value())) return false;
+        const auto next = body + range_constant<1>();
+        if (!found.try_set(next.value())) return false;
+        json::detail::NodeCursor tail;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, tail)) return false;
+        n = tail;
+    }
+    return found.value() == count;
 }
-[[nodiscard]] i64 key_count(json::Document& doc, i64 object, Str name) {
-    if (object < 0 || object >= doc.count || doc.nodes[object].kind != json::Kind::Object) return 0;
-    i64 count = 0;
-    for (i64 n = doc.nodes[object].child; n != json::kNone; n = doc.nodes[n].next) {
+[[nodiscard]] FullCount key_count(json::Document& doc, i64 object, Str name) {
+    json::detail::NodeCursor object_node;
+    if (!doc.node_cursor(object, object_node) || !object_node.has_value ||
+        doc.nodes[object_node.index.index()].kind != json::Kind::Object)
+        return {};
+    FullCount count;
+    json::detail::NodeCursor n;
+    if (!doc.node_cursor(doc.nodes[object_node.index.index()].child, n)) return {};
+    while (n.has_value) {
+        const auto current = n.index;
         char bytes[32];
         json::Writer key{bytes, sizeof(bytes)};
-        if (!doc.string(doc.nodes[n].key, key) || !key.ok) return 0;
-        if (name.eq({bytes, key.len})) ++count;
+        if (!doc.string(doc.nodes[current.index()].key, key) || !key.ok) return {};
+        if (name.eq({bytes, key.len})) {
+            range_int<0, INT64_MAX> body;
+            if (!body.try_set(count.value())) return {};
+            const auto next = body + range_constant<1>();
+            if (!count.try_set(next.value())) return {};
+        }
+        json::detail::NodeCursor next;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, next)) return {};
+        n = next;
     }
     return count;
 }
@@ -83,34 +127,48 @@ struct SensitiveDigest {
         lit_str("id"), lit_str("consumerId"), lit_str("method"), lit_str("enabled")};
     const Str alternatives[] = {lit_str("secret"), lit_str("secretSha256")};
     const Str optional[] = {lit_str("notBefore"), lit_str("expiresAt"), lit_str("groups")};
-    if (object < 0 || object >= doc.count || doc.nodes[object].kind != json::Kind::Object)
+    json::detail::NodeCursor object_node;
+    if (!doc.node_cursor(object, object_node) || !object_node.has_value ||
+        doc.nodes[object_node.index.index()].kind != json::Kind::Object)
         return false;
     for (Str key : required)
         if (key_count(doc, object, key) != 1) return false;
-    if (key_count(doc, object, alternatives[0]) > 1 ||
-        key_count(doc, object, alternatives[1]) > 1 ||
-        range_int{key_count(doc, object, alternatives[0])}.template to<i64>() +
-                range_int{key_count(doc, object, alternatives[1])}.template to<i64>() !=
-            1)
+    const FullCount kSecretCount = key_count(doc, object, alternatives[0]);
+    const FullCount kHashedSecretCount = key_count(doc, object, alternatives[1]);
+    range_int<0, 3> secret_count;
+    range_int<0, 3> hashed_secret_count;
+    if (!secret_count.try_set(kSecretCount.value()) ||
+        !hashed_secret_count.try_set(kHashedSecretCount.value()) ||
+        (secret_count + hashed_secret_count).value() != 1)
         return false;
     for (Str key : optional)
-        if (key_count(doc, object, key) > 1) return false;
-    i64 count = 0;
-    for (i64 n = doc.nodes[object].child; n != json::kNone; n = doc.nodes[n].next) {
+        if (key_count(doc, object, key).value() > 1) return false;
+    range_int<0, 9> known_field_count;
+    json::detail::NodeCursor n;
+    if (!doc.node_cursor(doc.nodes[object_node.index.index()].child, n)) return false;
+    while (n.has_value) {
+        const auto current = n.index;
         char bytes[32];
         json::Writer key{bytes, sizeof(bytes)};
-        if (!doc.string(doc.nodes[n].key, key) || !key.ok) return false;
+        if (!doc.string(doc.nodes[current.index()].key, key) || !key.ok) return false;
         const Str value{bytes, key.len};
         bool known = false;
         for (Str candidate : required) known |= candidate.eq(value);
         for (Str candidate : alternatives) known |= candidate.eq(value);
         for (Str candidate : optional) known |= candidate.eq(value);
-        if (!known || ++count > 8) return false;
+        if (!known) return false;
+        const auto next = known_field_count + range_constant<1>();
+        if (!known_field_count.try_set(next.value())) return false;
+        json::detail::NodeCursor tail;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, tail)) return false;
+        n = tail;
     }
-    return count >= 5;
+    return known_field_count.value() >= 5;
 }
 [[nodiscard]] bool unix_seconds(json::Document& doc, i64 node, i64* output) {
-    if (!output || node < 0 || node >= doc.count || doc.nodes[node].kind != json::Kind::Number ||
+    json::detail::NodeCursor node_index;
+    if (!output || !doc.node_cursor(node, node_index) || !node_index.has_value ||
+        doc.nodes[node_index.index.index()].kind != json::Kind::Number ||
         doc.raw(node).len.value() == 0 || doc.raw(node).ptr[0] == '-' ||
         !json::integer(doc.raw(node), *output) || *output < 0)
         return false;
@@ -123,8 +181,19 @@ struct SensitiveDigest {
 [[nodiscard]] bool label(json::Document& doc, i64 node, i64 limit) {
     const Str kText = text(doc, node, doc.scratch, limit);
     if (!kText.len.value()) return false;
-    for (i64 i = 0; i < kText.len.value(); ++i)
-        if (byte_value(kText.ptr[i]) < 0x21 || byte_value(kText.ptr[i]) > 0x7e) return false;
+    range_int<1, 129> length;
+    if (!length.try_set(kText.len.value()) || length.value() > limit) return false;
+    range_int<0, 129> cursor;
+    while (cursor.value() < length.value()) {
+        range_int<0, 128> body;
+        if (!body.try_set(cursor.value())) return false;
+        if (byte_value(kText.ptr[body.index()]) < 0x21 ||
+            byte_value(kText.ptr[body.index()]) > 0x7e)
+            return false;
+        const auto next = cursor + range_constant<1>();
+        if (next.value() == length.value()) break;
+        if (!cursor.try_set(next.value())) return false;
+    }
     return true;
 }
 [[nodiscard]] bool same(json::Document& doc, i64 a, i64 b) {
@@ -133,7 +202,9 @@ struct SensitiveDigest {
     return kLeft.ptr && kRight.ptr && kLeft.eq(kRight);
 }
 [[nodiscard]] bool enabled(json::Document& doc, i64 node, bool* value) {
-    if (!value || node < 0 || node >= doc.count || doc.nodes[node].kind != json::Kind::Boolean)
+    json::detail::NodeCursor node_index;
+    if (!value || !doc.node_cursor(node, node_index) || !node_index.has_value ||
+        doc.nodes[node_index.index.index()].kind != json::Kind::Boolean)
         return false;
     *value = doc.raw(node).eq(lit_str("true"));
     return true;
@@ -152,39 +223,91 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
     const i64 kVersion = field(doc, 0, lit_str("version"));
     const i64 kConsumers = field(doc, 0, lit_str("consumers"));
     const i64 kCredentials = field(doc, 0, lit_str("credentials"));
-    if (kVersion < 0 || kVersion >= doc.count || !doc.raw(kVersion).eq(lit_str("1")) ||
-        kConsumers < 0 || kConsumers >= doc.count ||
-        doc.nodes[kConsumers].kind != json::Kind::Array || kCredentials < 0 ||
-        kCredentials >= doc.count || doc.nodes[kCredentials].kind != json::Kind::Array)
+    json::detail::NodeCursor version_node, consumers_node, credentials_node;
+    if (!doc.node_cursor(kVersion, version_node) || !version_node.has_value ||
+        !doc.raw(kVersion).eq(lit_str("1")) || !doc.node_cursor(kConsumers, consumers_node) ||
+        !consumers_node.has_value ||
+        doc.nodes[consumers_node.index.index()].kind != json::Kind::Array ||
+        !doc.node_cursor(kCredentials, credentials_node) || !credentials_node.has_value ||
+        doc.nodes[credentials_node.index.index()].kind != json::Kind::Array)
         return false;
-    for (i64 n = doc.nodes[kConsumers].child; n != json::kNone; n = doc.nodes[n].next) {
-        if (result.consumer_count == kMaxConsumers || !members(doc, n, 3)) return false;
-        auto& consumer = result.consumers[result.consumer_count];
-        consumer.id = field(doc, n, lit_str("id"));
-        consumer.groups = field(doc, n, lit_str("groups"));
+    json::detail::NodeCursor n;
+    if (!doc.node_cursor(doc.nodes[consumers_node.index.index()].child, n)) return false;
+    while (n.has_value) {
+        const auto current = n.index;
+        const i64 n_value = current.value();
+        ConsumerSlot consumer_slot;
+        if (result.consumer_count.value() == range_constant<kMaxConsumers>().value() ||
+            !consumer_slot.try_set(result.consumer_count.value()) || !members(doc, n_value, 3))
+            return false;
+        auto& consumer = result.consumers[consumer_slot.index()];
+        consumer.id = field(doc, n_value, lit_str("id"));
+        consumer.groups = field(doc, n_value, lit_str("groups"));
         if (!label(doc, consumer.id, 64) ||
-            !enabled(doc, field(doc, n, lit_str("enabled")), &consumer.enabled) ||
-            consumer.groups < 0 || consumer.groups >= doc.count ||
-            doc.nodes[consumer.groups].kind != json::Kind::Array)
+            !enabled(doc, field(doc, n_value, lit_str("enabled")), &consumer.enabled))
             return false;
-        for (u32 i = 0; i < result.consumer_count; ++i)
-            if (same(doc, consumer.id, result.consumers[i].id)) return false;
-        i64 groups = 0;
-        for (i64 group = doc.nodes[consumer.groups].child; group != json::kNone;
-             group = doc.nodes[group].next) {
-            if (++groups > 16 || !label(doc, group, 128)) return false;
-            for (i64 previous = doc.nodes[consumer.groups].child; previous != group;
-                 previous = doc.nodes[previous].next)
-                if (same(doc, previous, group)) return false;
+        json::detail::NodeCursor consumer_groups;
+        if (!doc.node_cursor(consumer.groups, consumer_groups) || !consumer_groups.has_value ||
+            doc.nodes[consumer_groups.index.index()].kind != json::Kind::Array)
+            return false;
+        for (ConsumerSlot i; i.value() < result.consumer_count.value();) {
+            if (same(doc, consumer.id, result.consumers[i.index()].id)) return false;
+            const auto next = i + range_constant<1>();
+            if (next.value() == result.consumer_count.value()) break;
+            if (!i.try_set(next.value())) return false;
         }
-        ++result.consumer_count;
-    }
-    for (i64 n = doc.nodes[kCredentials].child; n != json::kNone; n = doc.nodes[n].next)
-        result.has_hashed_keys |= field(doc, n, lit_str("secretSha256")) != json::kNone;
-    for (i64 n = doc.nodes[kCredentials].child; n != json::kNone; n = doc.nodes[n].next) {
-        if (result.credential_count == kMaxCredentials || !credential_fields_valid(doc, n))
+        range_int<0, 17> groups;
+        json::detail::NodeCursor group_node;
+        if (!doc.node_cursor(doc.nodes[consumer_groups.index.index()].child, group_node))
             return false;
-        auto& credential = result.credentials[result.credential_count];
+        while (group_node.has_value) {
+            const auto group_index = group_node.index;
+            const i64 group = group_index.value();
+            const auto next_group = groups + range_constant<1>();
+            if (!groups.try_set(next_group.value()) || !label(doc, group, 128)) return false;
+            json::detail::NodeCursor previous_node;
+            if (!doc.node_cursor(doc.nodes[consumer_groups.index.index()].child, previous_node))
+                return false;
+            while (previous_node.has_value && previous_node.index.value() != group) {
+                const auto previous = previous_node.index;
+                if (same(doc, previous.value(), group)) return false;
+                json::detail::NodeCursor previous_next;
+                if (!doc.node_cursor(doc.nodes[previous.index()].next, previous_next)) return false;
+                previous_node = previous_next;
+            }
+            if (!previous_node.has_value) return false;
+            json::detail::NodeCursor group_next;
+            if (!doc.node_cursor(doc.nodes[group_index.index()].next, group_next)) return false;
+            group_node = group_next;
+        }
+        const auto next_consumer = result.consumer_count + range_constant<1>();
+        if (!result.consumer_count.try_set(next_consumer.value())) return false;
+        json::detail::NodeCursor consumer_next;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, consumer_next)) return false;
+        n = consumer_next;
+    }
+    json::detail::NodeCursor credential_node;
+    if (!doc.node_cursor(doc.nodes[credentials_node.index.index()].child, credential_node))
+        return false;
+    while (credential_node.has_value) {
+        const auto current = credential_node.index;
+        result.has_hashed_keys |=
+            field(doc, current.value(), lit_str("secretSha256")) != json::kNone;
+        json::detail::NodeCursor next;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, next)) return false;
+        credential_node = next;
+    }
+    if (!doc.node_cursor(doc.nodes[credentials_node.index.index()].child, credential_node))
+        return false;
+    while (credential_node.has_value) {
+        const auto current = credential_node.index;
+        const i64 n = current.value();
+        CredentialSlot credential_slot;
+        if (result.credential_count.value() == range_constant<kMaxCredentials>().value() ||
+            !credential_slot.try_set(result.credential_count.value()) ||
+            !credential_fields_valid(doc, n))
+            return false;
+        auto& credential = result.credentials[credential_slot.index()];
         credential.id = field(doc, n, lit_str("id"));
         credential.method = field(doc, n, lit_str("method"));
         credential.secret = field(doc, n, lit_str("secret"));
@@ -205,28 +328,68 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
             return false;
         result.has_windows |= credential.not_before != 0 || credential.expires_at != 0;
         bool owner_found = false;
-        for (u32 i = 0; i < result.consumer_count; ++i) {
-            if (!same(doc, kOwner, result.consumers[i].id)) continue;
-            credential.owner = i;
-            owner_found = true;
+        for (ConsumerSlot i; i.value() < result.consumer_count.value();) {
+            if (same(doc, kOwner, result.consumers[i.index()].id)) {
+                credential.owner = i.to<decltype(credential.owner)>();
+                owner_found = true;
+            }
+            const auto next = i + range_constant<1>();
+            if (next.value() == result.consumer_count.value()) break;
+            if (!i.try_set(next.value())) return false;
         }
         if (!owner_found) return false;
-        if (credential.groups >= 0 && credential.groups < doc.count) {
-            if (doc.nodes[credential.groups].kind != json::Kind::Array) return false;
-            i64 group_count = 0;
-            for (i64 group = doc.nodes[credential.groups].child; group != json::kNone;
-                 group = doc.nodes[group].next) {
-                if (++group_count > 16 || !label(doc, group, 128)) return false;
+        if (credential.groups >= 0) {
+            json::detail::NodeCursor groups_node;
+            if (!doc.node_cursor(credential.groups, groups_node) || !groups_node.has_value ||
+                doc.nodes[groups_node.index.index()].kind != json::Kind::Array)
+                return false;
+            range_int<0, 17> group_count;
+            ConsumerSlot owner_slot;
+            if (!owner_slot.try_set(credential.owner)) return false;
+            json::detail::NodeCursor group_node;
+            if (!doc.node_cursor(doc.nodes[groups_node.index.index()].child, group_node))
+                return false;
+            while (group_node.has_value) {
+                const auto group_index = group_node.index;
+                const i64 group = group_index.value();
+                const auto next_group = group_count + range_constant<1>();
+                if (!group_count.try_set(next_group.value()) || !label(doc, group, 128))
+                    return false;
                 bool owner_group = false;
-                for (i64 owner_group_node =
-                         doc.nodes[result.consumers[credential.owner].groups].child;
-                     owner_group_node != json::kNone;
-                     owner_group_node = doc.nodes[owner_group_node].next)
-                    owner_group |= same(doc, group, owner_group_node);
+                json::detail::NodeCursor owner_group_node;
+                json::detail::NodeCursor owner_groups_node;
+                if (!doc.node_cursor(result.consumers[owner_slot.index()].groups,
+                                     owner_groups_node) ||
+                    !owner_groups_node.has_value)
+                    return false;
+                if (!doc.node_cursor(doc.nodes[owner_groups_node.index.index()].child,
+                                     owner_group_node))
+                    return false;
+                while (owner_group_node.has_value) {
+                    const auto owner_group_index = owner_group_node.index;
+                    owner_group |= same(doc, group, owner_group_index.value());
+                    json::detail::NodeCursor owner_group_next;
+                    if (!doc.node_cursor(doc.nodes[owner_group_index.index()].next,
+                                         owner_group_next))
+                        return false;
+                    owner_group_node = owner_group_next;
+                }
                 if (!owner_group) return false;
-                for (i64 previous = doc.nodes[credential.groups].child; previous != group;
-                     previous = doc.nodes[previous].next)
-                    if (same(doc, previous, group)) return false;
+                json::detail::NodeCursor previous_node;
+                if (!doc.node_cursor(doc.nodes[groups_node.index.index()].child, previous_node))
+                    return false;
+                while (previous_node.has_value && previous_node.index.value() != group) {
+                    const auto previous = previous_node.index;
+                    if (same(doc, previous.value(), group)) return false;
+                    json::detail::NodeCursor previous_next;
+                    if (!doc.node_cursor(doc.nodes[previous.index()].next, previous_next))
+                        return false;
+                    previous_node = previous_next;
+                }
+                if (!previous_node.has_value) return false;
+                json::detail::NodeCursor group_next;
+                if (!doc.node_cursor(doc.nodes[group_index.index()].next, group_next)) return false;
+                group_node = group_next;
             }
         }
         char method_bytes[16];
@@ -252,22 +415,31 @@ bool load(json::Document& doc, Str configuration, Registry& result) {
             else if (!sha256_hex(kSecret, credential.verifier_sha256))
                 return false;
         }
-        for (u32 i = 0; i < result.credential_count; ++i) {
-            const auto& previous = result.credentials[i];
+        for (CredentialSlot i; i.value() < result.credential_count.value();) {
+            const auto& previous = result.credentials[i.index()];
             if (same(doc, previous.id, credential.id)) return false;
-            if (!same(doc, previous.method, credential.method)) continue;
-            const bool previous_hashed =
-                previous.secret_sha256 >= 0 && previous.secret_sha256 < doc.count;
-            const bool duplicate =
-                hashed == previous_hashed
-                    ? (hashed ? same(doc, credential.secret_sha256, previous.secret_sha256)
-                              : same(doc, credential.secret, previous.secret))
-                    : rut_crypto_equal_v1(reinterpret_cast<const u8*>(credential.verifier_sha256),
-                                          reinterpret_cast<const u8*>(previous.verifier_sha256),
-                                          sizeof(credential.verifier_sha256));
-            if (duplicate) return false;
+            if (same(doc, previous.method, credential.method)) {
+                const bool previous_hashed =
+                    previous.secret_sha256 >= 0 && previous.secret_sha256 < doc.count;
+                const bool duplicate =
+                    hashed == previous_hashed
+                        ? (hashed ? same(doc, credential.secret_sha256, previous.secret_sha256)
+                                  : same(doc, credential.secret, previous.secret))
+                        : rut_crypto_equal_v1(
+                              reinterpret_cast<const u8*>(credential.verifier_sha256),
+                              reinterpret_cast<const u8*>(previous.verifier_sha256),
+                              sizeof(credential.verifier_sha256));
+                if (duplicate) return false;
+            }
+            const auto next = i + range_constant<1>();
+            if (next.value() == result.credential_count.value()) break;
+            if (!i.try_set(next.value())) return false;
         }
-        ++result.credential_count;
+        const auto next_credential = result.credential_count + range_constant<1>();
+        if (!result.credential_count.try_set(next_credential.value())) return false;
+        json::detail::NodeCursor next;
+        if (!doc.node_cursor(doc.nodes[current.index()].next, next)) return false;
+        credential_node = next;
     }
     return true;
 }
@@ -319,11 +491,17 @@ static bool authenticate(json::Document& document,
         has_presented_digest = true;
     }
     i64 selected = json::kNone;
-    for (u32 i = 0; i < registry.credential_count; ++i) {
-        const auto& credential = registry.credentials[i];
+    for (CredentialSlot i; i.value() < registry.credential_count.value();) {
+        const auto& credential = registry.credentials[i.index()];
+        ConsumerSlot owner_slot;
+        if (!owner_slot.try_set(credential.owner)) return false;
         char method_bytes[16];
-        if (!method.eq(text(document, credential.method, method_bytes, sizeof(method_bytes))))
+        if (!method.eq(text(document, credential.method, method_bytes, sizeof(method_bytes)))) {
+            const auto next = i + range_constant<1>();
+            if (next.value() == registry.credential_count.value()) break;
+            if (!i.try_set(next.value())) return false;
             continue;
+        }
         const bool hashed =
             credential.secret_sha256 >= 0 && credential.secret_sha256 < document.count;
         const Str kSecret =
@@ -351,12 +529,19 @@ static bool authenticate(json::Document& document,
         const bool time_active = (!credential.not_before || now_seconds >= credential.not_before) &&
                                  (!credential.expires_at || now_seconds < credential.expires_at);
         if (kMatch && time_active && credential.enabled &&
-            registry.consumers[credential.owner].enabled)
-            selected = i;
+            registry.consumers[owner_slot.index()].enabled)
+            selected = i.to<i64>();
+        const auto next = i + range_constant<1>();
+        if (next.value() == registry.credential_count.value()) break;
+        if (!i.try_set(next.value())) return false;
     }
     if (selected == json::kNone) return false;
-    const auto& credential = registry.credentials[selected];
-    const auto& consumer = registry.consumers[credential.owner];
+    CredentialSlot selected_slot;
+    if (!selected_slot.try_set(selected)) return false;
+    const auto& credential = registry.credentials[selected_slot.index()];
+    ConsumerSlot owner_slot;
+    if (!owner_slot.try_set(credential.owner)) return false;
+    const auto& consumer = registry.consumers[owner_slot.index()];
     output.text(lit_str("{\"consumerId\":"));
     output.text(document.raw(consumer.id));
     output.text(lit_str(",\"credentialId\":"));
@@ -416,38 +601,68 @@ i32 field_hex(char byte) {
     if (byte >= 'A' && byte <= 'F') return byte - 'A' + 10;
     return -1;
 }
-[[nodiscard]] bool decode_field(Str raw, char* bytes, i64 capacity, i64* length) {
+template <size_t Capacity>
+[[nodiscard]] bool decode_field(Str raw, char (&bytes)[Capacity], i64* length) {
+    static_assert(Capacity > 0 && Capacity <= 4096);
     if (!length) return false;
     *length = 0;
-    if (capacity < 0 || (capacity && !bytes) || (raw.len.value() && !raw.ptr)) return false;
-    for (i64 i = 0; i < raw.len.value(); ++i) {
-        u32 byte = byte_value(raw.ptr[i]);
+    if (raw.len.value() > 4096 || (raw.len.value() && !raw.ptr)) return false;
+    range_int<0, 4097> raw_length;
+    if (!raw_length.try_set(raw.len.value())) return false;
+    range_int<0, 4097> input;
+    range_int<0, Capacity + 1> output;
+    constexpr auto kOne = range_constant<1>();
+    while (input < raw_length.value()) {
+        range_int<0, 4096> body;
+        if (!body.try_set(input.value())) return false;
+        auto byte = byte_value(raw.ptr[body.index()]);
+        bool encoded = false;
         if (byte == '%') {
-            if (raw.len.value() - i < 3) return false;
-            const i32 high = field_hex(raw.ptr[i + 1]), low = field_hex(raw.ptr[i + 2]);
+            encoded = true;
+            if ((raw_length - input).value() < 3) return false;
+            using Triplet = range_int<0, 4094>;
+            Triplet triplet;
+            if (!triplet.try_set(body.value())) return false;
+            const auto high_index = triplet + kOne;
+            const auto low_index = high_index + kOne;
+            const auto high = field_hex(raw.ptr[high_index.index()]);
+            const auto low = field_hex(raw.ptr[low_index.index()]);
             range_int<0, 16> high_nibble, low_nibble;
             if (!high_nibble.try_set(high) || !low_nibble.try_set(low)) return false;
             byte = (high_nibble.scaled_by<16>() + low_nibble).to<u8>();
-            i += 2;
+            if (!input.try_set((low_index + kOne).value())) return false;
         } else if (byte == '+')
             byte = ' ';
         // ASCII profile rejects controls, NUL and alternate raw delimiters.
         else if (byte == ';' || byte == '#')
             return false;
         range_int<32, 127> printable;
-        if (!printable.try_set(byte) || *length == capacity) return false;
-        bytes[(*length)++] = printable.to<char>();
+        if (!printable.try_set(byte)) return false;
+        range_int<0, Capacity> slot;
+        if (!slot.try_set(output.value())) return false;
+        bytes[slot.index()] = printable.to<char>();
+        if (!output.try_set((slot + kOne).value())) return false;
+        if (!encoded) {
+            if (!input.try_set((body + kOne).value())) return false;
+        }
     }
+    *length = output.value();
     return true;
 }
 }  // namespace
 bool consumer_credential_name_valid(Str name) {
     if (!name.ptr || name.len.value() <= 0 || name.len.value() > 64) return false;
-    for (i64 i = 0; i < name.len.value(); ++i) {
-        const char byte = name.ptr[i];
+    range_int<0, 65> length;
+    if (!length.try_set(name.len.value())) return false;
+    range_int<0, 65> cursor;
+    while (cursor < length.value()) {
+        range_int<0, 64> body;
+        if (!body.try_set(cursor.value())) return false;
+        const char byte = name.ptr[body.index()];
         if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
               (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' || byte == '.'))
             return false;
+        if (!cursor.try_set((body + range_constant<1>()).value())) return false;
     }
     return true;
 }
@@ -462,41 +677,84 @@ static bool authenticate_fields(json::Document& document,
     if (!consumer_credential_name_valid(name) || !input.ptr || input.len.value() <= 0 ||
         input.len.value() > 4096)
         return false;
+    using Cursor = range_int<0, 4097>;
+    using BodyCursor = range_int<0, 4096>;
+    constexpr auto kOne = range_constant<1>();
+    Cursor input_length;
+    if (!input_length.try_set(input.len.value())) return false;
     if (query) {
         if (input.ptr[0] != '/') return false;
-        i64 separator = input.len.value();
-        for (i64 i = 0; i < input.len.value(); ++i) {
-            const auto byte = byte_value(input.ptr[i]);
+        Cursor separator = input_length;
+        Cursor cursor;
+        while (cursor.value() < input_length.value()) {
+            BodyCursor body;
+            if (!body.try_set(cursor.value())) return false;
+            const auto byte = byte_value(input.ptr[body.index()]);
             if (byte <= 32 || byte >= 127 || byte == '#') return false;
-            if (byte == '?' && separator == input.len.value()) separator = i;
+            if (byte == '?' && separator.value() == input_length.value()) separator = body;
+            const auto next_cursor = body + kOne;
+            if (next_cursor.value() == input_length.value()) break;
+            if (!cursor.try_set(next_cursor.value())) return false;
         }
-        if (separator == input.len.value()) return false;
-        input = {input.ptr + separator + 1, input.len.value() - separator - 1};
+        if (separator.value() == input_length.value()) return false;
+        BodyCursor separator_body;
+        if (!separator_body.try_set(separator.value())) return false;
+        const auto query_start = separator_body + kOne;
+        Cursor query_length;
+        if (!query_length.try_set((input_length - query_start).value())) return false;
+        BodyCursor query_body;
+        const char* query_data = query_body.try_set(query_start.value())
+                                     ? input.ptr + query_body.index()
+                                     : input.ptr + query_start.index();
+        input = {query_data, query_length.value()};
+        input_length = query_length;
     }
     char names[64][64]{};
     i64 lengths[64]{};
-    i64 count = 0;
+    using FieldCount = range_int<0, 65>;
+    using FieldSlot = range_int<0, 64>;
+    FieldCount count;
     char credential[512]{};
     i64 credential_length = 0;
     char remaining[4096]{};
     i64 remaining_length = 0;
-    for (i64 begin = 0; begin < input.len.value();) {
-        if (count == 64) return false;
-        i64 end = begin, equals = input.len.value();
-        while (end < input.len.value() && input.ptr[end] != '&') {
-            if (input.ptr[end] == '=' && equals == input.len.value()) equals = end;
-            ++end;
+    Cursor begin;
+    while (begin.value() < input_length.value()) {
+        if (count.value() == 64) return false;
+        FieldSlot count_index;
+        if (!count_index.try_set(count.value())) return false;
+        Cursor end = begin;
+        Cursor equals = input_length;
+        while (end.value() < input_length.value()) {
+            BodyCursor body;
+            if (!body.try_set(end.value())) return false;
+            if (input.ptr[body.index()] == '&') break;
+            if (input.ptr[body.index()] == '=' && equals.value() == input_length.value())
+                equals = end;
+            if (!end.try_set((body + kOne).value())) return false;
         }
-        if (equals >= end || equals == begin || end == begin ||
-            !decode_field(input.slice(begin, equals), names[count], 64, &lengths[count]) ||
-            !consumer_credential_name_valid({names[count], lengths[count]}))
+        if (equals.value() >= end.value() || equals.value() == begin.value() ||
+            end.value() == begin.value() ||
+            !decode_field(input.slice(begin.value(), equals.value()),
+                          names[count_index.index()],
+                          &lengths[count_index.index()]) ||
+            !consumer_credential_name_valid(
+                {names[count_index.index()], lengths[count_index.index()]}))
             return false;
-        const Str current{names[count], lengths[count]};
-        for (i64 n = 0; n < count; ++n)
-            if (current.eq({names[n], lengths[n]})) return false;
+        const Str current{names[count_index.index()], lengths[count_index.index()]};
+        range_int<0, 64> previous;
+        while (previous.value() < count.value()) {
+            const auto previous_index = previous;
+            if (current.eq({names[previous_index.index()], lengths[previous_index.index()]}))
+                return false;
+            if (!previous.try_set((previous + kOne).value())) return false;
+        }
         char decoded[4096];
         i64 decoded_length = 0;
-        if (!decode_field(input.slice(equals + 1, end), decoded, sizeof(decoded), &decoded_length))
+        BodyCursor equals_body;
+        if (!equals_body.try_set(equals.value())) return false;
+        const auto value_start = equals_body + kOne;
+        if (!decode_field(input.slice(value_start.value(), end.value()), decoded, &decoded_length))
             return false;
         if (current.eq(name)) {
             range_int<1, __int128_t{sizeof(credential)} + 1> physical_length;
@@ -504,20 +762,32 @@ static bool authenticate_fields(json::Document& document,
             __builtin_memcpy(credential, decoded, physical_length.to_u64());
             credential_length = decoded_length;
         } else {
-            range_int<0, 4097> part_length, used, next;
-            if (!part_length.try_set(end - begin) || !used.try_set(remaining_length)) return false;
+            range_int<1, 4097> part_length;
+            Cursor used, next;
+            if (!part_length.try_set((end - begin).value()) || !used.try_set(remaining_length))
+                return false;
             if (remaining_length) {
                 if (!next.try_set((used + range_int<1, 2>{}).value())) return false;
-                remaining[used.index()] = '&';
+                BodyCursor used_body;
+                if (!used_body.try_set(used.value())) return false;
+                remaining[used_body.index()] = '&';
                 used = next;
             }
-            if (!next.try_set((used + part_length).value())) return false;
-            __builtin_memcpy(remaining + used.index(), input.ptr + begin, part_length.to_u64());
+            BodyCursor destination, source;
+            if (!next.try_set((used + part_length).value()) || !destination.try_set(used.value()) ||
+                !source.try_set(begin.value()))
+                return false;
+            __builtin_memcpy(
+                remaining + destination.index(), input.ptr + source.index(), part_length.to_u64());
             remaining_length = next.value();
         }
-        ++count;
-        if (end + 1 == input.len.value()) return false;
-        begin = end + 1;
+        if (!count.try_set((count + kOne).value())) return false;
+        if (end.value() == input_length.value()) break;
+        BodyCursor end_body;
+        if (!end_body.try_set(end.value())) return false;
+        const auto next_begin = end_body + kOne;
+        if (next_begin.value() == input_length.value() || !begin.try_set(next_begin.value()))
+            return false;
     }
     if (!credential_length || !authenticate(document,
                                             configuration,
@@ -529,7 +799,10 @@ static bool authenticate_fields(json::Document& document,
                                             injected_seconds))
         return false;
     // Authentication wrote one complete identity object. Extend only on success.
-    --output.len;
+    range_int<1, kI64ExclusiveEnd> output_length;
+    if (!output_length.try_set(output.len)) return false;
+    const auto shortened = output_length - kOne;
+    output.len = shortened.value();
     output.text(lit_str(",\"remaining\":"));
     if (!json::quote({remaining, remaining_length}, output)) return false;
     output.put('}');

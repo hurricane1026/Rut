@@ -6,7 +6,9 @@
 #include "rut/runtime/access_log_live_producer.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
+#include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/drain.h"
+#include "rut/runtime/epoch_pin.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/http2_conn.h"
@@ -30,7 +32,6 @@
 
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 namespace rut {
@@ -40,12 +41,6 @@ namespace kqueue_yield {
 // Shared max-conn constant: both YieldHeap and KqueueEventLoop derive
 // their sizes from this single source so they can't drift.
 static constexpr u32 kMaxConns = 16384;
-
-inline u64 monotonic_ns() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<u64>(ts.tv_sec) * 1'000'000'000ull + static_cast<u64>(ts.tv_nsec);
-}
 
 // Min-heap of pending JIT yield deadlines. The heap's top entry determines
 // when the one-shot yield timer must fire next. Entries are tagged with the
@@ -64,6 +59,8 @@ struct YieldHeap {
     // Derived from the shared kqueue_yield::kMaxConns so the heap and
     // KqueueEventLoop always agree on capacity.
     static constexpr u32 kCap = kMaxConns + 256;
+    using Index = range_int<0, kCap>;
+    using Count = range_int<0, __int128_t{kCap} + 1>;
     Entry entries[kCap];
     i64 size = 0;
 
@@ -72,10 +69,11 @@ struct YieldHeap {
     const Entry& top() const { return entries[0]; }
 
     bool push(u64 deadline_ns, u32 handler_gen, u32 conn_id) {
-        if (size >= kCap) return false;
-        i64 i = size++;
-        entries[i] = {deadline_ns, handler_gen, conn_id};
-        sift_up(i);
+        Index position;
+        if (!position.try_set(size)) return false;
+        position.at(entries) = {deadline_ns, handler_gen, conn_id};
+        size = (position + range_constant<1>()).value();
+        sift_up(position);
         return true;
     }
 
@@ -84,19 +82,23 @@ struct YieldHeap {
     }
 
     void pop() {
-        if (size == 0) return;
-        entries[0] = entries[--size];
+        Count count;
+        if (!count.try_set(size)) RUT_TRAP("kqueue yield heap count exceeds capacity");
+        if (count == 0) return;
+        const auto remaining = count.max(range_constant<1>()) - range_constant<1>();
+        entries[0] = remaining.at(entries);
+        size = remaining.value();
         yield_heap::sift_down(entries, size, 0);
     }
 
 private:
-    void sift_up(i64 i) {
+    void sift_up(Index i) {
         while (i > 0) {
-            i64 parent = (i - 1) / 2;
-            if (entries[parent].deadline_ns <= entries[i].deadline_ns) break;
-            Entry tmp = entries[parent];
-            entries[parent] = entries[i];
-            entries[i] = tmp;
+            const auto parent = (i.max(range_constant<1>()) - range_constant<1>()).divided_by<2>();
+            if (parent.at(entries).deadline_ns <= i.at(entries).deadline_ns) break;
+            const Entry saved = parent.at(entries);
+            parent.at(entries) = i.at(entries);
+            i.at(entries) = saved;
             i = parent;
         }
     }
@@ -168,6 +170,7 @@ public:
     ConnGenerationTable conn_generations;
     u32 free_stack[kMaxConns];
     u32 free_top;
+    ConnectionSlotCount handler_retired_count;
 
     u32 keepalive_timeout = kDefaultKeepaliveTimeout;
     u32 upstream_timeout = kDefaultUpstreamTimeout;
@@ -232,13 +235,21 @@ public:
         control = nullptr;
         epoch = nullptr;
         jit_code_ptr = nullptr;
-        free_top = kMaxConns;
+        free_top = 0;
+        handler_retired_count = {};
         timer.init();
+        constexpr auto kCapacity = ConnectionSlotCount::constant<kMaxConns>();
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = static_cast<u8>(id);
-            free_stack[i] = i;
+            // The resident Connection retains its handler generation across reset().
+            publish_reclaimed_connection_slot(free_stack,
+                                              &free_top,
+                                              handler_retired_count,
+                                              kCapacity,
+                                              checked_connection_slot(i, kMaxConns),
+                                              range_int{conns[i].handler_gen});
         }
         // Reserve six ordinary slices and one complete bounded response chain
         // per admitted connection. Storage is lazy and VA-reserved.
@@ -375,16 +386,8 @@ public:
         }
     }
 
-    void epoch_enter() {
-        if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
-    }
-    void epoch_leave() {
-        if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
-    }
+    void epoch_enter() { advance_shard_epoch(epoch); }
+    void epoch_leave() { advance_shard_epoch(epoch); }
 
     void shutdown() {
         this->dynamic_timers.clear();
@@ -413,7 +416,12 @@ public:
         backend.wake();
     }
 
-    u32 active_count() const { return kMaxConns - free_top; }
+    decltype(free_top) active_count() const {
+        const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
+        const auto available = checked_connection_count(free_top, capacity.value());
+        return active_connection_count(capacity, available, handler_retired_count)
+            .template to<decltype(free_top)>();
+    }
 
     // Allocatable Connection slots remaining. Used by start_health_probe to
     // keep a reserve for real client accepts (kqueue frees slots synchronously,
@@ -556,6 +564,7 @@ public:
     // --- CRTP implementations (no if constexpr — kqueue only) ---
 
     Connection* alloc_conn_impl() {
+        const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
         if (free_top == 0) return nullptr;
         SliceLease rs = pool.alloc_lease();
         if (!rs) return nullptr;
@@ -567,7 +576,8 @@ public:
         decltype(Connection::id) id = 0;
         bool acquired = false;
         while (free_top != 0) {
-            id = free_stack[--free_top];
+            id = pop_connection_slot(free_stack, &free_top, capacity)
+                     .template to<decltype(Connection::id)>();
             if (conn_generations.acquire(id)) {
                 acquired = true;
                 break;
@@ -601,6 +611,7 @@ public:
     }
 
     void free_conn_impl(Connection& c) {
+        const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
@@ -622,7 +633,13 @@ public:
         c.h2.release(h2_pool);
         backend.quarantine_upstream_episode_on_slot_release(cid);
         c.reset();
-        if (!gen_exhausted) free_stack[free_top++] = cid;
+        if (!gen_exhausted)
+            publish_reclaimed_connection_slot(free_stack,
+                                              &free_top,
+                                              handler_retired_count,
+                                              capacity,
+                                              checked_connection_slot(cid, kMaxConns),
+                                              range_int{c.handler_gen});
     }
 
     bool submit_recv_impl(Connection& c) {
@@ -748,8 +765,7 @@ public:
         // full would keep waking us on EVFILT_READ for no work. Suspend
         // recv interest until the next submit_recv rearms it.
         backend.pause_recv(conn.id);
-        u64 now = kqueue_yield::monotonic_ns();
-        u64 deadline = now + static_cast<u64>(ms) * 1'000'000ull;
+        const u64 deadline = deadline_after(rut::monotonic_ns(), ms);
         if (yield_heap.push(deadline, conn.handler_gen, conn.id)) {
             conn.yield_armed = true;
             rearm_yield_timer();
@@ -786,7 +802,6 @@ public:
     void disarm_yield_timer(Connection& conn) {
         if (!conn.yield_armed) return;
         conn.yield_armed = false;
-        conn.yield_timer_gen++;
         timer.remove(&conn);
         if (yield_heap.remove_by_conn(conn.id) > 0) rearm_yield_timer();
     }
@@ -799,7 +814,11 @@ public:
     [[nodiscard]] bool arm_throttle_timer(Connection& conn, u64 delay_ns) {
         if (!conn.ws_shutdown_deadline_armed)
             timer.remove(&conn);  // precise timer owns the wakeup; off the keepalive wheel
-        u64 deadline = kqueue_yield::monotonic_ns() + delay_ns;
+        const u64 deadline = [&] [[nodiscard]] () -> u64 {
+            u64 sum;
+            if (add_overflow(rut::monotonic_ns(), delay_ns, &sum)) return UINT64_MAX;
+            return sum;
+        }();
         if (yield_heap.push(deadline, conn.handler_gen, conn.id)) {
             rearm_yield_timer();
             return true;
@@ -812,7 +831,7 @@ public:
     // whose handler_gen no longer matches — the slot was closed and reused before
     // the timer fired).
     void drain_yield_heap() {
-        u64 now = kqueue_yield::monotonic_ns();
+        u64 now = rut::monotonic_ns();
         while (!yield_heap.empty() && yield_heap.top().deadline_ns <= now) {
             auto entry = yield_heap.top();
             yield_heap.pop();

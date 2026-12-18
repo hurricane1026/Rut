@@ -1,5 +1,6 @@
 #include "rut/jit/codegen.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -12,6 +13,7 @@
 #include "rut/compiler/verifier.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/net_client.h"
@@ -28,14 +30,16 @@
 
 namespace rut::jit {
 
+using LlvmCount = decltype(LLVMCountParamTypes(LLVMTypeRef{}));
+
 u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     if (!out || out_size == 0) return 0;
 
     static constexpr char kPrefix[] = "handler_";
     const i64 kOutSize = range_int{out_size}.value();
-    i64 pos = 0;
-    while (kPrefix[pos] && pos + 1 < kOutSize) {
-        out[pos] = kPrefix[pos];
+    range_int<0, 256> pos;
+    while (kPrefix[pos.index()] && (pos + range_constant<1>()).value() < kOutSize) {
+        out[pos.index()] = kPrefix[pos.index()];
         pos++;
     }
 
@@ -43,12 +47,10 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     if (kOutSize > 1) max_pos = kOutSize - 2;
     if (max_pos > 254) max_pos = 254;
     for (i64 i = 0; i < name.len.value() && pos < max_pos; i++) {
-        out[pos++] = name.ptr[i];
+        out[(pos++).index()] = name.ptr[i];
     }
-    out[pos] = '\0';
-    decltype(out_size) written = 0;
-    if (!range_int{pos}.to(&written)) return 0;
-    return written;
+    out[pos.index()] = '\0';
+    return pos.to<decltype(out_size)>();
 }
 
 // ── Codegen Context ────────────────────────────────────────────────
@@ -172,7 +174,7 @@ struct Ctx {
     u32* call_frame_fields = nullptr;
     LLVMValueRef* call_phi_incoming = nullptr;
     LLVMValueRef call_dispatch = nullptr;
-    u32 call_state = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> call_state;
     u32 current_block = 0;
 
     // Cache for map_type: LLVM literal structs (Optional<composite>, Struct
@@ -187,7 +189,7 @@ struct Ctx {
         LLVMTypeRef value;
     };
     TypeCacheEntry type_cache[kMaxCachedTypes];
-    u32 type_cache_count;
+    range_int<0, kMaxCachedTypes + 1> type_cache_count;
     u32 regex_module_id;
     u32 regex_count;
     struct RegexGlobalEntry {
@@ -199,6 +201,12 @@ struct Ctx {
     u32 regex_global_count;
     u32 regex_global_cap;
     bool failed = false;
+
+    [[nodiscard]] bool advance_call_state() {
+        if (call_state.try_set((call_state + range_constant<1>()).value())) return true;
+        failed = true;
+        return false;
+    }
 
     void init_types() {
         i1_ty = LLVMInt1TypeInContext(llvm_ctx);
@@ -908,9 +916,15 @@ struct Ctx {
             }
         }
 
+        range_int<0, UINT32_MAX> symbol_slot;
+        if (!symbol_slot.try_set(regex_count)) {
+            failed = true;
+            return LLVMGetUndef(ptr_ty);
+        }
+        const auto id = symbol_slot.to<decltype(regex_count)>();
+        regex_count = (symbol_slot + range_constant<1>()).to<decltype(regex_count)>();
         char pattern_name[96];
         char db_name[96];
-        const u32 id = regex_count++;
         snprintf(pattern_name,
                  sizeof(pattern_name),
                  capture ? "__rut_capture_pattern_%u_%u" : "__rut_regex_pattern_%u_%u",
@@ -932,16 +946,25 @@ struct Ctx {
 
         LLVMValueRef db_global = LLVMAddGlobal(llvm_mod, ptr_ty, db_name);
         LLVMSetLinkage(db_global, LLVMExternalLinkage);
-        if (regex_global_count == regex_global_cap) {
-            u32 new_cap = regex_global_cap ? regex_global_cap * 2 : 32;
-            void* p = realloc(regex_globals, sizeof(RegexGlobalEntry) * new_cap);
+        const auto count = range_int{regex_global_count};
+        if (count == regex_global_cap) {
+            range_int<1, __int128_t{UINT32_MAX} + 1> next_cap;
+            const auto doubled = range_int{regex_global_cap}.scaled_by<2>();
+            void* p = nullptr;
+            if (next_cap.try_set(regex_global_cap == 0 ? 32 : doubled.value())) {
+                const auto bytes = next_cap.scaled_by<sizeof(RegexGlobalEntry)>().to_u64();
+                if (bytes <= SIZE_MAX) p = realloc(regex_globals, bytes);
+            }
             if (p) {
                 regex_globals = static_cast<RegexGlobalEntry*>(p);
-                regex_global_cap = new_cap;
+                regex_global_cap = next_cap.to<decltype(regex_global_cap)>();
             }
         }
-        if (regex_global_count < regex_global_cap) {
-            regex_globals[regex_global_count++] = {pattern, db_global, capture};
+        range_int<1, __int128_t{UINT32_MAX} + 1> appended;
+        if (appended.try_set_at_most(count + range_constant<1>(), range_int{regex_global_cap})) {
+            const auto slot = appended - range_constant<1>();
+            regex_globals[slot.index()] = {pattern, db_global, capture};
+            regex_global_count = appended.to<decltype(regex_global_count)>();
         }
         return LLVMBuildLoad2(builder, ptr_ty, db_global, "regex.db");
     }
@@ -1053,14 +1076,14 @@ struct Ctx {
 
     LLVMTypeRef cache_type(const rir::Type* ty, LLVMTypeRef t) {
         if (type_cache_count < kMaxCachedTypes) {
-            type_cache[type_cache_count++] = {ty, t};
+            type_cache[(type_cache_count++).index()] = {ty, t};
         }
         return t;
     }
 
     LLVMTypeRef map_type(const rir::Type* ty) {
         if (!ty) return void_ty;
-        for (u32 i = 0; i < type_cache_count; i++) {
+        for (i64 i = 0; i < type_cache_count.value(); i++) {
             if (type_cache[i].key == ty) return type_cache[i].value;
         }
         switch (ty->kind) {
@@ -1796,7 +1819,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::CtxLoadSlotScalar:
         case rir::Opcode::CtxStoreSlotScalar: {
-            const auto slot = static_cast<u32>(inst.imm.i32_val);
+            range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
+            if (!slot.try_set(inst.imm.i32_val)) RUT_TRAP("invalid JIT persistent scalar slot");
             auto off =
                 LLVMConstInt(c.i32_ty, static_cast<u32>(offsetof(HandlerCtx, slot_count)), 0);
             auto count_ptr =
@@ -1806,11 +1830,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto id = load ? inst.result : inst.operands[0];
             auto type = c.cur_fn->values[id.id].type;
             auto ty = c.map_type(type);
-            const auto last = slot + (type->kind == rir::TypeKind::Int ? 1u : 0u);
-            auto available = LLVMBuildICmp(
-                c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, last, 0), "frame.available");
-            const auto byte_offset = sizeof(HandlerCtx) + slot * sizeof(u64);
-            off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            auto last = slot;
+            if (type->kind == rir::TypeKind::Int &&
+                !last.try_set((slot + range_constant<1>()).value()))
+                RUT_TRAP("JIT persistent scalar exceeds the handler frame");
+            auto available = LLVMBuildICmp(c.builder,
+                                           LLVMIntUGT,
+                                           count,
+                                           LLVMConstInt(c.i32_ty, last.to_u64(), 0),
+                                           "frame.available");
+            const auto byte_offset =
+                range_constant<sizeof(HandlerCtx)>() + slot.scaled_by<sizeof(u64)>();
+            off = LLVMConstInt(c.i64_ty, byte_offset.to_u64(), 0);
             auto ptr = LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "frame.slot.ptr");
             auto selected =
                 LLVMBuildSelect(c.builder, available, ptr, c.ctx_store_sink, "frame.safe.ptr");
@@ -1843,8 +1874,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef has_slot = LLVMBuildICmp(
                 c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, slot, 0), "ctx.has.slot");
 
-            const u32 byte_offset = u32{sizeof(HandlerCtx)} + slot * 8u;
-            LLVMValueRef off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            const auto byte_offset =
+                range_constant<sizeof(HandlerCtx)>() + range_int{slot}.scaled_by<sizeof(u64)>();
+            LLVMValueRef off = LLVMConstInt(c.i64_ty, byte_offset.to_u64(), 0);
             LLVMValueRef ptr =
                 LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "ctx.slot.ptr");
             LLVMTypeRef slot_i64_ptr_ty = LLVMPointerType(c.i64_ty, 0);
@@ -2504,11 +2536,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::SignedRequestValid: {
             LLVMValueRef args[15];
             args[0] = c.get_value(inst.operand(0));
-            for (u32 i = 1; i < 8; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                args[1 + size_t{i - 1} * 2] =
+            for (const auto i : checked_index_range<7>::constant<7>()) {
+                LLVMValueRef value =
+                    c.get_value(inst.operand((i + range_constant<1>()).to<unsigned>()));
+                const auto pair = i.scaled_by<2>();
+                (pair + range_constant<1>()).at(args) =
                     LLVMBuildExtractValue(c.builder, value, 0, "signed_request.ptr");
-                args[2 + size_t{i - 1} * 2] =
+                (pair + range_constant<2>()).at(args) =
                     LLVMBuildExtractValue(c.builder, value, 1, "signed_request.len");
             }
             LLVMValueRef fn = c.get_signed_request_valid();
@@ -2744,10 +2778,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "string.output.len");
             LLVMValueRef args[11]{};
             LLVMTypeRef types[11]{};
-            u32 count = 0;
+            range_int<0, 12> count;
             const auto add = [&](LLVMValueRef value, LLVMTypeRef type) {
-                args[count] = value;
-                types[count++] = type;
+                range_int<1, 12> next;
+                if (!next.try_set((count + range_constant<1>()).value()))
+                    RUT_TRAP("string helper argument count exceeds ABI capacity");
+                const auto index = next - range_constant<1>();
+                index.at(args) = value;
+                index.at(types) = type;
+                count = next;
             };
             const auto add_text = [&](LLVMValueRef value) {
                 add(LLVMBuildExtractValue(c.builder, value, 0, "string.ptr"), c.ptr_ty);
@@ -2765,10 +2804,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             add(ptr, c.ptr_ty);
             add(len, c.ptr_ty);
             const char* name = regex ? "rut_helper_regex_replace" : "rut_helper_str_transform";
-            const auto type = LLVMFunctionType(c.i8_ty, types, count, 0);
+            const auto type = LLVMFunctionType(c.i8_ty, types, count.to<LlvmCount>(), 0);
             auto helper = LLVMGetNamedFunction(c.llvm_mod, name);
             if (!helper) helper = LLVMAddFunction(c.llvm_mod, name, type);
-            const auto state = LLVMBuildCall2(c.builder, type, helper, args, count, "string.has");
+            const auto state =
+                LLVMBuildCall2(c.builder, type, helper, args, count.to<LlvmCount>(), "string.has");
             auto opt = LLVMGetUndef(c.opt_str_ty);
             opt = LLVMBuildInsertValue(c.builder, opt, state, 0, "string.optional.has");
             opt = LLVMBuildInsertValue(c.builder,
@@ -2944,11 +2984,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef a = c.get_value(inst.operands[0]);
             LLVMValueRef n = c.get_value(inst.operands[1]);
             LLVMTypeRef w = LLVMTypeOf(a);
-            const auto width = LLVMGetIntTypeWidth(w);
+            range_int<1, 129> width;
+            if (!width.try_set(LLVMGetIntTypeWidth(w))) {
+                c.failed = true;
+                break;
+            }
+            const auto last_bit = width - range_constant<1>();
             LLVMValueRef in_range = LLVMBuildICmp(
-                c.builder, LLVMIntULT, n, LLVMConstInt(w, width, 0), "bit.shift.inrange");
+                c.builder, LLVMIntULT, n, LLVMConstInt(w, width.to_u64(), 0), "bit.shift.inrange");
             LLVMValueRef safe_n = LLVMBuildSelect(
-                c.builder, in_range, n, LLVMConstInt(w, width - 1, 0), "bit.shift.n");
+                c.builder, in_range, n, LLVMConstInt(w, last_bit.to_u64(), 0), "bit.shift.n");
             if (inst.op == rir::Opcode::BitShl) {
                 LLVMValueRef shifted = LLVMBuildShl(c.builder, a, safe_n, "bit.shl.raw");
                 LLVMValueRef r =
@@ -2963,8 +3008,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     break;
                 }
                 LLVMValueRef shifted = LLVMBuildAShr(c.builder, a, safe_n, "bit.shr.raw");
-                LLVMValueRef sign_fill =
-                    LLVMBuildAShr(c.builder, a, LLVMConstInt(w, width - 1, 0), "bit.shr.sign");
+                LLVMValueRef sign_fill = LLVMBuildAShr(
+                    c.builder, a, LLVMConstInt(w, last_bit.to_u64(), 0), "bit.shr.sign");
                 LLVMValueRef r =
                     LLVMBuildSelect(c.builder, in_range, shifted, sign_fill, "bit.shr");
                 c.set_value(inst.result, r);
@@ -3078,8 +3123,14 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto ty = LLVMTypeOf(a);
             auto zero = LLVMConstNull(ty);
             auto one = LLVMConstInt(ty, 1, 0);
+            range_int<1, 129> width;
+            if (!width.try_set(LLVMGetIntTypeWidth(ty))) {
+                c.failed = true;
+                break;
+            }
+            const auto sign_bit = width - range_constant<1>();
             auto min = LLVMBuildShl(
-                c.builder, one, LLVMConstInt(ty, LLVMGetIntTypeWidth(ty) - 1, 0), "arith.minimum");
+                c.builder, one, LLVMConstInt(ty, sign_bit.to_u64(), 0), "arith.minimum");
             auto is_zero = LLVMBuildICmp(c.builder, LLVMIntEQ, b, zero, "arith.zero");
             if (c.is_unsigned_operand(inst.operands[0])) {
                 auto safe_b = LLVMBuildSelect(c.builder, is_zero, one, b, "arith.safe.divisor");
@@ -3151,14 +3202,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef offsets[16]{};
             LLVMValueRef path[10]{};
             path[0] = LLVMConstInt(c.i32_ty, 0, 0);
-            u32 strings = 0;
+            range_int<0, 17> strings;
             const auto describe = [&](auto&& self, const rir::Type* type, u32 depth) -> bool {
                 if (depth >= 10) return false;
                 if (type->kind == rir::TypeKind::Str) {
-                    if (strings == 16) return false;
+                    range_int<1, 17> next;
+                    if (!next.try_set((strings + range_constant<1>()).value())) return false;
                     const auto address =
                         LLVMConstGEP2(element_type, LLVMConstNull(c.ptr_ty), path, depth);
-                    offsets[strings++] = LLVMConstPtrToInt(address, c.i32_ty);
+                    (next - range_constant<1>()).at(offsets) = LLVMConstPtrToInt(address, c.i32_ty);
+                    strings = next;
                 } else if (type->kind == rir::TypeKind::Struct) {
                     for (u32 i = 0; i < type->struct_def->field_count; ++i) {
                         path[depth] = LLVMConstInt(c.i32_ty, i, 0);
@@ -3172,10 +3225,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // Shapes with excessive text leaves fail allocation without
             // constructing a malformed descriptor or partially visible array.
             const bool described = describe(describe, element, 1);
-            if (described && strings) {
-                const auto type = LLVMArrayType(c.i32_ty, strings);
+            if (described && strings != 0) {
+                const auto type = LLVMArrayType(c.i32_ty, strings.to<LlvmCount>());
                 offset_pointer = LLVMAddGlobal(c.llvm_mod, type, "collect.string.offsets");
-                LLVMSetInitializer(offset_pointer, LLVMConstArray(c.i32_ty, offsets, strings));
+                LLVMSetInitializer(offset_pointer,
+                                   LLVMConstArray(c.i32_ty, offsets, strings.to<LlvmCount>()));
                 LLVMSetGlobalConstant(offset_pointer, 1);
                 LLVMSetLinkage(offset_pointer, LLVMPrivateLinkage);
             }
@@ -3189,7 +3243,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildIntCast2(c.builder, LLVMSizeOf(element_type), c.i32_ty, 0, ""),
                 LLVMConstInt(c.i32_ty, inst.imm.i32_val, 0),
                 offset_pointer,
-                LLVMConstInt(c.i32_ty, described ? strings : 17, 0)};
+                LLVMConstInt(c.i32_ty, described ? strings.to_u64() : 17, 0)};
             const auto pointer =
                 LLVMBuildCall2(c.builder, type, helper, arguments, 6, "collect.new");
             const auto has = LLVMBuildICmp(
@@ -3533,13 +3587,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             const auto bytes_read = json::bytes_read_spec(kJsonOp);
             if (bytes_read.width) {
+                checked_index_range<8> positions;
+                if (!decltype(positions)::try_make(bytes_read.width, &positions) ||
+                    positions.size() == 0)
+                    RUT_TRAP("invalid JIT bytes read width");
+                const auto last_position = positions.size() - range_constant<1>();
                 auto bytes = c.get_value(inst.operands[0]);
                 auto index = c.get_value(inst.operands[1]);
                 if (LLVMTypeOf(index) == c.i32_ty)
                     index = LLVMBuildSExt(c.builder, index, c.i64_ty, "bytes.index.wide");
                 auto pointer = LLVMBuildExtractValue(c.builder, bytes, 0, "bytes.ptr");
                 auto length = LLVMBuildExtractValue(c.builder, bytes, 1, "bytes.len");
-                auto width = LLVMConstInt(c.i64_ty, bytes_read.width, 0);
+                auto width = LLVMConstInt(c.i64_ty, positions.size().to_u64(), 0);
                 auto enough = LLVMBuildICmp(c.builder, LLVMIntUGE, length, width, "bytes.enough");
                 auto last = LLVMBuildSub(c.builder, length, width, "bytes.last");
                 auto in_bounds = LLVMBuildICmp(c.builder, LLVMIntULE, index, last, "bytes.bounds");
@@ -3570,17 +3629,21 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     LLVMBuildGEP2(c.builder, c.i8_ty, pointer, &index, 1, "bytes.address");
                 auto integer_type = bytes_read.wide ? c.i64_ty : c.i32_ty;
                 auto number = LLVMConstInt(integer_type, 0, 0);
-                for (u32 i = 0; i < bytes_read.width; ++i) {
-                    auto byte_offset = LLVMConstInt(c.i32_ty, i, 0);
+                for (auto position : positions) {
+                    auto byte_offset = LLVMConstInt(c.i32_ty, position.to_u64(), 0);
                     auto byte_address = LLVMBuildGEP2(
                         c.builder, c.i8_ty, address, &byte_offset, 1, "bytes.byte.address");
                     auto byte = LLVMBuildLoad2(c.builder, c.i8_ty, byte_address, "bytes.byte");
                     auto octet = LLVMBuildZExt(c.builder, byte, integer_type, "bytes.octet");
-                    const u32 shift = (bytes_read.little_endian ? i : bytes_read.width - i - 1) * 8;
-                    if (shift)
+                    auto shift_position = position;
+                    if (!bytes_read.little_endian &&
+                        !shift_position.try_set((last_position - position).value()))
+                        RUT_TRAP("invalid JIT bytes read shift position");
+                    const auto shift = shift_position.scaled_by<8>();
+                    if (shift != 0)
                         octet = LLVMBuildShl(c.builder,
                                              octet,
-                                             LLVMConstInt(integer_type, shift, 0),
+                                             LLVMConstInt(integer_type, shift.to_u64(), 0),
                                              "bytes.shifted");
                     number = LLVMBuildOr(c.builder, number, octet, "bytes.number");
                 }
@@ -3625,11 +3688,18 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 const bool closing = kJsonOp == json::Op::NetClose || releasing;
                 const bool sending = kJsonOp == json::Op::NetSend;
                 const bool scalar_result = opening || sending;
+                constexpr auto first_net_op = range_constant<u8(json::Op::NetTcp)>();
+                range_int<first_net_op.value(), u8(json::Op::NetClose) + 1> net_op;
+                if (!releasing && !net_op.try_set(u8(kJsonOp))) {
+                    c.failed = true;
+                    break;
+                }
+                if (!c.advance_call_state()) break;
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
                 auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.poll");
                 auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.pending");
                 auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "net.ready");
-                const u32 state = ++c.call_state;
+                const auto state = c.call_state.to_u64();
                 LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
                 LLVMBuildBr(c.builder, poll);
                 LLVMPositionBuilderAtEnd(c.builder, poll);
@@ -3663,8 +3733,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     c.param_conn,
                     LLVMConstInt(
                         c.i32_ty,
-                        releasing ? static_cast<u32>(rut::NetOp::Release)
-                                  : static_cast<u32>(kJsonOp) - static_cast<u32>(json::Op::NetTcp),
+                        releasing ? u8(rut::NetOp::Release) : (net_op - first_net_op).to_u64(),
                         0),
                     handle,
                     opening || sending ? LLVMBuildExtractValue(c.builder, data, 0, "net.data")
@@ -3737,12 +3806,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (kJsonOp == json::Op::HttpCall || kJsonOp == json::Op::JwtIssueRs256Async ||
                 kJsonOp == json::Op::JwtReissueRs256Async) {
+                if (!c.advance_call_state()) break;
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
                 auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.poll");
                 auto pending =
                     LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.pending");
                 auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.call.ready");
-                const u32 state = ++c.call_state;
+                const auto state = c.call_state.to_u64();
                 LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
                 LLVMBuildBr(c.builder, poll);
                 LLVMPositionBuilderAtEnd(c.builder, poll);
@@ -3879,24 +3949,37 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 kJsonOp == json::Op::JwtIssueHs256WithIdAndScope) {
                 const bool kWithId = kJsonOp != json::Op::JwtIssueHs256;
                 const bool kWithScope = kJsonOp == json::Op::JwtIssueHs256WithIdAndScope;
-                const u32 kStringCount = kWithScope ? 6u : (kWithId ? 5u : 4u);
-                const u32 kTtlIndex = 2u + kStringCount * 2u;
-                const u32 kParamCount = kTtlIndex + 4u;
+                range_int<4, 7> string_count;
+                if (kWithScope)
+                    string_count = range_constant<6>();
+                else if (kWithId)
+                    string_count = range_constant<5>();
+                const auto ttl = range_constant<2>() + string_count.scaled_by<2>();
+                const auto has = ttl + range_constant<1>();
+                const auto ptr = ttl + range_constant<2>();
+                const auto len = ttl + range_constant<3>();
+                const auto param_count = (ttl + range_constant<4>()).to<unsigned>();
+                checked_index_range<6> strings;
+                if (!decltype(strings)::try_make(string_count.value(), &strings)) {
+                    c.failed = true;
+                    break;
+                }
                 LLVMValueRef output_has = LLVMBuildAlloca(c.builder, c.i8_ty, "jwt.issue.has");
                 LLVMValueRef output_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "jwt.issue.ptr");
                 LLVMValueRef output_len = LLVMBuildAlloca(c.builder, c.i64_ty, "jwt.issue.len");
                 LLVMTypeRef params[18]{};
                 params[0] = c.ptr_ty;
                 params[1] = c.ptr_ty;
-                for (u32 i = 0; i < kStringCount; ++i) {
-                    params[2 + i * 2] = c.ptr_ty;
-                    params[3 + i * 2] = c.i64_ty;
+                for (const auto i : strings) {
+                    const auto pair = i.scaled_by<2>();
+                    (pair + range_constant<2>()).at(params) = c.ptr_ty;
+                    (pair + range_constant<3>()).at(params) = c.i64_ty;
                 }
-                params[kTtlIndex] = c.i32_ty;
-                params[kTtlIndex + 1] = c.ptr_ty;
-                params[kTtlIndex + 2] = c.ptr_ty;
-                params[kTtlIndex + 3] = c.ptr_ty;
-                LLVMTypeRef type = LLVMFunctionType(c.void_ty, params, kParamCount, 0);
+                ttl.at(params) = c.i32_ty;
+                has.at(params) = c.ptr_ty;
+                ptr.at(params) = c.ptr_ty;
+                len.at(params) = c.ptr_ty;
+                LLVMTypeRef type = LLVMFunctionType(c.void_ty, params, param_count, 0);
                 const char* helper_name = kWithScope
                                               ? "rut_helper_jwt_issue_hs256_with_id_and_scope"
                                               : (kWithId ? "rut_helper_jwt_issue_hs256_with_id"
@@ -3904,19 +3987,19 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMValueRef helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
                 LLVMValueRef args[18] = {c.param_conn, c.param_arena};
-                for (u32 i = 0; i < kStringCount + 1; ++i) {
-                    LLVMValueRef value = c.get_value(inst.operand(i));
-                    if (i < kStringCount) {
-                        args[2 + i * 2] = LLVMBuildExtractValue(c.builder, value, 0, "jwt.arg.ptr");
-                        args[3 + i * 2] = LLVMBuildExtractValue(c.builder, value, 1, "jwt.arg.len");
-                    } else {
-                        args[kTtlIndex] = value;
-                    }
+                for (const auto i : strings) {
+                    const auto pair = i.scaled_by<2>();
+                    LLVMValueRef value = c.get_value(inst.operand(i.to<unsigned>()));
+                    (pair + range_constant<2>()).at(args) =
+                        LLVMBuildExtractValue(c.builder, value, 0, "jwt.arg.ptr");
+                    (pair + range_constant<3>()).at(args) =
+                        LLVMBuildExtractValue(c.builder, value, 1, "jwt.arg.len");
                 }
-                args[kTtlIndex + 1] = output_has;
-                args[kTtlIndex + 2] = output_ptr;
-                args[kTtlIndex + 3] = output_len;
-                LLVMBuildCall2(c.builder, type, helper, args, kParamCount, "");
+                ttl.at(args) = c.get_value(inst.operand(string_count.to<unsigned>()));
+                has.at(args) = output_has;
+                ptr.at(args) = output_ptr;
+                len.at(args) = output_len;
+                LLVMBuildCall2(c.builder, type, helper, args, param_count, "");
                 LLVMValueRef result =
                     LLVMGetUndef(c.map_type(c.cur_fn->values[inst.result.id].type));
                 result =
@@ -3938,6 +4021,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                          2,
                                          "");
                 c.set_value(inst.result, result);
+                break;
+            }
+            checked_index_range<3> arguments;
+            if (!decltype(arguments)::try_make(inst.operand_count, &arguments)) {
+                c.failed = true;
                 break;
             }
             LLVMTypeRef params[] = {c.ptr_ty,
@@ -3975,12 +4063,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                    out_ptr,
                                    out_len,
                                    out_num};
-            for (u32 i = 0; i < inst.operand_count; ++i) {
-                auto val = c.get_value(inst.operands[i]);
-                const auto* ty = c.cur_fn->values[inst.operands[i].id].type;
+            for (const auto slot : arguments) {
+                const auto operand = slot.at(inst.operands);
+                auto val = c.get_value(operand);
+                const auto* ty = c.cur_fn->values[operand.id].type;
                 if (ty->kind == rir::TypeKind::Str) {
-                    args[3 + i * 2] = LLVMBuildExtractValue(c.builder, val, 0, "json.arg.ptr");
-                    args[4 + i * 2] = LLVMBuildExtractValue(c.builder, val, 1, "json.arg.len");
+                    const auto pair_offset = slot.scaled_by<2>();
+                    (range_constant<3>() + pair_offset).at(args) =
+                        LLVMBuildExtractValue(c.builder, val, 0, "json.arg.ptr");
+                    (range_constant<4>() + pair_offset).at(args) =
+                        LLVMBuildExtractValue(c.builder, val, 1, "json.arg.len");
                 } else if (ty->kind == rir::TypeKind::I64)
                     args[9] = val;
                 else if (ty->kind == rir::TypeKind::I32)
@@ -4035,6 +4127,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
         case rir::Opcode::HashDigest: {
+            checked_index_range<2> arguments;
+            if (!decltype(arguments)::try_make(inst.operand_count, &arguments)) {
+                c.failed = true;
+                break;
+            }
             LLVMValueRef has = LLVMBuildAlloca(c.builder, c.i8_ty, "hash.has");
             LLVMValueRef ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "hash.ptr");
             LLVMValueRef len = LLVMBuildAlloca(c.builder, c.i64_ty, "hash.len");
@@ -4045,11 +4142,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                      LLVMConstInt(c.i64_ty, 0, 0),
                                      LLVMConstNull(c.ptr_ty),
                                      LLVMConstInt(c.i64_ty, 0, 0)};
-            for (u32 i = 0; i < inst.operand_count; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                const u32 kOffset = 2 * i;
-                input[kOffset] = LLVMBuildExtractValue(c.builder, value, 0, "hash.input.ptr");
-                input[kOffset + 1] = LLVMBuildExtractValue(c.builder, value, 1, "hash.input.len");
+            for (const auto slot : arguments) {
+                LLVMValueRef value = c.get_value(slot.at(inst.operands));
+                const auto offset = slot.scaled_by<2>();
+                offset.at(input) = LLVMBuildExtractValue(c.builder, value, 0, "hash.input.ptr");
+                (offset + range_constant<1>()).at(input) =
+                    LLVMBuildExtractValue(c.builder, value, 1, "hash.input.len");
             }
             LLVMTypeRef available_params[] = {c.ptr_ty, c.ptr_ty};
             LLVMTypeRef available_type = LLVMFunctionType(c.i8_ty, available_params, 2, 0);
@@ -4609,8 +4707,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef count = LLVMBuildLoad2(c.builder, c.i32_ty, count_ptr, "ctx.slot.count");
             LLVMValueRef has_slot = LLVMBuildICmp(
                 c.builder, LLVMIntUGT, count, LLVMConstInt(c.i32_ty, slot, 0), "ctx.has.slot");
-            const u32 byte_offset = u32{sizeof(HandlerCtx)} + slot * 8u;
-            LLVMValueRef off = LLVMConstInt(c.i32_ty, byte_offset, 0);
+            const auto byte_offset =
+                range_constant<sizeof(HandlerCtx)>() + range_int{slot}.scaled_by<sizeof(u64)>();
+            LLVMValueRef off = LLVMConstInt(c.i64_ty, byte_offset.to_u64(), 0);
             LLVMValueRef ptr =
                 LLVMBuildGEP2(c.builder, c.i8_ty, c.param_ctx, &off, 1, "ctx.slot.ptr");
             LLVMTypeRef slot_ptr_ty = LLVMPointerType(c.i64_ty, 0);
@@ -4684,8 +4783,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             //   bits [16:32): body_idx
             //   bits [32:48): headers_idx — decode all three here.
             LLVMValueRef status;
-            u32 body_idx_imm = 0;
-            u32 headers_idx_imm = 0;
+            u16 body_idx_imm = 0;
+            u16 headers_idx_imm = 0;
             if (inst.operand_count > 0) {
                 status = c.get_value(inst.operands[0]);
                 if (LLVMTypeOf(status) != c.i32_ty) {
@@ -4700,8 +4799,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             } else {
                 const i64 packed = inst.imm.i64_val;
                 const u32 status_u = static_cast<u32>(packed & 0xffffu);
-                body_idx_imm = static_cast<u32>((packed >> 16) & 0xffffu);
-                headers_idx_imm = static_cast<u32>((packed >> 32) & 0xffffu);
+                body_idx_imm = bounded_remainder<65536>(packed >> 16).to<u16>();
+                headers_idx_imm = bounded_remainder<65536>(packed >> 32).to<u16>();
                 status = LLVMConstInt(c.i32_ty, status_u, 0);
             }
             LLVMValueRef action =
@@ -4727,7 +4826,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // codegen boundary fail-closed too: an unverified zero/negative/
             // wide value produces a Redirect with id 0, which dispatch rejects.
             const i64 raw_id = inst.imm.i32_val;
-            const u64 policy_id = (raw_id > 0 && raw_id <= 0xffff) ? static_cast<u64>(raw_id) : 0;
+            range_int<0, 65536> policy;
+            if (!policy.try_set(raw_id)) policy = range_constant<0>();
+            const auto policy_id = policy.to_u64();
             const u64 packed = static_cast<u64>(HandlerAction::Redirect) | (policy_id << 24);
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, packed, 0));
@@ -4927,11 +5028,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.failed = true;
                 break;
             }
+            if (!c.advance_call_state()) break;
             auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
             auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.poll");
             auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.pending");
             auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.race.ready");
-            const u64 state_u64 = ++c.call_state;
+            const u64 state_u64 = c.call_state.to_u64();
             LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state_u64, 0), poll);
             LLVMBuildBr(c.builder, poll);
             LLVMPositionBuilderAtEnd(c.builder, poll);
@@ -5258,10 +5360,13 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     c.call_frame = nullptr;
     c.call_frame_type = nullptr;
     c.call_dispatch = nullptr;
-    c.call_state = 0;
+    c.call_state = {};
     if (kHasCalls) {
-        c.call_frame_fields = maps.arena.alloc_array<u32>(fn.value_count);
-        c.call_phi_incoming = maps.arena.alloc_array<LLVMValueRef>(fn.value_count * 2);
+        range_int<0, rir::kCallLivenessMaxValueCount + 1> call_values;
+        if (!call_values.try_set(fn.value_count)) return false;
+        using CallFrameField = core::RemoveRef_t<decltype(c.call_frame_fields[0])>;
+        c.call_frame_fields = maps.arena.alloc_array<CallFrameField>(call_values);
+        c.call_phi_incoming = maps.arena.alloc_array<LLVMValueRef>(call_values.scaled_by<2>());
         if (!c.call_frame_fields || !c.call_phi_incoming ||
             !rir::call_live_values(fn, maps.arena, c.call_frame_fields))
             return false;
@@ -5275,15 +5380,15 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         fields[5] = c.i64_ty;
         fields[6] = c.i64_ty;
         fields[7] = c.i64_ty;
-        using CallFrameFieldIndex = u32;  // RUT_32BIT: ABI generated frame-field index.
-        CallFrameFieldIndex field_count = 8;
+        range_int<8, 1031> field_count;
         for (u32 vi = 0; vi < fn.value_count; ++vi) {
             if (c.call_frame_fields[vi] == 0) continue;
             if (field_count == 1030) return false;
-            c.call_frame_fields[vi] = field_count;
-            fields[field_count++] = c.map_type(fn.values[vi].type);
+            c.call_frame_fields[vi] = field_count.to<LlvmCount>();
+            fields[(field_count++).index()] = c.map_type(fn.values[vi].type);
         }
-        c.call_frame_type = LLVMStructTypeInContext(c.llvm_ctx, fields, field_count, 0);
+        c.call_frame_type =
+            LLVMStructTypeInContext(c.llvm_ctx, fields, field_count.to<LlvmCount>(), 0);
         auto entry = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.entry");
         LLVMMoveBasicBlockBefore(entry, c.block_map[fn.blocks[0].id.id]);
         auto dispatch = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.dispatch");
@@ -5343,12 +5448,12 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
                 ? fn.resume_blocks[0]
                 : (fn.state_zero_enters_entry ? fn.resume_terminal_block : fn.blocks[0].id.id);
         LLVMBasicBlockRef terminal_bb = c.block_map[terminal_block_id];
-        LLVMValueRef sw = LLVMBuildSwitch(
-            c.builder,
-            state,
-            terminal_bb,
-            fn.yield_count +
-                ((fn.state_zero_enters_entry || fn.has_explicit_resume_blocks) ? 1 : 0));
+        range_int<0, rir::Function::kMaxResumeBlocks> planned_yields;
+        if (!planned_yields.try_set(fn.yield_count)) return false;
+        const auto switch_cases = fn.state_zero_enters_entry || fn.has_explicit_resume_blocks
+                                      ? (planned_yields + range_constant<1>()).to<unsigned>()
+                                      : planned_yields.to<unsigned>();
+        LLVMValueRef sw = LLVMBuildSwitch(c.builder, state, terminal_bb, switch_cases);
         if (fn.has_explicit_resume_blocks) {
             for (u32 si = 0; si <= fn.yield_count && si < rir::Function::kMaxResumeBlocks; si++) {
                 LLVMAddCase(sw, LLVMConstInt(c.i16_ty, si, 0), c.block_map[fn.resume_blocks[si]]);
@@ -5363,18 +5468,17 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
              si < yield_count;
              si++) {
             char ylabel[24];
-            i64 lpos = 0;
-            const char* prefix = "yield_";
-            while (*prefix && lpos < range_constant<sizeof(ylabel) - 1>().value())
-                ylabel[lpos++] = *prefix++;
-            // minimal itoa for single-digit state indices; slice 0 limits wait_count <= 4
+            static constexpr char kPrefix[] = "yield_";
+            constexpr auto kPrefixLength = sizeof(kPrefix) - 1;
+            static_assert(kPrefixLength + 2 <= sizeof(ylabel));
+            __builtin_memcpy(ylabel, kPrefix, kPrefixLength);
             range_int<0, 10> digit;
             if (digit.try_set(si)) {
-                ylabel[lpos++] = (range_constant<'0'>() + digit).to<char>();
+                ylabel[kPrefixLength] = (range_constant<'0'>() + digit).to<char>();
             } else {
-                ylabel[lpos++] = '?';
+                ylabel[kPrefixLength] = '?';
             }
-            ylabel[lpos] = 0;
+            ylabel[kPrefixLength + 1] = 0;
             LLVMBasicBlockRef yield_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, ylabel);
             LLVMMoveBasicBlockBefore(yield_bb, terminal_bb);
             const u32 payload = fn.yield_payload ? fn.yield_payload[si] : 0;
@@ -5406,7 +5510,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     // edges are resolved separately, breaking loop-carried dependencies.
     auto* emitted = fn.block_cap <= 64 ? small_emitted : maps.arena.alloc_array<u8>(fn.block_count);
     if (!emitted) return false;
-    u32 emitted_count = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> emitted_count;
     const i64 block_count = range_int{fn.block_count}.value();
     while (emitted_count < fn.block_count) {
         bool progress = false;
@@ -5761,7 +5865,13 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
         if (!rir::password_prefix_valid(rir_mod.functions[i]) ||
             !rir::http_call_profile_valid(rir_mod.functions[i]))
             return {nullptr, nullptr, false};
-    static std::atomic<u32> next_regex_module_id{1};
+    static std::atomic<i64> next_regex_module_id{1};
+    auto observed_module_id = next_regex_module_id.load();
+    range_int<1, UINT32_MAX + 1LL> module_id;
+    do {
+        if (!module_id.try_set(observed_module_id)) return {nullptr, nullptr, false};
+    } while (!next_regex_module_id.compare_exchange_weak(
+        observed_module_id, (module_id + range_constant<1>()).value()));
     Ctx c{};
     c.ws_body_mode = ws_body_mode;
     c.source_module = &rir_mod;
@@ -5810,8 +5920,8 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_str_regex_match = nullptr;
     c.fn_str_trim_prefix = nullptr;
     c.cur_fn = nullptr;
-    c.type_cache_count = 0;
-    c.regex_module_id = next_regex_module_id.fetch_add(1);
+    c.type_cache_count = {};
+    c.regex_module_id = module_id.to<decltype(c.regex_module_id)>();
     c.regex_count = 0;
     c.regex_globals = nullptr;
     c.regex_global_count = 0;
@@ -5852,41 +5962,48 @@ CodegenResult codegen_ws_body(const rir::Module& rir_mod, LLVMContextRef shared_
 u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
     if (!out || out_size == 0) return 0;
     static constexpr char kPrefix[] = "ws_handler_";
-    const i64 kLimit = (range_int{out_size} - range_constant<1>()).value();
-    i64 pos = 0;
-    while (kPrefix[pos] && pos < kLimit) {
-        out[pos] = kPrefix[pos];
-        pos++;
+    range_int<1, UINT32_MAX + 1LL> size;
+    if (!size.try_set(out_size)) return 0;
+    const auto limit = size - range_constant<1>();
+    char digits[kFormatIntegerBufferSize];
+    const Str decimal = format_unsigned_integer(id, digits);
+    range_int<0, 22> pos;
+    range_int<0, 12> prefix_index;
+    constexpr auto kLastPrefix = range_constant<sizeof(kPrefix) - 2>();
+    while (prefix_index <= kLastPrefix.value() && pos.value() < limit.value()) {
+        const auto index = prefix_index.min(kLastPrefix);
+        out[pos.index()] = index.at(kPrefix);
+        const auto next_prefix = prefix_index + range_constant<1>();
+        const auto next_pos = pos + range_constant<1>();
+        if (!prefix_index.try_set(next_prefix.value()) || !pos.try_set(next_pos.value())) return 0;
     }
-    // Append the decimal id (digits produced in reverse, then reversed into place).
-    char digits[10];
-    i64 nd = 0;
-    u32 v = id;
-    do {
-        digits[nd++] = (range_constant<'0'>() + bounded_remainder<10>(v)).to<char>();
-        v /= 10;
-    } while (v != 0 && nd < 10);
-    for (i64 i = 0; i < nd && pos < kLimit; i++) out[pos++] = digits[nd - 1 - i];
-    out[pos] = '\0';
-    decltype(out_size) written = 0;
-    if (!range_int{pos}.to(&written)) return 0;
-    return written;
+    range_int<1, 11> digit_length;
+    if (!digit_length.try_set(decimal.len.value())) return 0;
+    const auto last_digit = digit_length - range_constant<1>();
+    range_int<0, 11> digit_index;
+    while (digit_index <= last_digit.value() && pos.value() < limit.value()) {
+        const auto index = digit_index.min(last_digit);
+        out[pos.index()] = decimal.ptr[index.index()];
+        const auto next_digit = digit_index + range_constant<1>();
+        const auto next_pos = pos + range_constant<1>();
+        if (!digit_index.try_set(next_digit.value()) || !pos.try_set(next_pos.value())) return 0;
+    }
+    out[pos.index()] = '\0';
+    return pos.to<decltype(out_size)>();
 }
 
 u32 format_ws_callback_symbol(u32 id, WsCallbackPhase phase, char* out, u32 out_size) {
     char message[64];
     const auto kLength = range_int{format_ws_handler_symbol(id, message, sizeof(message))};
-    const char* suffix = phase == WsCallbackPhase::Open    ? "_open"
-                         : phase == WsCallbackPhase::Close ? "_close"
-                                                           : "";
-    i64 extra = 0;
-    while (suffix[extra]) ++extra;
+    const Str suffix = phase == WsCallbackPhase::Open    ? lit_str("_open")
+                       : phase == WsCallbackPhase::Close ? lit_str("_close")
+                                                         : lit_str("");
     range_int<0, 8> extra_len;
-    if (!extra_len.try_set(extra)) return 0;
+    if (!extra_len.try_set(suffix.len.value())) return 0;
     const auto kTotal = kLength + extra_len;
     if (!out || range_int{out_size}.value() <= kTotal.value()) return 0;
     __builtin_memcpy(out, message, kLength.to_u64());
-    __builtin_memcpy(out + kLength.index(), suffix, (extra_len + range_constant<1>()).to_u64());
+    __builtin_memcpy(out + kLength.index(), suffix.ptr, (extra_len + range_constant<1>()).to_u64());
     decltype(out_size) written = 0;
     if (!kTotal.to(&written)) return 0;
     return written;
@@ -6052,13 +6169,14 @@ bool emit_ws_handler(LLVMModuleRef mod,
                      const WsLenGuardSpec* guards,
                      u32 guard_count,
                      u32 id) {
-    if (!mod || !ctx || default_verdict > 11 || guard_count > WsLenGuardSpec::kMaxConditions ||
-        (guard_count != 0 && !guards))
+    checked_index_range<WsLenGuardSpec::kMaxConditions> conditions;
+    if (!mod || !ctx || default_verdict > 11 ||
+        !decltype(conditions)::try_make(guard_count, &conditions) || (guard_count != 0 && !guards))
         return false;
     // A bounded forest, in postorder: every operand has exactly one parent. Validate
     // before recursive emission so malformed specs cannot create cycles or code expansion.
     u8 parents[WsLenGuardSpec::kMaxConditions]{};
-    u32 sequential_roots = 0;
+    range_int<0, WsLenGuardSpec::kMaxGuards + 2> sequential_roots;
     for (u32 i = 0; i < guard_count; i++) {
         if (guards[i].accessor > 37 || guards[i].cmp > 2 || guards[i].verdict == 3 ||
             guards[i].verdict > 11)
@@ -6087,15 +6205,15 @@ bool emit_ws_handler(LLVMModuleRef mod,
             const u32 kCount = guards[i].accessor == 37 ? 3u : 2u;
             for (u32 j = 0; j < kCount; ++j) {
                 const u32 kChild = kChildren[j];
-                if (kChild >= i || !guards[kChild].is_operand || ++parents[kChild] != 1)
-                    return false;
+                if (kChild >= i || !guards[kChild].is_operand || parents[kChild] != 0) return false;
+                parents[kChild] = 1;
             }
         }
         // Source clauses remain bounded by the frontend. Explicit forward roots
         // also represent specialized value alternatives within those clauses.
         if (!guards[i].is_operand && guards[i].pass_target == kWsControlNext &&
             guards[i].fail_target == kWsControlNext &&
-            ++sequential_roots > WsLenGuardSpec::kMaxGuards)
+            (++sequential_roots) > WsLenGuardSpec::kMaxGuards)
             return false;
     }
     const i64 total_guards = range_int{guard_count}.value();
@@ -6144,7 +6262,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
     // get-or-declare so we don't duplicate a decl the HTTP codegen already put in this module.
     LLVMTypeRef rx_params[3] = {ptr_ty, i64_ty, ptr_ty};
     LLVMTypeRef rx_fn_ty = LLVMFunctionType(i8_ty, rx_params, 3, 0);
-    u32 regex_seq = 0;
+    range_int<0, WsLenGuardSpec::kMaxConditions + 1> regex_seq;
 
     // Emit branches rather than eager boolean operations: RHS regex scans must not run
     // when the left operand already determines the result.
@@ -6485,8 +6603,16 @@ bool emit_ws_handler(LLVMModuleRef mod,
             // suffix keeps these distinct from the HTTP regex globals already in this module.
             char pat_name[96];
             char db_name[96];
-            snprintf(pat_name, sizeof(pat_name), "__rut_regex_pattern_ws%u_%u", id, regex_seq);
-            snprintf(db_name, sizeof(db_name), "__rut_regex_db_ws%u_%u", id, regex_seq);
+            snprintf(pat_name,
+                     sizeof(pat_name),
+                     "__rut_regex_pattern_ws%u_%u",
+                     id,
+                     regex_seq.to<decltype(id)>());
+            snprintf(db_name,
+                     sizeof(db_name),
+                     "__rut_regex_db_ws%u_%u",
+                     id,
+                     regex_seq.to<decltype(id)>());
             regex_seq++;
             LLVMValueRef str_const =
                 LLVMConstStringInContext(ctx, pattern, kPatternLen, /*DontNullTerminate=*/0);
@@ -6640,27 +6766,30 @@ bool emit_ws_handler(LLVMModuleRef mod,
             if (blocks[i]) return blocks[i];
         return default_block;
     };
-    const auto kTarget = [&](u32 target, u32 source, bool pass) {
-        if (target == kWsControlNext && pass) return kNext(source + 1);
-        if (target == kWsControlDefault) return default_block;
-        if (ws_control_is_after(target)) return kNext(ws_control_value(target));
-        if (target == kWsControlNext || ws_control_is_return(target)) {
-            LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx, fn, "verdict");
-            LLVMPositionBuilderAtEnd(builder, done);
-            const u32 kAction =
-                target == kWsControlNext ? guards[source].verdict : ws_control_value(target);
-            LLVMBuildRet(builder, LLVMConstInt(i8_ty, kAction, 0));
-            return done;
-        }
-        return blocks[target];
-    };
+    const auto kTarget =
+        [&](auto target, range_int<0, WsLenGuardSpec::kMaxConditions> source, bool pass) {
+            if (target == kWsControlNext && pass)
+                return kNext((source + range_constant<1>()).to<unsigned>());
+            if (target == kWsControlDefault) return default_block;
+            if (ws_control_is_after(target)) return kNext(ws_control_value(target));
+            if (target == kWsControlNext || ws_control_is_return(target)) {
+                LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx, fn, "verdict");
+                LLVMPositionBuilderAtEnd(builder, done);
+                const u64 kAction = target == kWsControlNext ? guards[source.index()].verdict
+                                                             : ws_control_value(target);
+                LLVMBuildRet(builder, LLVMConstInt(i8_ty, kAction, 0));
+                return done;
+            }
+            return blocks[target];
+        };
     LLVMBuildBr(builder, kNext(0));
-    for (u32 i = 0; i < guard_count; ++i) {
-        if (!blocks[i]) continue;
-        const auto kYes = kTarget(guards[i].pass_target, i, true);
-        const auto kNo = kTarget(guards[i].fail_target, i, false);
-        LLVMPositionBuilderAtEnd(builder, blocks[i]);
-        emit_condition(emit_condition, i, kYes, kNo);
+    for (const auto i : conditions) {
+        if (!i.at(blocks)) continue;
+        const auto& guard = guards[i.index()];
+        const auto yes = kTarget(guard.pass_target, i, true);
+        const auto no = kTarget(guard.fail_target, i, false);
+        LLVMPositionBuilderAtEnd(builder, i.at(blocks));
+        emit_condition(emit_condition, i.to<unsigned>(), yes, no);
     }
     LLVMPositionBuilderAtEnd(builder, default_block);
     LLVMBuildRet(builder, LLVMConstInt(i8_ty, default_verdict, 0));

@@ -105,14 +105,15 @@ bool Rs256Policy::load(Str configuration) {
             require_jti_ = true;
             for (i64 entry = document.nodes[n].child; entry != json::kNone;
                  entry = document.nodes[entry].next) {
-                if (revoked_count_ == kMaxRevokedJtis) return false;
-                json::Writer id{revoked_jtis_[revoked_count_], kMaxJtiBytes};
+                range_int<0, kMaxRevokedJtis> revoked_slot;
+                if (!revoked_slot.try_set(revoked_count_)) return false;
+                json::Writer id{revoked_slot.at(revoked_jtis_), kMaxJtiBytes};
                 if (!document.string(entry, id) || !id.ok || id.len == 0) return false;
-                const Str kValue{revoked_jtis_[revoked_count_], id.len};
+                const Str kValue{revoked_slot.at(revoked_jtis_), id.len};
                 for (i64 i = 0; i < revoked_count_; ++i)
                     if (kValue.eq({revoked_jtis_[i], revoked_lengths_[i]})) return false;
-                revoked_lengths_[revoked_count_] = id.len;
-                ++revoked_count_;
+                revoked_slot.at(revoked_lengths_) = id.len;
+                revoked_count_ = (revoked_slot + range_constant<1>()).value();
             }
         } else if (kName.eq(lit_str("remoteJwks"))) {
             if (!remote_.load(document, n)) return false;
@@ -131,17 +132,18 @@ bool Rs256Policy::load(Str configuration) {
         return false;
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     Str approved[Rs256KeySet::kMaxKeys];
-    i64 count = 0;
+    range_int<0, __int128_t{Rs256KeySet::kMaxKeys} + 1> count;
     for (i64 n = document.nodes[kids].child; n != json::kNone; n = document.nodes[n].next) {
-        if (count == Rs256KeySet::kMaxKeys) return false;
-        json::Writer id{ids[count], Rs256KeySet::kMaxKidBytes};
+        range_int<0, Rs256KeySet::kMaxKeys> slot;
+        if (!slot.try_set(count.value())) return false;
+        json::Writer id{slot.at(ids), Rs256KeySet::kMaxKidBytes};
         if (!document.string(n, id) || !id.ok || !id.len) return false;
-        approved[count] = {ids[count], id.len};
+        slot.at(approved) = {slot.at(ids), id.len};
         ++count;
     }
     // New-kid admission may start with no bootstrap keys; the authenticated
     // first refresh installs the initial verifier bank.
-    if (!count) return remote_.admit_new_kids;
+    if (count == 0) return remote_.admit_new_kids;
     u32 physical_count;
     if (!range_int{count}.to(&physical_count)) return false;
     return import_jwks(document.raw(jwks), issuer(), audience(), approved, physical_count);
@@ -192,7 +194,14 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     i64 lengths[Rs256KeySet::kMaxKeys];
     Str approved[Rs256KeySet::kMaxKeys];
-    i64 count = 0, selected = 0;
+    range_int<0, __int128_t{Rs256KeySet::kMaxKeys} + 1> count, selected;
+    const auto append_approved = [&](Str id) {
+        range_int<0, Rs256KeySet::kMaxKeys> slot;
+        if (!slot.try_set(selected.value())) return false;
+        slot.at(approved) = id;
+        ++selected;
+        return true;
+    };
     const auto member_equals = [&](i64 member, const char* expected) {
         if (member == json::kNone) return false;
         json::Writer value{document.other};
@@ -201,7 +210,8 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
             {expected, static_cast<u32>(__builtin_strlen(expected))});
     };
     for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
-        if (count == Rs256KeySet::kMaxKeys || document.nodes[n].kind != json::Kind::Object)
+        range_int<0, Rs256KeySet::kMaxKeys> slot;
+        if (!slot.try_set(count.value()) || document.nodes[n].kind != json::Kind::Object)
             return Refresh::Invalid;
         i64 kid = json::kNone;
         i64 kty = json::kNone;
@@ -219,26 +229,27 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
                 alg = member;
         }
         if (kid == json::kNone) return Refresh::Invalid;
-        json::Writer id{ids[count], sizeof(ids[count])};
+        json::Writer id{slot.at(ids), sizeof(slot.at(ids))};
         if (!document.string(kid, id) || !id.ok || !id.len) return Refresh::Invalid;
-        const Str kValue{ids[count], id.len};
-        for (i64 i = 0; i < count; ++i)
+        const Str kValue{slot.at(ids), id.len};
+        for (i64 i = 0; i < count.value(); ++i)
             if (kValue.eq({ids[i], lengths[i]})) return Refresh::Invalid;
-        const Str kId{ids[count], id.len};
-        lengths[count] = id.len;
+        const Str kId{slot.at(ids), id.len};
+        slot.at(lengths) = id.len;
         ++count;
         if (remote_.admit_new_kids) {
             // The authenticated set defines the trusted inventory. Other
             // algorithms in the same provider set are ignored, not admitted.
             if (member_equals(kty, "RSA") && member_equals(alg, "RS256"))
-                approved[selected++] = kId;
+                if (!append_approved(kId)) return Refresh::Invalid;
         } else {
             for (u32 i = 0; i < keys_.size(); ++i) {
-                if (kValue.eq(keys_.kid_at(i))) approved[selected++] = keys_.kid_at(i);
+                if (kValue.eq(keys_.kid_at(i)))
+                    if (!append_approved(keys_.kid_at(i))) return Refresh::Invalid;
             }
         }
     }
-    if (!selected) return Refresh::Empty;
+    if (selected == 0) return Refresh::Empty;
     u32 physical_selected;
     if (!range_int{selected}.to(&physical_selected)) return Refresh::Invalid;
     return output.load(jwks, approved, physical_selected) ? Refresh::Ready : Refresh::Invalid;
@@ -248,14 +259,20 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
     if (policies_ || rows_ || count > kMaxPolicies || (count && !configurations)) return false;
     if (!count) return true;
     if (!arena_.init(4096)) return false;
-    policies_ = static_cast<Rs256Policy*>(arena_.alloc(sizeof(Rs256Policy) * count));
+    const auto policy_bytes = range_int{count}.scaled_by<sizeof(Rs256Policy)>();
+    policies_ = reinterpret_cast<Rs256Policy*>(arena_.alloc(policy_bytes));
     if (!policies_) {
         destroy();
         return false;
     }
     for (u32 i = 0; i < count; ++i) {
         ::new (&policies_[i]) Rs256Policy();
-        ++count_;
+        range_int<0, kMaxPolicies> slot;
+        if (!slot.try_set(i)) {
+            destroy();
+            return false;
+        }
+        count_ = (slot + range_constant<1>()).to<decltype(count_)>();
         if (!policies_[i].load(configurations[i])) {
             destroy();
             return false;
@@ -269,7 +286,8 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
         __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.value());
         configurations_[i] = {bytes, configurations[i].len.value()};
     }
-    rows_ = static_cast<Row*>(arena_.alloc(sizeof(Row) * kMaxShards));
+    rows_ =
+        reinterpret_cast<Row*>(arena_.alloc(range_constant<kMaxShards>().scaled_by<sizeof(Row)>()));
     if (!rows_) {
         destroy();
         return false;
@@ -291,21 +309,38 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
 
 bool Rs256Policies::activate(u32 shard) {
     if (!count_) return true;
-    if (!rows_ || shard >= kMaxShards) return false;
+    range_int<0, __int128_t{kMaxPolicies} + 1> active_count;
+    if (!rows_ || shard >= kMaxShards || !active_count.try_set(count_)) return false;
     auto& row = rows_[shard];
     if (row.attempted) return row.ready;
     row.attempted = true;
-    for (u32 i = 0; i < count_; ++i) {
+    const auto rollback_verifiers = [&](range_int<0, __int128_t{kMaxPolicies} + 1> limit) {
+        for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j < limit.value(); ++j) {
+            range_int<0, kMaxPolicies> reset_slot;
+            if (!reset_slot.try_set(j.value())) break;
+            reset_slot.at(row.verifiers).reset();
+        }
+    };
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < active_count.value(); ++i) {
+        range_int<0, kMaxPolicies> slot;
+        if (!slot.try_set(i.value())) {
+            rollback_verifiers(active_count);
+            return false;
+        }
         // New-kid admission may publish an empty bootstrap bank until the
         // authenticated first refresh installs keys.
-        if (policies_[i].keys().valid() && !row.verifiers[i].init(policies_[i].keys())) {
-            for (u32 j = 0; j <= i; ++j) row.verifiers[j].reset();
+        if (policies_[slot.index()].keys().valid() &&
+            !slot.at(row.verifiers).init(policies_[slot.index()].keys())) {
+            rollback_verifiers(slot + range_constant<1>());
             return false;
         }
     }
-    for (u32 i = 0; i < count_; ++i) {
-        if (row.remote[i] && !row.remote[i]->fetch.init(policies_[i].remote())) {
-            for (u32 j = 0; j < count_; ++j) row.verifiers[j].reset();
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < active_count.value(); ++i) {
+        range_int<0, kMaxPolicies> slot;
+        if (!slot.try_set(i.value()) ||
+            (slot.at(row.remote) &&
+             !slot.at(row.remote)->fetch.init(policies_[slot.index()].remote()))) {
+            rollback_verifiers(active_count);
             cancel(shard);
             return false;
         }
@@ -347,7 +382,7 @@ bool Rs256Policies::allows_reissue(Str configuration) const {
             if (!monotonic_ms || !remote->last_success || remote->empty ||
                 monotonic_ms < remote->last_success ||
                 sub_overflow(monotonic_ms, remote->last_success, &age) ||
-                age >= u64{policies_[i].remote().max_age_seconds} * 1000)
+                age >= range_int{policies_[i].remote().max_age_seconds}.scaled_by<1000>().to_u64())
                 return false;
             if (remote->use_alternate) verifiers = &remote->alternate;
         }
@@ -394,9 +429,11 @@ void Rs256Policies::maintain(u32 shard, u64 monotonic_ms) {
             remote->validator.clear();
         if (remote->fetch.state() != HttpsFetch::State::Busy) {
             if (monotonic_ms < remote->next_attempt) continue;
-            if (!remote->fetch.start(
+            decltype(policy.timeout_seconds) timeout_ms;
+            if (!range_int{policy.timeout_seconds}.scaled_by<1000>().to(&timeout_ms) ||
+                !remote->fetch.start(
                     monotonic_ms,
-                    policy.timeout_seconds * 1000,
+                    timeout_ms,
                     policy.conditional_requests ? &remote->validator : nullptr,
                     jwks_refresh_deadline(remote->last_success, policy.max_age_seconds))) {
                 remote->next_attempt =

@@ -1,0 +1,35 @@
+{
+  "base": "2a007c0f8edeb5d88fc9b235658cd02dabaa004d",
+  "sources": [
+    "include/rut/common/upstream_health.h",
+    "include/rut/runtime/buf_span.h",
+    "include/rut/runtime/io_event.h"
+  ],
+  "removed": [
+    [
+      "include/rut/common/upstream_health.h",
+      99,
+      42,
+      "<<"
+    ],
+    [
+      "include/rut/common/upstream_health.h",
+      124,
+      39,
+      "<<"
+    ],
+    [
+      "include/rut/runtime/buf_span.h",
+      125,
+      38,
+      "-"
+    ],
+    [
+      "include/rut/runtime/io_event.h",
+      243,
+      65,
+      "-"
+    ]
+  ],
+  "remaining": []
+}

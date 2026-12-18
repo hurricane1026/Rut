@@ -235,3 +235,23 @@ TEST(ws_extensions, invalid_signed_lengths_fail_before_mutation) {
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
+
+TEST(ws_extensions, replacement_reserves_binary_tail_before_mutation) {
+    constexpr char input[] = "GET / HTTP/1.1\r\nSec-WebSocket-Extensions: x\r\n\r\n\0\xff";
+    constexpr char expected[] = "GET / HTTP/1.1\r\nSec-WebSocket-Extensions: chat\r\n\r\n\0\xff";
+    constexpr i64 header = sizeof(input) - 3;
+    constexpr i64 total = sizeof(input) - 1;
+    u8 buf[sizeof(expected)]{};
+    memcpy(buf, input, total);
+    CHECK_EQ(ws_rewrite_extensions(buf, header, total, sizeof(expected) - 2, lit_str("chat")), 0);
+    CHECK_EQ(memcmp(buf, input, total), 0);
+    CHECK_EQ(ws_rewrite_extensions(buf, header, total, INT64_MAX, {"x", INT64_MAX}), 0);
+    CHECK_EQ(memcmp(buf, input, total), 0);
+    CHECK_EQ(ws_rewrite_extensions(buf, header, total, sizeof(expected) - 1, lit_str("chat")),
+             sizeof(expected) - 3);
+    CHECK_EQ(memcmp(buf, expected, sizeof(expected) - 1), 0);
+    CHECK_EQ(ws_rewrite_extensions(
+                 buf, sizeof(expected) - 3, sizeof(expected) - 1, INT64_MAX, lit_str("x")),
+             header);
+    CHECK_EQ(memcmp(buf, input, total), 0);
+}

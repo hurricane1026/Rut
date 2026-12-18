@@ -61,7 +61,12 @@ struct BufSpan {
         range_int<0, kI64ExclusiveEnd> bounded_offset;
         StrLength bounded_len;
         if (!bounded_offset.try_set(offset) || !bounded_len.try_set(len)) return false;
-        *out = Str{reinterpret_cast<const char*>(base + bounded_offset.index()), bounded_len};
+        range_int<0, INT64_MAX> start;
+        if (start.try_set(bounded_offset.value())) {
+            *out = {reinterpret_cast<const char*>(base + start.index()), bounded_len};
+        } else {
+            *out = {reinterpret_cast<const char*>(base + bounded_offset.index()), 0};
+        }
         return true;
     }
 
@@ -116,17 +121,17 @@ struct BufferEpoch {
     i64 offset = 0;
     if (!byte_span_offset_within(old_base, old_len, value->ptr, value->len.value(), &offset))
         return true;
-    if (new_base == nullptr || new_len < 0 || offset > new_len ||
-        value->len.value() > new_len - offset) {
-        *value = Str{};
-        return false;
-    }
+    range_int<0, kI64ExclusiveEnd> size;
     range_int<0, kI64ExclusiveEnd> bounded_offset;
-    if (!bounded_offset.try_set(offset)) {
+    if (new_base == nullptr || !size.try_set(new_len) || !bounded_offset.try_set(offset) ||
+        bounded_offset > size.value() || value->len.value() > (size - bounded_offset).value()) {
         *value = Str{};
         return false;
     }
-    value->ptr = reinterpret_cast<const char*>(new_base + bounded_offset.index());
+    range_int<0, INT64_MAX> start;
+    const auto* ptr = start.try_set(bounded_offset.value()) ? new_base + start.index()
+                                                            : new_base + bounded_offset.index();
+    value->ptr = reinterpret_cast<const char*>(ptr);
     return true;
 }
 

@@ -38,43 +38,54 @@ void put(u8* p, u16 v) {
 }
 // Compression pointers must move backwards. Both jumps and expanded names are bounded.
 [[nodiscard]] bool name_at(const u8* p, i64 len, i64* offset, char (&out)[254]) {
-    i64 at = *offset, used = 0, jumps = 0;
-    i64 compressed_end = 0;
+    using WirePosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    using WireByteIndex = range_int<0, UINT32_MAX>;
+    WirePosition at, compressed_end, wire_size;
+    range_int<0, sizeof(out)> used;
+    range_int<0, 18> jumps;
     auto* output = reinterpret_cast<u8*>(out);
-    range_int<0, __int128_t{UINT32_MAX} + 1> wire_size;
-    if (!wire_size.try_set(len) || at < 0 || at > len) return false;
+    if (!wire_size.try_set(len) || !at.try_set(*offset) || at.value() > len) return false;
+    const auto wire_last = wire_size - range_constant<1>();
     for (i64 labels = 0; labels < 128; ++labels) {
-        if (at >= len) return false;
-        const i64 kStart = at;
-        const u8 kN = p[at++];
+        WireByteIndex wire_idx;
+        if (!wire_idx.try_set_at_most(at, wire_last)) return false;
+        const auto kStart = at;
+        const u8 kN = p[wire_idx.index()];
+        if (!at.try_set((at + range_constant<1>()).value())) return false;
         if ((kN & 0xc0) == 0xc0) {
-            if (at >= len || ++jumps > 16) return false;
+            if (!wire_idx.try_set_at_most(at, wire_last) ||
+                !jumps.try_set((jumps + range_constant<1>()).value()) || jumps > 16)
+                return false;
             const auto high = bounded_remainder<64>(kN).scaled_by<256>();
-            const i64 kTarget = (high + range_int{p[at++]}).value();
-            if (kTarget < 12 || kTarget >= kStart) return false;
+            const auto kTarget = high + range_int{p[wire_idx.index()]};
+            if (!at.try_set((at + range_constant<1>()).value())) return false;
+            if (kTarget < 12 || kTarget.value() >= kStart.value()) return false;
             if (compressed_end == 0) compressed_end = at;
             at = kTarget;
             continue;
         }
         if (kN & 0xc0) return false;
         if (!kN) {
-            *offset = compressed_end == 0 ? at : compressed_end;
-            output[used] = 0;
+            *offset = (compressed_end == 0 ? at : compressed_end).value();
+            output[used.index()] = 0;
             return true;
         }
         const auto label = range_int{kN};
-        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
-        range_int<0, sizeof(out)> destination;
-        if (!cursor.try_set(at) || !destination.try_set(used)) return false;
         const auto separator = range_int{u8{used != 0}};
-        if ((cursor + label).value() > wire_size.value() ||
-            (destination + label + separator).value() >= sizeof(out))
+        if ((at + label).value() > wire_size.value() ||
+            (used + label + separator).value() >= range_constant<sizeof(out)>().value())
             return false;
-        if (used) output[used++] = '.';
+        if (used != 0) {
+            output[used.index()] = '.';
+            if (!used.try_set((used + range_constant<1>()).value())) return false;
+        }
         for (i64 i = 0; i < kN; ++i) {
-            const u8 kC = lower(p[at++]);
+            if (!wire_idx.try_set_at_most(at, wire_last)) return false;
+            const u8 kC = lower(p[wire_idx.index()]);
+            if (!at.try_set((at + range_constant<1>()).value())) return false;
             if ((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') return false;
-            output[used++] = kC;
+            output[used.index()] = kC;
+            if (!used.try_set((used + range_constant<1>()).value())) return false;
         }
     }
     return false;
@@ -102,21 +113,24 @@ bool dns_hostname(char* name) {
     if (kRootDot) name[kLast.index()] = 0;
     if (!len || len > 253) return false;
     bool alphabetic = false;
-    u32 label = 0;
+    range_int<0, 256> label;
     auto* bytes = reinterpret_cast<u8*>(name);
-    for (i64 i = 0; i <= len; ++i) {
-        const u8 kC = lower(bytes[i]);
-        bytes[i] = kC;
+    for (range_int<0, 255> i; i <= len;) {
+        const u8 kC = lower(bytes[i.index()]);
+        bytes[i.index()] = kC;
         if (!kC || kC == '.') {
-            if (!label || label > 63 || bytes[i - 1] == '-') return false;
-            label = 0;
+            if (label == 0 || label > 63 ||
+                bytes[(i - range_constant<1>()).max(range_constant<0>()).index()] == '-')
+                return false;
+            label = {};
         } else {
             if (((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') ||
-                (!label && kC == '-'))
+                (label == 0 && kC == '-'))
                 return false;
             alphabetic |= kC >= 'a' && kC <= 'z';
-            ++label;
+            if (!label.try_set((label + range_constant<1>()).value())) return false;
         }
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
     }
     // Ambiguous numeric spellings must not become DNS names.
     return alphabetic;
@@ -142,10 +156,10 @@ bool dns_hostname(char* name) {
         range_int<1, 64> label;
         if (!label.try_set((index - source_start).value())) return 0;
         const u8 kN = label.to<u8>();
-        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
+        range_int<0, UINT32_MAX> cursor;
         if (!cursor.try_set(at)) return 0;
         const auto label_start = cursor + range_int<1, 2>{};
-        auto end = cursor;
+        decltype(bounded_capacity) end;
         const i64 label_end = (label_start + label).value();
         if (label_end < 0 || label_end > limit || !end.try_set(label_end)) return 0;
         p[cursor.index()] = kN;
@@ -284,7 +298,12 @@ void DnsResolver::init() {
             while (*tail && *tail != ' ' && *tail != '\t' && *tail != '#') ++tail;
             *tail = 0;
             in_addr ip{};
-            if (inet_pton(AF_INET, line, &ip) == 1) servers[count++] = ip.s_addr;
+            if (inet_pton(AF_INET, line, &ip) == 1) {
+                range_int<0, sizeof(servers) / sizeof(servers[0])> slot;
+                if (!slot.try_set(count)) RUT_TRAP("DNS server count exceeds storage");
+                slot.at(servers) = ip.s_addr;
+                count = (slot + range_constant<1>()).to<decltype(count)>();
+            }
         }
         if (!end) break;
         line = end + 1;
@@ -299,15 +318,23 @@ void DnsResolver::init() {
                                        u64* expires) {
     if (!host) return -1;
     if (!q.phase) {
+        constexpr auto kAddressSlots = sizeof(DnsResult::addresses) / sizeof(q.result.addresses[0]);
         for (auto& e : cache) {
             if (e.epoch != epoch || e.server != server || e.port != port || e.expires <= now ||
                 strcmp(e.name, host) != 0)
                 continue;
+            range_int<1, __int128_t{kAddressSlots} + 1> cached_count;
+            range_int<0, kAddressSlots> selected;
+            if (!cached_count.try_set(e.result.count) ||
+                !selected.try_set(e.next % cached_count.to<decltype(e.result.count)>()))
+                continue;
             q.result = e.result;
-            const u32 kIndex = e.next++ % q.result.count;
-            const u32 kFirst = q.result.addresses[0];
-            q.result.addresses[0] = q.result.addresses[kIndex];
-            q.result.addresses[kIndex] = kFirst;
+            e.next = wrapping_add(e.next, decltype(e.next){1});
+            auto& first = range_constant<0>().at(q.result.addresses);
+            auto& alternate = selected.at(q.result.addresses);
+            const auto kFirst = first;
+            first = alternate;
+            alternate = kFirst;
             *expires = e.expires;
             return 1;
         }
@@ -316,14 +343,20 @@ void DnsResolver::init() {
         q.valid_until = add_overflow(now, u64{60000}, &next_valid) ? ~u64{0} : next_valid;
         q.phase = 1;
     }
-    const u32 kAvailable = server ? 1 : count;
+    constexpr i64 kServerSlots = sizeof(servers) / sizeof(servers[0]);
+    range_int<1, kServerSlots + 1> available;
+    range_int<0, kServerSlots> server_slot;
+    if (!available.try_set(server ? 1u : count) || !server_slot.try_set(q.server) ||
+        server_slot >= available.value())
+        return -1;
     auto retry = [&]() {
         q.close();
         q.sent = q.received = q.size = 0;
         q.phase = 1;
-        return ++q.server < kAvailable ? 0 : -1;
+        const auto next = server_slot + range_constant<1>();
+        q.server = next.to<decltype(q.server)>();
+        return next < available.value() ? 0 : -1;
     };
-    if (!kAvailable) return -1;
     u64 attempt_age = 0;
     if (q.fd >= 0 && (sub_overflow(now, q.attempt, &attempt_age) || attempt_age >= 1000))
         return retry();
@@ -344,7 +377,7 @@ void DnsResolver::init() {
         sockaddr_in peer{};
         peer.sin_family = AF_INET;
         peer.sin_port = htons(port);
-        peer.sin_addr.s_addr = server ? server : servers[q.server];
+        peer.sin_addr.s_addr = server ? server : server_slot.at(servers);
         if (connect(q.fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer))) return retry();
         q.attempt = now;
         q.phase = 2;
@@ -435,7 +468,7 @@ void DnsResolver::init() {
         sockaddr_in peer{};
         peer.sin_family = AF_INET;
         peer.sin_port = htons(port);
-        peer.sin_addr.s_addr = server ? server : servers[q.server];
+        peer.sin_addr.s_addr = server ? server : server_slot.at(servers);
         if (connect(q.fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) && errno != EINPROGRESS)
             return retry();
         q.phase = 4;
@@ -448,7 +481,14 @@ void DnsResolver::init() {
     if (kValidUntil < q.valid_until) q.valid_until = kValidUntil;
     if (result.ttl < q.result.ttl) q.result.ttl = result.ttl;
     if (kAnswer == DnsAnswer::Alias) {
-        if (++q.aliases > 8) {
+        range_int<0, 9> aliases;
+        if (!aliases.try_set(q.aliases)) {
+            q.close();
+            return -1;
+        }
+        const auto next = aliases + range_constant<1>();
+        q.aliases = next.to<decltype(q.aliases)>();
+        if (next > 8) {
             q.close();
             return -1;
         }
@@ -463,7 +503,9 @@ void DnsResolver::init() {
     q.close();
     *expires = q.valid_until;
     if (result.ttl && *expires > now) {
-        auto& e = cache[replacement++ % 16];
+        constexpr auto kCacheSlots = sizeof(cache) / sizeof(cache[0]);
+        auto& e = bounded_remainder<kCacheSlots>(replacement).at(cache);
+        replacement = wrapping_add(replacement, decltype(replacement){1});
         e = {};
         if (copy_dns_name(e.name, host)) {
             e.server = server;

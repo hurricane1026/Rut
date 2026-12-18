@@ -60,13 +60,15 @@ struct Header {
 static_assert(sizeof(ArtifactMetadataSize) == 4 && __builtin_offsetof(Header, metadata_size) == 24);
 static_assert(__builtin_offsetof(Header, route_count) == 28);
 static_assert(sizeof(RouteConfig) <= UINT32_MAX - 7);  // Leave room for eight-byte padding.
+using ArtifactConfigOffset = u32;  // RUT_32BIT: ABI version 47 RouteConfig offsets.
+static_assert(sizeof(ArtifactConfigOffset) == 4);
 struct Relocation {
-    u32 field;  // byte offset in RouteConfig
-    u32 config_offset;
+    ArtifactConfigOffset field;  // byte offset in RouteConfig
+    ArtifactConfigOffset config_offset;
     u64 blob_offset;  // zero selects config_offset
 };
 struct alignas(8) Symbol {
-    u32 field;
+    ArtifactConfigOffset field;
     char name[256];
 };
 struct Regex {
@@ -75,16 +77,30 @@ struct Regex {
     u32 database_size;
 };
 inline u32 metadata_offset(const RouteConfig& c) {
-    const i64 diff = reinterpret_cast<const u8*>(&c.upstreams) - reinterpret_cast<const u8*>(&c);
-    range_int<0, sizeof(RouteConfig) + 1> offset;
-    if (!offset.try_set(diff)) return 0;
-    return offset.to<ArtifactMetadataSize>();
+    constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<ArtifactMetadataSize>();
+    constexpr auto extent = range_constant<sizeof(c.upstreams)>().to<ArtifactMetadataSize>();
+    ArtifactMetadataSize offset;
+    if (!byte_span_offset_within(&c, limit, &c.upstreams, extent, &offset)) return 0;
+    return offset;
 }
 inline u32 metadata_size(const RouteConfig& c) {
-    const i64 diff = reinterpret_cast<const u8*>(&c.es256_configuration_bytes_used + 1) -
-                     reinterpret_cast<const u8*>(&c.upstreams);
+    constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<ArtifactMetadataSize>();
+    constexpr auto last_member_size = range_constant<sizeof(c.es256_configuration_bytes_used)>();
+    ArtifactMetadataSize start, last;
+    if (!byte_span_offset_within(&c,
+                                 limit,
+                                 &c.upstreams,
+                                 range_constant<sizeof(c.upstreams)>().to<ArtifactMetadataSize>(),
+                                 &start) ||
+        !byte_span_offset_within(&c,
+                                 limit,
+                                 &c.es256_configuration_bytes_used,
+                                 last_member_size.to<ArtifactMetadataSize>(),
+                                 &last))
+        return 0;
+    const auto finish = range_int{last} + last_member_size;
     range_int<0, sizeof(RouteConfig) + 1> size;
-    if (!size.try_set(diff)) return 0;
+    if (!size.try_set((finish - range_int{start}).value())) return 0;
     return size.to<ArtifactMetadataSize>();
 }
 

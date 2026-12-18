@@ -711,6 +711,53 @@ TEST(RirIntegration, AuthHandlerFromDesignDoc) {
 
 // ── Printer Tests ───────────────────────────────────────────────────
 
+TEST(RirPrinter, DecimalScratchBoundariesAndOutputOverflow) {
+    char output[128]{};
+    PrintBuf printer;
+    printer.init(output, sizeof(output), -1);
+    printer.put_u32(UINT32_MAX);
+    printer.put(' ');
+    printer.put_i32(INT32_MIN);
+    printer.put(' ');
+    printer.put_i64(INT64_MIN);
+    printer.put(' ');
+    printer.put_i64(INT64_MAX);
+    printer.put(' ');
+    printer.put_i64(0);
+    REQUIRE_FALSE(printer.overflow);
+    CHECK((Str{output, printer.len})
+              .eq(lit_str("4294967295 -2147483648 -9223372036854775808 9223372036854775807 0")));
+    char small[4] = {'z', 'z', 'z', 'z'};
+    printer.init(small, 3, -1);
+    printer.put_i64(INT64_MIN);
+    CHECK(printer.overflow);
+    CHECK_EQ(printer.len, 3u);
+    CHECK((Str{small, printer.len}).eq(lit_str("-92")));
+    CHECK_EQ(small[3], 'z');
+
+    char text[8]{};
+    printer.init(text, sizeof(text), -1);
+    printer.put_str(nullptr, -1);
+    printer.put_str(nullptr, 0);
+    printer.put_str("first", 5);
+    CHECK_FALSE(printer.overflow);
+    CHECK((Str{text, printer.len}).eq(lit_str("first")));
+}
+
+TEST(RirPrinter, WideIntegerRangePrintsExactLimits) {
+    constexpr __int128 kMin = canonical_int_min(IntStorage::Int);
+    constexpr __int128 kMax = canonical_int_max(IntStorage::Int);
+    Type type{TypeKind::Int, nullptr, nullptr, make_int_range(kMin, kMax, IntStorage::Int), true};
+    char output[128]{};
+    PrintBuf printer;
+    printer.init(output, sizeof(output), -1);
+    print_type(printer, &type);
+    CHECK(
+        (Str{output, printer.len}.eq(lit_str("int<-170141183460469231731687303715884105728..."
+                                             "170141183460469231731687303715884105727>"))));
+    CHECK_FALSE(printer.overflow);
+}
+
 TEST(RirPrinter, OpcodeNames) {
     char buf_data[256];
     PrintBuf buf;
@@ -4107,4 +4154,638 @@ TEST(RirVerifier, Phase2IntervalFlagsAndInvariants) {
 
     CHECK(verify_function(fn).ok);
     tc.destroy();
+}
+
+TEST(RirBuilder, ModuleAppendLimitsAndOomKeepCounts) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    const auto used = ctx.arena.space_used();
+    ctx.mod.struct_count = ctx.mod.struct_cap;
+    CHECK_FALSE(b.create_struct(lit("full"), nullptr, 0).has_value());
+    ctx.mod.func_count = ctx.mod.func_cap;
+    CHECK_FALSE(b.create_function(lit("full"), lit("/"), 1).has_value());
+    CHECK_EQ(ctx.arena.space_used(), used);
+    ctx.mod.struct_cap = UINT32_MAX;
+    ctx.mod.struct_count = UINT32_MAX;
+    ctx.mod.func_cap = UINT32_MAX;
+    ctx.mod.func_count = UINT32_MAX;
+    CHECK_FALSE(b.create_struct(lit("full"), nullptr, 0).has_value());
+    CHECK_FALSE(b.create_function(lit("full"), lit("/"), 1).has_value());
+    CHECK_EQ(ctx.arena.space_used(), used);
+    ctx.mod.struct_count = 0;
+    ctx.mod.func_count = 0;
+    auto* current = ctx.arena.current;
+    ctx.arena.current = nullptr;
+    CHECK_FALSE(b.create_struct(lit("oom"), nullptr, 0).has_value());
+    CHECK_FALSE(b.create_function(lit("oom"), lit("/"), 1).has_value());
+    CHECK_EQ(ctx.mod.struct_count, 0u);
+    CHECK_EQ(ctx.mod.func_count, 0u);
+    ctx.arena.current = current;
+    ctx.destroy();
+}
+
+TEST(RirBuilder, BlockGrowthKeepsInsertionPointAndInstructionData) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("growth"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto first = V(b.emit_const_i32(17));
+    auto* old_blocks = fn->blocks;
+    for (i64 i = 0; i < 32; ++i) V(b.create_block(fn, lit("extra")));
+    CHECK(fn->blocks != old_blocks);
+    CHECK(b.cur_block == &fn->blocks[entry.id]);
+    CHECK_EQ(fn->block_count, 33u);
+    CHECK_EQ(fn->block_cap, 64u);
+    V(b.emit_const_i32(23));
+    CHECK_EQ(fn->blocks[entry.id].inst_count, 2u);
+    CHECK_EQ(fn->values[first.id].def_block, entry);
+    CHECK_EQ(fn->blocks[entry.id].insts[0].imm.i32_val, 17);
+    CHECK_EQ(fn->blocks[entry.id].insts[1].imm.i32_val, 23);
+    ctx.destroy();
+}
+
+TEST(RirBuilder, GrowthRejectsInvalidCapacitiesAndCountsBeforeAllocation) {
+    using NativeCount = decltype(Function::value_count);
+    const NativeCount invalid_caps[] = {0, Builder::kMaxCap + 1, UINT32_MAX};
+    for (i64 kind = 0; kind < 3; ++kind) {
+        for (i64 scenario = 0; scenario < 5; ++scenario) {
+            TestContext ctx;
+            REQUIRE(ctx.init());
+            Builder b;
+            b.init(&ctx.mod);
+            auto* fn = V(b.create_function(lit("growth"), lit("/"), 1));
+            auto entry = V(b.create_block(fn, lit("entry")));
+            b.set_insert_point(fn, entry);
+            auto& cap = kind == 0   ? fn->value_cap
+                        : kind == 1 ? b.cur_block->inst_cap
+                                    : fn->block_cap;
+            auto& count = kind == 0   ? fn->value_count
+                          : kind == 1 ? b.cur_block->inst_count
+                                      : fn->block_count;
+            cap = scenario < 3 ? invalid_caps[scenario] : 1;
+            count = scenario == 3 ? 2 : 0;
+            auto* values = fn->values;
+            auto* insts = b.cur_block->insts;
+            auto* blocks = fn->blocks;
+            const auto used = ctx.arena.space_used();
+            auto* current = ctx.arena.current;
+            if (scenario == 4) ctx.arena.current = nullptr;
+            auto result = kind == 0   ? b.grow_values(fn)
+                          : kind == 1 ? b.grow_insts(b.cur_block)
+                                      : b.grow_blocks(fn);
+            CHECK_FALSE(result.has_value());
+            CHECK(result.error() ==
+                  (scenario == 4 ? RirError::OutOfMemory : RirError::CapacityFull));
+            CHECK_EQ(cap, scenario < 3 ? invalid_caps[scenario] : 1u);
+            CHECK_EQ(count, scenario == 3 ? 2u : 0u);
+            CHECK(fn->values == values);
+            CHECK(b.cur_block->insts == insts);
+            CHECK(fn->blocks == blocks);
+            ctx.arena.current = current;
+            CHECK_EQ(ctx.arena.space_used(), used);
+            ctx.destroy();
+        }
+    }
+}
+
+TEST(RirBuilder, RollbackAdmitsPositiveNativeCountsIncludingMax) {
+    using NativeCount = decltype(Function::value_count);
+    const NativeCount counts[] = {0, 1, 2, UINT32_MAX};
+    Function fn{};
+    Block block{};
+    Builder b{};
+    b.cur_func = &fn;
+    b.cur_block = &block;
+    for (auto count : counts) {
+        fn.value_count = count;
+        block.inst_count = count;
+        b.rollback_emit({nullptr, {0}});
+        CHECK_EQ(fn.value_count, count ? count - 1 : 0);
+        CHECK_EQ(block.inst_count, count ? count - 1 : 0);
+        fn.value_count = count;
+        b.rollback_emit({nullptr, kNoValue});
+        CHECK_EQ(fn.value_count, count);
+    }
+}
+
+TEST(RirBuilder, StructOperandsKeepInlineAndSpillOrder) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("struct"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto* type = V(b.make_type(TypeKind::I32));
+    FieldDef fields[8]{};
+    ValueId values[8]{};
+    for (i64 i = 0; i < 8; ++i) {
+        fields[i] = {lit("field"), type};
+        range_int<0, 8> value;
+        REQUIRE(value.try_set(i));
+        values[i] = V(b.emit_const_i32(value.to<decltype(Instruction{}.imm.i32_val)>()));
+    }
+    for (decltype(StructDef::field_count) count = 0; count <= 8; ++count) {
+        auto* sd = V(b.create_struct(lit("shape"), fields, count));
+        auto value = V(b.emit_struct_create(sd, values, count));
+        auto& inst = b.cur_block->insts[fn->values[value.id].def_inst];
+        CHECK_EQ(inst.operand_count, count);
+        CHECK_EQ(sd->field_count, count);
+        for (decltype(count) i = 0; i < count; ++i) CHECK_EQ(inst.operand(i), values[i]);
+    }
+    Instruction failed{};
+    failed.operand_count = 7;
+    auto* current = ctx.arena.current;
+    ctx.arena.current = nullptr;
+    CHECK_FALSE(b.set_operands(&failed, values, 8).has_value());
+    CHECK_EQ(failed.operand_count, 7u);
+    CHECK(failed.extra_operands == nullptr);
+    ctx.arena.current = current;
+    ctx.destroy();
+}
+
+TEST(RirBuilder, ResponseInterningKeepsFullTableDedupAndRefusesCorruptCounts) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    struct Pair {
+        Str key;
+        Str value;
+    };
+    Pair pairs[Module::kMaxHeaderPoolEntries]{};
+    for (auto& pair : pairs) pair = {lit("x"), lit("value")};
+    CHECK_EQ(b.intern_response_headers(pairs, Module::kMaxHeaderPoolEntries), 1u);
+    CHECK_EQ(ctx.mod.header_pool_used, Module::kMaxHeaderPoolEntries);
+    CHECK_EQ(ctx.mod.header_sets[0].count, Module::kMaxHeaderPoolEntries);
+    CHECK_EQ(b.intern_response_headers(pairs, Module::kMaxHeaderPoolEntries), 1u);
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    CHECK_EQ(ctx.mod.header_set_count, 1u);
+    ctx.mod.header_pool_used = UINT32_MAX;
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    ctx.mod.header_pool_used = Module::kMaxHeaderPoolEntries;
+    ctx.mod.header_sets[0] = {Module::kMaxHeaderPoolEntries, 1};
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    ctx.mod.header_set_count = UINT32_MAX;
+    CHECK_EQ(b.intern_response_headers(pairs, 1), 0u);
+    for (auto& body : ctx.mod.response_bodies) body = lit("duplicate");
+    ctx.mod.response_body_count = Module::kMaxResponseBodies;
+    CHECK_EQ(b.intern_response_body(lit("duplicate")), 1u);
+    CHECK_EQ(b.intern_response_body(lit("new")), 0u);
+    ctx.mod.response_body_count = UINT32_MAX;
+    CHECK_EQ(b.intern_response_body(lit("duplicate")), 0u);
+    ctx.destroy();
+}
+
+TEST(RirBuilder, YieldCountExhaustionRefusesBeforeEmit) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("yield"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    fn->yield_count = UINT32_MAX - 1;
+    V(b.emit_yield_http_get(lit("/"), kNoValue));
+    CHECK_EQ(fn->yield_count, UINT32_MAX);
+    const auto values = fn->value_count;
+    const auto insts = b.cur_block->inst_count;
+    const auto used = ctx.arena.space_used();
+    CHECK_FALSE(b.emit_yield_http_get(lit("/"), kNoValue).has_value());
+    CHECK_EQ(fn->value_count, values);
+    CHECK_EQ(b.cur_block->inst_count, insts);
+    CHECK_EQ(ctx.arena.space_used(), used);
+    ctx.destroy();
+}
+
+TEST(RirBuilder, HttpRaceTimerBoundsKeepPackedFieldsDisjoint) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("race"), lit("/"), 1));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto* type = V(b.make_type(TypeKind::I64));
+    auto v = V(b.emit_const_i32(1));
+    ValueId values[3] = {v, v, v};
+    fn->yield_count = UINT16_MAX;
+    const i64 invalid[] = {INT64_MIN, -1, 0, 60001, INT64_MAX};
+    const auto before = b.cur_block->inst_count;
+    for (auto ms : invalid)
+        CHECK_FALSE(b.emit_yield_http_race(type, values, 3, 1, ms, UINT16_MAX).has_value());
+    CHECK_EQ(b.cur_block->inst_count, before);
+    auto result = V(b.emit_yield_http_race(type, values, 3, 1, 60000, UINT16_MAX));
+    const auto bits = b.cur_block->insts[fn->values[result.id].def_inst].imm.i64_val;
+    CHECK_EQ(bits, (i64{UINT16_MAX} << 32) + (i64{1} << 24) + 60000);
+    ctx.destroy();
+}
+
+TEST(RirVerifier, HandlerBuilderFillsMaximumBranchCapacity) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = VerifyHandlerAutomaton::kMaxNodes;
+    for (auto& node : automaton.nodes) {
+        node.kind = VerifyHandlerNodeKind::Branch;
+        node.target_count = 2;
+        node.targets[0] = 0;
+        node.targets[1] = VerifyHandlerAutomaton::kMaxNodes - 1;
+    }
+    VerifyHandlerProtocolModel protocol;
+    REQUIRE(build_handler_protocol_model(
+                automaton, VerifyHandlerAutomaton::kMaxNodes - 1, nullptr, protocol)
+                .ok);
+    CHECK_EQ(protocol.model.action_count, VerifyHandlerAutomaton::kMaxNodes * 2);
+    CHECK_EQ(protocol.model.actor_count, 1u);
+    CHECK_EQ(protocol.model.actors[0].initial, VerifyHandlerAutomaton::kMaxNodes - 1);
+    CHECK_EQ(protocol.model.actors[0].terminal, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(protocol.model.actors[0].location_count, VerifyHandlerAutomaton::kMaxNodes + 1);
+    CHECK_EQ(protocol.model.actions[0].from, 0u);
+    CHECK_EQ(protocol.model.actions[1].to, VerifyHandlerAutomaton::kMaxNodes - 1);
+    CHECK_EQ(protocol.model.actions[VerifyHandlerAutomaton::kMaxNodes * 2 - 2].from,
+             VerifyHandlerAutomaton::kMaxNodes - 1);
+    CHECK_EQ(protocol.model.actions[VerifyHandlerAutomaton::kMaxNodes * 2 - 1].to,
+             VerifyHandlerAutomaton::kMaxNodes - 1);
+}
+
+TEST(RirVerifier, HandlerBuilderPreservesMaximumPeerActorRebaseAndFailureOwnership) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = 2;
+    automaton.nodes[0].kind = VerifyHandlerNodeKind::Yield;
+    automaton.nodes[0].target_count = 1;
+    automaton.nodes[0].targets[0] = 1;
+    automaton.nodes[0].wait_arm_mask = kWaitEventArmRecv | kWaitEventArmTimer;
+    verify::Action actions[7]{};
+    verify::Model peer{};
+    peer.actor_count = 7;
+    peer.actions = actions;
+    peer.action_count = 7;
+    verify::Invariant invariant{};
+    peer.invariants = &invariant;
+    peer.invariant_count = 1;
+    for (range_int<0, 7> actor;;) {
+        actor.at(peer.actors) = {2, 0, 1};
+        actor.at(actions).actor = actor.to<decltype(verify::Action::actor)>();
+        actor.at(actions).to = 1;
+        if (!actor.try_set((actor + range_constant<1>()).value())) break;
+    }
+    VerifyPeerBinding binding{};
+    binding.block_index = 0;
+    binding.arm_count = 2;
+    binding.arms[0] = {kWaitEventArmRecv, 1, 1};
+    binding.arms[1] = {kWaitEventArmTimer, 2, 2};
+    VerifyPeerEnvironment environment{0, &peer, &binding, 1};
+    VerifyHandlerProtocolModel protocol;
+    REQUIRE(build_handler_protocol_model(automaton, 0, &environment, protocol).ok);
+    CHECK_EQ(protocol.model.actor_count, 8u);
+    CHECK_EQ(protocol.model.action_count, 11u);
+    CHECK_EQ(protocol.model.actors[0].terminal, 3u);
+    CHECK(protocol.model.invariants == &invariant);
+    CHECK_EQ(protocol.model.invariant_count, 1u);
+    for (range_int<0, 7> actor;;) {
+        CHECK_EQ(protocol.model.actions[actor.index()].actor,
+                 (actor + range_constant<1>()).to<decltype(verify::Action::actor)>());
+        CHECK_EQ(actor.at(actions).actor, actor.to<decltype(verify::Action::actor)>());
+        if (!actor.try_set((actor + range_constant<1>()).value())) break;
+    }
+    CHECK_EQ(protocol.model.actions[7].from, 0u);
+    CHECK_EQ(protocol.model.actions[7].to, 2u);
+    CHECK_EQ(protocol.model.actions[8].from, 2u);
+    CHECK_EQ(protocol.model.actions[8].guard_set, 1u);
+    CHECK_EQ(protocol.model.actions[9].guard_set, 2u);
+    CHECK_EQ(protocol.model.actions[10].to, 3u);
+    CHECK_EQ(build_handler_protocol_model(automaton, UINT32_MAX, &environment, protocol).issue.code,
+             VerifyIssueCode::InvalidHandlerAutomaton);
+    CHECK_EQ(protocol.model.actor_count, 0u);
+    CHECK(protocol.model.actions == nullptr);
+    CHECK(protocol.arena.current == nullptr);
+    environment.model = nullptr;
+    CHECK_EQ(build_handler_protocol_model(automaton, 0, &environment, protocol).issue.code,
+             VerifyIssueCode::ConcurrentProtocolFailure);
+    CHECK_EQ(protocol.model.actor_count, 0u);
+    CHECK(protocol.model.actions == nullptr);
+    CHECK(protocol.arena.current != nullptr);
+}
+
+TEST(RirVerifier, HandlerFailureTraceKeepsCycleAndTruncationBoundaries) {
+    const i64 lengths[] = {5, 40};
+    for (auto size : lengths) {
+        range_int<1, 41> length;
+        REQUIRE(length.try_set(size));
+        const auto last = length - range_constant<1>();
+        VerifyHandlerAutomaton automaton{};
+        automaton.node_count = length.to<decltype(automaton.node_count)>();
+        for (range_int<0, 40> i; i < length.value();) {
+            auto& node = i.at(automaton.nodes);
+            node.kind =
+                i == last.value() ? VerifyHandlerNodeKind::Yield : VerifyHandlerNodeKind::Jump;
+            node.target_count = 1;
+            node.targets[0] = i == last.value()
+                                  ? last.to<decltype(BlockId::id)>()
+                                  : (i + range_constant<1>()).to<decltype(BlockId::id)>();
+            node.wait_arm_mask = kWaitEventArmTimer;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        const auto result =
+            verify_handler_concurrency(automaton, 0, 17, {}, {50, 50, 1000}, nullptr);
+        CHECK_FALSE(result.ok);
+        CHECK_EQ(result.issue.code, VerifyIssueCode::HandlerLivelock);
+        CHECK_EQ(result.issue.function_index, 17u);
+        CHECK_EQ(result.issue.block_index, last.to<decltype(result.issue.block_index)>());
+        CHECK_EQ(result.issue.trace_count,
+                 (length + range_constant<1>())
+                     .min(range_constant<VerifyIssue::kMaxTrace>())
+                     .to<decltype(result.issue.trace_count)>());
+        CHECK_EQ(result.issue.trace_truncated, size == 40);
+        CHECK_EQ(result.issue.cycle_start,
+                 size == 40 ? 255 : last.to<decltype(result.issue.cycle_start)>());
+        for (range_int<0, VerifyIssue::kMaxTrace> i; i < result.issue.trace_count;) {
+            CHECK_EQ(i.at(result.issue.trace),
+                     i.min(last).to<decltype(VerifyIssue::block_index)>());
+            CHECK_EQ(i.at(result.issue.trace_actors), 0u);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+    }
+}
+
+TEST(RirVerifier, AutomatonWalkRetainsFullCapacityAndRejectsForgedBounds) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = VerifyHandlerAutomaton::kMaxNodes;
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes> i;;) {
+        auto& node = i.at(automaton.nodes);
+        if (i < VerifyHandlerAutomaton::kMaxNodes - 1) {
+            node.kind = VerifyHandlerNodeKind::Jump;
+            node.target_count = 1;
+            node.targets[0] = (i + range_constant<1>()).to<decltype(BlockId::id)>();
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    REQUIRE(verify_handler_automaton(automaton).ok);
+    auto& last = automaton.nodes[VerifyHandlerAutomaton::kMaxNodes - 1];
+    last.kind = VerifyHandlerNodeKind::Jump;
+    last.target_count = 1;
+    last.targets[0] = 0;
+    automaton.nodes[0].is_bounded_loop_header = true;
+    automaton.nodes[0].bounded_loop_latch = VerifyHandlerAutomaton::kMaxNodes - 1;
+    automaton.nodes[0].bounded_loop_exit = -1;
+    auto result = verify_handler_automaton(automaton);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyHandlerCheckIssueCode::NonYieldingCycle);
+    automaton.nodes[0].target_count = 3;
+    result = verify_handler_automaton(automaton);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyHandlerCheckIssueCode::InvalidTarget);
+    CHECK_EQ(result.issue.target_index, 3u);
+    automaton.node_count = UINT32_MAX;
+    CHECK_FALSE(verify_handler_automaton(automaton).ok);
+    CHECK_FALSE(verify_handler_runtime_states(automaton).ok);
+}
+
+TEST(RirVerifier, RuntimeWalkAcceptsFullByteTransitionCountsAndPreservesFailureCounts) {
+    VerifyHandlerAutomaton automaton{};
+    automaton.node_count = VerifyHandlerAutomaton::kMaxNodes;
+    for (auto& node : automaton.nodes) {
+        node.kind = VerifyHandlerNodeKind::Yield;
+        node.wait_arm_mask = kWaitEventArmTimer;
+        node.runtime = VerifyRuntimeProtocolModel::check_yield(u8(jit::YieldKind::Timer), 1);
+        node.runtime.submit_transition_count = UINT8_MAX;
+        node.runtime.completion_transition_count = UINT8_MAX;
+        node.runtime.fail_closed_transition_count = UINT8_MAX;
+    }
+    auto result = verify_handler_runtime_states(automaton);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.runtime_state_count, 8192u);
+    CHECK_EQ(result.runtime_transition_count, 2093056u);
+    automaton.nodes[0].runtime.ok = false;
+    result = verify_handler_runtime_states(automaton);
+    CHECK_FALSE(result.ok);
+    CHECK_EQ(result.runtime_state_count, 2u);
+    CHECK_EQ(result.runtime_transition_count, 1u);
+}
+
+TEST(RirVerifier, AutomatonBuilderRetainsMaximumCountsAndChecksResumeStorage) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Function fn{};
+    fn.block_count = VerifyHandlerAutomaton::kMaxNodes;
+    fn.blocks = ctx.arena.alloc_array<Block>(VerifyHandlerAutomaton::kMaxNodes);
+    REQUIRE(fn.blocks != nullptr);
+    Instruction term{};
+    term.op = Opcode::Br;
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes> i;;) {
+        fn.blocks[i.index()] = Block{};
+        fn.blocks[i.index()].insts = &term;
+        fn.blocks[i.index()].inst_count = 1;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    VerifyHandlerAutomaton automaton{};
+    REQUIRE(build_verify_handler_automaton(&fn, automaton));
+    CHECK_EQ(automaton.node_count, 4096u);
+    CHECK_EQ(automaton.edge_count, 8192u);
+    term.op = Opcode::YieldTimer;
+    term.imm.i64_val = (i64{u8(jit::YieldKind::Any)} << 48) | 25;
+    REQUIRE(build_verify_handler_automaton(&fn, automaton));
+    CHECK_EQ(automaton.yield_count, 4096u);
+    CHECK_EQ(automaton.runtime_submit_count, 8192u);
+    CHECK_EQ(automaton.runtime_completion_count, 8192u);
+    CHECK_EQ(automaton.runtime_fail_closed_count, 8192u);
+    fn.block_count = 1;
+    fn.has_explicit_resume_blocks = true;
+    fn.yield_count = Function::kMaxResumeBlocks;
+    term.imm.i64_val =
+        (i64{u8(jit::YieldKind::Timer)} << 48) | (i64{Function::kMaxResumeBlocks} << 32) | 1;
+    CHECK_FALSE(build_verify_handler_automaton(&fn, automaton));
+    term.imm.i64_val = (i64{u8(jit::YieldKind::Timer)} << 48) | 1;
+    REQUIRE(build_verify_handler_automaton(&fn, automaton));
+    CHECK_EQ(automaton.nodes[0].targets[0], fn.resume_blocks[0]);
+    ctx.destroy();
+}
+
+TEST(RirVerifier, PhiDepthPreservesNegativeDomainAndRejectsExhaustedDepth) {
+    Type scalar{TypeKind::I64, nullptr, nullptr};
+    Type optional{TypeKind::Optional, &scalar, nullptr};
+    CHECK(verify_phi_types_equal(&scalar, &scalar, INT64_MIN));
+    CHECK(verify_phi_types_equal(&optional, &optional, INT64_MIN));
+    CHECK(verify_phi_types_equal(&scalar, &scalar, 64));
+    CHECK_FALSE(verify_phi_types_equal(&optional, &optional, 64));
+    CHECK_FALSE(verify_phi_types_equal(&scalar, &scalar, 65));
+    Function fn{};
+    fn.block_count = UINT32_MAX;
+    CHECK(verify_phi_dominates(fn, {0}, {1}));
+    CHECK(verify_phi_dominates(fn, {1}, {1}));
+    CHECK_FALSE(verify_phi_dominates(fn, {1}, {2}));
+}
+
+TEST(RirVerifier, FunctionReachabilityRetainsMaximumQueueAndEdgeCounts) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Function fn{};
+    fn.block_count = VerifyHandlerAutomaton::kMaxNodes;
+    fn.blocks = ctx.arena.alloc_array<Block>(VerifyHandlerAutomaton::kMaxNodes);
+    auto* terms = ctx.arena.alloc_array<Instruction>(VerifyHandlerAutomaton::kMaxNodes);
+    REQUIRE(fn.blocks && terms);
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes> i;;) {
+        auto& block = fn.blocks[i.index()];
+        block = Block{};
+        block.id = {i.to<decltype(BlockId::id)>()};
+        block.insts = &terms[i.index()];
+        block.inst_count = 1;
+        auto& term = terms[i.index()];
+        term = Instruction{};
+        term.op = Opcode::RetStatus;
+        if (i < VerifyHandlerAutomaton::kMaxNodes - 1) {
+            term.op = Opcode::Br;
+            term.imm.block_targets[0] = {(i + range_constant<1>()).to<decltype(BlockId::id)>()};
+            term.imm.block_targets[1] = {VerifyHandlerAutomaton::kMaxNodes - 1};
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    auto result = verify_function(&fn);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.block_count, 4096u);
+    CHECK_EQ(result.summary.reachable_block_count, 4096u);
+    CHECK_EQ(result.summary.branch_edge_count, 8190u);
+    CHECK_EQ(result.summary.terminal_block_count, 1u);
+    fn.has_explicit_resume_blocks = true;
+    fn.resume_blocks[0] = VerifyHandlerAutomaton::kMaxNodes - 1;
+    VerifyOptions permissive{};
+    permissive.require_all_blocks_reachable = false;
+    result = verify_function(&fn, 0, permissive);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.reachable_block_count, 1u);
+    CHECK_EQ(result.summary.branch_edge_count, 0u);
+    result = verify_function(&fn);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::UnreachableBlock);
+    CHECK_EQ(result.issue.block_index, 0u);
+    CHECK_EQ(result.summary.reachable_block_count, 1u);
+    for (range_int<0, 3> i;;) {
+        ctx.mod.functions[i.index()] = fn;
+        ctx.mod.functions[i.index()].has_explicit_resume_blocks = false;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    ctx.mod.func_count = 3;
+    result = verify_module(ctx.mod);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.function_count, 3u);
+    CHECK_EQ(result.summary.block_count, 12288u);
+    CHECK_EQ(result.summary.reachable_block_count, 12288u);
+    CHECK_EQ(result.summary.terminal_block_count, 3u);
+    CHECK_EQ(result.summary.branch_edge_count, 24570u);
+    ctx.destroy();
+}
+
+TEST(RirVerifier, FunctionWalkPreservesPartialSummaryAndTerminatorErrorOrder) {
+    Instruction terms[2]{};
+    terms[0].op = Opcode::RetStatus;
+    terms[1].op = Opcode::Br;
+    terms[1].imm.block_targets[0] = {2};
+    Block blocks[2]{};
+    blocks[0].id = {0};
+    blocks[0].insts = &terms[0];
+    blocks[0].inst_count = 1;
+    blocks[1].id = {1};
+    blocks[1].insts = &terms[1];
+    blocks[1].inst_count = 1;
+    Function fn{};
+    fn.blocks = blocks;
+    fn.block_count = 2;
+    auto result = verify_function(&fn, 17);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::InvalidBranchTarget);
+    CHECK_EQ(result.issue.function_index, 17u);
+    CHECK_EQ(result.issue.block_index, 1u);
+    CHECK_EQ(result.issue.inst_index, 0u);
+    CHECK_EQ(result.summary.block_count, 2u);
+    CHECK_EQ(result.summary.terminal_block_count, 1u);
+    CHECK_EQ(result.summary.reachable_block_count, 0u);
+    blocks[0].inst_count = 2;
+    result = verify_function(&fn, 17);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::TerminatorBeforeEnd);
+    CHECK_EQ(result.issue.block_index, 0u);
+    CHECK_EQ(result.issue.inst_index, 0u);
+    CHECK_EQ(result.summary.terminal_block_count, 0u);
+}
+
+TEST(RirVerifier, InternalRaceSsaAndCycleWalkRetainMaximumBlockDomain) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("race_chain"), lit("/race-chain"), 'G'));
+    const auto entry = V(b.create_block(fn, lit("entry")));
+    const auto call = V(b.create_block(fn, lit("call")));
+    const auto resume = V(b.create_block(fn, lit("resume")));
+    const auto success = V(b.create_block(fn, lit("success")));
+    const auto failure = V(b.create_block(fn, lit("failure")));
+    FixedVec<BlockId, VerifyHandlerAutomaton::kMaxNodes - 5> chain;
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes - 5> i;;) {
+        REQUIRE(chain.push(V(b.create_block(fn, lit("chain")))));
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    auto* string = V(b.make_type(TypeKind::Str));
+    auto* integer = V(b.make_type(TypeKind::I32));
+    auto* optional_string = V(b.make_type(TypeKind::Optional, string));
+    FieldDef fields[3] = {
+        {lit("outcome"), integer}, {lit("winner"), integer}, {lit("reply"), optional_string}};
+    auto* structure = V(b.create_struct(lit("HttpRace"), fields, 3));
+    auto* aggregate = V(b.make_type(TypeKind::Struct, nullptr, structure));
+    fn->yield_count = 1;
+    fn->yield_payload = ctx.arena.alloc_array<decltype(+*fn->yield_payload)>(1);
+    fn->yield_kinds = ctx.arena.alloc_array<u8>(1);
+    fn->yield_arm_masks = ctx.arena.alloc_array<u8>(1);
+    REQUIRE(fn->yield_payload && fn->yield_kinds && fn->yield_arm_masks);
+    fn->yield_payload[0] = 0;
+    fn->yield_kinds[0] = 0xff;
+    fn->yield_arm_masks[0] = 0;
+    fn->has_explicit_resume_blocks = true;
+    fn->resume_blocks[0] = entry.id;
+    fn->resume_blocks[1] = resume.id;
+    b.set_insert_point(fn, entry);
+    const auto policy = V(b.emit_const_str(
+        lit(R"({"address":"127.0.0.1","serverName":"localhost","caFile":"/ca.pem","path":"/"})")));
+    const auto request = V(b.emit_const_str(lit("{}")));
+    const auto timeout = V(b.emit_const_i32(100));
+    VOK(b.emit_jmp(call));
+    b.set_insert_point(fn, call);
+    ValueId arguments[6] = {policy, request, timeout, policy, request, timeout};
+    const auto race = V(b.emit_yield_http_race(aggregate, arguments, 6, 0xff, 0, 1));
+    b.set_insert_point(fn, resume);
+    V(b.emit_struct_field(race, lit("outcome"), integer));
+    V(b.emit_struct_field(race, lit("winner"), integer));
+    V(b.emit_struct_field(race, lit("reply"), optional_string));
+    const auto condition = V(b.emit_const_bool(true));
+    VOK(b.emit_br(condition, success, chain.data[0]));
+    b.set_insert_point(fn, success);
+    VOK(b.emit_ret_status(204));
+    b.set_insert_point(fn, failure);
+    VOK(b.emit_ret_status(503));
+    for (range_int<0, VerifyHandlerAutomaton::kMaxNodes - 5> i;;) {
+        b.set_insert_point(fn, i.at(chain.data));
+        const auto next = i + range_constant<1>();
+        const auto target = next < chain.len ? chain.data[next.index()] : failure;
+        VOK(b.emit_br(condition, target, failure));
+        if (!i.try_set(next.value())) break;
+    }
+    auto result = verify_function(fn);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.summary.block_count, 4096u);
+    CHECK_EQ(result.summary.reachable_block_count, 4096u);
+    CHECK_EQ(result.summary.branch_edge_count, 8186u);
+    CHECK_EQ(result.summary.yield_count, 1u);
+    auto& last = fn->blocks[VerifyHandlerAutomaton::kMaxNodes - 1].insts[0];
+    last.imm.block_targets[0] = resume;
+    result = verify_function(fn);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::NonYieldingControlCycle);
+    last.imm.block_targets[0] = call;
+    result = verify_function(fn);
+    CHECK_FALSE(result.ok);
+    CHECK(result.issue.code == VerifyIssueCode::YieldMetadataMismatch);
+    ctx.destroy();
 }

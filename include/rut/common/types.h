@@ -116,11 +116,30 @@ struct FixedVec {
     u32 len = 0;
 
     bool push(const T& val) {
-        if (len >= Cap) return false;
-        data[range_int{len}.index()] = val;
-        len++;
-        return true;
+        if constexpr (Cap == 0) {
+            return false;
+        } else {
+            range_int<0, Cap> slot;
+            if (!slot.try_set(len)) return false;
+            slot.at(data) = val;
+            // Trivial assignment only writes the admitted array element.
+            // A custom assignment can mutate len through an escaped alias.
+            if constexpr (!__is_trivially_assignable(T&, const T&)) {
+                if (!slot.try_set(len)) return false;
+            }
+            len = (slot + range_constant<1>()).template to<decltype(len)>();
+            return true;
+        }
     }
+    // Call only after a successful append or a nonempty check.
+    [[nodiscard]] decltype(len) last_index() const {
+        range_int<1, __int128_t{Cap} + 1> count;
+        if (!count.try_set(len)) RUT_TRAP("Invalid FixedVec length for last element");
+        return (count - range_constant<1>()).template to<decltype(len)>();
+    }
+    [[nodiscard]] T& back() { return (*this)[last_index()]; }
+    [[nodiscard]] const T& back() const { return (*this)[last_index()]; }
+
     [[nodiscard]] T& operator[](i64 i) { return data[i]; }
     [[nodiscard]] const T& operator[](i64 i) const { return data[i]; }
     T* begin() { return data; }

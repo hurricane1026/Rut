@@ -36,6 +36,37 @@
 
 using namespace rut;
 
+TEST(grpc_proxy, grpc_timeout_parser_typed_units_and_failures) {
+    auto expect = [&](const char* text, i64 length, u64 expected) {
+        u64 parsed = UINT64_MAX;
+        REQUIRE(grpc_timeout({text, length}, &parsed));
+        CHECK_EQ(parsed, expected);
+    };
+    expect("0S", 2, 0);
+    expect("1S", 2, 1'000'000);
+    expect("99999999S", 9, 99'999'999'000'000);
+    expect("1n", 2, 1);
+    expect("999n", 4, 1);
+    expect("1000n", 5, 1);
+    expect("1001n", 5, 2);
+    expect("2m", 2, 2'000);
+    expect("3u", 2, 3);
+    expect("5M", 2, 300'000'000);
+    expect("4H", 2, 14'400'000'000ull);
+    expect("99999999H", 9, 359'999'996'400'000'000ull);
+
+    for (const Str invalid : {Str{"", 0},
+                              Str{"1", 1},
+                              Str{"123456789S", 10},
+                              Str{"1x", 2},
+                              Str{"xS", 2},
+                              Str{"1SS", 3}}) {
+        u64 parsed = 0x123456789abcdef0ull;
+        CHECK_FALSE(grpc_timeout(invalid, &parsed));
+        CHECK_EQ(parsed, 0x123456789abcdef0ull);
+    }
+}
+
 TEST(grpc_accounting, overflow_leaves_the_last_exact_total) {
     u64 bytes = 0;
     CHECK(grpc_count_bytes(&bytes, u64{UINT32_MAX} + 1));
@@ -1387,6 +1418,94 @@ TEST(http2_websocket, http1_tls_bridge_iouring) {
     websocket_h2_case<IoUringEventLoop>(_tc, true, true, false, true);
 }
 
+TEST(http2_websocket, http1_response_header_slots_and_name_scratch) {
+    constexpr char kWire[] =
+        "HTTP/1.1 403 Forbidden\r\n"
+        "X: value\r\n"
+        "X-LaSt: tail\r\n"
+        "Connection: close\r\n\r\n";
+    ParsedResponse response{};
+    HttpResponseParser parser{};
+    REQUIRE(parser.parse(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1, &response) ==
+            ParseStatus::Complete);
+    REQUIRE(response.header_count == 3);
+
+    constexpr auto kRepeatedCount = range_constant<Http2Conn::kMaxHeadersPerReq - 2>();
+    constexpr auto kConnectionSlot = kRepeatedCount + range_constant<1>();
+    constexpr auto kTailOffset = range_constant<3>() + kRepeatedCount;
+    constexpr auto kScratchSize = kTailOffset + range_constant<lit_str("X-LaSt").len.value()>();
+    const auto repeated = response.headers[0];
+    const auto tail = response.headers[1];
+    const auto connection = response.headers[2];
+    checked_index_range<kMaxHeaders> repeated_slots;
+    REQUIRE(decltype(repeated_slots)::try_make(kRepeatedCount.value(), &repeated_slots));
+    for (const auto slot : repeated_slots) slot.at(response.headers) = repeated;
+    kRepeatedCount.at(response.headers) = tail;
+    kConnectionSlot.at(response.headers) = connection;
+    response.header_count = kMaxHeaders;
+
+    Connection c{};
+    GrpcExchange x{};
+    hpack::Header headers[Http2Conn::kMaxHeadersPerReq]{};
+    char names[(kScratchSize + range_constant<1>()).value()];
+    i64 count = 0;
+    memset(names, '#', sizeof(names));
+    REQUIRE(h2ws_h1_response_headers(c, x, response, headers, &count, names, kScratchSize.value()));
+    CHECK_EQ(count, Http2Conn::kMaxHeadersPerReq);
+    CHECK(headers[0].name.eq(lit_str(":status")));
+    CHECK(headers[0].value.eq(lit_str("403")));
+    CHECK(kConnectionSlot.at(headers).name.eq(lit_str("x-last")));
+    CHECK(kConnectionSlot.at(headers).value.eq(lit_str("tail")));
+    CHECK_EQ(kScratchSize.at(names), '#');
+
+    memset(names, '#', sizeof(names));
+    kConnectionSlot.at(headers) = {lit_str("sentinel"), {}};
+    CHECK_FALSE(h2ws_h1_response_headers(
+        c, x, response, headers, &count, names, (kScratchSize - range_constant<1>()).value()));
+    CHECK_EQ(count, kConnectionSlot.value());
+    CHECK(kConnectionSlot.at(headers).name.eq(lit_str("sentinel")));
+    CHECK_EQ(kTailOffset.at(names), '#');
+
+    kConnectionSlot.at(response.headers) = repeated;
+    CHECK_FALSE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
+    CHECK_EQ(count, Http2Conn::kMaxHeadersPerReq);
+    CHECK(kConnectionSlot.at(headers).name.eq(lit_str("x-last")));
+    CHECK_EQ(kScratchSize.at(names), '#');
+
+    c.resp_status = 418;
+    names[0] = '#';
+    count = 0;
+    response.header_count = kMaxHeaders + 1;
+    CHECK_FALSE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
+    CHECK_EQ(c.resp_status, 418);
+    CHECK_EQ(count, 0u);
+    CHECK_EQ(names[0], '#');
+}
+
+TEST(http2_websocket, http1_response_connection_nomination_matches_exact_tokens) {
+    constexpr char kWire[] =
+        "HTTP/1.1 403 Forbidden\r\n"
+        "X-ExAcT: hidden\r\n"
+        "X-VeRsIoN: forwarded\r\n"
+        "Connection: , \tX-EXACT \t, x-version/1, \t\r\n"
+        "Content-Length: 0\r\n\r\n";
+    ParsedResponse response{};
+    HttpResponseParser parser{};
+    REQUIRE(parser.parse(reinterpret_cast<const u8*>(kWire), sizeof(kWire) - 1, &response) ==
+            ParseStatus::Complete);
+    Connection c{};
+    GrpcExchange x{};
+    hpack::Header headers[Http2Conn::kMaxHeadersPerReq]{};
+    char names[16];
+    i64 count = 0;
+    REQUIRE(h2ws_h1_response_headers(c, x, response, headers, &count, names, sizeof(names)));
+    REQUIRE(count == 2);
+    CHECK(headers[1].name.eq(lit_str("x-version")));
+    CHECK(headers[1].value.eq(lit_str("forwarded")));
+    CHECK(c.resp_body_mode == BodyMode::ContentLength);
+    CHECK_EQ(c.resp_body_remaining, 0);
+}
+
 struct H1WebSocketClient {
     int fd = -1;
     bool eof = false;
@@ -2328,6 +2447,103 @@ TEST(grpc_proxy, pumps_preserve_cursor_without_output_and_advance_after_skips) {
     REQUIRE(down_h2.grpc.read_cursor(&cursor));
     CHECK_EQ(cursor.value(), 2);
     CHECK_EQ(output[0], 73);
+}
+
+TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+    constexpr i64 kTail = 3;
+    constexpr i64 kPayload = kDefaultMaxFrameSize + kTail;
+    auto check_direction = [&](bool from_client) {
+        Connection connection;
+        connection.reset();
+        Http2Conn h2;
+        h2.init_client();
+        h2.grpc.upstream = from_client;
+        h2.grpc.preface_sent = h2.peer_settings_seen = true;
+        loop.bind_h2(connection, &h2);
+        auto* stream = h2.open_stream(1);
+        REQUIRE(stream != nullptr);
+        stream->send_window = kPayload;
+        h2.conn_send_window = 0;
+
+        GrpcExchange exchange;
+        exchange.init();
+        exchange.upstream_stream = exchange.downstream_stream = 1;
+        exchange.request_headers_sent = exchange.response_headers_sent = true;
+        REQUIRE(grpc_attach(h2, &exchange));
+        i64& buffered = from_client ? exchange.upload_len : exchange.download_len;
+        u8* payload = from_client ? exchange.upload : exchange.download;
+        buffered = kPayload;
+        memset(payload, 'v', kDefaultMaxFrameSize);
+        memcpy(payload + kDefaultMaxFrameSize, "end", kTail);
+
+        u8 frame[kFrameHeaderSize + kPayload]{};
+        auto pump = [&](i64 capacity) -> i64 {
+            if (!from_client) return grpc_pump_downstream(&loop, connection, frame, capacity);
+            connection.send_buf.bind(frame, capacity);
+            grpc_drive_upstream(&loop, connection);
+            const i64 written = connection.send_buf.len();
+            connection.on_send = nullptr;
+            connection.send_buf.reset();
+            return written;
+        };
+        auto check_frame = [&](i64 length) {
+            Http2FrameHeader header{};
+            REQUIRE(parse_frame_header(frame, sizeof(frame), &header) == ParseStatus::Complete);
+            CHECK_EQ(Http2FrameType{header.type}, Http2FrameType::Data);
+            CHECK_EQ(header.length.value(), length);
+            CHECK_EQ(header.stream_id, 1u);
+        };
+
+        CHECK_EQ(pump(sizeof(frame)), 0);
+        CHECK_EQ(stream->send_window, kPayload);
+        CHECK_EQ(h2.conn_send_window, 0);
+        CHECK_EQ(buffered, kPayload);
+        CHECK_EQ(exchange.staged_response_bytes, 0u);
+
+        h2.conn_send_window = kMaxWindowSize;
+        REQUIRE_EQ(pump(sizeof(frame)), kFrameHeaderSize + kDefaultMaxFrameSize);
+        check_frame(kDefaultMaxFrameSize);
+        CHECK_EQ(frame[kFrameHeaderSize], 'v');
+        CHECK_EQ(stream->send_window, kTail);
+        CHECK_EQ(h2.conn_send_window, kMaxWindowSize - kDefaultMaxFrameSize);
+        CHECK_EQ(buffered, kTail);
+
+        h2.conn_send_window = 1;
+        REQUIRE_EQ(pump(sizeof(frame)), kFrameHeaderSize + 1);
+        check_frame(1);
+        CHECK_EQ(frame[kFrameHeaderSize], 'e');
+        CHECK_EQ(stream->send_window, kTail - 1);
+        CHECK_EQ(h2.conn_send_window, 0);
+        CHECK_EQ(buffered, kTail - 1);
+
+        stream->send_window = 1;
+        h2.conn_send_window = kTail - 1;
+        REQUIRE_EQ(pump(sizeof(frame)), kFrameHeaderSize + 1);
+        check_frame(1);
+        CHECK_EQ(frame[kFrameHeaderSize], 'n');
+        CHECK_EQ(stream->send_window, 0);
+        CHECK_EQ(h2.conn_send_window, 1);
+        CHECK_EQ(buffered, 1);
+
+        stream->send_window = 1;
+        CHECK_EQ(pump(kFrameHeaderSize), 0);
+        CHECK_EQ(stream->send_window, 1);
+        CHECK_EQ(h2.conn_send_window, 1);
+        CHECK_EQ(buffered, 1);
+        REQUIRE_EQ(pump(kFrameHeaderSize + 1), kFrameHeaderSize + 1);
+        check_frame(1);
+        CHECK_EQ(frame[kFrameHeaderSize], 'd');
+        CHECK_EQ(stream->send_window, 0);
+        CHECK_EQ(h2.conn_send_window, 0);
+        CHECK_EQ(buffered, 0);
+        CHECK_EQ(exchange.staged_response_bytes, from_client ? 0u : kPayload);
+        CHECK_EQ(exchange.failure, 0u);
+        loop.unbind_h2(connection);
+    };
+    check_direction(true);
+    check_direction(false);
 }
 
 TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_session) {
@@ -4700,6 +4916,14 @@ TEST(grpc_proxy, grpc_response_mutations_snapshot_per_exchange) {
         CHECK_FALSE(grpc_apply_response_mutations(first, headers, &invalid_count, 8));
         CHECK(headers[0].name.eq({"x-first", 7}));
     }
+    const i64 invalid_capacities[] = {-1, 9, INT64_MAX};
+    for (const auto invalid_capacity : invalid_capacities) {
+        i64 unchanged_count = 4;
+        CHECK_FALSE(
+            grpc_apply_response_mutations(first, headers, &unchanged_count, invalid_capacity));
+        CHECK_EQ(unchanged_count, 4);
+        CHECK(headers[0].name.eq({"x-first", 7}));
+    }
     REQUIRE(grpc_apply_response_mutations(first, headers, &count, 8));
     CHECK_EQ(count, 3u);
     CHECK(headers[0].name.eq({"content-type", 12}));
@@ -5140,15 +5364,31 @@ TEST(grpc_proxy, upstream_tls_rejections_iouring) {
 
 TEST(grpc_proxy, content_length_preserves_output_on_invalid_input) {
     i64 length = 0;
+    REQUIRE(
+        grpc_parse_content_length(lit_str("0000000000000000000000000000000000000000"), &length));
+    CHECK_EQ(length, 0);
     REQUIRE(grpc_parse_content_length(lit_str("0004294967295"), &length));
     CHECK_EQ(length, i64{UINT32_MAX});
     REQUIRE(grpc_parse_content_length(lit_str("4294967296"), &length));
     CHECK_EQ(length, i64{UINT32_MAX} + 1);
     REQUIRE(grpc_parse_content_length(lit_str("9223372036854775807"), &length));
     CHECK_EQ(length, INT64_MAX);
-    CHECK_FALSE(grpc_parse_content_length(lit_str("9223372036854775808"), &length));
-    CHECK_FALSE(grpc_parse_content_length(lit_str("12x"), &length));
+    REQUIRE(
+        grpc_parse_content_length(lit_str("0000000000000000000000009223372036854775807"), &length));
     CHECK_EQ(length, INT64_MAX);
+    for (const Str invalid : {lit_str("9223372036854775808"),
+                              lit_str("12x"),
+                              lit_str("+12"),
+                              lit_str("-0"),
+                              lit_str(" 12"),
+                              lit_str("12\t"),
+                              lit_str(""),
+                              Str{nullptr, 1},
+                              Str{"1", i64{UINT32_MAX} + 1}}) {
+        CHECK_FALSE(grpc_parse_content_length(invalid, &length));
+        CHECK_EQ(length, INT64_MAX);
+    }
+    CHECK_FALSE(grpc_parse_content_length(lit_str("1"), nullptr));
 }
 
 TEST(grpc_proxy, observed_status_metadata) {

@@ -109,6 +109,15 @@ TEST(parse_ip, cidr_prefix_boundaries_keep_existing_output_order) {
         CHECK_EQ(ip, expected);
         CHECK_EQ(prefix, 99u);
     }
+    auto duplicate_ip = 0x12345678u;
+    u8 duplicate_prefix = 77;
+    CHECK_FALSE(parse_ipv4_cidr(lit_str("1.2.3.4/2/4"), duplicate_ip, duplicate_prefix));
+    CHECK_EQ(duplicate_ip, 0x12345678u);
+    CHECK_EQ(duplicate_prefix, 77u);
+    CHECK(ipv4_in_cidr(expected, lit_str("1.2.3.4/0")));
+    CHECK(ipv4_in_cidr(expected, lit_str("1.2.3.4/32")));
+    CHECK_FALSE(ipv4_in_cidr(expected ^ 1u, lit_str("1.2.3.4/32")));
+    CHECK_FALSE(ipv4_in_cidr(expected, lit_str("1.2.3.4/33")));
 }
 
 int main(int argc, char** argv) {

@@ -1,3 +1,4 @@
+#include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/cross_shard.h"
@@ -185,12 +186,12 @@ TEST(timer_model, epoll_disarm_removes_all_entries_and_preserves_peer) {
     REQUIRE(loop.yield_heap.push(150, 1, (c->id + 1) % 64));
     loop.disarm_yield_timer(*c);
     CHECK_FALSE(c->yield_armed);
-    CHECK_EQ(c->yield_timer_gen, 10u);
+    CHECK_EQ(c->yield_timer_gen, 9u);
     CHECK(c->timer_node.empty());
     CHECK_EQ(loop.yield_heap.size, 1u);
     CHECK_EQ(loop.yield_heap.top().deadline_ns, 150u);
     loop.disarm_yield_timer(*c);
-    CHECK_EQ(c->yield_timer_gen, 10u);
+    CHECK_EQ(c->yield_timer_gen, 9u);
     loop.pool.destroy();
     loop.destroy_slot_storage();
 }
@@ -324,6 +325,36 @@ TEST(cross_shard, cache_notify_retry_keeps_head_and_fifo) {
     CHECK_FALSE(dispatch.has_incoming(0));
 }
 
+TEST(cross_shard, cache_notify_max_shards_bounded_flatten_and_budget) {
+    static i64 received;
+    received = 0;
+    CacheNotifyDispatch dispatch;
+    REQUIRE(dispatch.init(64, [](const CacheNotifyMessage&) {
+        ++received;
+        return CacheNotifyApplyResult::Applied;
+    }));
+    CacheNotifyDispatch rejected;
+    CHECK_FALSE(rejected.init(
+        65, [](const CacheNotifyMessage&) { return CacheNotifyApplyResult::Applied; }));
+
+    ShardWakeChannel channels[64];
+    for (i64 shard = 0; shard < 64; ++shard) dispatch.attach(shard, channels[shard]);
+    dispatch.drain(64);
+    CHECK_FALSE(dispatch.has_incoming(64));
+    checked_index_range<64> sources;
+    REQUIRE(decltype(sources)::try_make(63, &sources));
+    for (const auto source : sources) {
+        const auto key = source.to<decltype(CacheNotifyMessage::key)>();
+        REQUIRE(dispatch.send(key, 63, {5, source.value(), 2, key}));
+    }
+    CHECK(dispatch.has_incoming(63));
+    dispatch.drain(63);
+    CHECK_EQ(received, 16);
+    while (dispatch.has_incoming(63)) dispatch.drain(63);
+    CHECK_EQ(received, 63);
+    CHECK_FALSE(dispatch.has_incoming(63));
+}
+
 TEST(cross_shard, ordering_and_deadline_policies) {
     struct Message {
         ShardWorkSchedule schedule;
@@ -350,6 +381,26 @@ TEST(cross_shard, ordering_and_deadline_policies) {
     CHECK_FALSE(ShardWorkSchedule{}.expires_before_start(20, ShardDeadlinePolicy::Hard));
 }
 
+TEST(cross_shard, single_slot_member_range_survives_full_empty_and_reuse) {
+    struct Message {
+        ShardWorkSchedule schedule;
+        i64 id;
+    };
+    ShardReadyHeap<Message, 1> heap;
+    Message output{{}, -1};
+    for (i64 cycle = 0; cycle < 128; ++cycle) {
+        CHECK_EQ(heap.available(), 1);
+        REQUIRE(heap.push({{10, ShardWorkPriority::Normal}, cycle}));
+        CHECK_FALSE(heap.push({{1, ShardWorkPriority::High}, -2}));
+        CHECK_EQ(heap.available(), 0);
+        REQUIRE(heap.pop(output));
+        CHECK_EQ(output.id, cycle);
+        CHECK(heap.empty());
+        CHECK_FALSE(heap.pop(output));
+        CHECK_EQ(output.id, cycle);
+    }
+}
+
 TEST(cross_shard, wake_only_once_per_idle_arm) {
     ShardWakeChannel wake;
     i64 signals = 0;
@@ -372,10 +423,16 @@ TEST(cross_shard, wake_only_once_per_idle_arm) {
 
 namespace {
 i32 cross_shard_execution_order = 0;
+i64 dynamic_timer_callback_count = 0;
 
 template <i32 Id>
 u64 record_timer_order(void*, jit::HandlerCtx*, const u8*, u32, void*) {
     cross_shard_execution_order = cross_shard_execution_order * 10 + Id;
+    return 0;
+}
+
+u64 count_dynamic_timer_callback(void*, jit::HandlerCtx*, const u8*, JitRequestLength, void*) {
+    ++dynamic_timer_callback_count;
     return 0;
 }
 }  // namespace
@@ -522,6 +579,50 @@ TEST(timer, dynamic_handles_reject_reuse_cross_shard_and_preserve_reset_order) {
     timers.clear();
     CHECK_EQ(timers.next_deadline(), 0u);
     CHECK(timers.schedule(1, 0, 8, 50).sequence > second.sequence);
+}
+
+TEST(timer, dynamic_timer_bounds_keep_last_slot_and_token_failures_safe) {
+    DynamicTimers timers;
+    CHECK_EQ(timers.schedule(64, 0, 7, 1).sequence, 0);
+    CHECK_EQ(timers.from_token(INT64_MAX, 63).sequence, 0);
+    CHECK_EQ(timers.from_token(1, 64).sequence, 0);
+    DynamicTimers::Due invalid_due{};
+    CHECK_FALSE(timers.pop_due(64, 1, invalid_due));
+    CHECK_FALSE(timers.cancel({1, 64, 63}, 63));
+    CHECK_FALSE(timers.reschedule({1, 64, 63}, 63, 2));
+    CHECK_FALSE(timers.cancel({1, -1, 63}, 63));
+    CHECK_FALSE(timers.cancel({INT64_MAX, 0, 63}, 63));
+
+    DynamicTimerHandle handles[DynamicTimers::kCapacity]{};
+    checked_index_range<DynamicTimers::kCapacity> slots;
+    REQUIRE(decltype(slots)::try_make(DynamicTimers::kCapacity, &slots));
+    for (const auto slot : slots)
+        REQUIRE((slot.at(handles) =
+                     timers.schedule(63, slot.to<decltype(DynamicTimers::Due::timer)>(), 7, 1))
+                    .sequence != 0);
+    for (i64 i = 0; i < DynamicTimers::kCapacity - 1; ++i) CHECK(timers.cancel(handles[i], 63));
+
+    DynamicTimers::Due due{};
+    REQUIRE(timers.pop_due(63, 1, due));
+    CHECK(due.handle == handles[DynamicTimers::kCapacity - 1]);
+    CHECK_FALSE(timers.pop_due(63, 1, due));
+    timers.clear();
+    CHECK(timers.schedule(63, 0, 7, 1).sequence > handles[DynamicTimers::kCapacity - 1].sequence);
+}
+
+TEST(timer, dynamic_timer_sequence_boundary_keeps_final_token_representable) {
+    detail::DynamicTimerSequence current;
+    REQUIRE(current.try_set(DynamicTimers::kSequenceLimit - 1));
+    detail::DynamicTimerNonzeroSequence next;
+    REQUIRE(detail::try_next_dynamic_timer_sequence(current, &next));
+    CHECK_EQ(next.value(), DynamicTimers::kSequenceLimit);
+
+    const auto final_token = next * range_constant<64>() + range_constant<63>();
+    CHECK_EQ(final_token.template to<i64>(), INT64_MAX - 64);
+
+    REQUIRE(current.try_set(DynamicTimers::kSequenceLimit));
+    CHECK_FALSE(detail::try_next_dynamic_timer_sequence(current, &next));
+    CHECK_EQ(next.value(), DynamicTimers::kSequenceLimit);
 }
 
 TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
@@ -676,6 +777,27 @@ TEST(timer, dynamic_timer_executes_registered_callback_and_reload_invalidates_ha
     CHECK_FALSE(loop.cancel_dynamic_timer(handle));
     CHECK_EQ(loop.dynamic_timers.next_deadline(), 0u);
     CHECK_EQ(loop.schedule_dynamic_timer(0, 1000).sequence, 0);
+    loop.pool.destroy();
+}
+
+TEST(timer, dynamic_timer_firing_budget_leaves_later_due_entries_queued) {
+    EpollEventLoop loop;
+    REQUIRE(loop.pool.init(8));
+    RouteConfig cfg{};
+    REQUIRE(cfg.add_timer("callback", 8, 60000, &count_dynamic_timer_callback));
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
+    loop.config_ptr = &active;
+    DynamicTimerHandle handles[9]{};
+    for (i64 i = 0; i < 9; ++i) {
+        handles[i] = loop.schedule_dynamic_timer(0, 1000);
+        REQUIRE(handles[i].sequence != 0);
+        REQUIRE(loop.dynamic_timers.reschedule(handles[i], 0, 1));
+    }
+    dynamic_timer_callback_count = 0;
+    loop.fire_dynamic_timers();
+    CHECK_EQ(dynamic_timer_callback_count, 8);
+    loop.fire_dynamic_timers();
+    CHECK_EQ(dynamic_timer_callback_count, 9);
     loop.pool.destroy();
 }
 

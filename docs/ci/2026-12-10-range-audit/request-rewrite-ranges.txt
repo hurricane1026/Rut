@@ -1,0 +1,74 @@
+HTTP/1 request edits and upload suffix accounting
+
+Base e4338ca1e81714a96e1c23affd9e48b346bec290
+Scope include/rut/runtime/callbacks_impl.h and tests/test_network.cc
+
+The request path, header override and WebSocket extension paths share a
+checked splice. A signed range_int delta tracks growth and shrinkage.
+The new receive length, destination and affected boundaries must fit
+before the tail moves. Zero header and send boundaries remain unset.
+A replacement path pointing into the receive slice is rejected, as are
+aliased override strings. Successful earlier edits remain committed if a
+later override fails. The caller must stop forwarding on failure.
+
+Header searches use memchr within the supplied span, then convert the LF
+offset to a bounded index. A partial line cannot consume body or frame
+bytes beyond a known header end. An explicit count check precedes the
+16-slot loop. The slot bounds both array access and the mask shift.
+Initial and intermediate sends share a bounded suffix calculation. The
+chunked completion probe consumes only a copy of the live parser.
+
+Inventory comparison
+The multiset key uses file, column, trimmed source and diagnostic text
+to tolerate line movement. All 35 removed positions are in callbacks_impl.h
+(159 to 124). No positions were added. The groups are upload suffixes (2),
+path edits (9), header overrides (15) and WebSocket stripping (9).
+By operator there were 13 subtractions, 10 additions, 8 increments, 2 left
+shifts and 2 compound subtractions. The eight increments were local.
+The historical member-step count remains 251 (196 ++ and 55 --).
+
+Native inventory fell from 2,935 to 2,900 positions, including 7 existing
+proof annotations and 2,893 unannotated candidates. The latter still need
+classification. No gate, baseline or exemption changed.
+
+Local verification on Linux, Clang 22.1.8, Debug, JIT and eBPF disabled
+The integer policy ran 103,308 guard cases and checked 144 production
+compile commands and 321 commands for casts. Parameter coverage saw
+353 files with three platform-specific kqueue exclusions. See run-policy.sh
+and full-policy.log for flags, diagnostic totals and migration checks.
+
+The four complete parser, auth and upgrade suites and selected network
+and integration tests passed 472 tests with 6,821 checks. The integration
+filter selected seven io_uring and TLS cases. See run-tests.sh for filters.
+The runtime ELF dependency test, changed-region clang-format, fixed-width
+type checks and git diff --check passed.
+
+The three new tests ran under ASan, UBSan and bounds checks, with 30 checks
+per char mode. They cover exact capacity, rejected growth, aliasing,
+invalid boundaries and the last valid and first excess override counts.
+Instrumentation applies to the test and probe translation units. Linked
+native libraries were not rebuilt with sanitizers.
+
+For each of signed and unsigned char, compare.py replayed 16,384 seeded
+cases against the base and current implementations. Cases combine 0 to 20
+generated fields and 1 to 16 overrides with tight or ample capacity.
+The probe compares status, boundaries and bytes after each operation,
+and separately checks the buffered body and pipelined suffix. All four
+streams matched byte for byte (13,009,246 bytes each). Invalid aliases and
+out-of-domain counts are covered separately by the new tests.
+
+Local timing
+Median thread CPU ns per iteration, nine alternating runs of 30,000
+iterations per case on one pinned CPU, -O3 signed char. Includes buffer
+reset and copying. The 8 and 32 counts exclude Host and Content-Length.
+
+Case                               Base    Current    Change
+Path growth, 8 fields              32.30      37.89    +17.3%
+Set X-A, 8 fields                 209.85     110.84    -47.2%
+Set X-A, 32 fields with repeats  1197.48     306.37    -74.4%
+Strip WS extensions, 8 fields      99.48     127.31    +28.0%
+
+The two slower cases cost about 6 and 28 additional ns per iteration.
+These are synthetic component measurements on a shared host. They do
+not measure end-to-end throughput, CI duration or production traffic.
+Raw samples and the harness are in the evidence archive.

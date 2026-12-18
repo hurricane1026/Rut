@@ -7,6 +7,26 @@
 namespace rut::rir {
 namespace {
 
+constexpr i64 kMaxNodes = VerifyHandlerAutomaton::kMaxNodes;
+constexpr i64 kMaxPeerActions = 1LL << 20;
+constexpr i64 kMaxActions = kMaxPeerActions + kMaxNodes * 4;
+using NodeCount = range_int<0, kMaxNodes + 1>;
+using NodeIndex = range_int<0, kMaxNodes>;
+using ActionCount = range_int<0, kMaxActions + 1>;
+
+struct ActionAppender {
+    verify::Action* actions;
+    ActionCount capacity;
+
+    [[nodiscard]] verify::Action* next(verify::Model* model) const {
+        range_int<0, kMaxActions> slot;
+        if (!slot.try_set(model->action_count) || slot >= capacity.value()) return nullptr;
+        auto* result = &actions[slot.index()];
+        model->action_count = (slot + range_constant<1>()).to<decltype(model->action_count)>();
+        return result;
+    }
+};
+
 // Cross-check the packed ABI contract against the RIR wait-arm encoding,
 // including reserved bytes and both payload classes (zero/nonzero).
 static_assert(
@@ -70,20 +90,25 @@ VerifyResult failure(const verify::Result& checked,
                               static_cast<u32>(checked.issue));
     result.issue.trace_truncated = checked.trace_truncated;
     result.issue.trace_has_actors = model.actor_count > 1;
-    const i64 trace_count = range_int{checked.trace_count}.value();
-    constexpr i64 kMaxTrace = range_constant<VerifyIssue::kMaxTrace>().value();
-    const i64 cycle_start = range_int{checked.cycle_start}.value();
-    for (i64 i = 0; i < trace_count; ++i) {
-        if (i == kMaxTrace) {
+    const auto requested = range_int{checked.trace_count};
+    const auto copied = requested.min(range_constant<VerifyIssue::kMaxTrace>());
+    if (requested > VerifyIssue::kMaxTrace) result.issue.trace_truncated = true;
+    for (range_int<0, VerifyIssue::kMaxTrace> i; i < copied.value();) {
+        const auto& entry = i.at(checked.trace);
+        const auto action = entry.action;
+        const auto actor_code = action == verify::kNoIndex ? 0 : model.actions[action].actor;
+        range_int<0, verify::kMaxActors> actor;
+        if (!actor.try_set(actor_code)) {
             result.issue.trace_truncated = true;
             break;
         }
-        const u32 kAction = checked.trace[i].action;
-        const u8 kActor = kAction == verify::kNoIndex ? 0 : model.actions[kAction].actor;
-        result.issue.trace_actors[i] = kActor;
-        result.issue.trace[result.issue.trace_count++] = checked.trace[i].state.locations[kActor];
-        if (i == cycle_start && !range_int{i}.to(&result.issue.cycle_start))
-            result.issue.cycle_start = 255;
+        i.at(result.issue.trace_actors) = actor.to<decltype(verify::Action::actor)>();
+        i.at(result.issue.trace) = actor.at(entry.state.locations);
+        result.issue.trace_count =
+            (i + range_constant<1>()).to<decltype(result.issue.trace_count)>();
+        if (i == checked.cycle_start)
+            result.issue.cycle_start = i.to<decltype(result.issue.cycle_start)>();
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return result;
 }
@@ -98,47 +123,58 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
                                           VerifySummary summary) {
     out.model = {};
     out.arena.destroy();
-    if (!automaton.node_count || automaton.node_count > VerifyHandlerAutomaton::kMaxNodes ||
-        root >= automaton.node_count)
+    range_int<1, kMaxNodes + 1> nodes;
+    NodeIndex root_loc;
+    if (!nodes.try_set(automaton.node_count) || !root_loc.try_set(root) ||
+        root_loc >= nodes.value())
         return verify_fail(summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
-    for (u32 i = 0; i < automaton.node_count; ++i) {
-        const auto& node = automaton.nodes[i];
-        const u32 kExpected = node.kind == VerifyHandlerNodeKind::Terminal ? 0u
-                              : node.kind == VerifyHandlerNodeKind::Branch ? 2u
-                                                                           : 1u;
+    bool validate_nodes = true;
+    for (NodeIndex i; validate_nodes && i < nodes.value();
+         validate_nodes = i.try_set((i + range_constant<1>()).value())) {
+        const auto& node = i.at(automaton.nodes);
+        const auto kExpected = node.kind == VerifyHandlerNodeKind::Terminal ? 0u
+                               : node.kind == VerifyHandlerNodeKind::Branch ? 2u
+                                                                            : 1u;
         if (node.kind > VerifyHandlerNodeKind::Yield || node.target_count != kExpected)
-            return verify_fail(
-                summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index, i);
+            return verify_fail(summary,
+                               VerifyIssueCode::InvalidHandlerAutomaton,
+                               function_index,
+                               i.to<decltype(VerifyIssue::block_index)>());
         if (node.kind == VerifyHandlerNodeKind::Yield &&
             (!node.wait_arm_mask || node.wait_arm_mask >= 64))
             return verify_fail(summary,
                                VerifyIssueCode::ConcurrentProtocolFailure,
                                function_index,
-                               i,
+                               i.to<decltype(VerifyIssue::block_index)>(),
                                node.inst_index,
                                node.wait_arm_mask);
-        for (u32 j = 0; j < node.target_count; ++j)
-            if (node.targets[j] >= automaton.node_count)
+        bool validate_targets = true;
+        for (range_int<0, 2> j; validate_targets && j < node.target_count;
+             validate_targets = j.try_set((j + range_constant<1>()).value()))
+            if (nodes <= j.at(node.targets))
                 return verify_fail(summary,
                                    VerifyIssueCode::InvalidHandlerAutomaton,
                                    function_index,
-                                   i,
+                                   i.to<decltype(VerifyIssue::block_index)>(),
                                    node.inst_index,
-                                   node.targets[j]);
+                                   j.at(node.targets));
     }
     if (!out.arena.init(4096))
         return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
     const verify::Model* peers = environment ? environment->model : nullptr;
-    const u32 kBindingCount = environment ? environment->binding_count : 0;
-    if (environment &&
-        (!peers || !peers->actor_count || peers->actor_count >= verify::kMaxActors ||
-         (peers->action_count && !peers->actions) || (kBindingCount && !environment->bindings) ||
-         kBindingCount > automaton.node_count))
+    NodeCount bindings;
+    range_int<1, verify::kMaxActors> peer_actors;
+    if (environment && (!peers || !peer_actors.try_set(peers->actor_count) ||
+                        (peers->action_count && !peers->actions) ||
+                        (environment->binding_count && !environment->bindings) ||
+                        !bindings.try_set(environment->binding_count) || bindings > nodes.value()))
         return verify_fail(summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index);
     // Validate contracts before allocation. OR arms are separate transitions,
     // never a conjunction of completion prerequisites.
-    for (u32 i = 0; i < kBindingCount; ++i) {
-        const auto& binding = environment->bindings[i];
+    bool validate_bindings = true;
+    for (NodeIndex i; validate_bindings && i < bindings.value();
+         validate_bindings = i.try_set((i + range_constant<1>()).value())) {
+        const auto& binding = environment->bindings[i.index()];
         if (binding.block_index >= automaton.node_count)
             return verify_fail(summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index);
         const auto& node = automaton.nodes[binding.block_index];
@@ -155,8 +191,10 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
                                    VerifyIssueCode::ConcurrentProtocolFailure,
                                    function_index,
                                    binding.block_index);
-            for (u32 arm = 0; arm < binding.arm_count; ++arm) {
-                const u8 kMask = binding.arms[arm].arm_mask;
+            bool validate_arms = true;
+            for (range_int<0, 2> arm; validate_arms && arm < binding.arm_count;
+                 validate_arms = arm.try_set((arm + range_constant<1>()).value())) {
+                const auto kMask = arm.at(binding.arms).arm_mask;
                 if (!kMask || (kMask & (kMask - 1)) || (covered & kMask))
                     return verify_fail(summary,
                                        VerifyIssueCode::ConcurrentProtocolFailure,
@@ -177,35 +215,30 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
                                VerifyIssueCode::ConcurrentProtocolFailure,
                                function_index,
                                binding.block_index);
-        for (u32 previous = 0; previous < i; ++previous)
-            if (environment->bindings[previous].block_index == binding.block_index)
+        bool previous_bindings = true;
+        for (NodeIndex previous; previous_bindings && previous < i.value();
+             previous_bindings = previous.try_set((previous + range_constant<1>()).value()))
+            if (environment->bindings[previous.index()].block_index == binding.block_index)
                 return verify_fail(summary,
                                    VerifyIssueCode::ConcurrentProtocolFailure,
                                    function_index,
                                    binding.block_index);
     }
-    const u32 kPeerActions = peers ? peers->action_count : 0;
-    if (kPeerActions > (1u << 20))
+    range_int<0, kMaxPeerActions + 1> peer_actions;
+    if (!peer_actions.try_set(peers ? peers->action_count : 0))
         return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
-    auto* actions = out.arena.alloc_array<verify::Action>(automaton.node_count * 2 +
-                                                          kBindingCount * 2 + kPeerActions);
+    const auto capacity = nodes.scaled_by<2>() + bindings.scaled_by<2>() + peer_actions;
+    auto* actions = out.arena.alloc_array<verify::Action>(capacity);
     if (!actions)
         return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+    const ActionAppender append{actions, capacity};
     verify::Model model{};
-    const u32 kDone = automaton.node_count + kBindingCount;
-    if (peers) {
-        range_int<0, verify::kMaxActors> peer_actors;
-        if (!peer_actors.try_set(peers->actor_count))
-            return verify_fail(summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index);
-        model.actor_count = (peer_actors + range_constant<1>()).to<u8>();
-    } else {
-        model.actor_count = 1;
-    }
-    range_int<0, UINT16_MAX> done;
-    range_int<0, UINT16_MAX + 1> root_loc;
-    if (!done.try_set(kDone) || !root_loc.try_set(root))
-        return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
-    model.actors[0] = {(done + range_constant<1>()).to<u16>(), root_loc.to<u16>(), done.to<u16>()};
+    const auto done = nodes + bindings;
+    model.actor_count =
+        peers ? (peer_actors + range_constant<1>()).to<decltype(model.actor_count)>() : 1;
+    model.actors[0] = {(done + range_constant<1>()).to<decltype(verify::Actor::location_count)>(),
+                       root_loc.to<decltype(verify::Actor::initial)>(),
+                       done.to<decltype(verify::Actor::terminal)>()};
     model.actions = actions;
     if (peers) {
         model.initial_bits = peers->initial_bits;
@@ -213,60 +246,103 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
         model.weak_fairness = peers->weak_fairness;
         model.invariants = peers->invariants;
         model.invariant_count = peers->invariant_count;
-        for (u32 a = 0; a < peers->actor_count; ++a) model.actors[a + 1] = peers->actors[a];
-        for (u32 i = 0; i < kPeerActions; ++i) {
-            if (peers->actions[i].actor >= peers->actor_count)
+        bool copy_actors = true;
+        for (range_int<0, verify::kMaxActors - 1> a; copy_actors && a < peer_actors.value();
+             copy_actors = a.try_set((a + range_constant<1>()).value()))
+            (a + range_constant<1>()).at(model.actors) = a.at(peers->actors);
+        bool copy_actions = true;
+        for (range_int<0, kMaxPeerActions> i; copy_actions && i < peer_actions.value();
+             copy_actions = i.try_set((i + range_constant<1>()).value())) {
+            auto action = peers->actions[i.index()];
+            range_int<0, verify::kMaxActors - 1> actor;
+            if (!actor.try_set(action.actor) || actor >= peer_actors.value())
                 return verify_fail(
                     summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index);
-            auto action = peers->actions[i];
-            ++action.actor;
-            actions[model.action_count++] = action;
+            action.actor = (actor + range_constant<1>()).to<decltype(action.actor)>();
+            auto* destination = append.next(&model);
+            if (!destination)
+                return verify_fail(
+                    summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+            *destination = action;
         }
     }
-    for (u32 i = 0; i < automaton.node_count; ++i) {
-        const auto& node = automaton.nodes[i];
+    bool generate_nodes = true;
+    for (NodeIndex i; generate_nodes && i < nodes.value();
+         generate_nodes = i.try_set((i + range_constant<1>()).value())) {
+        const auto& node = i.at(automaton.nodes);
         const VerifyPeerBinding* binding = nullptr;
-        u32 binding_index = 0;
-        for (u32 j = 0; j < kBindingCount; ++j)
-            if (environment->bindings[j].block_index == i) {
-                binding = &environment->bindings[j];
+        NodeIndex binding_index;
+        bool find_binding = true;
+        for (NodeIndex j; find_binding && j < bindings.value();
+             find_binding = j.try_set((j + range_constant<1>()).value()))
+            if (i == environment->bindings[j.index()].block_index) {
+                binding = &environment->bindings[j.index()];
                 binding_index = j;
                 break;
             }
+
         if (binding) {
-            auto& submit = actions[model.action_count++];
-            submit.from = static_cast<u16>(i);
-            range_int<0, UINT16_MAX + 1> wait_loc;
-            if (!wait_loc.try_set(
-                    (range_int{automaton.node_count} + range_int{binding_index}).value()))
+            auto* submitted = append.next(&model);
+            if (!submitted)
                 return verify_fail(
                     summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
-            submit.to = wait_loc.to<u16>();
+            auto& submit = *submitted;
+            submit.from = i.to<decltype(submit.from)>();
+            const auto wait_loc = nodes + binding_index;
+            submit.to = wait_loc.to<decltype(submit.to)>();
             submit.set = binding->submit_set;
             submit.assert_set = binding->submit_require_set;
             submit.assert_clear = binding->submit_require_clear;
-            const u32 kArms = binding->arm_count ? binding->arm_count : 1;
-            for (u32 arm = 0; arm < kArms; ++arm) {
-                auto& complete = actions[model.action_count++];
+            range_int<1, 3> arms;
+            if (!arms.try_set(binding->arm_count ? binding->arm_count : 1))
+                return verify_fail(
+                    summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index);
+            NodeIndex target;
+            if (!target.try_set(node.targets[0]))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
+            bool complete_arms = true;
+            for (range_int<0, 2> arm; complete_arms && arm < arms.value();
+                 complete_arms = arm.try_set((arm + range_constant<1>()).value())) {
+                auto* completed = append.next(&model);
+                if (!completed)
+                    return verify_fail(
+                        summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+                auto& complete = *completed;
                 complete.from = submit.to;
-                complete.to = static_cast<u16>(node.targets[0]);
-                complete.guard_set = binding->arm_count ? binding->arms[arm].completion_set
+                complete.to = target.to<decltype(complete.to)>();
+                complete.guard_set = binding->arm_count ? arm.at(binding->arms).completion_set
                                                         : binding->completion_set;
-                complete.clear = binding->arm_count ? binding->arms[arm].completion_clear
+                complete.clear = binding->arm_count ? arm.at(binding->arms).completion_clear
                                                     : binding->completion_clear;
             }
             continue;
         }
         if (environment && environment->require_all_yields_bound &&
             node.kind == VerifyHandlerNodeKind::Yield)
-            return verify_fail(
-                summary, VerifyIssueCode::ConcurrentProtocolFailure, function_index, i);
-        const u32 kCount = node.kind == VerifyHandlerNodeKind::Terminal ? 1 : node.target_count;
-        for (u32 target = 0; target < kCount; ++target) {
-            auto& action = actions[model.action_count++];
-            action.from = static_cast<u16>(i);
-            action.to = static_cast<u16>(
-                node.kind == VerifyHandlerNodeKind::Terminal ? kDone : node.targets[target]);
+            return verify_fail(summary,
+                               VerifyIssueCode::ConcurrentProtocolFailure,
+                               function_index,
+                               i.to<decltype(VerifyIssue::block_index)>());
+        const auto count = node.kind == VerifyHandlerNodeKind::Terminal ? 1 : node.target_count;
+        bool generate_targets = true;
+        for (range_int<0, 2> target; generate_targets && target < count;
+             generate_targets = target.try_set((target + range_constant<1>()).value())) {
+            auto* generated = append.next(&model);
+            if (!generated)
+                return verify_fail(
+                    summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+            auto& action = *generated;
+            action.from = i.to<decltype(action.from)>();
+            if (node.kind == VerifyHandlerNodeKind::Terminal) {
+                action.to = done.to<decltype(action.to)>();
+            } else {
+                NodeIndex destination;
+                if (!destination.try_set(target.at(node.targets)))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
+                action.to = destination.to<decltype(action.to)>();
+            }
         }
     }
     out.model = model;
@@ -287,15 +363,19 @@ VerifyResult verify_handler_concurrency(const VerifyHandlerAutomaton& automaton,
     if (!kBuilt.ok) return kBuilt;
     const auto& model = protocol_model.model;
     const auto* peers = environment ? environment->model : nullptr;
-    const u32 kDone = model.actors[0].terminal;
+    const auto done = range_int{model.actors[0].terminal};
+    range_int<1, kMaxNodes + 1> nodes;
+    if (!nodes.try_set(automaton.node_count))
+        return verify_fail(summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
     // A yield edge abstracts eventual completion (or failure) of the submitted
     // operation. It does not assume that errors, a close, or a particular
     // branch will eventually be chosen. A successful-yield cycle is livelock
     // even when it has an optional terminal/error exit.
     verify::Limits route_limits = limits;
     if (!peers) {
-        route_limits.states =
-            limits.states < automaton.node_count + 1 ? limits.states : automaton.node_count + 1;
+        route_limits.states = range_int{limits.states}
+                                  .min(nodes + range_constant<1>())
+                                  .to<decltype(route_limits.states)>();
         route_limits.edges = limits.edges < model.action_count ? limits.edges : model.action_count;
     }
     const auto kProgress = verify::check(model, route_limits);
@@ -303,44 +383,54 @@ VerifyResult verify_handler_concurrency(const VerifyHandlerAutomaton& automaton,
         auto result = failure(kProgress, model, function_index, summary);
         if (peers) {
             result.issue.trace_is_protocol = true;
-            const u32 kLocation = kProgress.witness.locations[0];
-            if (kLocation >= automaton.node_count && kLocation < kDone)
-                result.issue.block_index =
-                    environment->bindings[kLocation - automaton.node_count].block_index;
-            else if (kLocation == kDone)
-                for (u32 i = 0; i < automaton.node_count; ++i)
-                    if (automaton.nodes[i].kind == VerifyHandlerNodeKind::Terminal) {
-                        result.issue.block_index = i;
+            const auto location = range_int{kProgress.witness.locations[0]};
+            if (location >= nodes.value() && location < done.value()) {
+                NodeIndex binding;
+                if (binding.try_set((location - nodes).value()))
+                    result.issue.block_index = environment->bindings[binding.index()].block_index;
+                else
+                    result.issue.trace_truncated = true;
+            } else if (location == done.value()) {
+                bool find_terminal = true;
+                for (NodeIndex i; find_terminal && i < nodes.value();
+                     find_terminal = i.try_set((i + range_constant<1>()).value()))
+                    if (i.at(automaton.nodes).kind == VerifyHandlerNodeKind::Terminal) {
+                        result.issue.block_index = i.to<decltype(result.issue.block_index)>();
                         break;
                     }
+            }
         }
         return result;
     }
 
     bool checked_masks[64]{};
-    for (u32 i = 0; i < automaton.node_count; ++i) {
-        const auto& node = automaton.nodes[i];
+    bool check_nodes = true;
+    for (NodeIndex i; check_nodes && i < nodes.value();
+         check_nodes = i.try_set((i + range_constant<1>()).value())) {
+        const auto& node = i.at(automaton.nodes);
         if (node.kind != VerifyHandlerNodeKind::Yield) continue;
         const u8 kMask = node.wait_arm_mask;
         if (kMask >= 64)
             return verify_fail(summary,
                                VerifyIssueCode::ConcurrentProtocolFailure,
                                function_index,
-                               i,
+                               i.to<decltype(VerifyIssue::block_index)>(),
                                node.inst_index,
                                kMask);
         if (checked_masks[kMask]) continue;
         // Check ordered capability pairs across event kinds and arm counts.
         bool checked_second[64]{};
-        for (u32 j = 0; j < automaton.node_count; ++j) {
-            const auto& second = automaton.nodes[j];
+        bool check_second = true;
+        for (NodeIndex j; check_second && j < nodes.value();
+             check_second = j.try_set((j + range_constant<1>()).value())) {
+            const auto& second = j.at(automaton.nodes);
             if (second.kind != VerifyHandlerNodeKind::Yield) continue;
             const u8 kSecondMask = second.wait_arm_mask;
             if (kSecondMask >= 64)
                 return verify_fail(summary,
                                    VerifyIssueCode::ConcurrentProtocolFailure,
                                    function_index,
-                                   j,
+                                   j.to<decltype(VerifyIssue::block_index)>(),
                                    second.inst_index,
                                    kSecondMask);
             if (checked_second[kSecondMask]) continue;
@@ -349,7 +439,7 @@ VerifyResult verify_handler_concurrency(const VerifyHandlerAutomaton& automaton,
                 return verify_fail(summary,
                                    VerifyIssueCode::ConcurrentProtocolFailure,
                                    function_index,
-                                   i,
+                                   i.to<decltype(VerifyIssue::block_index)>(),
                                    node.inst_index,
                                    kMask);
             verify::Limits protocol_limits = limits;
@@ -358,7 +448,7 @@ VerifyResult verify_handler_concurrency(const VerifyHandlerAutomaton& automaton,
             const auto kRaces = verify::check(protocol.model, protocol_limits);
             if (!kRaces.ok) {
                 auto result = failure(kRaces, protocol.model, function_index, summary);
-                result.issue.block_index = i;
+                result.issue.block_index = i.to<decltype(result.issue.block_index)>();
                 result.issue.trace_is_protocol = true;
                 return result;
             }

@@ -1,0 +1,1432 @@
+{
+  "schema_version": 1,
+  "pr": "hurricane1026/Rut#1403",
+  "baseline_sha": "ff50da930a10c334c92752ac39ffa6dfb770779f",
+  "prior_checkpoint_sha": "324dbbe3bfbb1fbe3d45a2d1a842b8c82364f248",
+  "checkpoint_sha": "23630741d96365147e2a4b0d12ea34fd35e84ca0",
+  "generated_at": "2026-12-15T00:12:14+01:00",
+  "status": "draft_for_tracked_scoped_report_not_completion",
+  "delta_since_prior": {
+    "prior_checkpoint_sha": "324dbbe3bfbb1fbe3d45a2d1a842b8c82364f248",
+    "delta_count": 8,
+    "selected_range": "range-028..range-035",
+    "description": "Eight selected code batches added after the immutable 2026-12-14 checkpoint; not a claim about all intervening commits or all arithmetic."
+  },
+  "non_claims": [
+    "The selected operations are not a whole-project proof, vulnerability count, completion ratio, or CI assessment.",
+    "Historical validation is labeled historical_reported and is not a new rerun; the only checkpoint_rerun here is the io_uring target recorded below.",
+    "Lexical inventory positions are not vulnerabilities or template instantiations.",
+    "The AST snapshot at base 80781 is scoped tool coverage (145 production compile commands, 1961 native records, 361 seen files, 3 unseen kqueue files), not a vulnerability or current-remaining count; its exit-1 policy diagnostics were fixed by later local commits and are not a fresh full-AST pass at 236.",
+    "The synthetic HIR shape-10 fixture is not DSL ten-element tuple support; it proves copied/expanded metadata and root-carrier true/false only. It does not directly test shape-slot carrier or invalid expand fallback and does not prove graph acyclicity.",
+    "The old 2026-12-14 checkpoint is immutable; the eight delta rows refer to current checkpoint 236 only. Historical ledger wording such as not-pushed is not current status.",
+    "The format_integer constexpr value/division review was resolved by range-028 within the selected countdown scope; other formatter arithmetic remains outside this report.",
+    "All actual remaining arithmetic operations remain open; the queue is not a completion definition. The selected lookup and selected six shape scans are scoped rows, not claims that all generic lookup or all shape traversal is closed."
+  ],
+  "selected_commits": [
+    {
+      "stable_id": "range-001",
+      "commit": "66e28cd32d56783df77433902badef6b630103b0",
+      "production_paths": [
+        "include/rut/runtime/consistent_hash.h"
+      ],
+      "test_paths": [
+        "tests/test_hash.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "normalized square and weighted cost",
+          "bounds": "cost 1..64*2^32; weighted product <2^54",
+          "failure": "checked range failure preserves existing selection failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "test_hash 28 passed/701131 checks; focused 4 passed"
+      }
+    },
+    {
+      "stable_id": "range-002",
+      "commit": "1a94a1e45734061af778735e17881f5e5721313c",
+      "production_paths": [
+        "include/rut/runtime/cache_notify.h"
+      ],
+      "test_paths": [
+        "tests/test_timer_model.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "shard flatten and drain budget",
+          "bounds": "count 1..64; flatten <=4095; remaining 0..16",
+          "failure": "invalid count or checked subtraction returns existing failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "timer model 27 passed/7855011 checks; Sol focused 3/144"
+      }
+    },
+    {
+      "stable_id": "range-003",
+      "commit": "8565e4caf5e82e7a593913a12e14321090090b86",
+      "production_paths": [
+        "include/rut/common/route_host.h"
+      ],
+      "test_paths": [
+        "tests/test_routing_properties.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "host/authority cursor scans",
+          "bounds": "host 1..253; labels 0..63; authority 1..260; port <=65535",
+          "failure": "invalid length, label, port, or lookahead returns false"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "10 tests/103 checks; Sol focused 4/40"
+      }
+    },
+    {
+      "stable_id": "range-004",
+      "commit": "a932c77d6ad98d0c73e35d60dde724ac4d1f5ec5",
+      "production_paths": [
+        "include/rut/common/upstream_tls.h"
+      ],
+      "test_paths": [
+        "tests/test_health_probes.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "probe and upstream TLS name scans",
+          "bounds": "probe labels 0..63; names <=253; bounded NUL/control scan",
+          "failure": "missing NUL or invalid character returns false before overread"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "health 89 tests/2213 checks; amended NUL-focused 1/18"
+      }
+    },
+    {
+      "stable_id": "range-005",
+      "commit": "b62536cdf54d43dc9e9482c717720cdce1eea375",
+      "production_paths": [
+        "include/rut/runtime/string_split.h"
+      ],
+      "test_paths": [
+        "tests/test_string_split.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "KMP prefix and field cursors",
+          "bounds": "separator <=256; input/output <=8192; fields <=64",
+          "failure": "checked fallback and field admission preserve existing false result"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "5 tests/17107 checks; Sol rerun included separator 256 and fields 64/65"
+      }
+    },
+    {
+      "stable_id": "range-006",
+      "commit": "276524c902f294c57187b6507afe35c6a21ccb6a",
+      "production_paths": [
+        "include/rut/runtime/parse_ip.h"
+      ],
+      "test_paths": [
+        "tests/test_parse_ip.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "IPv4 and CIDR cursors",
+          "bounds": "IPv4 digits 0..3 and octets 0..255; prefix 0..32",
+          "failure": "malformed input returns false with documented output update order"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "4 tests/2145 checks; sentinel output-state evidence"
+      }
+    },
+    {
+      "stable_id": "range-007",
+      "commit": "f49ae3c53e54166a4dad55c0053ac5f7eb87ca35",
+      "production_paths": [
+        "include/rut/runtime/dynamic_timer.h",
+        "include/rut/runtime/event_loop.h"
+      ],
+      "test_paths": [
+        "tests/test_timer_model.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "timer sequence/token and slot traversal",
+          "bounds": "C=floor(INT64_MAX/64)-1; sequence 1..C; shard 0..63; token <=INT64_MAX-64; slot body 0..63",
+          "failure": "forged slot/token and exhausted sequence return false without state mutation"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "timer model 30 tests/7855179 checks; Sol focused 5/269"
+      }
+    },
+    {
+      "stable_id": "range-008",
+      "commit": "75adeed0ca0ad5efecb4e2f25c22bebc4fcbd456",
+      "production_paths": [
+        "include/rut/common/redirect_policy.h"
+      ],
+      "test_paths": [
+        "tests/test_redirect_policy.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "text/path/DNS/policy cursors",
+          "bounds": "full-width text; path/DNS body bounds; policies <=16; total <=16384",
+          "failure": "invalid field, duplicate, or checked total returns false"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "redirect 19 tests/254 checks; network 1755/5286346"
+      }
+    },
+    {
+      "stable_id": "range-009",
+      "commit": "1ca5da4056be2bff4173eee462bbb8422f166fd4",
+      "production_paths": [
+        "src/runtime/chunked_parser.cc"
+      ],
+      "test_paths": [],
+      "scoped_operations": [
+        {
+          "function_or_operation": "chunk parser position/size/data arithmetic",
+          "bounds": "length and position 0..INT64_MAX; prefix multiplication checked; remaining nonnegative",
+          "failure": "overflow, negative input, and incomplete state preserve parser error semantics"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "existing binary 22 tests/95 checks; incremental and overflow coverage"
+      }
+    },
+    {
+      "stable_id": "range-010",
+      "commit": "af1e41578580fb385e511c67e6d8005567f6067c",
+      "production_paths": [
+        "include/rut/runtime/callbacks_impl.h",
+        "src/runtime/http2_conn.cc"
+      ],
+      "test_paths": [
+        "tests/test_health_probes.cc",
+        "tests/test_http2_conn.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "backend/header/payload cursors",
+          "bounds": "backend slots 0..7 terminal 8; header count full-width; payload/name bounded by actual capacities",
+          "failure": "checked terminal or capacity failure returns existing false/error"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "HTTP2 155 tests/19264 checks; health 89/2219; Sol focused decode/backend"
+      }
+    },
+    {
+      "stable_id": "range-011",
+      "commit": "dd58156017987d49037bc31512cdbf8eaaa77efd",
+      "production_paths": [
+        "include/rut/runtime/live_dns.h"
+      ],
+      "test_paths": [
+        "tests/test_live_dns_dispatch.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "DNS snapshot and dispatch",
+          "bounds": "snapshot 1..8; cursor 0..7; shards 1..64; all targets admitted before staging",
+          "failure": "sole-producer capacity preflight rejects before any publish; successful queues publish sequentially"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "7 tests/337 checks; Sol independent"
+      }
+    },
+    {
+      "stable_id": "range-012",
+      "commit": "fa803b94921f2772eb59d74f9dab9c3d4dbd3ce7",
+      "production_paths": [
+        "include/rut/runtime/uuid.h"
+      ],
+      "test_paths": [
+        "tests/test_uuid.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "UUID hex/hyphen writer",
+          "bounds": "16 input bytes; output positions 0..35; hex nibble 0..15",
+          "failure": "wrong entropy length returns before output mutation"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "2 tests/200 checks; Sol independent"
+      }
+    },
+    {
+      "stable_id": "range-013",
+      "commit": "3c0611a8033d47f136525ab54f881a3b440fd685",
+      "production_paths": [
+        "include/rut/common/http_header_validation.h",
+        "include/rut/common/http_query.h",
+        "include/rut/common/route_host.h"
+      ],
+      "test_paths": [
+        "tests/test_network.cc",
+        "tests/test_parse_integer.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "header/query/host full-width cursors",
+          "bounds": "body cursor 0..INT64_MAX; typed terminal advance; TAB branches advance",
+          "failure": "invalid control, query, or host input returns false"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "header 8/837; parse-integer 7/597085; routing 10/103"
+      }
+    },
+    {
+      "stable_id": "range-014",
+      "commit": "087ee81401794569a9d89be3ad4b43b4846c4d56",
+      "production_paths": [
+        "src/runtime/remote_jwks.cc"
+      ],
+      "test_paths": [
+        "tests/test_remote_jwks_metadata.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "issuer authority/host/path scan",
+          "bounds": "host 1..253; labels 0..63; port 1..65535; percent triplets checked before stride",
+          "failure": "invalid issuer returns false and retains load reset contract"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "26 tests/809 checks; Sol issuer/invalid/DNS focused evidence"
+      }
+    },
+    {
+      "stable_id": "range-015",
+      "commit": "7100d437b5c3d15f72763393d75fbbdc916440de",
+      "production_paths": [
+        "src/runtime/consumer_registry.cc"
+      ],
+      "test_paths": [
+        "tests/test_consumer_registry.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "credential field decoder",
+          "bounds": "capacities 64/4096; field count 0..64; query terminal 4096; percent stride <=4096",
+          "failure": "65th field or malformed percent returns existing authentication failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "registry 12/299; Sol capacity and encoded focused evidence"
+      }
+    },
+    {
+      "stable_id": "range-016",
+      "commit": "e81f9248322712b92be5793f8432bee0109ff7d1",
+      "production_paths": [
+        "src/compiler/mir_build.cc"
+      ],
+      "test_paths": [
+        "tests/test_frontend.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "wait-route guard collector",
+          "bounds": "guard body 0..7; wait body 0..3; terminal progression checked",
+          "failure": "capacity overflow and malformed step return frontend failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "frontend wait filters and interleaved max-case evidence"
+      }
+    },
+    {
+      "stable_id": "range-017",
+      "commit": "293a219d807f220672949cd69fcaf2234ef68043",
+      "production_paths": [
+        "include/rut/runtime/bytes_concat.h"
+      ],
+      "test_paths": [
+        "tests/test_collected_values.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "collected-value concatenation",
+          "bounds": "limit 1..8192; operands 0..8192; typed total and arena budget",
+          "failure": "capacity or arena failure returns null without publication"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "5 tests/111 checks; Sol focused right-only and budget evidence"
+      }
+    },
+    {
+      "stable_id": "range-018",
+      "commit": "14d8ffd4ac760100e7161cc9c40c4be533c440bb",
+      "production_paths": [
+        "src/runtime/signed_request.cc"
+      ],
+      "test_paths": [
+        "tests/test_signed_request.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "HTTP date parser",
+          "bounds": "fixed positions 0..28; month body 0..11 before table offset; bounded day count",
+          "failure": "calendar/weekday failure returns existing signature validation failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "8 tests/102 checks; Sol vector suite and date vectors"
+      }
+    },
+    {
+      "stable_id": "range-019",
+      "commit": "0a24daa1eb0a8492f0b020d0753b9c3a9bb7984b",
+      "production_paths": [
+        "include/rut/runtime/callbacks_impl.h"
+      ],
+      "test_paths": [
+        "tests/test_network.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "response header collection",
+          "bounds": "static headers 0..31; mutations 0..15; aggregate 0..48",
+          "failure": "capacity 47 returns false with output count unchanged"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "31 tests/283 checks; Sol full filter"
+      }
+    },
+    {
+      "stable_id": "range-020",
+      "commit": "a57c25b42bddf17ba8386329badaa1f4ff791859",
+      "production_paths": [
+        "src/runtime/consumer_registry.cc"
+      ],
+      "test_paths": [
+        "tests/test_consumer_registry.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "schema consumer/credential/group counts",
+          "bounds": "consumers 0..32; credentials 0..64; groups <=16; labels <=128",
+          "failure": "duplicate, over-capacity, or invalid label rejects before count publication"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "14 tests/318 checks; Sol whole suite and boundary evidence"
+      }
+    },
+    {
+      "stable_id": "range-021",
+      "commit": "51abd121106df1c682555739715ea54f9403e877",
+      "production_paths": [
+        "src/runtime/auth.cc"
+      ],
+      "test_paths": [
+        "tests/test_auth.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "Basic/Bearer authorization cursors",
+          "bounds": "scheme 5 or 6; full-width authorization; token/key caps retained",
+          "failure": "malformed scheme, padding, or token returns existing auth failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "test_auth 12/91; format and signature pass"
+      }
+    },
+    {
+      "stable_id": "range-022",
+      "commit": "a07d35073949d06cb0308e770a6e7fb16b80cd26",
+      "production_paths": [
+        "src/runtime/signed_request.cc"
+      ],
+      "test_paths": [
+        "tests/test_signed_request.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "key ID/target and OWS cursors",
+          "bounds": "key ID 1..128; target 1..8192; terminal cursor checked",
+          "failure": "invalid field count, OWS, or cap returns signature failure"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "10 tests/115 checks; Sol vectors and OWS focused evidence"
+      }
+    },
+    {
+      "stable_id": "range-023",
+      "commit": "53a9eeb1d5401b38ffb712915957fa34eb6bac34",
+      "production_paths": [
+        "include/rut/runtime/response_body_chain.h"
+      ],
+      "test_paths": [
+        "tests/test_arena.cc",
+        "tests/test_yield_contract_build.py"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "body-chain append/reserve/copy",
+          "bounds": "size/spare/missing checked before reserve; tail capacity and typed totals bounded; post-publish copy infallible",
+          "failure": "allocation or malformed size leaves chain publication unchanged"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "arena/mutation suites and Sol amended focused evidence"
+      }
+    },
+    {
+      "stable_id": "range-024",
+      "commit": "33a1d220a14e4a16bb9eab98fd97e4e1b4fb8771",
+      "production_paths": [
+        "src/runtime/regex_capture.cc"
+      ],
+      "test_paths": [
+        "tests/test_regex_capture.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "regex replacement scan and copy plan",
+          "bounds": "matches 0..64; slots 0..63; planned scan <=532480; final output <=16384",
+          "failure": "65th match, output cap, or allocation failure returns empty without publication"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "12 tests/31820 checks; zero-width, transient, bulk, and budget evidence"
+      }
+    },
+    {
+      "stable_id": "range-025",
+      "commit": "21fd23297c00af6a884584992656d58ad321accb",
+      "production_paths": [
+        "include/rut/runtime/format_integer.h"
+      ],
+      "test_paths": [
+        "tests/test_format_integer.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "integer decimal/pair formatting cursors",
+          "bounds": "decimal table 0..99; reverse buffers 20/40; pair writes require body room",
+          "failure": "checked impossible layout returns empty and does not commit output; constexpr countdown review is resolved by range-028"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "4 tests/470701 checks; formatter reference, extremes, guard pages, canaries"
+      }
+    },
+    {
+      "stable_id": "range-026",
+      "commit": "1397cb3bbb4a98d8b2a68c281f5150199f6e3cef",
+      "production_paths": [
+        "include/rut/common/checked_index_range.h"
+      ],
+      "test_paths": [
+        "tests/test_types.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "checked index-range factory/iterator",
+          "bounds": "count 0..Cap; body 0..Cap-1; terminal advance never indexes",
+          "failure": "invalid metadata returns false without output mutation; only impossible internal advance traps"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "test_types 42/205; focused 3/19; forged FixedVec rejection"
+      }
+    },
+    {
+      "stable_id": "range-027",
+      "commit": "324dbbe3bfbb1fbe3d45a2d1a842b8c82364f248",
+      "production_paths": [
+        "src/compiler/mir_build.cc",
+        "src/compiler/lower_rir.cc"
+      ],
+      "test_paths": [
+        "tests/test_frontend.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "tuple MIR values, forward preflight, flat struct equality",
+          "bounds": "tuple slots 0..9 and args 0..7; block body slots 0..31; timeout count 0..32; struct fields 0..7",
+          "failure": "TooManyItems/false before malformed array reads; timeout count and block budget reject safely"
+        }
+      ],
+      "validation": {
+        "provenance": "checkpoint_rerun",
+        "reported": "3 frontend tests/35 checks; existing preflight 1/17 and tuple regression 1/3"
+      }
+    },
+    {
+      "stable_id": "range-028",
+      "commit": "a61606656cccd738130e01f004a262a6fc3651e5",
+      "production_paths": [
+        "include/rut/runtime/format_integer.h"
+      ],
+      "test_paths": [
+        "tests/test_format_integer.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "constexpr decimal buffer-size countdown",
+          "bounds": "decimal value MIN..0; positive divisor 10 quotient remains in the original range; 19 nonzero iterations plus initial slot gives size 20",
+          "failure": "typed quotient loop preserves 20/40 formatter contracts; no MIN/-1 division"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "worker/root independent4tests470701;staticassert20/40;format/diff/signature;root targetedheader arithmeticplugin no diagnostics onchangedcountdownlines"
+      }
+    },
+    {
+      "stable_id": "range-029",
+      "commit": "33943d40276fddc3f4c1db9c267b626e1ffceaeb",
+      "production_paths": [
+        "src/runtime/hash.cc"
+      ],
+      "test_paths": [
+        "tests/test_webhook.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "hash digest-parts span traversal",
+          "bounds": "count 0..16 checked before parts/spans reads; body slots 0..15 and terminal 16 never indexed",
+          "failure": "invalid count/null nonzero leaves output_len zero; empty/null zero and legacy crypto failures remain"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "worker/root5tests685checks;16distinct/lastmutation/empty for6algorithms2modes;canaryoutputlen0;format/diff/signature"
+      }
+    },
+    {
+      "stable_id": "range-030",
+      "commit": "095360924061764b6145da31115ea9443a671547",
+      "production_paths": [
+        "include/rut/common/utf8.h"
+      ],
+      "test_paths": [
+        "tests/test_utf8.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "UTF-8 continuation count and iteration",
+          "bounds": "extra continuation count 1..3; checked body slots 0..2; truncation is rejected before continuation reads; full-width input length/pointers preserved",
+          "failure": "truncated or invalid sequences return false; codepoint bit-assembly proof is retained separately"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "worker/root6tests2165243checks;exhaustivepayload/truncation/badcontinuation;format/diff/signature"
+      }
+    },
+    {
+      "stable_id": "range-031",
+      "commit": "80781b53c76cd2cd222de53d198d9523a8d1a517",
+      "production_paths": [
+        "src/compiler/analyze.cc"
+      ],
+      "test_paths": [
+        "tests/test_frontend.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "stable lookup symbols and bounded lookup loops",
+          "bounds": "module functions 256, variants/structs/aliases/typealiases/imports/conformances/impls 64, protocols 32, methods/associated entries 8, generic protocols 4",
+          "failure": "factory failure preserves original vector-length, null, false, ambiguity, and out-unchanged contracts"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "worker/root2tests17checks;workeractive9tests57checks;format/diff/signature"
+      }
+    },
+    {
+      "stable_id": "range-032",
+      "commit": "82d67e6a1125452a691e45f9f1b71e363221cd81",
+      "production_paths": [
+        "include/rut/common/checked_index_range.h",
+        "include/rut/runtime/consistent_hash.h"
+      ],
+      "test_paths": [
+        "tests/test_types.cc",
+        "tests/test_hash.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "typed range constants and checked iterator invariant",
+          "bounds": "singleton 65 scaled by 2^32 remains representable; checked range count/body and terminal advance retain valid bounds",
+          "failure": "invalid factory input returns false/out unchanged; only impossible internal iterator invariant traps via RUT_TRAP"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "root/workertypes42/205;root/workerhash28/701131;freshplugin2headers noold2conversiondiag/rawtrap;format/diff/signatures"
+      }
+    },
+    {
+      "stable_id": "range-033",
+      "commit": "eebdc23283717cc0e08f48a3f4f24491bc1a8f29",
+      "production_paths": [
+        "src/compiler/mir_build.cc"
+      ],
+      "test_paths": [
+        "tests/test_frontend.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "bounded count_extra root-arm, nested-arm, and guard loops",
+          "bounds": "root and nested arms 0..7, prelude guards 0..3 with typed terminal progression",
+          "failure": "malformed metadata returns UnsupportedSyntax; valid BlockPlan overflow remains TooManyItems and graph validation is preserved"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "root/workernewnested1/10;existingrecursive1/25worker;HIR8/4/0+MIRlowerinternalverify;format/diff/signatures"
+      }
+    },
+    {
+      "stable_id": "range-034",
+      "commit": "ff6cc49502a0051593c8c41fcbb0a6d7fd26fa24",
+      "production_paths": [
+        "src/compiler/mir_build.cc"
+      ],
+      "test_paths": [
+        "tests/test_frontend.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "bounded type-shape scans and local index conversions",
+          "bounds": "HIR type shapes 512, MIR shapes 256, tuple slots 10, tuple args 8; source and carrier indices are checked before reads",
+          "failure": "corrupt source count/tuple shape returns UnsupportedSyntax before associated reads; MIR push 257 remains TooManyItems; invalid carrier remains false"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "root/workergroup3tests56checks incltuple38;normalrange_int_syntax_bounds_aliases_and_structural_equality1/43;format/diff/signature"
+      }
+    },
+    {
+      "stable_id": "range-035",
+      "commit": "23630741d96365147e2a4b0d12ea34fd35e84ca0",
+      "production_paths": [
+        "include/rut/runtime/io_uring_memlock.h"
+      ],
+      "test_paths": [
+        "tests/test_io_uring_memlock.cc"
+      ],
+      "scoped_operations": [
+        {
+          "function_or_operation": "io_uring_next_pow2",
+          "bounds": "power 1..2^31 with exclusive endpoint 2^31+1; typed doubling has representable next <=2^31 under the loop guard; full u32 input/output behavior retained",
+          "failure": "checked update failure conservatively saturates at 2^31; 0/1 return 1 and u32 max returns 2^31"
+        }
+      ],
+      "validation": {
+        "provenance": "historical_reported",
+        "reported": "root/worker13tests138checks andexistingconstexprendpoints;format/diff/signature;localpluginpowfunctionnoarithdiag"
+      }
+    }
+  ],
+  "scoped_operations": [
+    {
+      "path": "include/rut/runtime/consistent_hash.h",
+      "function_or_operation": "normalized square and weighted cost",
+      "disposition": "migrated",
+      "bounds": "cost 1..64*2^32; product <2^54",
+      "failure": "existing selection failure",
+      "commit": "66e28cd32d56783df77433902badef6b630103b0",
+      "ref_valid_ids": [
+        "range-001"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/cache_notify.h",
+      "function_or_operation": "shard flatten and drain budget",
+      "disposition": "migrated",
+      "bounds": "count 1..64; flatten <=4095; remaining 0..16",
+      "failure": "existing false result",
+      "commit": "1a94a1e45734061af778735e17881f5e5721313c",
+      "ref_valid_ids": [
+        "range-002"
+      ]
+    },
+    {
+      "path": "include/rut/common/route_host.h",
+      "function_or_operation": "host/authority cursor scans",
+      "disposition": "migrated",
+      "bounds": "host 1..253; labels 0..63; authority 1..260; port <=65535",
+      "failure": "false before invalid index",
+      "commit": "8565e4caf5e82e7a593913a12e14321090090b86",
+      "ref_valid_ids": [
+        "range-003"
+      ]
+    },
+    {
+      "path": "include/rut/common/upstream_tls.h",
+      "function_or_operation": "probe and TLS name scans",
+      "disposition": "migrated",
+      "bounds": "labels 0..63; name <=253; NUL required",
+      "failure": "false before overread",
+      "commit": "a932c77d6ad98d0c73e35d60dde724ac4d1f5ec5",
+      "ref_valid_ids": [
+        "range-004"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/string_split.h",
+      "function_or_operation": "KMP and field cursors",
+      "disposition": "migrated",
+      "bounds": "separator <=256; input/output <=8192; fields <=64",
+      "failure": "existing split failure",
+      "commit": "b62536cdf54d43dc9e9482c717720cdce1eea375",
+      "ref_valid_ids": [
+        "range-005"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/parse_ip.h",
+      "function_or_operation": "IPv4/CIDR positions",
+      "disposition": "migrated",
+      "bounds": "octets 0..255; prefix 0..32",
+      "failure": "false with documented output order",
+      "commit": "276524c902f294c57187b6507afe35c6a21ccb6a",
+      "ref_valid_ids": [
+        "range-006"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/dynamic_timer.h; include/rut/runtime/event_loop.h",
+      "function_or_operation": "timer sequence/token and slots",
+      "disposition": "migrated",
+      "bounds": "C=floor(INT64_MAX/64)-1; sequence 1..C; shard 0..63; token <=INT64_MAX-64",
+      "failure": "false without state mutation",
+      "commit": "f49ae3c53e54166a4dad55c0053ac5f7eb87ca35",
+      "ref_valid_ids": [
+        "range-007"
+      ]
+    },
+    {
+      "path": "include/rut/common/redirect_policy.h",
+      "function_or_operation": "text/path/DNS/policy cursors",
+      "disposition": "migrated",
+      "bounds": "policies <=16; total <=16384; terminal cursor checked",
+      "failure": "false on invalid field or total",
+      "commit": "75adeed0ca0ad5efecb4e2f25c22bebc4fcbd456",
+      "ref_valid_ids": [
+        "range-008"
+      ]
+    },
+    {
+      "path": "src/runtime/chunked_parser.cc",
+      "function_or_operation": "chunk parser size/data arithmetic",
+      "disposition": "migrated",
+      "bounds": "position/length 0..INT64_MAX; remaining nonnegative",
+      "failure": "existing parser error semantics",
+      "commit": "1ca5da4056be2bff4173eee462bbb8422f166fd4",
+      "ref_valid_ids": [
+        "range-009"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/callbacks_impl.h; src/runtime/http2_conn.cc",
+      "function_or_operation": "backend/header/payload cursors",
+      "disposition": "migrated",
+      "bounds": "backend slots 0..7; terminal 8; payload capacity checked",
+      "failure": "existing false/error",
+      "commit": "af1e41578580fb385e511c67e6d8005567f6067c",
+      "ref_valid_ids": [
+        "range-010"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/live_dns.h",
+      "function_or_operation": "DNS snapshot/dispatch",
+      "disposition": "migrated",
+      "bounds": "snapshot 1..8; shards 1..64; all targets prechecked before staging",
+      "failure": "sole-producer capacity failure rejects before any publish; successful queues publish sequentially",
+      "commit": "dd58156017987d49037bc31512cdbf8eaaa77efd",
+      "ref_valid_ids": [
+        "range-011"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/uuid.h",
+      "function_or_operation": "UUID output positions",
+      "disposition": "migrated",
+      "bounds": "input 16; output 0..35; hex 0..15",
+      "failure": "wrong length before output write",
+      "commit": "fa803b94921f2772eb59d74f9dab9c3d4dbd3ce7",
+      "ref_valid_ids": [
+        "range-012"
+      ]
+    },
+    {
+      "path": "include/rut/common/http_header_validation.h; include/rut/common/http_query.h; include/rut/common/route_host.h",
+      "function_or_operation": "header/query/host cursors",
+      "disposition": "migrated",
+      "bounds": "body 0..INT64_MAX with checked terminal advance",
+      "failure": "false on invalid control/query/host",
+      "commit": "3c0611a8033d47f136525ab54f881a3b440fd685",
+      "ref_valid_ids": [
+        "range-013"
+      ]
+    },
+    {
+      "path": "src/runtime/remote_jwks.cc",
+      "function_or_operation": "issuer authority/host/path scan",
+      "disposition": "migrated",
+      "bounds": "host 1..253; labels 0..63; port 1..65535; triplets checked",
+      "failure": "false and load reset contract",
+      "commit": "087ee81401794569a9d89be3ad4b43b4846c4d56",
+      "ref_valid_ids": [
+        "range-014"
+      ]
+    },
+    {
+      "path": "src/runtime/consumer_registry.cc",
+      "function_or_operation": "credential field decoder",
+      "disposition": "migrated",
+      "bounds": "capacity 64/4096; fields 0..64; query terminal 4096",
+      "failure": "authentication failure before overrun",
+      "commit": "7100d437b5c3d15f72763393d75fbbdc916440de",
+      "ref_valid_ids": [
+        "range-015"
+      ]
+    },
+    {
+      "path": "src/compiler/mir_build.cc",
+      "function_or_operation": "wait-route guard collector",
+      "disposition": "migrated",
+      "bounds": "guards 0..7; waits 0..3; terminal progression",
+      "failure": "frontend failure on overflow",
+      "commit": "e81f9248322712b92be5793f8432bee0109ff7d1",
+      "ref_valid_ids": [
+        "range-016"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/bytes_concat.h",
+      "function_or_operation": "collected-value concatenation",
+      "disposition": "migrated",
+      "bounds": "limit/operands 0..8192; typed total and budget",
+      "failure": "null without publication",
+      "commit": "293a219d807f220672949cd69fcaf2234ef68043",
+      "ref_valid_ids": [
+        "range-017"
+      ]
+    },
+    {
+      "path": "src/runtime/signed_request.cc",
+      "function_or_operation": "HTTP date parser",
+      "disposition": "migrated",
+      "bounds": "date positions 0..28; month body 0..11; bounded days",
+      "failure": "signature validation failure",
+      "commit": "14d8ffd4ac760100e7161cc9c40c4be533c440bb",
+      "ref_valid_ids": [
+        "range-018"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/callbacks_impl.h",
+      "function_or_operation": "response header collection",
+      "disposition": "migrated",
+      "bounds": "static 0..31; mutations 0..15; aggregate 0..48",
+      "failure": "false with output count unchanged",
+      "commit": "0a24daa1eb0a8492f0b020d0753b9c3a9bb7984b",
+      "ref_valid_ids": [
+        "range-019"
+      ]
+    },
+    {
+      "path": "src/runtime/consumer_registry.cc",
+      "function_or_operation": "schema counts",
+      "disposition": "migrated",
+      "bounds": "consumers 0..32; credentials 0..64; groups <=16; labels <=128",
+      "failure": "reject before count publication",
+      "commit": "a57c25b42bddf17ba8386329badaa1f4ff791859",
+      "ref_valid_ids": [
+        "range-020"
+      ]
+    },
+    {
+      "path": "src/runtime/auth.cc",
+      "function_or_operation": "Basic/Bearer authorization cursors",
+      "disposition": "migrated",
+      "bounds": "scheme 5/6; full-width authorization; caps retained",
+      "failure": "existing auth failure",
+      "commit": "51abd121106df1c682555739715ea54f9403e877",
+      "ref_valid_ids": [
+        "range-021"
+      ]
+    },
+    {
+      "path": "src/runtime/signed_request.cc",
+      "function_or_operation": "key ID/target and OWS cursors",
+      "disposition": "migrated",
+      "bounds": "key 1..128; target 1..8192; terminal checked",
+      "failure": "signature failure",
+      "commit": "a07d35073949d06cb0308e770a6e7fb16b80cd26",
+      "ref_valid_ids": [
+        "range-022"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/response_body_chain.h",
+      "function_or_operation": "body-chain reserve/copy",
+      "disposition": "migrated",
+      "bounds": "size/spare/missing and tail capacity checked before publish",
+      "failure": "allocation failure leaves publication unchanged",
+      "commit": "53a9eeb1d5401b38ffb712915957fa34eb6bac34",
+      "ref_valid_ids": [
+        "range-023"
+      ]
+    },
+    {
+      "path": "src/runtime/regex_capture.cc",
+      "function_or_operation": "regex scan/copy plan",
+      "disposition": "migrated",
+      "bounds": "matches 0..64; slots 0..63; planned <=532480; final <=16384",
+      "failure": "empty without publication",
+      "commit": "33a1d220a14e4a16bb9eab98fd97e4e1b4fb8771",
+      "ref_valid_ids": [
+        "range-024"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/format_integer.h",
+      "function_or_operation": "integer decimal/pair cursors",
+      "disposition": "migrated",
+      "bounds": "table 0..99; reverse buffers 20/40; room checked",
+      "failure": "checked impossible layout returns empty and does not commit output; constexpr countdown review is resolved by range-028",
+      "commit": "21fd23297c00af6a884584992656d58ad321accb",
+      "ref_valid_ids": [
+        "range-025"
+      ]
+    },
+    {
+      "path": "include/rut/common/checked_index_range.h",
+      "function_or_operation": "checked range factory/iterator",
+      "disposition": "migrated",
+      "bounds": "count 0..Cap; body 0..Cap-1; terminal not indexed",
+      "failure": "invalid metadata false without mutation",
+      "commit": "1397cb3bbb4a98d8b2a68c281f5150199f6e3cef",
+      "ref_valid_ids": [
+        "range-026"
+      ]
+    },
+    {
+      "path": "src/compiler/mir_build.cc; src/compiler/lower_rir.cc",
+      "function_or_operation": "tuple/forward-preflight/struct traversal",
+      "disposition": "migrated",
+      "bounds": "tuple 0..9, args 0..7, block body 0..31, timeout count 0..32, fields 0..7",
+      "failure": "TooManyItems or false before malformed reads",
+      "commit": "324dbbe3bfbb1fbe3d45a2d1a842b8c82364f248",
+      "ref_valid_ids": [
+        "range-027"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/format_integer.h",
+      "function_or_operation": "constexpr decimal buffer-size countdown",
+      "disposition": "migrated",
+      "bounds": "decimal value MIN..0; positive divisor 10 quotient remains in the original range; 19 nonzero iterations plus initial slot gives size 20",
+      "failure": "typed quotient loop preserves 20/40 formatter contracts; no MIN/-1 division",
+      "commit": "a61606656cccd738130e01f004a262a6fc3651e5",
+      "ref_valid_ids": [
+        "range-028"
+      ]
+    },
+    {
+      "path": "src/runtime/hash.cc",
+      "function_or_operation": "hash digest-parts span traversal",
+      "disposition": "migrated",
+      "bounds": "count 0..16 checked before parts/spans reads; body slots 0..15 and terminal 16 never indexed",
+      "failure": "invalid count/null nonzero leaves output_len zero; empty/null zero and legacy crypto failures remain",
+      "commit": "33943d40276fddc3f4c1db9c267b626e1ffceaeb",
+      "ref_valid_ids": [
+        "range-029"
+      ]
+    },
+    {
+      "path": "include/rut/common/utf8.h",
+      "function_or_operation": "UTF-8 continuation count and iteration",
+      "disposition": "migrated",
+      "bounds": "extra continuation count 1..3; checked body slots 0..2; truncation is rejected before continuation reads; full-width input length/pointers preserved",
+      "failure": "truncated or invalid sequences return false; codepoint bit-assembly proof is retained separately",
+      "commit": "095360924061764b6145da31115ea9443a671547",
+      "ref_valid_ids": [
+        "range-030"
+      ]
+    },
+    {
+      "path": "src/compiler/analyze.cc",
+      "function_or_operation": "stable lookup symbols and bounded lookup loops",
+      "disposition": "migrated",
+      "bounds": "module functions 256, variants/structs/aliases/typealiases/imports/conformances/impls 64, protocols 32, methods/associated entries 8, generic protocols 4",
+      "failure": "factory failure preserves original vector-length, null, false, ambiguity, and out-unchanged contracts",
+      "commit": "80781b53c76cd2cd222de53d198d9523a8d1a517",
+      "ref_valid_ids": [
+        "range-031"
+      ]
+    },
+    {
+      "path": "include/rut/common/checked_index_range.h; include/rut/runtime/consistent_hash.h",
+      "function_or_operation": "typed range constants and checked iterator invariant",
+      "disposition": "migrated",
+      "bounds": "singleton 65 scaled by 2^32 remains representable; checked range count/body and terminal advance retain valid bounds",
+      "failure": "invalid factory input returns false/out unchanged; only impossible internal iterator invariant traps via RUT_TRAP",
+      "commit": "82d67e6a1125452a691e45f9f1b71e363221cd81",
+      "ref_valid_ids": [
+        "range-032"
+      ]
+    },
+    {
+      "path": "src/compiler/mir_build.cc",
+      "function_or_operation": "bounded count_extra root-arm, nested-arm, and guard loops",
+      "disposition": "migrated",
+          "bounds": "root and nested arms 0..7, prelude guards 0..3 with typed terminal progression",
+      "failure": "malformed metadata returns UnsupportedSyntax; valid BlockPlan overflow remains TooManyItems and graph validation is preserved",
+      "commit": "eebdc23283717cc0e08f48a3f4f24491bc1a8f29",
+      "ref_valid_ids": [
+        "range-033"
+      ]
+    },
+    {
+      "path": "src/compiler/mir_build.cc",
+      "function_or_operation": "bounded type-shape scans and local index conversions",
+      "disposition": "migrated",
+      "bounds": "HIR type shapes 512, MIR shapes 256, tuple slots 10, tuple args 8; source and carrier indices are checked before reads",
+      "failure": "corrupt source count/tuple shape returns UnsupportedSyntax before associated reads; MIR push 257 remains TooManyItems; invalid carrier remains false",
+      "commit": "ff6cc49502a0051593c8c41fcbb0a6d7fd26fa24",
+      "ref_valid_ids": [
+        "range-034"
+      ]
+    },
+    {
+      "path": "include/rut/runtime/io_uring_memlock.h",
+      "function_or_operation": "io_uring_next_pow2",
+      "disposition": "migrated",
+          "bounds": "power 1..2^31 with exclusive endpoint 2^31+1; typed doubling has representable next <=2^31 under the loop guard; full u32 input/output behavior retained",
+      "failure": "checked update failure conservatively saturates at 2^31; 0/1 return 1 and u32 max returns 2^31",
+      "commit": "23630741d96365147e2a4b0d12ea34fd35e84ca0",
+      "ref_valid_ids": [
+        "range-035"
+      ]
+    }
+  ],
+  "stable_ids": [
+    "range-001",
+    "range-002",
+    "range-003",
+    "range-004",
+    "range-005",
+    "range-006",
+    "range-007",
+    "range-008",
+    "range-009",
+    "range-010",
+    "range-011",
+    "range-012",
+    "range-013",
+    "range-014",
+    "range-015",
+    "range-016",
+    "range-017",
+    "range-018",
+    "range-019",
+    "range-020",
+    "range-021",
+    "range-022",
+    "range-023",
+    "range-024",
+    "range-025",
+    "range-026",
+    "range-027",
+    "range-028",
+    "range-029",
+    "range-030",
+    "range-031",
+    "range-032",
+    "range-033",
+    "range-034",
+    "range-035"
+  ],
+  "source_blobs": {
+    "include/rut/common/checked_index_range.h": {
+      "sha256": "01dc8fd5a0b5fc2c35162d601b7b1cc7af54257013d04211b3febf7dd900eaf6",
+      "bytes": 2198
+    },
+    "include/rut/common/http_header_validation.h": {
+      "sha256": "7802105af0695003c064527149f0c06bd29362e709d7c0853058746803e50fd9",
+      "bytes": 6019
+    },
+    "include/rut/common/http_query.h": {
+      "sha256": "d0ad727d4addb8b86fb9f9eee9f650a26e4466ec115921635ec725027caa10a7",
+      "bytes": 833
+    },
+    "include/rut/common/redirect_policy.h": {
+      "sha256": "314898df605305ec91ff702fabf374e737db7b21fd470ef70af22eafa290363f",
+      "bytes": 9388
+    },
+    "include/rut/common/route_host.h": {
+      "sha256": "57dabebd90b162aab5ed5aca6d77deb9d4947acd7b69f0e5d6d0478f1198db92",
+      "bytes": 10231
+    },
+    "include/rut/common/upstream_tls.h": {
+      "sha256": "b04b8dfd04e633207adec11603a25cb709960c188ba1512692395e81e12ee55e",
+      "bytes": 3363
+    },
+    "include/rut/common/utf8.h": {
+      "sha256": "dbe34eca738b5412124c2677871c0bf57683391be3023e0a60954e5c0ce08dd8",
+      "bytes": 2114
+    },
+    "include/rut/runtime/bytes_concat.h": {
+      "sha256": "2f2897a98892de417d146a66f304117fd6d2f17137320c958881b585bccf1e70",
+      "bytes": 1728
+    },
+    "include/rut/runtime/cache_notify.h": {
+      "sha256": "810f33f0fea84782b9ee6f78b33014051058a6dc24ee4599e59c09ca6c02a15b",
+      "bytes": 6146
+    },
+    "include/rut/runtime/callbacks_impl.h": {
+      "sha256": "f17faeb87d0f25bceea1d0a8bc4cbba508fbe78224561a5a13c4534bdc43eb79",
+      "bytes": 967999
+    },
+    "include/rut/runtime/consistent_hash.h": {
+      "sha256": "e18edcac8a05fdb20227391d97030d46592d6bb906c1a9b888e9770d4eb653bb",
+      "bytes": 6655
+    },
+    "include/rut/runtime/dynamic_timer.h": {
+      "sha256": "13d882e37da8c5639dc502cbc56144e8cb708f696ba1e58f856104f263c97390",
+      "bytes": 6448
+    },
+    "include/rut/runtime/event_loop.h": {
+      "sha256": "b7286046bc6089804c8d2114cfc1d08c7f9e154fabf6adf237457237e9a3cca2",
+      "bytes": 113721
+    },
+    "include/rut/runtime/format_integer.h": {
+      "sha256": "bc8f7efb29e02b92527b571854c15dc6a484add737c02648271e3fe3f8c97b03",
+      "bytes": 5356
+    },
+    "include/rut/runtime/io_uring_memlock.h": {
+      "sha256": "f12bc030942a318afa5fc7ae0e1683e3c49c3434f2daf1f18a78c22d7e0ce8c6",
+      "bytes": 9364
+    },
+    "include/rut/runtime/live_dns.h": {
+      "sha256": "9cc7c9a54728673c156192a75185d6128e0366bbd6556909bbaa9dfe12d5c498",
+      "bytes": 4509
+    },
+    "include/rut/runtime/parse_ip.h": {
+      "sha256": "e06f4dcc5a488732e5e0fd42478de9c32041b22a0171bc1897ad3702a0289a3f",
+      "bytes": 4423
+    },
+    "include/rut/runtime/response_body_chain.h": {
+      "sha256": "65c5bfc015d459c9ac66652cef2c3bd137aa0d9e3402f3b843fd60df8074bd02",
+      "bytes": 17261
+    },
+    "include/rut/runtime/string_split.h": {
+      "sha256": "faa42e7067a0bf47ac689e7856f4a536b5ad990c58ce25e7445a48eaf7821e50",
+      "bytes": 4387
+    },
+    "include/rut/runtime/uuid.h": {
+      "sha256": "0d896f714757feb94e4dda344e9b4c53c3cdf921522daf2589372b4634033948",
+      "bytes": 2194
+    },
+    "src/compiler/analyze.cc": {
+      "sha256": "04cb77ce26d291ca46a3bc29d02513f0984921f64cb80ae745382448e62380e8",
+      "bytes": 1953919
+    },
+    "src/compiler/lower_rir.cc": {
+      "sha256": "24c4cb2fea22aee7c1887d4b7275d830b86b72533295611688cbd66b2f2163ec",
+      "bytes": 490692
+    },
+    "src/compiler/mir_build.cc": {
+      "sha256": "f50afc3fd9cf9a0461f79ebaa51927c3b895e36de934afbf8dd8994478b24289",
+      "bytes": 423181
+    },
+    "src/runtime/auth.cc": {
+      "sha256": "3cc083c4a74426cae0bc34366f260c9b338fbf752e26cb1c74b86f608231cad7",
+      "bytes": 8990
+    },
+    "src/runtime/chunked_parser.cc": {
+      "sha256": "50f129588b5a2b9ddc40df14538fe3ade311d49150463ed51bd2f1cff1048f1e",
+      "bytes": 8243
+    },
+    "src/runtime/consumer_registry.cc": {
+      "sha256": "6aa6d991f1a4451059a0b152b1911d76a3b6fc97da6f4d2efb9c5c98fdfef5c6",
+      "bytes": 34569
+    },
+    "src/runtime/hash.cc": {
+      "sha256": "1a8c0119c496066897c5ab0469b9173d719a619a7d77b320ab96ea19daba5f29",
+      "bytes": 3455
+    },
+    "src/runtime/http2_conn.cc": {
+      "sha256": "40ef5dc811b74e2eab5b7a0c49b9c36b0aad93fdb61699400e40624afc90cff4",
+      "bytes": 67457
+    },
+    "src/runtime/regex_capture.cc": {
+      "sha256": "7a4c6457f0b6337b88b9f03ec9d02decaf78c2349ea22b457dfb78b07b4261f3",
+      "bytes": 9539
+    },
+    "src/runtime/remote_jwks.cc": {
+      "sha256": "cf27189c3f86e54a40c5c41a672697f3dbe4aad9cd90a65ac37904e81215ce22",
+      "bytes": 58995
+    },
+    "src/runtime/signed_request.cc": {
+      "sha256": "019c3bb7deee058b2f8b34b2322b66707c7dc749af6b243570103f3054adc46a",
+      "bytes": 19911
+    }
+  },
+  "inventory_snapshot": {
+    "head_sha": "80781b53c76cd2cd222de53d198d9523a8d1a517",
+    "tool_exit": 1,
+    "native_site_records": 1961,
+    "annotation_rows": 7,
+    "unannotated_record_rows": 1954,
+    "production_compile_commands": 145,
+    "seen_source_files": 361,
+    "unseen": [
+      "include/rut/runtime/kqueue_backend.h",
+      "include/rut/runtime/kqueue_event_loop.h",
+      "src/runtime/kqueue_backend.cc"
+    ],
+    "status": "inventory_generated_policy_failures_pending;records_not_vulnerability_or_remainingproofcount",
+    "failures": [
+      "consistent_hash.h55 twoexplicitconstantconversions",
+      "checked_index_range.h40 builtintrapinsteadRUT_TRAP"
+    ],
+    "top_files": [
+      [
+        "src/compiler/analyze.cc",
+        221
+      ],
+      [
+        "src/nginx/converter.cc",
+        163
+      ],
+      [
+        "include/rut/runtime/iouring_event_loop.h",
+        154
+      ],
+      [
+        "src/main.cc",
+        127
+      ],
+      [
+        "src/jit/runtime_helpers.cc",
+        88
+      ],
+      [
+        "src/compiler/parser.cc",
+        85
+      ],
+      [
+        "src/compiler/lower_rir.cc",
+        73
+      ],
+      [
+        "src/jit/codegen.cc",
+        68
+      ],
+      [
+        "include/rut/runtime/callbacks_grpc.h",
+        61
+      ],
+      [
+        "src/sim/simulate_engine.cc",
+        49
+      ],
+      [
+        "src/runtime/io_uring_backend.cc",
+        46
+      ],
+      [
+        "src/nginx/parser.cc",
+        45
+      ],
+      [
+        "src/runtime/simd/avx2.cc",
+        40
+      ],
+      [
+        "src/runtime/simd/neon.cc",
+        39
+      ],
+      [
+        "src/runtime/simd/sse2.cc",
+        33
+      ]
+    ],
+    "limits": [
+      "nativeoperatorrecords only;typed/operatorproven/conditional/template coverage needsseparate semantic verification",
+      "seenfile notwholefilebranch/templatecoverage",
+      "three kqueueplatformfilesnotcompiled",
+      "annotation notacceptedproofsolelybecausecommentexists"
+    ]
+  },
+  "annotation_proof_summary": {
+    "source_commit": "80781b53c76cd2cd222de53d198d9523a8d1a517",
+    "site_count": 16,
+    "disposition": "scoped manual proofs only; annotation presence is not proof; source artifact is external and is not linked as repository evidence"
+  },
+  "extra_operation_proofs": [
+    {
+      "file": "include/rut/runtime/io_uring_memlock.h",
+      "operation": "round_up_page unsigned modulus",
+      "proof": "page_bytes==0 returns0 first;positivefullu64divisor n%page in[0,page-1],nooverflow;remaining subtractionchecked andsaturatingadd preservesfullu64;notnarrowedtosi64",
+      "scope": "thisoperationonly;notwholeheaderclearance",
+      "checkpoint": "23630741d96365147e2a4b0d12ea34fd35e84ca0"
+    }
+  ],
+  "validation": {
+    "historical_reported": "All non-final rows preserve their source reports and explicit focused evidence wording.",
+    "checkpoint_rerun": {
+      "commit": "23630741d96365147e2a4b0d12ea34fd35e84ca0",
+      "tests": "test_io_uring_memlock: 13 passed, 138 checks; clang-format dry-run and git diff --check passed"
+    },
+    "null_test_evidence": null,
+    "ancestry": "All 35 selected commits were verified as ancestors of checkpoint_sha.",
+    "source_hashes": "source_blobs records checkpoint SHA-256 and byte size for every named production path.",
+    "delta_provenance": "range-028..range-035 are historical_reported from their signed, Sol-approved batches; only range-035 is checkpoint_rerun at this checkpoint."
+  }
+}

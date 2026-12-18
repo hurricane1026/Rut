@@ -40,6 +40,8 @@ inline bool net_call_profile_valid(const Function& fn, const Instruction& inst) 
                                       : 3u) ||
         inst.extra_operands || inst.result == kNoValue || inst.result.id >= fn.value_count)
         return false;
+    range_int<1, 4> operand_count;
+    if (!operand_count.try_set(inst.operand_count)) return false;
     const auto* type = fn.values[inst.result.id].type;
     if (!type || type->struct_def) return false;
     if (close) {
@@ -70,7 +72,7 @@ inline bool net_call_profile_valid(const Function& fn, const Instruction& inst) 
             return false;
     }
     if (!close) {
-        const auto* timeout = definitions[inst.operand_count - 1];
+        const auto* timeout = definitions[(operand_count - range_constant<1>()).index()];
         if (timeout->op != Opcode::ConstI32 || timeout->imm.i32_val < 1 ||
             timeout->imm.i32_val > 60000)
             return false;
@@ -91,7 +93,7 @@ inline bool http_call_profile_valid(const Function& fn) {
     if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 ||
         function_uses_password(fn) || !fn.values || fn.value_count > 1048576)
         return false;
-    u32 calls = 0;
+    range_int<0, 18> calls;
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto& block = fn.blocks[b];
         if (!block.insts && block.inst_count) return false;
@@ -105,10 +107,10 @@ inline bool http_call_profile_valid(const Function& fn) {
                 return false;
             if (!is_http_call(inst)) continue;
             if (is_net_call(inst)) {
-                if (++calls > 16 || !net_call_profile_valid(fn, inst)) return false;
+                if ((++calls).value() > 16 || !net_call_profile_valid(fn, inst)) return false;
                 continue;
             }
-            if (++calls > 16 || inst.operand_count != 3 || inst.extra_operands ||
+            if ((++calls).value() > 16 || inst.operand_count != 3 || inst.extra_operands ||
                 inst.result == kNoValue || inst.result.id >= fn.value_count)
                 return false;
             const auto* result = fn.values[inst.result.id].type;

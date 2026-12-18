@@ -1,6 +1,8 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/route_table.h"
@@ -95,11 +97,17 @@ struct UpstreamPool {
             (max_requests &&
              (add_overflow(completed, 1, &completed_after) || completed_after >= max_requests)))
             return false;
+        FreeCount endpoint_count;
         if (fd < 0 || upstream_id >= RouteConfig::kMaxUpstreams ||
             disabled_upstreams[upstream_id] || backend_idx >= UpstreamTarget::kMaxBackends ||
-            endpoint_counts[upstream_id][backend_idx] >= endpoint_capacity || !pop_free_slot(idx))
+            !endpoint_count.try_set(endpoint_counts[upstream_id][backend_idx]) ||
+            endpoint_count.to<decltype(endpoint_capacity)>() >= endpoint_capacity ||
+            !pop_free_slot(idx))
             return false;
-        ++endpoint_counts[upstream_id][backend_idx];
+        FreeCount next_endpoint_count;
+        if (!next_endpoint_count.try_set((endpoint_count + range_constant<1>()).value()))
+            RUT_TRAP("UpstreamPool endpoint count exceeds capacity");
+        endpoint_counts[upstream_id][backend_idx] = next_endpoint_count.to<u16>();
         conns[idx] = {fd,
                       upstream_id,
                       backend_idx,
@@ -243,14 +251,30 @@ private:
             for (u32 j = 0; j < UpstreamTarget::kMaxBackends; ++j) endpoint_counts[i][j] = 0;
     }
 
+    using FreeCount = range_int<0, __int128_t{kMaxConns} + 1>;
+
+    [[nodiscard]] FreeCount checked_free_count() const {
+        FreeCount count;
+        if (!count.try_set(free_top)) RUT_TRAP("UpstreamPool free count exceeds capacity");
+        return count;
+    }
+
     bool pop_free_slot(u32& slot) {
         if (free_top == 0) return false;
-        slot = free_stack[--free_top];
+        const auto remaining = checked_free_count().max(range_constant<1>()) - range_constant<1>();
+        free_top = remaining.to<decltype(free_top)>();
+        slot = remaining.at(free_stack);
         return true;
     }
 
     void push_free_slot(u32 slot) {
-        if (free_top < kMaxConns) free_stack[free_top++] = slot;
+        if (free_top >= kMaxConns) return;
+        const auto position = checked_free_count();
+        FreeCount next;
+        if (!next.try_set((position + range_constant<1>()).value()))
+            RUT_TRAP("UpstreamPool free count exceeds capacity");
+        position.min(range_constant<__int128_t{kMaxConns} - 1>()).at(free_stack) = slot;
+        free_top = next.to<decltype(free_top)>();
     }
 
     void reset_idle_list() {
@@ -278,7 +302,12 @@ private:
 
     void release_slot(u32 i) {
         unlink_idle(i);
-        --endpoint_counts[conns[i].upstream_id][conns[i].backend_idx];
+        auto& endpoint_count = endpoint_counts[conns[i].upstream_id][conns[i].backend_idx];
+        range_int<1, __int128_t{kMaxConns} + 1> current_endpoint_count;
+        if (current_endpoint_count.try_set(endpoint_count))
+            endpoint_count = (current_endpoint_count - range_constant<1>()).to<u16>();
+        else
+            endpoint_count = 0;
         conns[i] = UpstreamConn{};
         push_free_slot(i);
         u32 count = idle_count.load(std::memory_order_relaxed);

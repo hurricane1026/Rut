@@ -128,6 +128,7 @@ def test_strict_cfg_gate(plugin, clang):
         def invoke(*extra):
             return run([
                 'python3', str(root / 'scripts' / 'check_u64_to_i64.py'),
+                '--skip-self-tests',
                 str(root / 'build'), str(plugin), '--clang', clang, '--jobs', '1',
                 '--cast-base', base, '--mixed-sign-compare-base', base,
                 '--signed-buffer-base', base, '--uaf-pointer-base', base,

@@ -1,0 +1,160 @@
+Range-carrying NodePool and regex-cache counts (2026-12-13)
+=========================================================
+
+Migrate the last six member ++/-- positions in the historical resource-pool/
+cache/ready-heap purpose category: four NodePool chunk/length updates and two
+RegexScratchCache count updates. Keep native compact fields and object layouts.
+No dependency, keyword, range_int API, detector rule, annotation or baseline
+exemption is added. DESIGN.md records the representation/failure contract.
+This does not prove all arithmetic in every resource implementation safe.
+
+NodePool
+--------
+Deduplicate push/emplace extension into one append_slot path. Count is
+[0,UINT32_MAX+1), Index is [0,UINT32_MAX). Admit the current public length as
+Index before any append; len==UINT32_MAX refuses with the existing sticky
+failure. Derive its next endpoint and publish the native len only once a slot
+is available. push still assigns from its const reference after publication;
+emplace still constructs in-place with T{} and preserves sentinel defaults.
+Existing nodes/aliases remain in stable arena chunks, including when directory
+storage grows. A truncated len reuses already allocated chunks as before.
+An externally forged length beyond the allocated chunk range is now rejected
+instead of permitting an invalid lookup. Public operator[] retains its existing
+trusted in-range precondition; it is not a checked general-purpose accessor.
+
+Directory capacity doubles in a wider range and is admitted back to the native
+field domain before allocating the doubled directory. Refuse a 2^32 directory
+request rather than wrapping a u32 candidate or publishing an unrepresentable
+capacity after allocation. Arena initialization may already have happened; no
+doubled directory is allocated/published on that refusal. Preserve initial
+capacity eight and directory/chunk allocation ordering on valid requests.
+Copy loops, address-sorted insertion endpoints, midpoint arithmetic, memmove
+tail size/destination and next chunk count retain range witnesses. All normal
+allocation failures remain sticky and leave existing nodes readable; no node
+length is published for a failed append.
+
+index_of uses typed search endpoints, midpoint/previous indices and packed
+address-order witnesses. Native pointer-address subtraction and chunk products
+use existing overflow-checked helpers; admit byte-offset entry counts before
+combining them with the chunk start and converting the final native index.
+Preserve foreign/null/misaligned/one-past/truncated-node rejection. Derive its
+unchanged u32 return type from len. No field changes type/width/order, no new
+allocation is introduced beyond existing growth, and no large T temporary is
+placed on the caller stack.
+
+RegexScratchCache
+-----------------
+Preserve native count/cap/index fields and the 2^30 slot-capacity ceiling.
+A count witness checks count<=cap within that domain. get computes/admit-checks
+current+1 before reserve, cleans up the newly acquired scratch on rejection or
+reserve failure, and publishes count only after successful slot/index install.
+remove_at derives the positive predecessor, keeps slot/tail positions typed,
+and preserves free/remove-index/tail-swap/reinsert/clear ordering. Existing
+invalid-index no-op and cache-hit pointer identity remain unchanged.
+
+Reserve uses a positive [32,2^30+1) capacity, computes doubled candidates in a
+wider range and refuses an out-of-domain request. Keep allocation byte sizing
+in that range; derive the native index-table cardinality from its typed doubled
+count. The subsequent existing hash/mask interfaces retain their unsigned
+representation. Failure to map the second table still releases the first;
+existing scratch/index-insertion failure cleanup and retry remain intact.
+Seven native proof candidates remain in the hash-probe/remove-index/rehash
+arithmetic. They are not silently approved by the count migration.
+
+Verification
+------------
+Native Clang 22 Debug rut/test_compiler_node_pool/test_frontend/test_rir/
+test_regex_capture builds passed, using pinned static OpenSSL with JIT/eBPF
+disabled. NodePool tests: seven passes / 128,150 checks; two new tests cover
+ChunkSize=1 directory growth with an aliased push source, stable addresses,
+truncated-slot default initialization/index rejection, terminal length, reset
+from sticky failure, empty/grown emplace mmap failure and no failed publication.
+RIR: 104 passes / 2,562 checks. Regex capture: seven passes / 171 checks.
+Complete frontend: all 1,774 passes / 30,585 checks. Total listed executions:
+1,892 passes / 161,468 checks.
+
+The full frontend execution exercised the final append/search behavior. Later
+declaration-only cleanup moved private helpers and retained/derived existing
+u32 storage/return spellings without changing that behavior; final rebuild,
+focused native tests and sanitizer probes were repeated. A second complete
+frontend invocation after that cleanup is not claimed. Retained logs are the
+separate successful executions. Runtime no-C++ dependency CTest, lexical,
+changed-region clang-format 20.1.8 and diff checks passed.
+
+Final production integer gate passed 144 production / 321 total compile
+commands, observing 353 Linux production files with the existing three kqueue
+exclusions. All 103,308 independent guard cases passed (55,158 unsafe diagnosed /
+48,150 safe accepted). Changed paths pass without new exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in both default-char and unsigned-char modes.
+Each compares complete old/new NodePool definitions and complete extracted
+regex-cache definitions, with type names changed to coexist; NodePool private
+access is exposed only in the probe headers for boundary contracts. Each mode:
+- 20,100 NodePool operations across chunk sizes 1/7/16/33, append/emplace,
+  aliased source, truncation, copy/assignment, default values, stable pointers
+  and index lookup against independent expected values/indices.
+- 64 old/new mmap-fault pairs over eight budgets and push/emplace. The same
+  refusal iteration, published length/status and mmap-call count agree; every
+  retained node remains indexable. Test-only mmap injection wraps inline arena/
+  backend mapping calls, leaving third-party internals unchanged.
+- 3,013 actual Vectorscan cache states, checking hit identity, generation-to-slot
+  membership, count/capacity, swap removal, index lookup and real hs_scan use of
+  returned scratch objects. Independent live-handle membership agrees.
+- Nine allocation/index-failure pairs cover first/second table mapping failure
+  at empty/grown capacity, scratch allocator failures, and forced index-insertion
+  refusal. Scratch allocation callbacks track live allocations and require zero
+  after teardown; failed growth preserves prior entries and permits retry.
+
+Endpoint contracts cover UINT32_MAX append refusal, checked directory doubling
+at 2^31 without allocating a huge directory, ChunkSize=INT64_MAX allocation
+refusal, forged length rejection, count+1 refusal at 2^30 and reserve beyond
+that ceiling. Unsafe forged old directory state is not executed as a differential
+case; the hardened new refusal is checked independently. Compile-time assertions
+compare old/new/current NodePool size/alignment and old/new cache size. No
+production stored field declaration changes representation.
+
+The standalone cache links the existing CMake-built Vectorscan libhs.a and uses
+its real compile/scratch/scan APIs, not a replacement scratch implementation.
+Its test allocator callbacks and global cache fixtures are single-threaded;
+complete handle retirement/mutex/scan concurrency is not a sanitizer claim.
+The native JIT-disabled targets do not execute runtime_helpers.cc's full helper
+entry points: that complete source receives production policy compilation,
+while its actual cache implementation executes in the real-Vectorscan probe.
+Existing Vectorscan/runtime archives are not wholly sanitizer-instrumented.
+Full LLVM/JIT execution, native macOS, cloud, enabled kernel eBPF and whole-
+runtime sanitizer suites were not run. No timing, CI speed or zero-overhead claim.
+
+Inventory
+---------
+3,987 -> 3,957 native arithmetic positions = 15 existing proof annotations +
+3,942 unannotated candidates. Source/column-normalized comparison removes
+exactly 30 and adds none: eight ++, one --, eight binary +, ten binary -, two
+binary multiplications and one *=. Twenty-three removed rows belong to
+node_pool.h and seven to runtime_helpers.cc. Unchanged-file rows are identical.
+NodePool has no remaining native arithmetic candidates in this inventory;
+existing trusted-access preconditions still apply.
+
+Current steps: 1,147 ++ / 103 -- = 1,250. Other totals: binary +/- 2,070;
++=/-= 290; multiplication (including *=) 136; division 12; remainder 24;
+left shifts 145; right shifts 13; unary negation two. These are proof candidates,
+not confirmed vulnerabilities; a passing migration gate does not prove all
+legacy arithmetic safe.
+
+Mapped member steps: 376 -> 370 (311 ++ / 59 --). The historical resource-pool/
+cache/ready-heap purpose category maps six -> zero current member step sites.
+This closes that classification's ++/-- group, not all resource/hash arithmetic
+or every source/platform occurrence. Historical metadata is mapped through diff
+hunks to current diagnostics; no fresh whole-AST extraction is claimed. The
+historical 499-row CSV stays unchanged. Sixteen captured-step obligations remain.
+
+Reproduce
+---------
+Build native compiler/runtime and the existing pinned Vectorscan static archive,
+extract evidence and set:
+  RUT_NR_REPO=/path/to/checkout RUT_NR_BUILD=/path/to/native-build \
+  RUT_NR_HS_BUILD=/path/to/cmake-vectorscan-build bash run-probe.sh
+Probe definitions regenerate from the archived previous sources/current checkout;
+source hashes must match the manifest. run-tests.sh records native commands.
+The production gate driver has absolute local database/plugin paths requiring
+substitution on another machine. Archive/report/source and every evidence file
+are hashed. The referenced Vectorscan archive/header hashes are recorded too.

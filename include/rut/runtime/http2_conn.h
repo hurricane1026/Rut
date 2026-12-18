@@ -282,7 +282,7 @@ struct Http2Conn {
 
     [[nodiscard]] const RouteEntry* resolve_pending_route() const {
         const RouteConfig* cfg = pending_route_config.config_ptr();
-        return cfg && pending_route_ref > 0 ? cfg->route_at(pending_route_ref - 1) : nullptr;
+        return cfg ? cfg->route_from_ref(pending_route_ref) : nullptr;
     }
 
     [[nodiscard]] const u8* outbound_body_data() const {
@@ -291,8 +291,7 @@ struct Http2Conn {
                 return nullptr;
             case H2OutboundBodySource::RouteConfig: {
                 const RouteConfig* cfg = outbound_config.config_ptr();
-                return cfg && outbound_body_ref > 0 ? cfg->response_body_at(outbound_body_ref - 1)
-                                                    : nullptr;
+                return cfg ? cfg->response_body_from_ref(outbound_body_ref) : nullptr;
             }
             case H2OutboundBodySource::ProxySynth:
                 return pending_synth;
@@ -308,8 +307,7 @@ struct Http2Conn {
                 return nullptr;
             case H2OutboundBodySource::RouteConfig: {
                 const RouteConfig* cfg = queued_config.config_ptr();
-                return cfg && queued_body_ref > 0 ? cfg->response_body_at(queued_body_ref - 1)
-                                                  : nullptr;
+                return cfg ? cfg->response_body_from_ref(queued_body_ref) : nullptr;
             }
             case H2OutboundBodySource::ProxySynth:
                 return pending_synth;

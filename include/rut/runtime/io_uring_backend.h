@@ -379,15 +379,22 @@ struct IoUringBackend {
     // All pending/error decisions remain in the production implementation.
     template <typename EnterResult>
     [[nodiscard]] bool test_flush_pending_nonblocking(EnterResult&& enter_result) {
-        return flush_pending_nonblocking_impl([&](i32, u32 to_submit, u32, u32) {
-            const i32 result = enter_result();
-            if (result > 0 && static_cast<u32>(result) <= to_submit) {
-                const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_RELAXED)};
-                __atomic_store_n(
-                    sq_head, head.advanced_by(static_cast<u32>(result)).value, __ATOMIC_RELEASE);
-            }
-            return result;
-        });
+        return flush_pending_nonblocking_impl(
+            [&](auto, auto to_submit, auto, auto)
+                -> core::Expected<decltype(io_uring_sqe::fd), Error> {
+                const decltype(io_uring_sqe::fd) result = enter_result();
+                range_int<1, __int128_t{INT32_MAX} + 1> submitted;
+                if (submitted.try_set(result) && submitted <= to_submit) {
+                    const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_RELAXED)};
+                    __atomic_store_n(sq_head,
+                                     head.advanced_by(submitted.to<decltype(pending)>()).value,
+                                     __ATOMIC_RELEASE);
+                }
+                if (result < 0)
+                    return core::make_unexpected(
+                        Error::from_negative_result(result, Error::Source::IoUring));
+                return result;
+            });
     }
 #endif
 
@@ -500,22 +507,27 @@ struct IoUringBackend {
     // Provided buffer ids span the ordinary ring, then the dedicated large
     // ring — each only when it is registered. Bulk-buffer recvs never select
     // from a ring (see add_recv_upstream_direct), so there is no bulk id space.
+    using LargeProvidedBufferId =
+        range_int<kLargeProvidedBufIdBase,
+                  __int128_t{kLargeProvidedBufIdBase} + __int128_t{kLargeProvidedBufCount}>;
     bool provided_buffer_id_valid(u16 buf_id) const {
         if (buf_id < kProvidedBufCount) return true;
-        return large_buf_ring != nullptr && buf_id >= kLargeProvidedBufIdBase &&
-               wrapping_sub(range_int{buf_id}.template to<u32>(),
-                            range_int{kLargeProvidedBufIdBase}.template to<u32>()) <
-                   kLargeProvidedBufCount;
+        if (large_buf_ring == nullptr) return false;
+        LargeProvidedBufferId id;
+        return id.try_set(buf_id);
     }
     u32 provided_buffer_size(u16 buf_id) const {
         return buf_id < kProvidedBufCount ? kProvidedBufSize : kLargeProvidedBufSize;
     }
     const u8* provided_buffer_data(u16 buf_id) const {
-        if (buf_id < kProvidedBufCount)
-            return buf_base.data() + range_int{buf_id}.template to<i64>() * kProvidedBufSize;
-        return large_buf_base.data() + (range_int{buf_id}.template to<i64>() -
-                                        range_int{kLargeProvidedBufIdBase}.template to<i64>()) *
-                                           kLargeProvidedBufSize;
+        range_int<0, kProvidedBufCount> slot;
+        if (slot.try_set(buf_id)) {
+            return buf_base.data() + slot.scaled_by<kProvidedBufSize>().value();
+        }
+        LargeProvidedBufferId id;
+        if (!id.try_set(buf_id)) RUT_TRAP("large provided buffer id invariant violated");
+        const auto large_slot = id - range_constant<kLargeProvidedBufIdBase>();
+        return large_buf_base.data() + large_slot.scaled_by<kLargeProvidedBufSize>().value();
     }
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,
@@ -547,13 +559,13 @@ private:
         if (failure_code() != 0) return false;
         if (pending == 0) return true;
 
-        const i32 flushed = enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
-        if (flushed < 0) {
-            record_enter_error(flushed);
+        const auto flushed = enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        if (!flushed) {
+            record_enter_error(flushed.error());
             return false;
         }
         range_int<0, __int128_t{INT32_MAX} + 1> completed;
-        if (!completed.try_set(flushed) || completed.to<u32>() > pending ||
+        if (!completed.try_set(flushed.value()) || completed > pending ||
             !(range_int{pending} - completed).to(&pending)) {
             fatal_error.store(EPROTO, std::memory_order_release);
             return false;
@@ -570,6 +582,11 @@ private:
 
     // Get next available SQE. Returns nullptr if SQ is full.
     io_uring_sqe* get_sqe();
+    // Publish one fully initialized SQE and account it in the local pending
+    // suffix. get_sqe() proves the SQ occupancy is below the runtime entry
+    // count, and with SQPOLL disabled the pending suffix is no larger than
+    // that occupancy. If SQPOLL is enabled later, this invariant needs review.
+    void commit_sqe();
     // get_sqe(), flushing the queued SQEs and retrying once when the SQ is full.
     io_uring_sqe* get_sqe_flushing();
 
@@ -592,8 +609,8 @@ private:
     void submit_background_timer_poll();
     bool background_timer_poll_armed = false;
 
-    void record_enter_error(i32 result) {
-        if (result < 0 && result != -EINTR) fatal_error.store(-result, std::memory_order_release);
+    void record_enter_error(Error error) {
+        if (error.code != EINTR) fatal_error.store(error.code, std::memory_order_release);
     }
 
     // conn_id of a window's token, via the same decode the CQE path uses.
@@ -611,19 +628,36 @@ private:
         // table right after).  It exists so a future caller that resets without
         // unmapping stays correct.  Walks only the live windows, never the table.
         if (downstream_recv_terminal_windows != nullptr) {
-            const u32 ring_mask = wrapping_sub(
-                range_int{downstream_recv_terminal_window_capacity}.template to<u32>(), u32{1});
-            for (u32 i = 0; i < downstream_recv_terminal_window_count; i++) {
-                auto& window = downstream_recv_terminal_windows
-                    [wrapping_add(
-                         range_int{downstream_recv_terminal_window_start}.template to<u32>(),
-                         range_int{i}.template to<u32>()) &
-                     ring_mask];
-                const u32 conn_id = terminal_window_conn_id(window.user_data);
-                if (downstream_recv_terminal_slots != nullptr &&
-                    conn_id < downstream_recv_terminal_slot_capacity)
-                    downstream_recv_terminal_slots[conn_id] = {};
-                window = {};
+            range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
+            range_int<0, UINT32_MAX> start;
+            range_int<0, __int128_t{UINT32_MAX} + 1> count;
+            range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
+            const bool valid = capacity.try_set(downstream_recv_terminal_window_capacity) &&
+                               start.try_set(downstream_recv_terminal_window_start) &&
+                               count.try_set(downstream_recv_terminal_window_count) &&
+                               out_count.try_set(downstream_recv_terminal_out_of_range_windows) &&
+                               start.value() < capacity.value() &&
+                               count.value() <= capacity.value() &&
+                               out_count.value() <= count.value();
+            if (valid) {
+                using WindowIndex = decltype(downstream_recv_terminal_window_start);
+                const auto ring_mask = wrapping_sub(capacity.to<WindowIndex>(), WindowIndex{1});
+                range_int<0, UINT32_MAX> offset;
+                while (offset.value() < count.value()) {
+                    const auto masked_slot =
+                        wrapping_add(start.to<WindowIndex>(), offset.to<WindowIndex>()) & ring_mask;
+                    range_int<0, UINT32_MAX> slot;
+                    if (!slot.try_set(masked_slot) || slot.value() >= capacity.value()) break;
+                    auto& window = downstream_recv_terminal_windows[slot.index()];
+                    const auto conn_id = terminal_window_conn_id(window.user_data);
+                    if (downstream_recv_terminal_slots != nullptr &&
+                        conn_id < downstream_recv_terminal_slot_capacity)
+                        downstream_recv_terminal_slots[conn_id] = {};
+                    window = {};
+                    const auto next_offset = offset + range_constant<1>();
+                    if (next_offset.value() == count.value()) break;
+                    if (!offset.try_set(next_offset.value())) break;
+                }
             }
         }
         downstream_recv_terminal_window_start = 0;

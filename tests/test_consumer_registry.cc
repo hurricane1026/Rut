@@ -92,6 +92,161 @@ TEST(consumer_registry, snapshot_capacity_and_ambiguous_secrets) {
         view(
             R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]},{"id":"b","enabled":true,"groups":[]}],"credentials":[{"id":"k1","consumerId":"a","method":"header","secret":"shared","enabled":true},{"id":"k2","consumerId":"b","method":"header","secret":"shared","enabled":false}]})")));
 }
+
+TEST(consumer_registry, schema_counter_and_label_boundaries) {
+    json::Document document;
+    char bytes[32768];
+    for (i64 count = 64; count <= 65; ++count) {
+        i64 length = snprintf(
+            bytes,
+            sizeof(bytes),
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[)");
+        for (int i = 0; i < count; ++i)
+            length += snprintf(
+                bytes + length,
+                sizeof(bytes) - length,
+                R"(%s{"id":"k%d","consumerId":"a","method":"header","secret":"k%d","enabled":true,"groups":[],"notBefore":0,"expiresAt":0})",
+                i ? "," : "",
+                i,
+                i);
+        length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+        CHECK(consumer_registry_valid(document, {bytes, length}) == (count == 64));
+    }
+
+    const Str valid_eight_fields = lit_str(
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["g0","g1","g2","g3","g4","g5","g6","g7","g8","g9","g10","g11","g12","g13","g14","g15"]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"key","enabled":true,"groups":["g0","g1","g2","g3","g4","g5","g6","g7","g8","g9","g10","g11","g12","g13","g14","g15"],"notBefore":0,"expiresAt":0}]})");
+    CHECK(consumer_registry_valid(document, valid_eight_fields));
+    CHECK(!consumer_registry_valid(
+        document,
+        lit_str(
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["g0","g1","g2","g3","g4","g5","g6","g7","g8","g9","g10","g11","g12","g13","g14","g15","g16"]}],"credentials":[]})")));
+    CHECK(!consumer_registry_valid(
+        document,
+        lit_str(
+            R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"key","enabled":true,"groups":[],"notBefore":0,"expiresAt":0,"groups":[]}]})")));
+
+    char id64[66];
+    char group128[130];
+    __builtin_memset(id64, 'a', 64);
+    __builtin_memset(group128, 'g', 128);
+    id64[64] = 0;
+    group128[128] = 0;
+    const int label_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":["%s"]}],"credentials":[{"id":"k","consumerId":"%s","method":"header","secret":"key","enabled":true,"groups":["%s"]}]})",
+        id64,
+        group128,
+        id64,
+        group128);
+    CHECK(consumer_registry_valid(document, {bytes, label_length}));
+    id64[0] = ' ';
+    id64[64] = 0;
+    const int first_bad_id_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":["%s"]}],"credentials":[{"id":"k","consumerId":"%s","method":"header","secret":"key","enabled":true,"groups":["%s"]}]})",
+        id64,
+        group128,
+        id64,
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, first_bad_id_length}));
+    id64[0] = 'a';
+    id64[63] = ' ';
+    const int last_bad_id_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":["%s"]}],"credentials":[{"id":"k","consumerId":"%s","method":"header","secret":"key","enabled":true,"groups":["%s"]}]})",
+        id64,
+        group128,
+        id64,
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, last_bad_id_length}));
+    id64[63] = 'a';
+    id64[64] = 'a';
+    id64[65] = 0;
+    const int oversized_label_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"%s","enabled":true,"groups":[]}],"credentials":[]})",
+        id64);
+    CHECK(!consumer_registry_valid(document, {bytes, oversized_label_length}));
+    group128[0] = ' ';
+    group128[128] = 0;
+    const int first_bad_group_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["%s"]}],"credentials":[]})",
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, first_bad_group_length}));
+    group128[0] = 'g';
+    group128[127] = ' ';
+    const int last_bad_group_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["%s"]}],"credentials":[]})",
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, last_bad_group_length}));
+    group128[127] = 'g';
+    group128[128] = 'g';
+    group128[129] = 0;
+    const int oversized_group_length = snprintf(
+        bytes,
+        sizeof(bytes),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":["%s"]}],"credentials":[]})",
+        group128);
+    CHECK(!consumer_registry_valid(document, {bytes, oversized_group_length}));
+}
+
+TEST(consumer_registry, valid_custom_document_exceeds_default_node_budget) {
+    static json::Node nodes[4096];
+    static char bytes[32768];
+    static char scratch[32768];
+    static char other[32768];
+    json::Document document;
+    document.configure({32768, 4096, 64}, nodes, scratch, other);
+    i64 length = snprintf(bytes, sizeof(bytes), R"({"version":1,"consumers":[)");
+    for (int consumer = 0; consumer < 32; ++consumer) {
+        length += snprintf(bytes + length,
+                           sizeof(bytes) - length,
+                           "%s{\"id\":\"c%d\",\"enabled\":true,\"groups\":[",
+                           consumer ? "," : "",
+                           consumer);
+        for (int group = 0; group < 16; ++group)
+            length += snprintf(
+                bytes + length, sizeof(bytes) - length, "%s\"g%d\"", group ? "," : "", group);
+        length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+    }
+    length += snprintf(bytes + length, sizeof(bytes) - length, "],\"credentials\":[");
+    for (int credential = 0; credential < 64; ++credential) {
+        length +=
+            snprintf(bytes + length,
+                     sizeof(bytes) - length,
+                     "%s{\"id\":\"k%d\",\"consumerId\":\"c%d\",\"method\":\"header\",\"secret\":"
+                     "\"key%d\",\"enabled\":true,\"groups\":[",
+                     credential ? "," : "",
+                     credential,
+                     credential % 32,
+                     credential);
+        for (int group = 0; group < 16; ++group)
+            length += snprintf(
+                bytes + length, sizeof(bytes) - length, "%s\"g%d\"", group ? "," : "", group);
+        length +=
+            snprintf(bytes + length, sizeof(bytes) - length, "],\"notBefore\":0,\"expiresAt\":0}");
+    }
+    length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+    REQUIRE(length > 0 && length < range_constant<sizeof(bytes)>().value());
+    REQUIRE(document.parse({bytes, length}));
+    CHECK(document.count > json::kMaxNodes);
+    CHECK(consumer_registry_valid(document, {bytes, length}));
+    static char output_bytes[1024];
+    json::Writer output{output_bytes, sizeof(output_bytes)};
+    REQUIRE(consumer_registry_authenticate(
+        document, {bytes, length}, lit_str("header"), lit_str("key63"), output));
+    CHECK(contains({output_bytes, output.len}, lit_str(R"("consumerId":"c31")")));
+    CHECK(contains({output_bytes, output.len}, lit_str(R"("credentialId":"k63")")));
+}
+
 TEST(consumer_registry, mtls_fingerprints_are_public_pins_and_method_is_separated) {
     constexpr Str kFirst =
         lit_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
@@ -273,10 +428,11 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
     const Str values[] = {lit_str("api_key=custom-key"),
                           lit_str("a=one+two&api%5Fkey=custom%2Dkey&b=%2F"),
                           lit_str("api_key=custom-key&a="),
-                          lit_str("a=one&api_key=custom-key")};
+                          lit_str("a=one&api_key=custom-key"),
+                          lit_str("x=%20&api_key=custom-key")};
     const Str expected[] = {
-        lit_str(""), lit_str("a=one+two&b=%2F"), lit_str("a="), lit_str("a=one")};
-    for (u32 i = 0; i < 4; ++i) {
+        lit_str(""), lit_str("a=one+two&b=%2F"), lit_str("a="), lit_str("a=one"), lit_str("x=%20")};
+    for (i64 i = 0; i < 5; ++i) {
         json::Writer output{bytes};
         REQUIRE(consumer_registry_authenticate_fields(
             document, registry, lit_str("api_key"), values[i], false, output));
@@ -306,6 +462,8 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
                            lit_str("api_key=custom-key&x=%00"),
                            lit_str("api_key=custom-key&x=%GG"),
                            lit_str("api_key=custom-key&x=%"),
+                           lit_str("api_key=custom-key&x=%A"),
+                           lit_str("api_key=custom-key&x=%7f"),
                            lit_str("api_key=custom-key&x=%0a"),
                            lit_str("api_key=custom-key&x=%ff"),
                            lit_str("api_key=custom-key&%2561=1"),
@@ -326,6 +484,28 @@ TEST(consumer_registry, explicit_encoded_sources_remove_only_authenticated_field
         CHECK(!consumer_registry_authenticate_fields(
             document, registry, lit_str("api_key"), target, true, output));
     }
+    char field_input[96];
+    __builtin_memset(field_input, 'a', 64);
+    const char suffix[] = "=x&api_key=custom-key";
+    __builtin_memcpy(field_input + 64, suffix, sizeof(suffix) - 1);
+    output = json::Writer{bytes};
+    CHECK(consumer_registry_authenticate_fields(
+        document,
+        registry,
+        lit_str("api_key"),
+        {field_input, range_constant<64 + sizeof(suffix) - 1>().value()},
+        false,
+        output));
+    __builtin_memset(field_input, 'a', 65);
+    __builtin_memcpy(field_input + 65, suffix, sizeof(suffix) - 1);
+    output = json::Writer{bytes};
+    CHECK(!consumer_registry_authenticate_fields(
+        document,
+        registry,
+        lit_str("api_key"),
+        {field_input, range_constant<65 + sizeof(suffix) - 1>().value()},
+        false,
+        output));
     CHECK(!consumer_credential_name_valid(lit_str("")));
     CHECK(!consumer_credential_name_valid(lit_str("api key")));
     CHECK(!consumer_credential_name_valid(lit_str("api%5fkey")));
@@ -349,6 +529,65 @@ TEST(consumer_registry, encoded_source_capacity_and_output_fail_closed) {
     json::Writer output{bytes};
     CHECK(!consumer_registry_authenticate_fields(
         document, registry, lit_str("api_key"), {input, 4097}, false, output));
+    char maximum_query[4097];
+    const char query_prefix[] = "/submit?api_key=key&x=";
+    __builtin_memcpy(maximum_query, query_prefix, sizeof(query_prefix) - 1);
+    __builtin_memset(maximum_query + sizeof(query_prefix) - 1,
+                     'a',
+                     sizeof(maximum_query) - (sizeof(query_prefix) - 1));
+    output = json::Writer{bytes};
+    CHECK(consumer_registry_authenticate_fields(document,
+                                                registry,
+                                                lit_str("api_key"),
+                                                {maximum_query, sizeof(maximum_query) - 1},
+                                                true,
+                                                output));
+    maximum_query[4096] = 'a';
+    output = json::Writer{bytes};
+    CHECK(!consumer_registry_authenticate_fields(document,
+                                                 registry,
+                                                 lit_str("api_key"),
+                                                 {maximum_query, sizeof(maximum_query)},
+                                                 true,
+                                                 output));
+    char long_registry[2048];
+    char long_secret[514];
+    char long_field[1024];
+    __builtin_memset(long_secret, 'a', 512);
+    long_secret[512] = 0;
+    const int registry_length = snprintf(
+        long_registry,
+        sizeof(long_registry),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"%s","enabled":true}]})",
+        long_secret);
+    REQUIRE(document.parse({long_registry, registry_length}));
+    REQUIRE(consumer_registry_valid(document, {long_registry, registry_length}));
+    const int field_length = snprintf(long_field, sizeof(long_field), "k=%s", long_secret);
+    output = json::Writer{bytes};
+    CHECK(consumer_registry_authenticate_fields(document,
+                                                {long_registry, registry_length},
+                                                lit_str("k"),
+                                                {long_field, field_length},
+                                                false,
+                                                output));
+    long_secret[512] = 'a';
+    long_secret[513] = 0;
+    const int oversized_registry_length = snprintf(
+        long_registry,
+        sizeof(long_registry),
+        R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[{"id":"k","consumerId":"a","method":"header","secret":"%s","enabled":true}]})",
+        long_secret);
+    REQUIRE(document.parse({long_registry, oversized_registry_length}));
+    REQUIRE(consumer_registry_valid(document, {long_registry, oversized_registry_length}));
+    const int oversized_field_length =
+        snprintf(long_field, sizeof(long_field), "k=%s", long_secret);
+    output = json::Writer{bytes};
+    CHECK(!consumer_registry_authenticate_fields(document,
+                                                 {long_registry, oversized_registry_length},
+                                                 lit_str("k"),
+                                                 {long_field, oversized_field_length},
+                                                 false,
+                                                 output));
     output = json::Writer{bytes, 8};
     CHECK(!consumer_registry_authenticate_fields(
         document, registry, lit_str("api_key"), lit_str("api_key=key"), false, output));

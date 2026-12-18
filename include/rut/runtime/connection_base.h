@@ -3,6 +3,7 @@
 #include "rut/common/buffer.h"
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/http_header_validation.h"
@@ -406,7 +407,12 @@ struct ConnectionBase {
     u32* backend_active = nullptr;
     void release_backend_active() {
         if (backend_active) {
-            --*backend_active;
+            auto current = *backend_active;
+            range_int<1, __int128_t{UINT32_MAX} + 1> active;
+            if (active.try_set(current)) {
+                const auto remaining = active - range_constant<1>();
+                *backend_active = remaining.to<decltype(current)>();
+            }
             backend_active = nullptr;
         }
     }
@@ -1271,9 +1277,9 @@ struct ConnectionBase {
             response_read_deadline_post_commit_inflight_body != len ||
             response_read_deadline_post_commit_downstream_submitted <
                 response_read_deadline_post_commit_downstream_completed ||
-            static_cast<i64>(response_read_deadline_post_commit_downstream_submitted) -
-                    static_cast<i64>(response_read_deadline_post_commit_downstream_completed) !=
-                len ||
+            !nonnegative_interval_has_size(response_read_deadline_post_commit_downstream_completed,
+                                           response_read_deadline_post_commit_downstream_submitted,
+                                           len) ||
             response_read_deadline_post_commit_origin_received <=
                 response_read_deadline_post_commit_downstream_completed)
             return false;
@@ -1475,10 +1481,9 @@ struct ConnectionBase {
     // max is the final representable token; callers must quarantine the
     // episode owner when this returns false rather than reusing an old token.
     bool next_upstream_episode() {
-        if (!valid_upstream_episode(upstream_episode) ||
-            upstream_episode == kIoUserDataMaxUpstreamEpisode)
-            return false;
-        ++upstream_episode;
+        range_int<1, kIoUserDataMaxUpstreamEpisode> current;
+        if (!current.try_set(upstream_episode)) return false;
+        upstream_episode = (current + range_constant<1>()).to<decltype(upstream_episode)>();
         return true;
     }
 
@@ -1521,7 +1526,9 @@ struct ConnectionBase {
     i64 downstream_completed_request_count;
 
     void record_downstream_request_completion() {
-        if (downstream_completed_request_count < INT64_MAX) ++downstream_completed_request_count;
+        range_int<INT64_MIN, INT64_MAX> current;
+        if (current.try_set(downstream_completed_request_count))
+            downstream_completed_request_count = (current + range_constant<1>()).to<i64>();
     }
 
     void copy_downstream_transport_state_from(const ConnectionBase& source) {
@@ -1705,7 +1712,8 @@ struct ConnectionBase {
     }
 
     void begin_request_metadata_episode() {
-        req_metadata_episode++;
+        req_metadata_episode =
+            wrapping_add(req_metadata_episode, decltype(req_metadata_episode){1});
         if (req_metadata_episode == 0) req_metadata_episode = 1;
         clear_raw_request_target_witness();
         clear_access_log_target_snapshot();
@@ -1756,11 +1764,13 @@ struct ConnectionBase {
             count > capacity || req_header_end > count || req_initial_send_len > count ||
             req_raw_target_offset >= req_header_end)
             return invalid;
-        const i64 target_end = range_int{req_raw_target_offset}.template to<i64>() +
-                               range_int{req_raw_target_length}.template to<i64>();
-        if (target_end >= range_int{req_header_end}.template to<i64>() ||
-            target_end > range_int{count}.template to<i64>() ||
-            target_end > range_int{capacity}.template to<i64>())
+        constexpr auto one = range_constant<1>();
+        const auto header_end = range_int{req_header_end};
+        range_int<1, UINT32_MAX> target_start;
+        range_int<0, UINT32_MAX> target_end;
+        if (!target_start.try_set(req_raw_target_offset) ||
+            !target_end.try_set_at_most(target_start + range_int{req_raw_target_length},
+                                        header_end - one))
             return invalid;
 
         const u8* base = recv_buf.data();
@@ -1812,36 +1822,28 @@ struct ConnectionBase {
             case LogHttpMethod::Other:
                 return invalid;
         }
-        if (method == nullptr ||
-            range_int{req_raw_target_offset}.value() !=
-                (method_length + range_constant<1>()).value() ||
-            method_length.value() >= range_int{req_header_end}.value() ||
-            base[method_length.index()] != ' ')
+        if (method == nullptr || target_start != (method_length + one).value() ||
+            method_length >= header_end.value() || base[method_length.index()] != ' ' ||
+            __builtin_memcmp(base, method, method_length.to_u64()) != 0)
             return invalid;
-        for (i64 i = 0; i < method_length.value(); i++) {
-            if (base[i] != static_cast<u8>(method[i])) return invalid;
-        }
 
         // Bind the offsets to the strictly parsed request line, not merely an
         // arbitrary slash-delimited substring elsewhere in the header block.
         // Bounds above are proven before these bytes are examined.
         const bool h10 = req_http_version == static_cast<u8>(HttpVersion::Http10);
         const bool h11 = req_http_version == static_cast<u8>(HttpVersion::Http11);
-        if ((!h10 && !h11) ||
-            base[range_int{req_raw_target_offset}.template to<i64>() - 1] != ' ' ||
-            base[req_raw_target_offset] != '/' || base[target_end] != ' ' ||
-            target_end + 11 > range_int{req_header_end}.template to<i64>() ||
-            base[target_end + 1] != 'H' || base[target_end + 2] != 'T' ||
-            base[target_end + 3] != 'T' || base[target_end + 4] != 'P' ||
-            base[target_end + 5] != '/' || base[target_end + 6] != '1' ||
-            base[target_end + 7] != '.' ||
-            base[target_end + 8] != static_cast<u8>(h11 ? '1' : '0') ||
-            base[target_end + 9] != '\r' || base[target_end + 10] != '\n')
+        constexpr auto version_bytes = range_constant<10>();
+        range_int<0, UINT32_MAX> version_start;
+        if ((!h10 && !h11) || base[(target_start - one).index()] != ' ' ||
+            base[target_start.index()] != '/' || base[target_end.index()] != ' ' ||
+            !version_start.try_set_at_most(target_end + one, header_end - version_bytes) ||
+            __builtin_memcmp(base + version_start.index(),
+                             h11 ? "HTTP/1.1\r\n" : "HTTP/1.0\r\n",
+                             version_bytes.to_u64()) != 0)
             return invalid;
-        return {RawRequestTargetWitnessState::Valid,
-                {reinterpret_cast<const char*>(base +
-                                               range_int{req_raw_target_offset}.template to<i64>()),
-                 req_raw_target_length}};
+        return {
+            RawRequestTargetWitnessState::Valid,
+            {reinterpret_cast<const char*>(base + target_start.index()), req_raw_target_length}};
     }
 
     // Called exactly once at request start when the owning loop has access
@@ -2041,11 +2043,13 @@ struct ConnectionBase {
     bool capture_routing_host(const ParsedRequest& request) {
         routing_host_length = 0;
         Str authority{};
-        u32 count = 0;
-        for (u32 i = 0; i < request.header_count; i++) {
-            if (!route_host_equal(request.headers[i].name, {"host", 4})) continue;
-            authority = request.headers[i].value;
-            count++;
+        range_int<0, __int128_t{kMaxHeaders} + 1> count;
+        checked_index_range<kMaxHeaders> headers;
+        if (!decltype(headers)::try_make(request.header_count, &headers)) return false;
+        for (const auto i : headers) {
+            if (!route_host_equal(i.at(request.headers).name, {"host", 4})) continue;
+            authority = i.at(request.headers).value;
+            if (!count.try_increment()) return false;
         }
         // A route without a Host condition remains eligible when Host is absent.
         if (count == 0) return true;
@@ -2104,6 +2108,19 @@ struct ConnectionBase {
     // counter by ~1 per request. u32 avoids wraparound (~4B requests).
     // The proper fix is to not re-arm multishot recv on keep-alive.
     u32 pending_ops;
+
+    void record_submitted_op() {
+        const auto next = range_int{pending_ops} + range_constant<1>();
+        if (!next.to(&pending_ops))
+            RUT_TRAP("pending operation count overflow for connection %u", id);
+    }
+
+    void record_completed_op() {
+        range_int<1, __int128_t{UINT32_MAX} + 1> current;
+        if (!current.try_set(pending_ops))
+            RUT_TRAP("pending operation count underflow for connection %u", id);
+        pending_ops = (current - range_constant<1>()).to<decltype(pending_ops)>();
+    }
 
     // Recv/send buffers — backed by SlicePool slices (16KB each).
     // Slices are allocated in EventLoop::alloc_conn_impl() and freed in free_conn_impl().
@@ -2172,14 +2189,14 @@ struct ConnectionBase {
     BufferedSendVector response_send_vector{};
     // Only chain-owned committed bytes may cross a node boundary in one send.
     [[nodiscard]] i64 buffered_response_send_span_size() const {
-        const i64 first = buffered_response_front_size();
+        const auto first = buffered_response_front_extent();
         if (tls_active || upstream_recv_buf.len() != 0 ||
             response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
-            return first;
+            return first.value();
         const auto* next = response_body_tail.head->next;
-        const i64 second = (range_int{next->len} - range_int{next->offset}).value();
-        return first + second;
+        const auto second = range_int{next->len} - range_int{next->offset};
+        return (first + second).value();
     }
     bool buffered_response_send_range_is_valid(u32 len) const {
         const i64 first = buffered_response_front_size();
@@ -2190,12 +2207,17 @@ struct ConnectionBase {
         const auto* next = response_body_tail.head->next;
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
-                   ResponseBodyChain::payload(next) + range_int{next->offset}.template to<i64>() &&
+                   ResponseBodyChain::payload_at(next, next->offset) &&
                response_send_vector.first_size == first && response_send_vector.total_size == len;
     }
-    [[nodiscard]] i64 buffered_response_len() const {
-        const i64 prefix = upstream_recv_buf.len();
-        return prefix + response_body_tail.size;
+    [[nodiscard]] auto buffered_response_length() const {
+        return range_int{upstream_recv_buf.len()} + response_body_tail.size;
+    }
+    [[nodiscard]] i64 buffered_response_len() const { return buffered_response_length().value(); }
+    [[nodiscard]] ResponseBodyChain::FrontExtent buffered_response_front_extent() const {
+        return upstream_recv_buf.len()
+                   ? ResponseBodyChain::FrontExtent{range_int{upstream_recv_buf.len()}}
+                   : response_body_tail.front_extent();
     }
     const u8* buffered_response_data() const {
         return upstream_recv_buf.len() ? upstream_recv_buf.data() : response_body_tail.data();

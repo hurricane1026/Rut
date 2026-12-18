@@ -449,6 +449,43 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     CHECK_EQ(count_cfg.add_redirect_policy(count_overflow), 0u);
 }
 
+TEST(redirect_policy, each_text_cap_plus_one_and_last_duplicate_are_rejected) {
+    char reason[kMaxRedirectReasonLen + 1];
+    char server[kMaxRedirectServerLen + 1];
+    char content_type[kMaxRedirectContentTypeLen + 1];
+    char path[kMaxRedirectTargetPathLen + 1];
+    for (char& byte : reason) byte = 'r';
+    for (char& byte : server) byte = 's';
+    for (char& byte : content_type) byte = 'x';
+    for (char& byte : path) byte = 'a';
+    path[0] = '/';
+
+    auto invalid = policy();
+    invalid.reason = {reason, sizeof(reason)};
+    CHECK_FALSE(redirect_policy_spec_valid(invalid));
+    invalid = policy();
+    invalid.server = {server, sizeof(server)};
+    CHECK_FALSE(redirect_policy_spec_valid(invalid));
+    invalid = policy();
+    invalid.content_type = {content_type, sizeof(content_type)};
+    CHECK_FALSE(redirect_policy_spec_valid(invalid));
+    invalid = policy();
+    invalid.target_path = {path, sizeof(path)};
+    CHECK_FALSE(redirect_policy_spec_valid(invalid));
+
+    RedirectPolicySpec specs[kMaxRedirectPolicies];
+    for (i64 i = 0; i < kMaxRedirectPolicies; ++i) {
+        specs[i] = policy();
+        range_int<0, kMaxRedirectPolicies> slot;
+        REQUIRE(slot.try_set(i));
+        specs[i].status_code =
+            (range_constant<300>() + slot).to<decltype(RedirectPolicySpec::status_code)>();
+    }
+    CHECK(redirect_policy_table_valid(specs, kMaxRedirectPolicies));
+    specs[kMaxRedirectPolicies - 1] = specs[kMaxRedirectPolicies - 2];
+    CHECK_FALSE(redirect_policy_table_valid(specs, kMaxRedirectPolicies));
+}
+
 TEST(redirect_policy, duplicate_contract_and_owned_copy_are_explicit) {
     char reason[] = "Moved Permanently";
     char server[] = "nginx/1.29.7";

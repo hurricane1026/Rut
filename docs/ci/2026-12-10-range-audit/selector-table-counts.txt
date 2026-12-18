@@ -1,0 +1,114 @@
+Range-carrying complete redirect tables and exact bindings (2026-12-13)
+====================================================================
+
+Complete redirect-table installation now builds one fixed stack PolicyBytePlan
+per entry. After the original whole-table validator, retain the checked table
+length, per-entry offsets/lengths and cumulative endpoint as range_int. Admit
+all plans before modifying records or bytes. Commit in the original entry/
+field/forward-byte order, then publish typed final count and pool usage. No
+failure return remains after copying starts. Empty/null zero-count installs,
+nonempty-destination refusal, uniqueness and caller view/lifetime contracts stay
+unchanged. The helper, capacities and native record layouts do not change.
+
+Exact strict-local response binding append admits the compact native count as
+an append slot, keeps duplicate-scan indices typed and copies every byte of the
+fixed path array through a bounded index. Preserve shape/ownership validation,
+HEAD/ANY restrictions, duplicate method/view/path-key rejection, remapping to
+the supplied owned policy ID and all named binding metadata. Full/corrupt counts
+still refuse before scanning or writing. DESIGN.md records both contracts.
+No new external API/dependency, heap allocation, detector change, arithmetic
+annotation or migration-baseline expansion. Other route counts remain open.
+
+Verification
+------------
+Clang 22 Debug rut/test_target_transform/test_route_art/test_route_select/
+test_network built with JIT/eBPF disabled and pinned static OpenSSL. Final runs:
+  all target transforms/descriptors: 31 tests / 131,820 checks
+  all route ART/configuration:      47 tests /   1,517 checks
+  all route selection:              11 tests /      26 checks
+  selected policy network tests:    87 tests /  10,398 checks (1,648 skipped)
+Total: 176 tests / 143,761 checks, zero failures. Network filters use OR:
+response_policy, failure_policy, redirect, strict_. Two new cases cover an
+oversized 16-entry install with unchanged whole-pool bytes, exact full 16 KiB
+pool installation, retained owned path bytes, full fixed-path tail clearing,
+owned-ID remapping, duplicate/HEAD refusal and corrupt binding counts.
+Runtime no-C++ dependency CTest, lexical, changed-region clang-format 20.1.8
+and git diff checks passed. Existing compile warnings are retained. All native
+runs used final source; no failing native fixture run. Initial build precedes
+the final commit-loop simplification; final rebuild/tests/gate use the final
+implementation with no failure return in the copy phase.
+
+Full integer gate passed 144 production / 321 total compile commands, observing
+353 Linux production files with the existing three kqueue exclusions. All
+103,308 independent guard cases passed: 55,158 unsafe diagnosed / 48,150 safe
+accepted. Changed arithmetic/index/address boundaries need no exemptions.
+
+Clang 22 ASan/UBSan/bounds passed in each default-char/unsigned-char mode:
+   4,036 redirect-table before/after cases
+  45,360 exact-binding before/after cases
+Exact complete methods and unchanged byte-plan helper execute in separate
+namespaces using classes derived from the actual RouteConfig, production
+record types, validators and ownership helpers. Sizes/alignments agree. Compare
+all redirect scalar fields, every pool byte and each string length/owner-relative
+offset. Compare every binding's named fields and all fixed path bytes. No
+uninitialized record padding is compared.
+
+Independent redirect expectations cover destination count/used states zero,
+nonempty/full and u32 MAX; source counts 0/1/2/15/16/17/u32 MAX; null inputs;
+body sizes 0/1/1010/1024/4096/4097; unique/duplicate/invalid-last-entry inputs;
+empty/full/oversized cumulative pools. Verify success/refusal, exact count/usage
+and every expected destination byte. Four additional cross-field/cross-entry
+source-overlap cases use an independent sequential byte model, retaining
+forward copy observations. Existing table validator remains shared production
+code; the fixture's valid-profile/uniqueness/capacity predicates are independent.
+
+Binding expectations exhaust the Cartesian product of zero/full/corrupt native
+counts, lengths 0/1/2/62/63/255, seven methods including invalid values, raw/
+normalized/forged path views, zero/nonzero external policy IDs, valid/invalid
+owned IDs, and clean/reserved-field/bad-tail states. Seed actual owned strict
+policies with Reject/SuppressBody HEAD modes. Independently verify shape,
+HEAD/ANY admissibility, duplicate key refusal, remapped ID, appended count and
+all untouched binding records. Normalized fixtures have already-normalized
+simple paths; other normalization shapes remain covered by existing native
+strict-table tests, not newly exhaustively enumerated here.
+
+review.py confirms no redirect false-return branch after commit starts and no
+native ++/+=/static_cast in either changed method. The stack plan array is
+bounded to 16 entries and adds no dynamic allocation; no stack-cost or runtime
+performance improvement is claimed. Only extracted methods/helper/inline core
+code and harness receive sanitizers; the linked runtime archive is not a
+whole-runtime sanitizer build. Full frontend/integration/network/LLVM/cloud,
+native macOS/kqueue, enabled kernel eBPF and concurrency suites were not repeated.
+
+Inventory
+---------
+3,885 -> 3,881 native arithmetic locations = 15 existing proof annotations +
+3,866 unannotated candidates. Source/column-normalized comparison removes four
+positions and adds none: one member ++, one binary -, two +=. All removals are
+in route_table.cc; unchanged-file rows match exactly. Related previously-proved
+native loop advances also become typed.
+
+Current steps: 1,104 ++ / 102 -- = 1,206. Other totals: binary +/- 2,052; +=/-=
+277; multiplication 136; division 12; remainder 24; left shifts 144; right shifts
+13; unary negation two. These are unresolved proof candidates, not confirmed
+vulnerabilities. A green migration gate does not prove all legacy arithmetic
+safe or establish universal range_int use.
+
+Mapped member steps: 341 -> 340 (281 ++ / 59 --). Historical routing/auth/policy
+purpose group: 23 -> 22. Health-threshold and resource/cache/ready-heap member
+purpose groups remain zero; captured steps remain sixteen. Historical AST
+metadata is mapped through diff hunks to current diagnostics, not freshly
+extracted from every AST. The 499-row CSV stays historical. Other route/
+selector counts and dispatch/path scanning remain separately tracked.
+
+Reproduce
+---------
+Extract evidence with matching checkout/native runtime archive:
+  RUT_SELECTOR_TABLE_REPO=/path/to/checkout \
+    RUT_SELECTOR_TABLE_BUILD=/path/to/native-build bash run-probe.sh
+prepare-probes.py extracts archived prior/current methods/helper. run-tests.sh
+records final native commands; build the five named targets with cmake.
+review.py checks commit/publication boundaries. The gate driver has absolute
+local plugin/database paths requiring substitution elsewhere. Manifest hashes
+cover sources, evidence, report and archive. Prior commit:
+8cbe9e7ab99d88b64659316192513128134cca3e.

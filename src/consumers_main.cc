@@ -8,6 +8,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/parse_integer.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -313,7 +314,7 @@ bool provision_id_valid(Str value) {
 
 bool apply(json::Document& base, json::Document& patch, json::Writer& output) {
     if (!patch.count || patch.nodes[0].kind != json::Kind::Object) return false;
-    i64 fields = 0;
+    range_int<0> fields;
     for (i64 n = patch.nodes[0].child; n != json::kNone; n = patch.nodes[n].next) ++fields;
     if (fields != 4) return false;
     output.text(lit_str("{\"version\":1,\"consumers\":"));
@@ -387,7 +388,7 @@ bool inspect(json::Document& doc, json::Writer& output) {
     }
     if (kind != json::Kind::Array) return before.raw(left).eq(after.raw(right));
     // The only metadata arrays are validated unique group sets.
-    i64 left_count = 0, right_count = 0;
+    range_int<0> left_count, right_count;
     for (i64 a = before.nodes[left].child; a != json::kNone; a = before.nodes[a].next) {
         ++left_count;
         bool found = false;
@@ -396,7 +397,7 @@ bool inspect(json::Document& doc, json::Writer& output) {
         if (!found) return false;
     }
     for (i64 b = after.nodes[right].child; b != json::kNone; b = after.nodes[b].next) ++right_count;
-    return left_count == right_count;
+    return left_count == right_count.value();
 }
 
 [[nodiscard]] bool audit_metadata_equal(json::Document& before,
@@ -630,19 +631,8 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
 
 bool parse_positive_unix_seconds(const char* text, i64& cutoff) {
     if (!text || text[0] < '1' || text[0] > '9') return false;
-    u64 value = 0;
-    constexpr u64 kMax = ~u64{0} >> 1;
-    for (i64 i = 0; text[i]; ++i) {
-        range_int<'0', '9' + 1> ch;
-        if (!ch.try_set(byte_value(text[i]))) return false;
-        const u64 digit = (ch - range_constant<'0'>()).to_u64();
-        if (value > (kMax - digit) / 10) return false;
-        value = value * 10 + digit;
-    }
-    range_int<1> seconds;
-    if (!seconds.try_set(value)) return false;
-    cutoff = seconds.value();
-    return true;
+    range_int<1, 20> length;
+    return length.try_set(strnlen(text, 20)) && parse_integer<true>({text, length}, &cutoff);
 }
 
 bool prune_credentials(json::Document& doc, i64 cutoff, json::Writer& output) {
@@ -773,6 +763,8 @@ struct PolicyRule {
            doc.raw(node).ptr[0] != '-' && json::integer(doc.raw(node), *value) && *value >= minimum;
 }
 
+using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
+
 [[nodiscard]] bool policy_max_lifetime(PolicySnapshot& snapshot, i64 value) {
     i64 maximum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &maximum)) return false;
@@ -780,9 +772,11 @@ struct PolicyRule {
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
         if (!policy_enabled(doc, record)) continue;
-        const i64 start = policy_time(doc, record, lit_str("notBefore"));
-        const i64 end = policy_time(doc, record, lit_str("expiresAt"));
-        if (!start || !end || end - start > maximum) return false;
+        PolicySeconds start, end;
+        if (!start.try_set(policy_time(doc, record, lit_str("notBefore"))) ||
+            !end.try_set(policy_time(doc, record, lit_str("expiresAt"))) || start == 0 ||
+            end == 0 || end - start > maximum)
+            return false;
     }
     return true;
 }
@@ -790,11 +784,15 @@ struct PolicyRule {
 [[nodiscard]] bool policy_remaining_validity(PolicySnapshot& snapshot, i64 value) {
     i64 minimum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &minimum)) return false;
+    PolicySeconds now;
+    if (!now.try_set(snapshot.now)) return false;
     auto& doc = snapshot.registry;
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
-        if (policy_enabled(doc, record) &&
-            policy_time(doc, record, lit_str("expiresAt")) - snapshot.now < minimum)
+        if (!policy_enabled(doc, record)) continue;
+        PolicySeconds expiry;
+        if (!expiry.try_set(policy_time(doc, record, lit_str("expiresAt"))) ||
+            expiry - now < minimum)
             return false;
     }
     return true;
@@ -808,17 +806,23 @@ struct PolicyRule {
            (kEnd == 0 || snapshot.now < kEnd);
 }
 
-[[nodiscard]] i64 policy_count_active_credentials(PolicySnapshot& snapshot, i64 consumer) {
+using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
+
+[[nodiscard]] bool policy_count_active_credentials(PolicySnapshot& snapshot,
+                                                   i64 consumer,
+                                                   PolicyCredentialCount& active) {
     auto& doc = snapshot.registry;
     const i64 kId = field(doc, consumer, lit_str("id"));
-    i64 count = 0;
+    PolicyCredentialCount count;
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
         if (equal(doc, field(doc, record, lit_str("consumerId")), doc, kId) &&
-            policy_active(snapshot, record))
-            ++count;
+            policy_active(snapshot, record) &&
+            !count.try_set((count + range_constant<1>()).value()))
+            return false;
     }
-    return count;
+    active = count;
+    return true;
 }
 
 [[nodiscard]] bool policy_minimum_active_per_consumer(PolicySnapshot& snapshot, i64 value) {
@@ -827,8 +831,9 @@ struct PolicyRule {
     auto& doc = snapshot.registry;
     for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
          owner = doc.nodes[owner].next) {
-        if (policy_enabled(doc, owner) &&
-            policy_count_active_credentials(snapshot, owner) < minimum)
+        if (!policy_enabled(doc, owner)) continue;
+        PolicyCredentialCount active;
+        if (!policy_count_active_credentials(snapshot, owner, active) || active < minimum)
             return false;
     }
     return true;
@@ -841,12 +846,12 @@ struct PolicyRule {
     for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
          owner = doc.nodes[owner].next) {
         const i64 id = field(doc, owner, lit_str("id"));
-        i32 enabled = 0;
+        PolicyCredentialCount enabled;
         for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
              record = doc.nodes[record].next) {
             if (policy_enabled(doc, record) &&
                 equal(doc, field(doc, record, lit_str("consumerId")), doc, id) &&
-                ++enabled > maximum)
+                (!enabled.try_set((enabled + range_constant<1>()).value()) || enabled > maximum))
                 return false;
         }
     }
@@ -878,11 +883,14 @@ struct PolicyRule {
 [[nodiscard]] bool policy_future_activation(PolicySnapshot& snapshot, i64 value) {
     i64 maximum = 0;
     if (!policy_quantity(snapshot.policy, value, 0, &maximum)) return false;
+    PolicySeconds now;
+    if (!now.try_set(snapshot.now)) return false;
     auto& doc = snapshot.registry;
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
          record = doc.nodes[record].next) {
-        if (policy_enabled(doc, record) &&
-            policy_time(doc, record, lit_str("notBefore")) - snapshot.now > maximum)
+        if (!policy_enabled(doc, record)) continue;
+        PolicySeconds start;
+        if (!start.try_set(policy_time(doc, record, lit_str("notBefore"))) || start - now > maximum)
             return false;
     }
     return true;
@@ -892,11 +900,15 @@ struct PolicyRule {
     i64 minimum = 0;
     if (!policy_quantity(snapshot.policy, value, 0, &minimum) || minimum > 64) return false;
     auto& doc = snapshot.registry;
-    i64 count = 0;
+    // The validated registry assigns each credential to one unique consumer.
+    PolicyCredentialCount count;
     for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
          consumer = doc.nodes[consumer].next) {
-        if (policy_enabled(doc, consumer))
-            count += policy_count_active_credentials(snapshot, consumer);
+        if (!policy_enabled(doc, consumer)) continue;
+        PolicyCredentialCount active;
+        if (!policy_count_active_credentials(snapshot, consumer, active) ||
+            !count.try_set((count + active).value()))
+            return false;
     }
     return count >= minimum;
 }
@@ -905,7 +917,9 @@ struct PolicyRule {
     auto& doc = snapshot.registry;
     for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
          consumer = doc.nodes[consumer].next) {
-        if (policy_enabled(doc, consumer) && !policy_count_active_credentials(snapshot, consumer))
+        if (!policy_enabled(doc, consumer)) continue;
+        PolicyCredentialCount active;
+        if (!policy_count_active_credentials(snapshot, consumer, active) || active == 0)
             return false;
     }
     return true;
@@ -920,7 +934,7 @@ struct PolicyRule {
     };
     constexpr i32 kMaxWindows = 64;
     Window windows[kMaxWindows];
-    i32 count = 0;
+    range_int<0, kMaxWindows + 1> count;
     auto& doc = snapshot.registry;
     const i64 kId = field(doc, consumer, lit_str("id"));
     for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
@@ -928,24 +942,31 @@ struct PolicyRule {
         if (!policy_enabled(doc, record) ||
             !equal(doc, field(doc, record, lit_str("consumerId")), doc, kId))
             continue;
-        if (count == kMaxWindows) return false;
+        range_int<0, kMaxWindows> slot;
+        if (!slot.try_set(count.value())) return false;
+        const auto next_count = slot + range_constant<1>();
         const Window kWindow{policy_time(doc, record, lit_str("notBefore")),
                              policy_time(doc, record, lit_str("expiresAt"))};
         // Keep windows in activation order so one scan can find the first gap.
-        i32 slot = count;
-        while (slot > 0 && windows[slot - 1].start > kWindow.start) {
-            windows[slot] = windows[slot - 1];
-            --slot;
+        while (slot > 0) {
+            const auto previous = slot.max(range_constant<1>()) - range_constant<1>();
+            if (previous.at(windows).start <= kWindow.start) break;
+            slot.at(windows) = previous.at(windows);
+            slot = previous;
         }
-        windows[slot] = kWindow;
-        ++count;
+        slot.at(windows) = kWindow;
+        count = next_count;
     }
     i64 covered_until = snapshot.now;
-    for (i32 i = 0; i < count; ++i) {
-        const auto& window = windows[i];
+    range_int<0, kMaxWindows + 1> position;
+    while (position < count.value()) {
+        range_int<0, kMaxWindows> index;
+        if (!index.try_set(position.value())) return false;
+        const auto& window = index.at(windows);
         if (window.start > covered_until) return false;
         if (!window.end || window.end >= horizon) return true;
         if (window.end > covered_until) covered_until = window.end;
+        position = index + range_constant<1>();
     }
     return false;
 }
@@ -999,14 +1020,18 @@ int evaluate_deployment_policy(json::Document& registry, const char* policy_path
                             field(registry, 0, lit_str("credentials"))};
     u32 seen = 0;
     for (i64 node = policy.nodes[0].child; node != json::kNone; node = policy.nodes[node].next) {
-        u32 index = 0;
-        for (; index < sizeof(kPolicyRules) / sizeof(kPolicyRules[0]); ++index) {
-            if (field_equals(policy, policy.nodes[node].key, kPolicyRules[index].name)) break;
+        constexpr auto kRuleCount = sizeof(kPolicyRules) / sizeof(kPolicyRules[0]);
+        static_assert(kRuleCount <= 32);
+        range_int<0, kRuleCount + 1> index;
+        for (; index < kRuleCount; ++index) {
+            if (field_equals(policy, policy.nodes[node].key, kPolicyRules[index.index()].name))
+                break;
         }
-        if (index == sizeof(kPolicyRules) / sizeof(kPolicyRules[0]) || (seen & (1U << index)))
+        range_int<0, kRuleCount> slot;
+        if (!slot.try_set(index.value()) || (seen & (1U << slot.value())))
             return failure("unknown or duplicate Consumer deployment policy rule\n");
-        seen |= 1U << index;
-        const auto& rule = kPolicyRules[index];
+        seen |= 1U << slot.value();
+        const auto& rule = slot.at(kPolicyRules);
         if (rule.toggle && policy.nodes[node].kind == json::Kind::Boolean &&
             policy.raw(node).eq(lit_str("false")))
             continue;
@@ -1661,7 +1686,7 @@ int main(int argc, char** argv) {
         if (kRotateKeyVerifier) {
             if (!provision_id_valid(consumer_id) || !provision_id_valid(credential_id))
                 return failure("invalid old or new credential ID\n");
-            u32 count = 0;
+            range_int<0> count;
             for (i64 n = base.nodes[credentials].child; n != json::kNone; n = base.nodes[n].next) {
                 ++count;
                 if (field_equals(base, field(base, n, lit_str("id")), consumer_id)) source = n;

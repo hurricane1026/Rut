@@ -235,6 +235,13 @@ TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
 }
 #endif
 
+TEST(parse_integer, query_name_single_byte_boundaries) {
+    const char ordinary[] = {'a'};
+    const char illegal[] = {'&'};
+    CHECK(http_query_name_valid({ordinary, StrLength::constant<1>()}));
+    CHECK_FALSE(http_query_name_valid({illegal, StrLength::constant<1>()}));
+}
+
 TEST(parse_integer, malformed_lengths_fail_before_access) {
     i64 output = 123;
     CHECK_EQ(output, 123);

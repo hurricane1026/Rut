@@ -51,8 +51,11 @@ ebpf::RoutePlan classify(const rir::Function& fn, const rir::Module& module, boo
     if (end->op != rir::Opcode::RetForward) return reject(Reason::NotForward);
     // Conservatively reject even pure computations until their whole-path
     // semantics have a dedicated proof. Inlined middleware appears here too.
-    for (u32 i = 0; i + 1 < block.inst_count; ++i)
-        if (block.insts[i].op != rir::Opcode::ConstI32) return reject(Reason::UserComputation);
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> i;
+         (i + range_constant<1>()).value() < range_int{block.inst_count}.value();
+         ++i)
+        if (block.insts[i.index()].op != rir::Opcode::ConstI32)
+            return reject(Reason::UserComputation);
     if (end->operand_count == 0 || end->operand_count > 3) return reject(Reason::DynamicForward);
     i32 upstream = -1, request = 0, response = 0;
     if (!constant(fn, end->operand(0), upstream) || upstream < 0 ||
@@ -79,25 +82,25 @@ bool build_ebpf_plan(const rir::Module& module,
     if (config.route_count > ebpf::kMaxRoutes || !rir::verify_module(module).ok) return false;
     ebpf::Plan staged{};
     staged.route_count = config.route_count;
-    u32 route = 0;
+    range_int<0, __int128_t{ebpf::kMaxRoutes} + 1> route, candidate_count;
     for (u32 i = 0; i < module.func_count; ++i) {
         const auto& fn = module.functions[i];
         if (fn.is_timer) continue;
         if (route >= config.route_count) return false;
-        const auto& entry = config.routes[route];
+        const auto& entry = config.routes[route.index()];
         if (entry.action != RouteAction::JitHandler || entry.method != fn.http_method ||
             entry.path_len != fn.route_pattern.len ||
             memcmp(entry.path, fn.route_pattern.ptr, entry.path_len) != 0)
             return false;
-        staged.routes[route] = classify(fn, module, tls);
-        if (staged.routes[route].decision == ebpf::Decision::BodyCandidate)
-            ++staged.candidate_count;
+        staged.routes[route.index()] = classify(fn, module, tls);
+        if (staged.routes[route.index()].decision == ebpf::Decision::BodyCandidate)
+            staged.candidate_count = (++candidate_count).to<decltype(staged.candidate_count)>();
         ++route;
     }
     // Terminate-mode WebSocket routes are appended separately by the loader.
     for (; route < config.route_count; ++route) {
-        if (!config.routes[route].ws_terminate) return false;
-        staged.routes[route].reason = ebpf::Reason::WebSocket;
+        if (!config.routes[route.index()].ws_terminate) return false;
+        staged.routes[route.index()].reason = ebpf::Reason::WebSocket;
     }
     if (staged.candidate_count) {
         staged.parser_instructions = ebpf::kParserInstructions;

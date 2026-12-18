@@ -1874,6 +1874,81 @@ void complete_jwks(JwksFetch& fetch, DnsOrigin* resolver = nullptr, u8 first = 1
     }
 }
 }  // namespace
+
+TEST(https_fetch, jwks_dns_query_label_boundaries) {
+    DnsOrigin dns;
+    REQUIRE(dns.init());
+    RemoteJwks configuration;
+    strcpy(configuration.endpoint.address, "127.0.0.1");
+    strcpy(configuration.endpoint.path, "/keys");
+    configuration.endpoint.port = 1;
+    configuration.endpoint.tls.enabled = true;
+    strcpy(configuration.endpoint.tls.ca, RUT_TESTDATA_DIR "/localhost_cert.pem");
+    strcpy(configuration.dns_address, "127.0.0.1");
+    configuration.dns_port = dns.port;
+
+    char label_63[64]{};
+    memset(label_63, 'a', 63);
+    char name_253[254]{};
+    memset(name_253, 'a', 63);
+    name_253[63] = '.';
+    memset(name_253 + 64, 'b', 63);
+    name_253[127] = '.';
+    memset(name_253 + 128, 'c', 63);
+    name_253[191] = '.';
+    memset(name_253 + 192, 'd', 61);
+    struct Question {
+        const char* name;
+        u8 label_lengths[4];
+        u8 type;
+        i64 wire_size;
+    };
+    const Question questions[] = {{label_63, {63}, 1, 81}, {name_253, {63, 63, 63, 61}, 28, 271}};
+    for (const auto& question : questions) {
+        strcpy(configuration.endpoint.tls.server_name, question.name);
+        configuration.dns_aaaa = question.type == 28;
+        JwksFetch fetch;
+        REQUIRE(fetch.init(configuration));
+        REQUIRE(fetch.start(jwt_monotonic_ms(), 1000));
+
+        pollfd ready{dns.fd, POLLIN, 0};
+        REQUIRE_EQ(poll(&ready, 1, 1000), 1);
+        REQUIRE(ready.revents & POLLIN);
+        u8 packet[512];
+        const i64 received = recv(dns.fd, packet, sizeof(packet), 0);
+        constexpr u8 kHeader[] = {1, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+        constexpr i64 kHeaderSize = 12;
+        const u8 tail[] = {0, 0, question.type, 0, 1};
+        REQUIRE_EQ(received, question.wire_size);
+        CHECK_EQ(memcmp(packet + 2, kHeader, sizeof(kHeader)), 0);
+        const u8* label = packet + kHeaderSize;
+        const char* name = question.name;
+        for (const u8 length : question.label_lengths) {
+            if (!length) break;
+            CHECK_EQ(*label, length);
+            CHECK_EQ(memcmp(label + 1, name, length), 0);
+            const auto label_length = range_int{length};
+            label += (label_length + range_constant<1>()).index();
+            name += label_length.index();
+            if (*name == '.') name += range_constant<1>().index();
+        }
+        CHECK_EQ(*name, '\0');
+        CHECK_EQ(memcmp(label, tail, sizeof(tail)), 0);
+    }
+
+    char label_64[65]{};
+    memset(label_64, 'a', 64);
+    const char* const invalid[] = {label_64, ".leading", "double..dot", "trailing."};
+    for (const char* name : invalid) {
+        strcpy(configuration.endpoint.tls.server_name, name);
+        JwksFetch fetch;
+        REQUIRE(fetch.init(configuration));
+        CHECK_FALSE(fetch.start(jwt_monotonic_ms(), 1000));
+        CHECK_EQ(fetch.state(), JwksFetch::State::Failed);
+        CHECK(dns.no_query());
+    }
+}
+
 TEST(https_fetch, separate_discovery_origin_uses_its_own_fixed_endpoint) {
     signal(SIGPIPE, SIG_IGN);
     TlsOrigin keys_origin;

@@ -63,10 +63,17 @@ struct CapabilitySet {
     u64 bits = 0;
 
     static constexpr CapabilitySet one(Capability capability) {
-        return CapabilitySet{u64{1} << static_cast<u8>(capability)};
+        // Keep at least one unknown bit so the invalid marker fails validate_spec.
+        static_assert(u8(Capability::Count) < 64);
+        range_int<0, 64> bit;
+        if (!bit.try_set(u8(capability))) return CapabilitySet{~u64{0}};
+        return CapabilitySet{u64{1} << bit.to_u64()};
     }
 
-    constexpr bool has(Capability capability) const { return (bits & one(capability).bits) != 0; }
+    [[nodiscard]] constexpr bool has(Capability capability) const {
+        if (u8(capability) >= 64) return false;
+        return (bits & one(capability).bits) != 0;
+    }
 
     constexpr bool contains(CapabilitySet required) const {
         return (bits & required.bits) == required.bits;
@@ -175,6 +182,28 @@ struct HarnessResult {
     u64 virtual_time_us = 0;
     char detail[256]{};
 };
+
+// Copy the diagnostic prefix that fits, keeping its terminator within the array.
+template <size_t Capacity>
+void copy_harness_detail(char (&destination)[Capacity], const char* source) {
+    static_assert(Capacity > 0 && Capacity <= INT64_MAX);
+    const auto last = range_constant<Capacity>() - range_constant<1>();
+    range_int<0, Capacity> position;
+    while (source[position.index()] != '\0' && position < last.value()) {
+        position.at(destination) = source[position.index()];
+        if (!position.try_set((position + range_constant<1>()).value())) break;
+    }
+    position.at(destination) = '\0';
+}
+
+// Compact harness counts publish only representable results. Full-width clocks
+// and byte budgets use their separate typed or checked arithmetic boundaries.
+template <detail::RangeSetSource Native, i64 Begin, __int128_t End>
+    requires(sizeof(Native) < sizeof(i64))
+[[nodiscard]] bool add_harness_count(Native* count, range_int<Begin, End> amount) {
+    if (!count) return false;
+    return (range_int{*count} + amount).to(count);
+}
 
 // Checks only the common harness contract. Target-, driver-, and
 // environment-specific validation stays in their adapters.

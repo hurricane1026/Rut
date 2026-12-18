@@ -1,11 +1,31 @@
 #include "rut/runtime/route_art.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/runtime/route_canon.h"
 
 namespace rut {
 
 namespace {
+
+[[nodiscard]] inline bool advance_edge_end(StrLength cursor,
+                                           StrLength edge_len,
+                                           StrLength limit,
+                                           StrLength* out) {
+    i64 sum = 0;
+    if (add_overflow(cursor.value(), edge_len.value(), &sum) || !out->try_set(sum) ||
+        out->value() > limit.value())
+        return false;
+    return true;
+}
+
+template <i64 Capacity>
+[[nodiscard]] range_int<0, Capacity> checked_art_slot(i64 count) {
+    range_int<0, Capacity> slot;
+    if (!slot.try_set(count)) RUT_TRAP("ART count exceeds its node capacity");
+    return slot;
+}
 
 // insert() canonicalizes the registered route path through the same
 // shared helper that the request side uses, so a route registered
@@ -116,33 +136,37 @@ ArtChildRef ArtTrie::find_child(ArtChildRef parent, u8 b) const {
 
 ArtChildRef ArtTrie::alloc_n4() {
     if (n4_pool_len_ >= kMaxN4) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n4_pool_len_++);
-    n4_pool_[i] = ArtNode4{};
-    return art_pack(kArtN4, i);
+    const auto index = checked_art_slot<kMaxN4>(n4_pool_len_);
+    n4_pool_len_ = (index + range_constant<1>()).to<decltype(n4_pool_len_)>();
+    index.at(n4_pool_) = ArtNode4{};
+    return art_pack(kArtN4, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::alloc_n16() {
     if (n16_pool_len_ >= kMaxN16) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n16_pool_len_++);
-    n16_pool_[i] = ArtNode16{};
+    const auto index = checked_art_slot<kMaxN16>(n16_pool_len_);
+    n16_pool_len_ = (index + range_constant<1>()).to<decltype(n16_pool_len_)>();
+    index.at(n16_pool_) = ArtNode16{};
     is_uniform_n4_ = false;
-    return art_pack(kArtN16, i);
+    return art_pack(kArtN16, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::alloc_n48() {
     if (n48_pool_len_ >= kMaxN48) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n48_pool_len_++);
-    n48_pool_[i] = ArtNode48{};
+    const auto index = checked_art_slot<kMaxN48>(n48_pool_len_);
+    n48_pool_len_ = (index + range_constant<1>()).to<decltype(n48_pool_len_)>();
+    index.at(n48_pool_) = ArtNode48{};
     is_uniform_n4_ = false;
-    return art_pack(kArtN48, i);
+    return art_pack(kArtN48, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::alloc_n256() {
     if (n256_pool_len_ >= kMaxN256) return kArtInvalidChildRef;
-    const u16 i = static_cast<u16>(n256_pool_len_++);
-    n256_pool_[i] = ArtNode256{};
+    const auto index = checked_art_slot<kMaxN256>(n256_pool_len_);
+    n256_pool_len_ = (index + range_constant<1>()).to<decltype(n256_pool_len_)>();
+    index.at(n256_pool_) = ArtNode256{};
     is_uniform_n4_ = false;
-    return art_pack(kArtN256, i);
+    return art_pack(kArtN256, index.to<ArtChildRef>());
 }
 
 ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
@@ -151,9 +175,10 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
         case kArtN4: {
             ArtNode4& n = n4_pool_[pi];
             if (n.child_count < 4) {
-                n.keys[n.child_count] = b;
-                n.children[n.child_count] = child;
-                n.child_count++;
+                const auto index = checked_art_slot<4>(n.child_count);
+                n.child_count = (index + range_constant<1>()).to<decltype(n.child_count)>();
+                index.at(n.keys) = b;
+                index.at(n.children) = child;
                 return parent;
             }
             // Upgrade to Node16. Allocate fresh, copy state.
@@ -173,20 +198,21 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
         case kArtN16: {
             ArtNode16& n = n16_pool_[pi];
             if (n.child_count < 16) {
-                n.keys[n.child_count] = b;
-                n.children[n.child_count] = child;
-                n.child_count++;
+                const auto index = checked_art_slot<16>(n.child_count);
+                n.child_count = (index + range_constant<1>()).to<decltype(n.child_count)>();
+                index.at(n.keys) = b;
+                index.at(n.children) = child;
                 return parent;
             }
             const ArtChildRef new_ref = alloc_n48();
             if (new_ref == kArtInvalidChildRef) return kArtInvalidChildRef;
             ArtNode48& n48 = n48_pool_[art_idx(new_ref)];
             n48.hdr = n.hdr;
-            for (i64 k = 0; k < 16; k++) {
-                n48.children[k] = n.children[k];
-                range_int<0, 17> slot1;
-                if (!slot1.try_set(k + 1)) return kArtInvalidChildRef;
-                n48.child_index[n.keys[k]] = slot1.to<u8>();
+            for (range_int<0, 16> k;;) {
+                k.at(n48.children) = k.at(n.children);
+                const auto slot1 = k + range_constant<1>();
+                range_int{k.at(n.keys)}.at(n48.child_index) = slot1.to<decltype(n48.child_count)>();
+                if (!k.try_set(slot1.value())) break;
             }
             n48.children[16] = child;
             n48.child_index[b] = 17;
@@ -196,10 +222,11 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
         case kArtN48: {
             ArtNode48& n = n48_pool_[pi];
             if (n.child_count < 48) {
-                const u8 slot = n.child_count;
-                n.children[slot] = child;
-                n.child_index[b] = u8((range_int{slot} + range_int<1, 2>{}).template to<i64>());
-                n.child_count++;
+                const auto slot = checked_art_slot<48>(n.child_count);
+                n.child_count = (slot + range_constant<1>()).to<decltype(n.child_count)>();
+                slot.at(n.children) = child;
+                range_int{b}.at(n.child_index) =
+                    (slot + range_constant<1>()).to<decltype(n.child_count)>();
                 return parent;
             }
             const ArtChildRef new_ref = alloc_n256();
@@ -221,8 +248,9 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             ArtNode256& n = n256_pool_[pi];
             // Caller guarantees b is unseen, so this is always an
             // append (no overwrite of an existing child slot).
-            n.children[b] = child;
-            n.child_count++;
+            const auto count = checked_art_slot<256>(n.child_count);
+            range_int{b}.at(n.children) = child;
+            n.child_count = (count + range_constant<1>()).to<decltype(n.child_count)>();
             return parent;
         }
     }
@@ -283,11 +311,14 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
     // stable across allocations: we can safely capture and reuse a
     // child slot pointer through subsequent inserts.
 
+    using StrByteIndex = range_int<0, INT64_MAX>;
+    const auto p_last = p.len - range_constant<1>();
     ArtChildRef cur = root_ref_;
     ArtChildRef* cur_patch_site = &root_ref_;
-    i64 i = 0;
-    while (i < p.len.value()) {
-        const u8 b = byte_value(p.ptr[i]);
+    StrLength i;
+    StrByteIndex p_byte;
+    while (p_byte.try_set_at_most(i, p_last)) {
+        const u8 b = byte_value(p.ptr[p_byte.index()]);
         const ArtChildRef child = find_child(cur, b);
         if (child == kArtInvalidChildRef) {
             // No matching child — append a leaf with the rest of the
@@ -297,7 +328,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 rollback();
                 return false;
             }
-            n4_pool_[art_idx(leaf)].hdr.edge = p.slice(i, p.len.value());
+            n4_pool_[art_idx(leaf)].hdr.edge = p.slice(i.value(), p.len.value());
 
             const ArtChildRef new_parent = add_child(cur, b, leaf);
             if (new_parent == kArtInvalidChildRef) {
@@ -311,13 +342,20 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 *cur_patch_site = new_parent;
             }
             cur = leaf;
-            i = p.len.value();
+            i = p.len;
             break;
         }
         // Match as many bytes of the existing edge as possible.
         const Str e = header(child).edge;
-        i64 k = 0;
-        while (k < e.len.value() && k < p.len.value() - i && e.ptr[k] == p.ptr[i + k]) k++;
+        const auto e_last = e.len - range_constant<1>();
+        StrLength k;
+        auto cursor = i;
+        StrByteIndex e_byte, c_byte;
+        while (e_byte.try_set_at_most(k, e_last) && c_byte.try_set_at_most(cursor, p_last) &&
+               e.ptr[e_byte.index()] == p.ptr[c_byte.index()]) {
+            k = e_byte + range_constant<1>();
+            cursor = c_byte + range_constant<1>();
+        }
         if (k == e.len.value()) {
             // Full edge match — descend. Capture the slot in cur that
             // holds `child` so a future upgrade of child's children can
@@ -364,7 +402,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             }
             cur_patch_site = site;
             cur = child;
-            i += k;
+            i = cursor;
             continue;
         }
         // Partial match — split the existing child's edge at byte k.
@@ -385,7 +423,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // tail a Node4 at first and `add_child` the original's
         // children onto it; this auto-upgrades as needed.
         ArtNode4& tail_node = n4_pool_[art_idx(tail)];
-        tail_node.hdr.edge = e.slice(k, e.len.value());
+        tail_node.hdr.edge = e.slice(k.value(), e.len.value());
         // Copy header fields (terminals) from original's header.
         for (u32 m = 0; m < kMethodSlots; m++) {
             tail_node.hdr.route_idx_by_method[m] = header(child).route_idx_by_method[m];
@@ -486,7 +524,13 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // Re-add the tail (and possibly the new leaf below) to the
         // truncated original. add_child may upgrade the original's
         // type — propagate that to the patch site.
-        ArtChildRef new_child_ref = add_child(child, byte_value(e.ptr[k]), tail_ref);
+        StrByteIndex split_byte;
+        if (!split_byte.try_set_at_most(k, e_last)) {
+            rollback();
+            return false;
+        }
+        ArtChildRef new_child_ref =
+            add_child(child, byte_value(e.ptr[split_byte.index()]), tail_ref);
         if (new_child_ref == kArtInvalidChildRef) {
             rollback();
             return false;
@@ -498,7 +542,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // bytes after the split point) or ends right here (new path
         // ends at the split). Loop body re-reads `cur` to decide.
         cur = new_child_ref;
-        i += k;
+        i = cursor;
         // cur_patch_site still points at the parent's slot holding the replacement.
     }
 
@@ -529,6 +573,8 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     if (want_slot == kMethodSlotInvalid) return TrieNode::kInvalidRoute;
 
     const Str p = path;
+    using StrByteIndex = range_int<0, INT64_MAX>;
+    const auto p_last = p.len - range_constant<1>();
 
     // Fast path: when the trie is 100% Node4 (the common case for
     // realistic SaaS configs — fan-out 1-3 at almost every node),
@@ -545,9 +591,10 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 ? root.hdr.route_idx_by_method[want_slot]
                 : root.hdr.route_idx_by_method[0];
         u16 cur_idx = art_idx(root_ref_);
-        i64 i = 0;
-        while (i < p.len.value()) {
-            const u8 b = byte_value(p.ptr[i]);
+        StrLength i;
+        StrByteIndex p_byte;
+        while (p_byte.try_set_at_most(i, p_last)) {
+            const u8 b = byte_value(p.ptr[p_byte.index()]);
             const ArtNode4& parent = n4_pool_[cur_idx];
             ArtChildRef child = kArtInvalidChildRef;
             const i64 child_count = range_int{parent.child_count}.value();
@@ -560,18 +607,19 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             if (child == kArtInvalidChildRef) return best;
             const ArtNode4& cn = n4_pool_[art_idx(child)];
             const Str e = cn.hdr.edge;
-            if (e.len.value() > p.len.value() - i) return best;
-            for (i64 k = 0; k < e.len.value(); k++) {
-                if (e.ptr[k] != p.ptr[i + k]) return best;
-            }
+            StrLength end;
+            if (!advance_edge_end(i, e.len, p.len, &end)) return best;
+            if (!e.eq(Str{p.ptr + p_byte.index(), e.len})) return best;
             cur_idx = art_idx(child);
-            i += e.len.value();
+            i = end;
             const u16 cand =
                 (want_slot != 0 && cn.hdr.route_idx_by_method[want_slot] != TrieNode::kInvalidRoute)
                     ? cn.hdr.route_idx_by_method[want_slot]
                     : cn.hdr.route_idx_by_method[0];
+            StrByteIndex next_byte;
             if (cand != TrieNode::kInvalidRoute &&
-                (match_mode_ == ArtMatchMode::BytePrefix || i == p.len.value() || p.ptr[i] == '/'))
+                (match_mode_ == ArtMatchMode::BytePrefix || !next_byte.try_set_at_most(i, p_last) ||
+                 p.ptr[next_byte.index()] == '/'))
                 best = cand;
         }
         return best;
@@ -587,15 +635,16 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     // parent and reads the child's header inline.
     ArtChildRef cur = root_ref_;
     u16 best = pick_terminal(header(cur), want_slot);
-    i64 i = 0;
+    StrLength i;
     // The general path uses inline `if (type == kArtN4) { fast } else
     // { switch }` checks. Realistic SaaS configs are ~95% Node4 with
     // an upgraded root — the if-N4 branch becomes predicted-taken
     // after the first iteration and runs at homogeneous-loop speed.
     // Bench data: this two-step optimization closes the saas gap
     // from -27% to within ~5% of ByteRadix.
-    while (i < p.len.value()) {
-        const u8 b = byte_value(p.ptr[i]);
+    StrByteIndex p_byte;
+    while (p_byte.try_set_at_most(i, p_last)) {
+        const u8 b = byte_value(p.ptr[p_byte.index()]);
 
         ArtChildRef child = kArtInvalidChildRef;
         const u16 ci = art_idx(cur);
@@ -672,18 +721,19 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             }
         }
 
-        if (child_edge.len.value() > p.len.value() - i) break;
-        for (i64 k = 0; k < child_edge.len.value(); k++) {
-            if (child_edge.ptr[k] != p.ptr[i + k]) return best;
-        }
+        StrLength end;
+        if (!advance_edge_end(i, child_edge.len, p.len, &end)) break;
+        if (!child_edge.eq(Str{p.ptr + p_byte.index(), child_edge.len})) return best;
         cur = child;
-        i += child_edge.len.value();
+        i = end;
         const u16 candidate =
             (want_slot != 0 && child_terminals[want_slot] != TrieNode::kInvalidRoute)
                 ? child_terminals[want_slot]
                 : child_terminals[0];
+        StrByteIndex next_byte;
         if (candidate != TrieNode::kInvalidRoute &&
-            (match_mode_ == ArtMatchMode::BytePrefix || i == p.len.value() || p.ptr[i] == '/'))
+            (match_mode_ == ArtMatchMode::BytePrefix || !next_byte.try_set_at_most(i, p_last) ||
+             p.ptr[next_byte.index()] == '/'))
             best = candidate;
     }
     return best;

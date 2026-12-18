@@ -47,12 +47,14 @@ struct RateLimitKeySpec {
     u8 count = 0;
 
     [[nodiscard]] bool add(RateLimitKeyKind kind, const char* name, i64 name_len) {
-        if (count >= kMaxRateLimitKeyComponents) return false;
+        range_int<0, kMaxRateLimitKeyComponents> slot;
+        if (!slot.try_set(count)) return false;
         if (kind == RateLimitKeyKind::Ip && name_len != 0) return false;
         RateLimitKeyComponent component{};
         component.kind = kind;
         if (kind != RateLimitKeyKind::Ip && !component.set_name(name, name_len)) return false;
-        comps[count++] = component;
+        slot.at(comps) = component;
+        count = (slot + range_constant<1>()).to<u8>();
         return true;
     }
 };
@@ -100,9 +102,9 @@ using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
 
 [[nodiscard]] constexpr u64 rate_limit_emit_interval_us(PositiveRateLimitValue max,
                                                         PositiveRateLimitValue window_sec) {
-    __int128_t numerator = window_sec.value();
-    numerator *= 1000000;
-    numerator += max.value() - 1;
+    constexpr __int128_t kMicrosPerSecond = 1000000;
+    const __int128_t numerator =
+        window_sec.value() * kMicrosPerSecond + (max - range_constant<1>()).value();
     const __int128_t quotient = numerator / max.value();
     u64 result = 0;
     return rate_limit_u128_to_u64(quotient, &result) ? result : 0;
@@ -115,14 +117,27 @@ using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
     return rate_limit_emit_interval_us(checked_max, checked_window);
 }
 
+// The nonnegative i64 predecessor times any u64 emit interval fits signed
+// i128. Only the final u64 tolerance boundary can refuse the exact product.
+[[nodiscard]] constexpr bool rate_limit_tolerance_us(PositiveRateLimitValue capacity,
+                                                     u64 emit,
+                                                     u64* out) {
+    const auto intervals = capacity - range_constant<1>();
+    const __int128_t wide_intervals = intervals.value();
+    __int128_t tolerance = 0;
+    if (mul_overflow(wide_intervals, emit, &tolerance)) return false;
+    return rate_limit_u128_to_u64(tolerance, out);
+}
+
 [[nodiscard]] inline bool rate_limit_params_representable(i64 max, i64 window_sec, i64 burst) {
     if (max < 0 || window_sec < 0 || burst < 0) return false;
     if (max == 0 || window_sec == 0) return true;  // disabled rule
-    if (burst == 0) burst = max;
+    PositiveRateLimitValue capacity;
+    if (!capacity.try_set(burst == 0 ? max : burst)) return false;
     const u64 emit = rate_limit_emit_interval_us(max, window_sec);
     if (emit == 0) return false;
-    const __int128_t intervals = burst - 1;
-    return intervals <= UINT64_MAX / emit;
+    u64 tolerance = 0;
+    return rate_limit_tolerance_us(capacity, emit, &tolerance);
 }
 
 static constexpr u32 kMaxRateLimitRules = 4;
@@ -140,18 +155,19 @@ struct RateLimitRuleSet {
                                i64 window_sec,
                                i64 burst = 0,
                                RateLimitScope scope = RateLimitScope::Shard) {
-        if (count >= kMaxRateLimitRules) return -1;
+        range_int<0, kMaxRateLimitRules> slot;
+        if (!slot.try_set(count)) return -1;
         if (!rate_limit_params_representable(max, window_sec, burst)) return -1;
         const i64 capacity = burst == 0 ? max : burst;
         const u64 emit = rate_limit_emit_interval_us(max, window_sec);
         u64 tolerance = 0;
         if (emit != 0) {
-            const __int128_t intervals = capacity - 1;
-            if (intervals < 0 || intervals > UINT64_MAX / emit) return -1;
-            const __int128_t tolerance_wide = intervals * emit;
-            if (!rate_limit_u128_to_u64(tolerance_wide, &tolerance)) return -1;
+            PositiveRateLimitValue positive_capacity;
+            if (!positive_capacity.try_set(capacity) ||
+                !rate_limit_tolerance_us(positive_capacity, emit, &tolerance))
+                return -1;
         }
-        RateLimitRule& r = rules[count];
+        RateLimitRule& r = slot.at(rules);
         r.max = max;
         r.window_sec = window_sec;
         r.burst = capacity;
@@ -159,7 +175,8 @@ struct RateLimitRuleSet {
         r.key = RateLimitKeySpec{};
         r.emit_interval_us = emit;
         r.tau_us = tolerance;
-        return count++;
+        count = (slot + range_constant<1>()).to<u8>();
+        return slot.value();
     }
 };
 
@@ -172,17 +189,29 @@ struct RateLimitRuleSet {
 // separately-supplied request path (RateLimitKeyInput::path) only when its
 // producer marks that path trusted (for example a validated HTTP/2 :path).
 inline bool rate_limit_needs_req_buf(const RateLimitRuleSet& rs) {
-    for (u8 i = 0; i < rs.count; i++) {
-        const RateLimitKeySpec& k = rs.rules[i].key;
-        for (u8 j = 0; j < k.count; j++) {
-            switch (k.comps[j].kind) {
+    range_int<0, __int128_t{kMaxRateLimitRules} + 1> rule_count;
+    if (!rule_count.try_set(rs.count)) return true;
+    range_int<0, __int128_t{kMaxRateLimitRules} + 1> i;
+    while (i < rule_count.value()) {
+        range_int<0, kMaxRateLimitRules> slot;
+        if (!slot.try_set(i.value())) return true;
+        const RateLimitKeySpec& k = slot.at(rs.rules).key;
+        range_int<0, __int128_t{kMaxRateLimitKeyComponents} + 1> component_count;
+        if (!component_count.try_set(k.count)) return true;
+        range_int<0, __int128_t{kMaxRateLimitKeyComponents} + 1> j;
+        while (j < component_count.value()) {
+            range_int<0, kMaxRateLimitKeyComponents> component;
+            if (!component.try_set(j.value())) return true;
+            switch (component.at(k.comps).kind) {
                 case RateLimitKeyKind::Header:
                 case RateLimitKeyKind::Cookie:
                     return true;
                 default:
                     break;
             }
+            if (!j.try_set_at_most(j + range_constant<1>(), component_count)) return true;
         }
+        if (!i.try_set_at_most(i + range_constant<1>(), rule_count)) return true;
     }
     return false;
 }

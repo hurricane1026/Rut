@@ -1491,6 +1491,9 @@ set_tests_properties(test_ci_sharding PROPERTIES LABELS "unit;ci")
 add_test(NAME test_ci_policy
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ci_policy.py)
 set_tests_properties(test_ci_policy PROPERTIES LABELS "unit;ci")
+add_test(NAME test_ci_arithmetic
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ci_arithmetic.py)
+set_tests_properties(test_ci_arithmetic PROPERTIES LABELS "unit;ci")
 
 add_executable(test_concurrency_verifier test_concurrency_verifier.cc
     ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
@@ -1560,6 +1563,8 @@ set_tests_properties(
         LABELS "unit;compiler"
         RUN_SERIAL TRUE
         TIMEOUT ${_RUT_FRONTEND_TEST_TIMEOUT})
+# Debug CI reached case 430 of 453 before this shard's 300-second cutoff.
+set_tests_properties(test_frontend.shard_2_of_4 PROPERTIES TIMEOUT 480)
 
 add_executable(test_hir_generated_names_lifetime test_hir_generated_names_lifetime.cc)
 target_include_directories(test_hir_generated_names_lifetime PRIVATE
@@ -5093,7 +5098,8 @@ add_executable(test_parse_integer test_parse_integer.cc)
 target_link_libraries(test_parse_integer PRIVATE rut_integer_parser)
 target_include_directories(test_parse_integer PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing)
 add_test(NAME test_parse_integer COMMAND test_parse_integer)
-set_tests_properties(test_parse_integer PROPERTIES LABELS "unit")
+# Debug builds take longer to scan the integer cases above the 32-bit length limit.
+set_tests_properties(test_parse_integer PROPERTIES LABELS "unit" TIMEOUT 300)
 
 # Strict IPv4 parser; no LLVM dependency.
 add_executable(test_parse_ip test_parse_ip.cc)
