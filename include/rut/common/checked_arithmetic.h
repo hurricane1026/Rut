@@ -29,6 +29,16 @@ template <typename Result, typename Increment>
     return true;
 }
 
+// Subtract an exact amount, preserving the original counter on rejection.
+template <typename Result, typename Decrement>
+[[nodiscard, gnu::always_inline]] constexpr bool try_subtract_from(Result* total,
+                                                                   Decrement decrement) {
+    Result next;
+    if (sub_overflow(*total, decrement, &next)) return false;
+    *total = next;
+    return true;
+}
+
 namespace detail {
 template <typename T>
 concept WrappingInteger =
@@ -56,6 +66,15 @@ template <detail::WrappingInteger T>
     T result{};
     [[maybe_unused]] const bool wrapped = __builtin_mul_overflow(left, right, &result);
     return result;
+}
+
+// An unsigned bit-pattern shift intentionally discards high bits. Constrain
+// its distance at compile time and use the same modulo product as wrapping_mul.
+template <unsigned Shift, detail::WrappingInteger T>
+    requires(Shift < sizeof(T) * __CHAR_BIT__)
+[[nodiscard, gnu::always_inline]] constexpr T wrapping_shift_left(T value) {
+    const T factor = T{1} << Shift;
+    return wrapping_mul(value, factor);
 }
 
 }  // namespace rut

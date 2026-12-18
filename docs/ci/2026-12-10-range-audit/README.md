@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Retained body and arithmetic domains
+
+The [body report](body-bounds.md) records 11 removals, a bounded response-body
+member, typed interval checks and full-width checked/modulo operations. All
+1,919 relevant cases pass normal and sanitizer/leak runs; 713 entries remain.
+
 ## io_uring local count bounds
 
 The [count report](iouring-counts.md) records 19 removals in bounded local

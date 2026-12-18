@@ -165,9 +165,9 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             request_age > 60ull * 1000000u)
             return;
         u32 rng = study_phase_rng;
-        rng ^= rng << 13;
+        rng ^= wrapping_shift_left<13>(rng);
         rng ^= rng >> 17;
-        rng ^= rng << 5;
+        rng ^= wrapping_shift_left<5>(rng);
         study_phase_rng = rng;
         if ((rng & 63u) != 0) return;
         auto& slot = study_request_slots[c.id & 127u];
@@ -5445,11 +5445,9 @@ public:
                                                           : ResponseReadDeadlineSendKind::Body) &&
                c.on_send ==
                    (header ? &on_response_header_sent<Self> : &on_response_body_sent<Self>) &&
-               (header
-                    ? submitted == 0 && completed == 0 && inflight == 0
-                    : submitted >= completed && range_int{submitted}.template to<i64>() -
-                                                        range_int{completed}.template to<i64>() ==
-                                                    range_int{inflight}.template to<i64>()) &&
+               (header ? submitted == 0 && completed == 0 && inflight == 0
+                       : submitted >= completed &&
+                             nonnegative_interval_has_size(completed, submitted, inflight)) &&
                send.src.data() == source && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset <= length && (bounded_length - range_int{send.offset}) == send.remaining;
@@ -8231,7 +8229,9 @@ public:
         }
         if (metrics) {
             if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
+                if (metrics->requests_active > 0 &&
+                    !try_subtract_from(&metrics->requests_active, u64{1}))
+                    RUT_TRAP("active request metric underflow");
             }
             if (c.metrics_client()) metrics->on_close();
         }
@@ -9326,9 +9326,10 @@ public:
                         if (ev.result > 0) {
                             if (conn.idle_return_fd >= 0)
                                 conn.upstream_recv_idle_stale_bytes = true;
-                            const i64 stale = ev.result;
-                            const i64 buffered = range_int{conn.upstream_recv_buf.len()}.value();
-                            if (buffered >= stale) conn.upstream_recv_buf.set_len(buffered - stale);
+                            const auto stale = range_int{ev.result};
+                            const auto buffered = range_int{conn.upstream_recv_buf.len()};
+                            if (buffered.value() >= stale.value())
+                                conn.upstream_recv_buf.set_len((buffered - stale).value());
                         }
                         if (deadline_surplus) {
                             if (!ev.more) {

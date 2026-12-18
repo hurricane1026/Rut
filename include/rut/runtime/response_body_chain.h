@@ -94,16 +94,21 @@ struct ResponseBodyChain {
     // It is not returned to the zero-filled pool until release_recycled().
     Node* recycled = nullptr;
     SlicePool* owner = nullptr;
-    i64 size = 0;
+    using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
+    using FrontExtent =
+        range_int<-range_constant<UINT32_MAX>().value(), __int128_t{UINT32_MAX} + 1>;
+    static_assert(sizeof(BodySize) == sizeof(i64) && alignof(BodySize) == alignof(i64));
+    BodySize size;
     // Bytes a direct recv has physically written into the current tail beyond
     // its committed logical length. Kept separately so a late/stale CQE can be
     // zeroed on release without publishing those bytes to the response.
     u32 tail_dirty_end = 0;
 
     [[nodiscard]] const u8* data() const { return head ? payload_at(head, head->offset) : nullptr; }
-    [[nodiscard]] constexpr i64 front_size() const {
-        return head ? (range_int{head->len} - range_int{head->offset}).value() : 0;
+    [[nodiscard]] constexpr FrontExtent front_extent() const {
+        return head ? range_int{head->len} - range_int{head->offset} : FrontExtent::constant<0>();
     }
+    [[nodiscard]] constexpr i64 front_size() const { return head ? front_extent().value() : 0; }
 
     // Stored bytes after which new nodes prefer bulk buffers. Plaintext
     // switches as soon as the body outgrew one slice. TLS waits until four:
@@ -120,14 +125,11 @@ struct ResponseBodyChain {
                               const u8* src,
                               i64 len,
                               i64 bulk_after = kBulkAfterPlaintext) {
-        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
         BodySize incoming;
-        BodySize current;
-        if (!incoming.try_set(len) || !current.try_set(size) || (owner && owner != &pool) ||
-            (incoming.value() != 0 && !src))
+        if (!incoming.try_set(len) || (owner && owner != &pool) || (incoming.value() != 0 && !src))
             return false;
-        const auto total = current + incoming;
-        if (total.value() > range_constant<kMaxBody>().value()) return false;
+        BodySize total;
+        if (!total.try_set((size + incoming).value())) return false;
         if (incoming.value() == 0) return true;
         const i64 spare = write_avail(pool);
         if (spare < 0) return false;
@@ -212,7 +214,7 @@ struct ResponseBodyChain {
             remaining = (remaining - count).max(range_constant<0>());
             write = write->next;
         }
-        size = total.value();
+        size = total;
         return true;
     }
 
@@ -238,7 +240,7 @@ struct ResponseBodyChain {
         tail = nullptr;
         release_recycled();
         owner = nullptr;
-        size = 0;
+        size = {};
         tail_dirty_end = 0;
     }
 
@@ -308,7 +310,6 @@ struct ResponseBodyChain {
     // Allow one extra byte so a completion can report a body overrun. Once
     // already over the limit, there is no valid receive to arm.
     [[nodiscard]] static constexpr u32 direct_receive_room(i64 received) {
-        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
         BodySize bounded_received;
         if (!bounded_received.try_set(received)) return 0;
         const auto remaining =
@@ -321,7 +322,6 @@ struct ResponseBodyChain {
     [[nodiscard]] static constexpr bool direct_receive_fits_body(i64 received,
                                                                  i64 declared,
                                                                  i32 result) {
-        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
         using FullSize = range_int<0, kI64ExclusiveEnd>;
         using PositiveResult = range_int<1, __int128_t{INT32_MAX} + 1>;
         BodySize bounded_received;
@@ -355,19 +355,15 @@ struct ResponseBodyChain {
     // Record bytes a direct recv wrote straight into write_ptr()'s
     // destination (n <= the write_avail() observed when it was armed).
     [[nodiscard]] constexpr bool commit(i64 n) {
-        using BodySize = range_int<0, __int128_t{kMaxBody} + 1>;
         BodySize received;
-        BodySize current;
-        BodySize tail_size;
-        if (!tail || !received.try_set(n) || !current.try_set(size) ||
-            (owner && n > write_avail(*owner)))
-            return false;
-        const auto next = current + received;
-        if (next > kMaxBody || !tail_size.try_set((range_int{tail->len} + received).value()))
+        BodySize next, tail_size;
+        if (!tail || !received.try_set(n) || (owner && n > write_avail(*owner)) ||
+            !next.try_set((size + received).value()) ||
+            !tail_size.try_set((range_int{tail->len} + received).value()))
             return false;
         tail->len = tail_size.to<detail::PhysicalExtent>();
         if (tail->dirty_end < tail->len) tail->dirty_end = tail->len;
-        size = next.value();
+        size = next;
         return true;
     }
 

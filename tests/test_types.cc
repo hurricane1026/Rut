@@ -13,6 +13,27 @@
 #include <unistd.h>
 
 using namespace rut;
+template <typename T, unsigned Shift>
+constexpr bool supports_wrapping_shift = requires(T value) { wrapping_shift_left<Shift>(value); };
+static_assert(!supports_wrapping_shift<u8, 8> && !supports_wrapping_shift<u16, 16> &&
+              !supports_wrapping_shift<decltype(UINT32_MAX), 32> &&
+              !supports_wrapping_shift<u64, 64>);
+static_assert(wrapping_shift_left<1>(u8{0x80}) == 0 && wrapping_shift_left<1>(u16{0x8000}) == 0 &&
+              wrapping_shift_left<1>(decltype(UINT32_MAX){0x80000000u}) == 0 &&
+              wrapping_shift_left<13>(UINT64_MAX) == 0xffffffffffffe000ull);
+static_assert([] {
+    u64 count = UINT64_MAX;
+    if (!try_subtract_from(&count, UINT64_MAX) || count != 0 || try_subtract_from(&count, u64{1}) ||
+        count != 0)
+        return false;
+    i64 signed_count = INT64_MIN;
+    if (try_subtract_from(&signed_count, i64{1}) || signed_count != INT64_MIN) return false;
+    return nonnegative_interval_has_size(0, INT64_MAX, INT64_MAX) &&
+           nonnegative_interval_has_size(INT64_MAX, INT64_MAX, 0) &&
+           !nonnegative_interval_has_size(INT64_MIN, INT64_MAX, -1) &&
+           !nonnegative_interval_has_size(1, 0, -1) &&
+           !nonnegative_interval_has_size(0, INT64_MAX, INT64_MIN);
+}());
 
 static_assert([] {
     range_int<INT64_MAX - 2, INT64_MAX> near_max;

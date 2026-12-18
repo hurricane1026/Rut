@@ -19,19 +19,20 @@ namespace {
     if (!node) return nullptr;
     using BodySize = range_int<0, __int128_t{ResponseBodyChain::kMaxBody} + 1>;
     range_int<0, kI64ExclusiveEnd> request;
-    BodySize size, offset, end;
-    if (!request.try_set(*pending) || !size.try_set(chain.size) || !offset.try_set(node->offset) ||
-        !end.try_set(node->len) || offset > end.value())
+    BodySize offset, end;
+    const auto size = chain.size;
+    if (!request.try_set(*pending) || !offset.try_set(node->offset) || !end.try_set(node->len) ||
+        offset > end.value())
         return nullptr;
     const auto available = (end - offset).max(range_constant<0>());
     if (available > size.value()) return nullptr;
 
     const auto used = request.min(available);
     const auto next_offset = offset + used;
-    const auto next_size = size - used;
+    const auto next_size = (size - used).max(range_constant<0>());
     const auto next_request = request - used;
     node->offset = next_offset.to<decltype(node->offset)>();
-    chain.size = next_size.value();
+    chain.size = next_size;
     *pending = next_request.value();
     if (node->offset != node->len || (node == chain.tail && tail_pinned)) return nullptr;
     chain.head = node->next;
@@ -53,7 +54,7 @@ namespace {
     ResponseBodyChain chain{};
     chain.head = nodes;
     chain.tail = &nodes[2];
-    chain.size = 5;
+    chain.size = range_constant<5>();
     i64 pending = requested;
     const auto used = request.min(range_constant<5>());
     const i64 kUsed = used.value();
@@ -115,7 +116,7 @@ static_assert(
     ResponseBodyChain chain{};
     chain.head = &prefix;
     chain.tail = &tail;
-    chain.size = 4;
+    chain.size = range_constant<4>();
 
     if (receive_first && !chain.commit(received.value())) return false;
     i64 pending = sent.value();

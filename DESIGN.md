@@ -409,6 +409,17 @@ errors. For timeout classification, three or more terms share one rejection
 case. Source budgets retain the full unsigned 64-bit domain and check addition
 before committing the total. Constant folding retains 128-bit operands and
 validates the integer width before calculating a sign bit.
+ResponseBodyChain retains its logical size in `[0,kMaxBody]` throughout append,
+commit, consume and release. The range storage keeps the previous i64 size and
+alignment, with compile-time checks. Typed front and combined-length accessors
+carry physical u32 node extents and the retained-body bound into connection
+arithmetic, while scalar accessors remain at existing ABI boundaries. Host
+header counts, episode advancement and saturated downstream completion updates
+likewise retain their bounds through arithmetic. Nonnegative interval validation
+is shared by response accounting and positive copy witnesses. Full-width metrics
+use checked subtraction; intentional unsigned PRNG shifts use a modulo operation
+whose distance is constrained at compile time. No field is narrowed to discard
+valid full-width state.
 io_uring exact-header and date scans carry the parser's 64-header bound through
 iteration and match counts. Batch pin/owner counts, deferred accepts and relay
 queue positions retain their fixed storage capacities; relay call budgets keep

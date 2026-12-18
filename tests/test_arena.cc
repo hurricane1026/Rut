@@ -1666,7 +1666,7 @@ TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_withou
     auto* const head = chain.head;
     auto* const tail = chain.tail;
     REQUIRE_NE(head, tail);
-    const i64 valid_size = chain.size;
+    const auto valid_size = chain.size;
     const auto head_dirty = head->dirty_end;
     constexpr decltype(head->len) kHeadLength = sizeof(prefix);
     constexpr decltype(head->len) kOverBody = ResponseBodyChain::kMaxBody + 1;
@@ -1677,16 +1677,21 @@ TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_withou
         i64 request;
     };
     const InvalidAccounting invalid[] = {
-        {valid_size, kHeadLength, kHeadLength + 1, 1},
+        {valid_size.value(), kHeadLength, kHeadLength + 1, 1},
         {kHeadLength - 1, kHeadLength, 0, 1},
         {-1, kHeadLength, 0, 1},
         {kOverBody, kHeadLength, 0, 1},
-        {valid_size, kOverBody, 0, 1},
-        {valid_size, kHeadLength, kOverBody, 1},
-        {valid_size, kHeadLength, 0, -1},
+        {valid_size.value(), kOverBody, 0, 1},
+        {valid_size.value(), kHeadLength, kOverBody, 1},
+        {valid_size.value(), kHeadLength, 0, -1},
     };
     for (const auto& accounting : invalid) {
-        chain.size = accounting.size;
+        const auto previous_size = chain.size;
+        if (!chain.size.try_set(accounting.size)) {
+            CHECK(accounting.size < 0 || accounting.size > ResponseBodyChain::kMaxBody);
+            CHECK_EQ(chain.size.value(), previous_size.value());
+            continue;
+        }
         head->len = accounting.length;
         head->offset = accounting.offset;
         chain.consume(accounting.request);
@@ -1702,7 +1707,7 @@ TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_withou
     }
 
     // A prior node may be consumed before invalid accounting in the next one is discovered.
-    chain.size = valid_size - 1;
+    REQUIRE(chain.size.try_set((valid_size - range_constant<1>()).value()));
     head->len = kHeadLength;
     head->offset = 0;
     chain.consume(INT64_MAX);
@@ -1773,15 +1778,12 @@ TEST(response_body_chain, append_rejects_invalid_sizes_without_mutation) {
     CHECK_FALSE(chain.append(pool, nullptr, 1));
     CHECK_FALSE(chain.append(pool, &byte, -1));
     CHECK_FALSE(chain.append(pool, &byte, INT64_MAX));
-    chain.size = -1;
-    CHECK_FALSE(chain.append(pool, &byte, 1));
-    CHECK_EQ(chain.size, -1);
+    CHECK_FALSE(chain.size.try_set(-1));
+    CHECK_EQ(chain.size, 1);
     check_unchanged();
-    chain.size = INT64_MAX;
-    CHECK_FALSE(chain.append(pool, &byte, 1));
-    CHECK_EQ(chain.size, INT64_MAX);
+    CHECK_FALSE(chain.size.try_set(INT64_MAX));
+    CHECK_EQ(chain.size, 1);
     check_unchanged();
-    chain.size = 1;
     CHECK_EQ(chain.head, head);
     CHECK_EQ(chain.tail, tail);
     CHECK_EQ(chain.size, 1);
