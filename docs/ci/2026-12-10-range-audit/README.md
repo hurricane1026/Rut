@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## Route-trie finite counters
+
+The [trie report](trie-counter-bounds.md) removes all 11 remaining trie candidates.
+All trie, route-selection and routing-property cases pass normal and sanitizer/
+leak runs. The project retains 377 entries (369 unannotated).
+
 ## Shared event-loop bounds
 
 The [event-loop report](event-loop-bounds.md) removes all 23 remaining shared

@@ -940,6 +940,14 @@ ABI counters, timer IDs and durations convert only at publication boundaries.
 These changes preserve callback order, budget exhaustion, saturation and the
 existing timeout rounding policy.
 
+Route-trie traversal keeps source positions in the full nonnegative i64 domain,
+registration/visited paths within the 64-segment budget, and parameter movement
+within child capacity. Backtracking admits a nonempty bounded stack count before
+pop/index subtraction; child continuation retains the one-past-last sentinel.
+Capture counts remain bounded even when output is truncated. Specificity-mask
+shifts admit depths 1–63 and preserve the depth-64 zero-bit convention. Insertion
+rollback, literal/parameter ordering and deepest winning captures are unchanged.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

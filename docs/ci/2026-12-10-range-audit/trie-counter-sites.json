@@ -1,0 +1,75 @@
+{
+  "base": "7adb60c0f9b1d9d6ec40b44d2a680aa57da9f19d",
+  "sources": [
+    "src/runtime/route_trie.cc"
+  ],
+  "removed": [
+    [
+      "src/runtime/route_trie.cc",
+      93,
+      47,
+      "<<"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      194,
+      17,
+      "--"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      198,
+      56,
+      "++"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      228,
+      43,
+      "<<"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      283,
+      40,
+      "++"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      341,
+      74,
+      "++"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      360,
+      17,
+      "--"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      376,
+      40,
+      "<<"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      385,
+      53,
+      "++"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      396,
+      25,
+      "--"
+    ],
+    [
+      "src/runtime/route_trie.cc",
+      406,
+      42,
+      "++"
+    ]
+  ],
+  "remaining": []
+}
