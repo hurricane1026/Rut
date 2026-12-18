@@ -922,13 +922,41 @@ bool IoUringBackend::add_recv_upstream_direct(
     return true;
 }
 
-bool IoUringBackend::add_relay_poll(i32 fd, u32 conn_id, IoEventType type, u32 upstream_episode) {
-    if (fd < 0 || conn_id >= connection_capacity ||
-        (type != IoEventType::RelayRead && type != IoEventType::RelayWrite) ||
+void IoUringBackend::WaitSubmission::record(Connection& conn) {
+    if (slot != conn.id || type == IoEventType::Count) RUT_TRAP("invalid io_uring wait receipt");
+    if (type == IoEventType::HandlerTimer) {
+        if (token != conn.yield_timer_gen || fd != conn.fd || conn.yield_timeout_armed ||
+            !try_add_to(&conn.pending_ops, 1))
+            RUT_TRAP("invalid handler timeout owner");
+        conn.yield_armed = true;
+        conn.yield_timeout_armed = true;
+    } else {
+        const bool read = type == IoEventType::RelayRead;
+        auto& relay = conn.relay_owner;
+        if (token != relay.upstream_episode || fd != (read ? conn.upstream_fd : conn.fd) ||
+            !relay.active() || relay.close_pending || relay.read_armed || relay.write_armed ||
+            !try_add_to(&conn.pending_ops, 1))
+            RUT_TRAP("invalid relay poll owner");
+        relay.read_armed = read;
+        relay.write_armed = !read;
+        relay.phase = read ? RelayPhase::Reading : RelayPhase::Writing;
+    }
+    type = IoEventType::Count;
+}
+
+IoUringBackend::WaitSubmission IoUringBackend::submit_relay_poll(Connection& conn,
+                                                                 IoEventType type) {
+    const auto& relay = conn.relay_owner;
+    const auto upstream_episode = relay.upstream_episode;
+    const auto conn_id = conn.id;
+    const auto fd = type == IoEventType::RelayRead ? conn.upstream_fd : conn.fd;
+    if (fd < 0 || conn_id >= connection_capacity || conn.pending_ops == UINT32_MAX ||
+        (type != IoEventType::RelayRead && type != IoEventType::RelayWrite) || !relay.active() ||
+        relay.close_pending || relay.read_armed || relay.write_armed ||
         !valid_upstream_episode(upstream_episode))
-        return false;
+        return WaitSubmission{};
     io_uring_sqe* sqe = get_sqe_flushing();
-    if (!sqe) return false;
+    if (!sqe) return WaitSubmission{};
     memset(sqe, 0, sizeof(*sqe));
     sqe->opcode = IORING_OP_POLL_ADD;
     sqe->fd = fd;
@@ -936,7 +964,7 @@ bool IoUringBackend::add_relay_poll(i32 fd, u32 conn_id, IoEventType type, u32 u
     sqe->user_data = encode_upstream_user_data(conn_id, type, upstream_episode);
     sqe_advance_tail(sq_tail);
     pending++;
-    return true;
+    return WaitSubmission{conn_id, upstream_episode, fd, type};
 }
 
 bool IoUringBackend::add_first_response_recv(
@@ -1465,15 +1493,18 @@ bool IoUringBackend::flush_pending_nonblocking() {
     return true;
 }
 
-bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
-    if (connection_capacity == 0 || conn_id >= connection_capacity || conn.id != conn_id)
-        return false;
+IoUringBackend::WaitSubmission IoUringBackend::submit_yield_timeout(Connection& conn, i64 ms) {
+    const auto conn_id = conn.id;
+    range_int<0, __int128_t{UINT32_MAX} + 1> milliseconds;
+    if (conn_id >= connection_capacity || !milliseconds.try_set(ms) || conn.yield_timeout_armed ||
+        conn.pending_ops == UINT32_MAX)
+        return WaitSubmission{};
     io_uring_sqe* sqe = get_sqe_flushing();
-    if (!sqe) return false;
+    if (!sqe) return WaitSubmission{};
 
     // Relative timeout; kernel reads &conn.yield_timespec asynchronously
     // so the storage must live on the Connection (not on the stack).
-    conn.yield_timespec = io_timespec_from_ms(ms);
+    conn.yield_timespec = io_timespec_from_ms(milliseconds.value());
 
     memset(sqe, 0, sizeof(*sqe));
     sqe->opcode = IORING_OP_TIMEOUT;
@@ -1486,7 +1517,7 @@ bool IoUringBackend::add_yield_timeout(u32 conn_id, Connection& conn, u32 ms) {
 
     sqe_advance_tail(sq_tail);
     pending++;
-    return true;
+    return WaitSubmission{conn_id, conn.yield_timer_gen, conn.fd, IoEventType::HandlerTimer};
 }
 
 bool IoUringBackend::add_response_read_timer(u32 conn_id,

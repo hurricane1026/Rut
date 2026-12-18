@@ -236,6 +236,13 @@ arms the corresponding direction and increments the pending count. A
 deferred receive creates no receipt until a new SQE is queued. The episode
 identifies the upstream connection, not individual operations within it.
 
+Relay polls and kernel timeouts for handler waits and throttling return a
+linear `WaitSubmission`. Recording checks the slot, descriptor and relay
+episode or timer generation before adding a single pending operation.
+Only one relay direction may be armed at a time. Reusing an existing
+WebSocket timer or falling back to the timer wheel adds no kernel operation.
+Precise response-read timers retain their separate target and cancel flags.
+
 The io_uring close path records a linear `CancelSubmission` carrying the
 number of queued cancels and the corresponding ownership bits. A full SQ
 can accept only part of a batch. Upstream retirement and relay retries

@@ -4425,13 +4425,10 @@ public:
             return false;
         }
 #endif
-        if (!backend.add_relay_poll(
-                c.upstream_fd, c.id, IoEventType::RelayRead, c.relay_owner.upstream_episode))
-            return false;
+        auto submission = backend.submit_relay_poll(c, IoEventType::RelayRead);
+        if (!submission) return false;
+        submission.record(c);
         study_poll_started[0][c.id] = monotonic_ns();
-        c.pending_ops++;
-        c.relay_owner.read_armed = true;
-        c.relay_owner.phase = RelayPhase::Reading;
         return true;
     }
 
@@ -4501,13 +4498,10 @@ public:
             return false;
         }
 #endif
-        if (!backend.add_relay_poll(
-                c.fd, c.id, IoEventType::RelayWrite, c.relay_owner.upstream_episode))
-            return false;
+        auto submission = backend.submit_relay_poll(c, IoEventType::RelayWrite);
+        if (!submission) return false;
+        submission.record(c);
         study_poll_started[1][c.id] = monotonic_ns();
-        c.pending_ops++;
-        c.relay_owner.write_armed = true;
-        c.relay_owner.phase = RelayPhase::Writing;
         return true;
     }
 
@@ -8022,6 +8016,7 @@ public:
     // flush+retry) AND the requested wait exceeds what the 1-second
     // wheel fallback can represent (~63s). Caller fails the request.
     [[nodiscard]] bool schedule_yield_timer(Connection& conn, u32 ms) {
+        if (conn.yield_timeout_armed) return false;
         timer.remove(&conn);
         // Ensure a recv is in flight so peer disconnect during wait(ms)
         // produces a CQE the mid-yield dispatch branch can close on.
@@ -8044,13 +8039,12 @@ public:
         // pending_handler_fn branch closes on any mid-yield recv CQE,
         // so an adversarial peer can't exhaust buffers or silently
         // inject data.
-        if (backend.add_yield_timeout(conn.id, conn, ms)) {
-            conn.yield_armed = true;
-            conn.yield_timeout_armed = true;
-            conn.pending_ops++;
+        auto submission = backend.submit_yield_timeout(conn, ms);
+        if (submission) {
+            submission.record(conn);
             return true;
         }
-        // Catastrophic SQ pressure — add_yield_timeout already did one
+        // Catastrophic SQ pressure — submit_yield_timeout already did one
         // flush+retry. Fall back to the 1-second wheel, but only if
         // the wait actually fits: 64 slots × 1s, so seconds in
         // [1, 63] land faithfully; seconds 64+ would wrap mod-64 and
@@ -8090,10 +8084,9 @@ public:
         const u64 ms_wide = rounded_ns / 1'000'000ull;
         u32 ms = ms_wide > UINT32_MAX ? UINT32_MAX : static_cast<u32>(ms_wide);
         if (ms == 0) ms = 1;
-        if (backend.add_yield_timeout(conn.id, conn, ms)) {
-            conn.yield_armed = true;
-            conn.yield_timeout_armed = true;
-            conn.pending_ops++;
+        auto submission = backend.submit_yield_timeout(conn, ms);
+        if (submission) {
+            submission.record(conn);
             return true;
         }
         return false;

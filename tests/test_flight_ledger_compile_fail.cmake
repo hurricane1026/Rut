@@ -45,6 +45,29 @@ void record_upstream_pause(IoUringBackend& backend, Connection& conn, bool branc
 #endif
 }
 
+void record_wait(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_FORGE_WAIT)
+    IoUringBackend::WaitSubmission forged{};
+    if (forged) forged.record(conn);
+#elif defined(BAD_DROP_WAIT)
+    (void)backend.submit_yield_timeout(conn, 10);
+#elif defined(BAD_DROP_WAIT_RELAY)
+    (void)backend.submit_relay_poll(conn, IoEventType::RelayRead);
+#else
+    auto submission = backend.submit_yield_timeout(conn, 10);
+#if !defined(BAD_UNCHECKED_WAIT)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_WAIT_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_WAIT)
+    submission.record(conn);
+#endif
+#endif
+}
+
 void record_cancel(IoUringBackend& backend, Connection& conn, bool branch) {
 #if defined(BAD_FORGE_CANCEL)
     IoUringBackend::CancelSubmission forged{};
@@ -237,7 +260,9 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_FORGE_CANCEL BAD_DROP_CANCEL BAD_UNCHECKED_CANCEL
+    list(APPEND negative_cases BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
+         BAD_LEAK_WAIT_BRANCH BAD_DOUBLE_WAIT BAD_DROP_WAIT_RELAY
+         BAD_FORGE_CANCEL BAD_DROP_CANCEL BAD_UNCHECKED_CANCEL
          BAD_LEAK_CANCEL_BRANCH BAD_DOUBLE_CANCEL BAD_DROP_CANCEL_RETIREMENT BAD_DROP_CANCEL_RELAY
          BAD_DROP_UPSTREAM_IO_CONNECT BAD_FORGE_UPSTREAM_IO BAD_DROP_UPSTREAM_IO BAD_DROP_UPSTREAM_RECV
          BAD_UNCHECKED_UPSTREAM_IO BAD_LEAK_UPSTREAM_IO_BRANCH BAD_DOUBLE_UPSTREAM_IO
@@ -260,11 +285,11 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL)$")
+    if(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT)$")
         if(NOT case_err MATCHES "private constructor")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
-    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL)" AND NOT case_err MATCHES "-Wconsumed")
+    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT)" AND NOT case_err MATCHES "-Wconsumed")
         message(FATAL_ERROR "Expected a linear ownership diagnostic for ${case_macro}: ${case_err}")
     endif()
 endforeach()
