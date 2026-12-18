@@ -948,6 +948,14 @@ Capture counts remain bounded even when output is truncated. Specificity-mask
 shifts admit depths 1–63 and preserve the depth-64 zero-bit convention. Insertion
 rollback, literal/parameter ordering and deepest winning captures are unchanged.
 
+ART insertion carries separate typed source/edge cursors, avoiding a potentially
+unbounded i+k intermediate. Matching admits an edge end once, then compares the
+borrowed edge span through Str::eq. Each nonnegative i64 operand widens to u64
+before addition: the compile-time sum bound is UINT64_MAX-1. Admission back to
+StrLength and the input-length check precede span construction. This retains the
+full source domain and removes per-byte checked advancement from the hot path.
+Both uniform Node4 and heterogeneous-node traversal preserve prefix boundaries.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

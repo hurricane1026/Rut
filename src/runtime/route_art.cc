@@ -301,9 +301,9 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
 
     ArtChildRef cur = root_ref_;
     ArtChildRef* cur_patch_site = &root_ref_;
-    i64 i = 0;
+    StrLength i;
     while (i < p.len.value()) {
-        const u8 b = byte_value(p.ptr[i]);
+        const u8 b = byte_value(p.ptr[i.index()]);
         const ArtChildRef child = find_child(cur, b);
         if (child == kArtInvalidChildRef) {
             // No matching child — append a leaf with the rest of the
@@ -313,7 +313,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 rollback();
                 return false;
             }
-            n4_pool_[art_idx(leaf)].hdr.edge = p.slice(i, p.len.value());
+            n4_pool_[art_idx(leaf)].hdr.edge = p.slice(i.value(), p.len.value());
 
             const ArtChildRef new_parent = add_child(cur, b, leaf);
             if (new_parent == kArtInvalidChildRef) {
@@ -327,13 +327,18 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 *cur_patch_site = new_parent;
             }
             cur = leaf;
-            i = p.len.value();
+            i = p.len;
             break;
         }
         // Match as many bytes of the existing edge as possible.
         const Str e = header(child).edge;
-        i64 k = 0;
-        while (k < e.len.value() && k < p.len.value() - i && e.ptr[k] == p.ptr[i + k]) k++;
+        StrLength k;
+        auto cursor = i;
+        while (k < e.len.value() && cursor < p.len.value() &&
+               e.ptr[k.index()] == p.ptr[cursor.index()]) {
+            ++k;
+            ++cursor;
+        }
         if (k == e.len.value()) {
             // Full edge match — descend. Capture the slot in cur that
             // holds `child` so a future upgrade of child's children can
@@ -380,7 +385,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             }
             cur_patch_site = site;
             cur = child;
-            i += k;
+            i = cursor;
             continue;
         }
         // Partial match — split the existing child's edge at byte k.
@@ -401,7 +406,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // tail a Node4 at first and `add_child` the original's
         // children onto it; this auto-upgrades as needed.
         ArtNode4& tail_node = n4_pool_[art_idx(tail)];
-        tail_node.hdr.edge = e.slice(k, e.len.value());
+        tail_node.hdr.edge = e.slice(k.value(), e.len.value());
         // Copy header fields (terminals) from original's header.
         for (u32 m = 0; m < kMethodSlots; m++) {
             tail_node.hdr.route_idx_by_method[m] = header(child).route_idx_by_method[m];
@@ -502,7 +507,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // Re-add the tail (and possibly the new leaf below) to the
         // truncated original. add_child may upgrade the original's
         // type — propagate that to the patch site.
-        ArtChildRef new_child_ref = add_child(child, byte_value(e.ptr[k]), tail_ref);
+        ArtChildRef new_child_ref = add_child(child, byte_value(e.ptr[k.index()]), tail_ref);
         if (new_child_ref == kArtInvalidChildRef) {
             rollback();
             return false;
@@ -514,7 +519,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         // bytes after the split point) or ends right here (new path
         // ends at the split). Loop body re-reads `cur` to decide.
         cur = new_child_ref;
-        i += k;
+        i = cursor;
         // cur_patch_site still points at the parent's slot holding the replacement.
     }
 
@@ -561,9 +566,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 ? root.hdr.route_idx_by_method[want_slot]
                 : root.hdr.route_idx_by_method[0];
         u16 cur_idx = art_idx(root_ref_);
-        i64 i = 0;
+        StrLength i;
         while (i < p.len.value()) {
-            const u8 b = byte_value(p.ptr[i]);
+            const u8 b = byte_value(p.ptr[i.index()]);
             const ArtNode4& parent = n4_pool_[cur_idx];
             ArtChildRef child = kArtInvalidChildRef;
             const i64 child_count = range_int{parent.child_count}.value();
@@ -576,18 +581,17 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             if (child == kArtInvalidChildRef) return best;
             const ArtNode4& cn = n4_pool_[art_idx(child)];
             const Str e = cn.hdr.edge;
-            if (e.len.value() > p.len.value() - i) return best;
-            for (i64 k = 0; k < e.len.value(); k++) {
-                if (e.ptr[k] != p.ptr[i + k]) return best;
-            }
+            StrLength end;
+            if (!end.try_set(i.to_u64() + e.len.to_u64()) || end > p.len.value()) return best;
+            if (!e.eq(Str{p.ptr + i.index(), e.len})) return best;
             cur_idx = art_idx(child);
-            i += e.len.value();
+            i = end;
             const u16 cand =
                 (want_slot != 0 && cn.hdr.route_idx_by_method[want_slot] != TrieNode::kInvalidRoute)
                     ? cn.hdr.route_idx_by_method[want_slot]
                     : cn.hdr.route_idx_by_method[0];
-            if (cand != TrieNode::kInvalidRoute &&
-                (match_mode_ == ArtMatchMode::BytePrefix || i == p.len.value() || p.ptr[i] == '/'))
+            if (cand != TrieNode::kInvalidRoute && (match_mode_ == ArtMatchMode::BytePrefix ||
+                                                    i == p.len.value() || p.ptr[i.index()] == '/'))
                 best = cand;
         }
         return best;
@@ -603,7 +607,7 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     // parent and reads the child's header inline.
     ArtChildRef cur = root_ref_;
     u16 best = pick_terminal(header(cur), want_slot);
-    i64 i = 0;
+    StrLength i;
     // The general path uses inline `if (type == kArtN4) { fast } else
     // { switch }` checks. Realistic SaaS configs are ~95% Node4 with
     // an upgraded root — the if-N4 branch becomes predicted-taken
@@ -611,7 +615,7 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
     // Bench data: this two-step optimization closes the saas gap
     // from -27% to within ~5% of ByteRadix.
     while (i < p.len.value()) {
-        const u8 b = byte_value(p.ptr[i]);
+        const u8 b = byte_value(p.ptr[i.index()]);
 
         ArtChildRef child = kArtInvalidChildRef;
         const u16 ci = art_idx(cur);
@@ -688,18 +692,17 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             }
         }
 
-        if (child_edge.len.value() > p.len.value() - i) break;
-        for (i64 k = 0; k < child_edge.len.value(); k++) {
-            if (child_edge.ptr[k] != p.ptr[i + k]) return best;
-        }
+        StrLength end;
+        if (!end.try_set(i.to_u64() + child_edge.len.to_u64()) || end > p.len.value()) break;
+        if (!child_edge.eq(Str{p.ptr + i.index(), child_edge.len})) return best;
         cur = child;
-        i += child_edge.len.value();
+        i = end;
         const u16 candidate =
             (want_slot != 0 && child_terminals[want_slot] != TrieNode::kInvalidRoute)
                 ? child_terminals[want_slot]
                 : child_terminals[0];
-        if (candidate != TrieNode::kInvalidRoute &&
-            (match_mode_ == ArtMatchMode::BytePrefix || i == p.len.value() || p.ptr[i] == '/'))
+        if (candidate != TrieNode::kInvalidRoute && (match_mode_ == ArtMatchMode::BytePrefix ||
+                                                     i == p.len.value() || p.ptr[i.index()] == '/'))
             best = candidate;
     }
     return best;

@@ -1,5 +1,11 @@
 # CI and integer-range audit evidence
 
+## ART source cursors
+
+The [ART report](art-source-cursors.md) removes all ten remaining ART candidates.
+ART, route-selection and routing-property cases pass ordinary and sanitizer/leak
+runs. The project retains 367 entries (359 unannotated).
+
 ## Route-trie finite counters
 
 The [trie report](trie-counter-bounds.md) removes all 11 remaining trie candidates.
