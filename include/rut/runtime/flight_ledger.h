@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
+#include "rut/runtime/io_event.h"
 
 namespace rut {
 
@@ -417,6 +418,63 @@ public:
     }
 };
 
+// Every claimed completion must reach the ledger exactly once. Invalid
+// claims follow the same path so the ledger can quarantine the connection.
+class RUT_CONSUMABLE(unconsumed) CompletionProof {
+    friend class CompletionDispatch;
+    friend struct FlightLedger;
+    static constexpr i64 kConsumed = -2;
+    i64 slot;
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    explicit CompletionProof(i64 index) : slot(index) {}
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    [[nodiscard]] i64 consume() {
+        if (slot == kConsumed) RUT_TRAP("completion already consumed");
+        const i64 index = slot;
+        slot = kConsumed;
+        return index;
+    }
+
+public:
+    CompletionProof(const CompletionProof&) = delete;
+    [[nodiscard]] CompletionProof& operator=(const CompletionProof&) = delete;
+    RUT_CALLABLE_WHEN(consumed)
+    ~CompletionProof() {
+        if (slot != kConsumed) RUT_TRAP("completion dropped");
+    }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] CompletionProof transfer() { return CompletionProof{consume()}; }
+};
+
+// Share one source across all handlers for this event. Stale or unowned
+// events can leave without a claim. Handlers still validate operation tokens.
+class CompletionDispatch {
+    i64 slot = -1;
+
+public:
+    explicit CompletionDispatch(const IoEvent& ev) {
+        if (!ev.more &&
+            (ev.type == IoEventType::Recv || ev.type == IoEventType::Send ||
+             ev.type == IoEventType::HandlerTimer || io_event_uses_upstream_episode(ev.type)))
+            slot = range_int{ev.conn_id}.value();
+    }
+    CompletionDispatch(const CompletionDispatch&) = delete;
+    [[nodiscard]] CompletionDispatch& operator=(const CompletionDispatch&) = delete;
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] CompletionProof claim() {
+        const i64 index = slot;
+        slot = -1;
+        return CompletionProof{index};
+    }
+};
+
 struct FlightLedger {
     // Successful submissions and the counts preserved across a slot reset
     // must fit before the connection can participate in another wait.
@@ -427,7 +485,13 @@ struct FlightLedger {
     }
 
     template <typename Conn>
-    [[nodiscard]] static constexpr bool consume_completion(Conn& conn) {
+    [[nodiscard]] static bool consume_completion(Conn& conn,
+                                                 RUT_CONSUME_PARAM CompletionProof&& proof) {
+        const i64 slot = proof.consume();
+        if (slot < 0 || slot != range_int{conn.id}.value()) {
+            conn.flight_accounting_quarantined = true;
+            return false;
+        }
         return consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined);
     }
 

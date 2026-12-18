@@ -214,11 +214,20 @@ The Clang CFG gate checks uses of `ConnectionBase::pending_ops` in
 `include/` and `src/`. Read the count by value. Use
 `FlightLedger::record_submission` for newly queued operations or counts
 preserved across reset, and check `FlightLedger::consume_completion` for
-a terminal event whose ownership has been established. The gate rejects
-direct writes, references, addresses and pointers to the field, including
-in instantiated templates. Connection reset can initialize the count to
-zero. Test fixtures can inject inconsistent states to exercise quarantine.
-The check does not prove that a given CQE owns a count. Dispatch must
+a terminal event whose ownership has been established. Share one
+`CompletionDispatch` across the handlers of each event. Claim a
+`CompletionProof` only after validating ownership. Clang checks for
+dropped or reused proofs within a function. A second claim on the same
+dispatch, an ineligible event or a slot mismatch quarantines the
+connection without decrementing the count.
+
+The gate rejects direct writes, references, addresses and pointers to
+the field, including in instantiated templates. Connection reset can
+initialize the count to zero. Test fixtures can inject inconsistent
+states to exercise quarantine.
+
+The gate cannot require a handler to claim an event or prove that a
+given CQE owns a count. Dispatch must
 still validate the operation identity and exclude duplicates.
 
 The io_uring event loop uses a linear `RecvSubmission` for downstream

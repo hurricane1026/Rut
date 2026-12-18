@@ -188,19 +188,52 @@ TEST(flight_ledger, consume_owned_op_quarantines_fail_closed_on_underflow) {
 
 TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_underflow) {
     Connection conn{};
+    const auto complete = [&conn]() {
+        CompletionDispatch flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Recv});
+        return FlightLedger::consume_completion(conn, flight.claim());
+    };
     FlightLedger::record_submission(conn, 0);
     CHECK_EQ(conn.pending_ops, 0u);
     FlightLedger::record_submission(conn);
     FlightLedger::record_submission(conn, 2);
     CHECK_EQ(conn.pending_ops, 3u);
-    CHECK(FlightLedger::consume_completion(conn));
-    CHECK(FlightLedger::consume_completion(conn));
-    CHECK(FlightLedger::consume_completion(conn));
+    CHECK(complete());
+    CHECK(complete());
+    CHECK(complete());
     CHECK_EQ(conn.pending_ops, 0u);
     CHECK_FALSE(conn.flight_accounting_quarantined);
-    CHECK_FALSE(FlightLedger::consume_completion(conn));
+    CHECK_FALSE(complete());
     CHECK(conn.flight_accounting_quarantined);
     CHECK_EQ(conn.pending_ops, 0u);
+}
+
+TEST(flight_ledger, same_dispatch_cannot_retire_two_operations) {
+    Connection conn{};
+    FlightLedger::record_submission(conn, 2);
+    CompletionDispatch flight(IoEvent{.conn_id = conn.id, .type = IoEventType::HandlerTimer});
+    CHECK(FlightLedger::consume_completion(conn, flight.claim()));
+    CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+    CHECK_EQ(conn.pending_ops, 1u);
+    CHECK(conn.flight_accounting_quarantined);
+}
+
+TEST(flight_ledger, invalid_completion_preserves_count) {
+    const IoEvent events[] = {
+        {.conn_id = 1, .type = IoEventType::Send},
+        {.conn_id = 0, .type = IoEventType::Recv, .more = 1},
+        {.conn_id = 0, .type = IoEventType::ResponseReadTimer},
+        {.conn_id = 0, .type = IoEventType::Accept},
+        {.conn_id = 0, .type = IoEventType::Timeout},
+    };
+    for (const auto& event : events) {
+        Connection conn{};
+        conn.id = 0;
+        FlightLedger::record_submission(conn);
+        CompletionDispatch flight(event);
+        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+        CHECK_EQ(conn.pending_ops, 1u);
+        CHECK(conn.flight_accounting_quarantined);
+    }
 }
 
 TEST(flight_ledger, state_model_handles_out_of_order_cancel_and_sq_full_retry) {

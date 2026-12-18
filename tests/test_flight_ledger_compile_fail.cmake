@@ -182,6 +182,35 @@ void record_pause(IoUringBackend& backend, Connection& conn, bool branch) {
 }
 #endif
 
+struct CountedSlot {
+    decltype(IoEvent::conn_id) id = 0;
+    u32 pending_ops = 1;
+    bool flight_accounting_quarantined = false;
+};
+
+void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
+    CompletionDispatch flight(ev);
+#if defined(BAD_FORGE_COMPLETION)
+    CompletionProof proof{0};
+#elif defined(BAD_MISSING_PROOF)
+    (void)FlightLedger::consume_completion(conn);
+#elif defined(BAD_COPY_DISPATCH)
+    auto duplicate = flight;
+#elif defined(BAD_DROP_COMPLETION)
+    (void)flight.claim();
+    return;
+#else
+    auto proof = flight.claim();
+#if defined(BAD_LEAK_COMPLETION_BRANCH)
+    if (branch) return;
+#endif
+    (void)FlightLedger::consume_completion(conn, proof.transfer());
+#if defined(BAD_DOUBLE_COMPLETION)
+    (void)FlightLedger::consume_completion(conn, proof.transfer());
+#endif
+#endif
+}
+
 static i64 sink(RUT_CONSUME_PARAM QuiescentProof&& proof) {
     return proof.consume();
 }
@@ -253,6 +282,8 @@ if(NOT baseline_rc EQUAL 0)
 endif()
 
 set(negative_cases
+    BAD_MISSING_PROOF BAD_COPY_DISPATCH
+    BAD_FORGE_COMPLETION BAD_DROP_COMPLETION BAD_LEAK_COMPLETION_BRANCH BAD_DOUBLE_COMPLETION
     BAD_FORGE_QUIESCENT_PROOF
     BAD_LEAK_QUIESCENT_PROOF_BRANCH
     BAD_USE_UNCHECKED_QUIESCENT_PROOF
@@ -286,11 +317,19 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT)$")
+    if(case_macro STREQUAL "BAD_MISSING_PROOF")
+        if(NOT case_err MATCHES "no matching function for call to 'consume_completion'")
+            message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_COPY_DISPATCH")
+        if(NOT case_err MATCHES "deleted constructor")
+            message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
+        endif()
+    elseif(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT|COMPLETION)$")
         if(NOT case_err MATCHES "private constructor")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
-    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT)" AND NOT case_err MATCHES "-Wconsumed")
+    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT|COMPLETION)" AND NOT case_err MATCHES "-Wconsumed")
         message(FATAL_ERROR "Expected a linear ownership diagnostic for ${case_macro}: ${case_err}")
     endif()
 endforeach()
