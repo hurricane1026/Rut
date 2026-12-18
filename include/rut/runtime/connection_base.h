@@ -1989,6 +1989,8 @@ struct ConnectionBase {
     u8 http1_prebuilt_deadline_route_method;
     u32 http1_prebuilt_deadline_generation;
     u16 http1_prebuilt_deadline_bundle_id;
+    // Persistent across reset and slot reuse, in the gap before the pinned config.
+    IoRecvGeneration recv_generation = 0;
     PinnedConfigSlot http1_prebuilt_deadline_config;
     ResponseReadDeadlineUploadProof http1_prebuilt_deadline_upload;
     u32 http1_prebuilt_header_end;

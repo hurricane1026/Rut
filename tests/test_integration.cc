@@ -8112,7 +8112,7 @@ TEST(uring, pause_recv_defers_rearm_until_send_completes) {
     CHECK(conn.recv_pause_rearm_pending);
     CHECK(conn.recv_armed);
 
-    loop->dispatch(make_ev(conn.id, IoEventType::Recv, -ECANCELED));
+    loop->dispatch(make_recv_target_event(conn, -ECANCELED));
     CHECK(conn.recv_pause_cancel_pending);
     CHECK(!conn.recv_armed);
     CHECK(conn.recv_pause_rearm_pending);
@@ -8135,7 +8135,7 @@ TEST(uring, pause_recv_defers_rearm_until_send_completes) {
     CHECK_FALSE(conn.recv_pause_cancel_pending);
     CHECK(conn.recv_pause_target_inflight);
     CHECK_EQ(conn.pending_ops, 1u);
-    loop->dispatch(make_ev(conn.id, IoEventType::Recv, -ECANCELED));
+    loop->dispatch(make_recv_target_event(conn, -ECANCELED));
     CHECK_FALSE(conn.recv_pause_target_inflight);
     CHECK(conn.recv_armed);
     CHECK_FALSE(conn.recv_pause_rearm_pending);
@@ -8298,9 +8298,9 @@ TEST(uring, tls_want_read_clears_send_pause_across_cancel_orders) {
             CHECK(conn.recv_pause_target_inflight);
             CHECK(conn.recv_pause_rearm_pending);
             CHECK_EQ(conn.pending_ops, 1u);
-            loop->dispatch(make_ev(conn.id, IoEventType::Recv, -ECANCELED));
+            loop->dispatch(make_recv_target_event(conn, -ECANCELED));
         } else {
-            loop->dispatch(make_ev(conn.id, IoEventType::Recv, -ECANCELED));
+            loop->dispatch(make_recv_target_event(conn, -ECANCELED));
             CHECK(conn.recv_pause_cancel_pending);
             CHECK_FALSE(conn.recv_pause_target_inflight);
             CHECK(conn.recv_pause_rearm_pending);
@@ -43404,7 +43404,9 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     if (self->request_one_admitted) {
                         self->request_one_recv_generation = request_one_witness_generation;
                         self->request_one_recv_user_data = encode_non_upstream_user_data(
-                            {self->conn_id, IoEventType::Recv, self->request_one_recv_generation});
+                            {self->conn_id,
+                             IoEventType::Recv,
+                             recv_target_tag(self->request_one_recv_generation)});
                         self->request_one_recv_fd = conn.fd;
                         // Start at this admission iteration's pre-wait tail.
                         // The original target Recv was submitted by that wait,
@@ -43478,11 +43480,13 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     self->request_one_owner_live =
                         self->request_one_continuity_valid &&
                         conn.fd == self->request_one_recv_fd && conn.recv_armed &&
-                        self->request_one_recv_generation == 0 &&
+                        self->request_one_recv_generation != 0 &&
+                        self->request_one_recv_generation == conn.recv_generation &&
                         self->request_one_recv_user_data ==
-                            encode_non_upstream_user_data({self->conn_id,
-                                                           IoEventType::Recv,
-                                                           self->request_one_recv_generation});
+                            encode_non_upstream_user_data(
+                                {self->conn_id,
+                                 IoEventType::Recv,
+                                 recv_target_tag(self->request_one_recv_generation)});
                     self->deferred_accepts_neutral = loop->deferred_accept_count == 0;
                     self->control_state_neutral =
                         loop->control == &self->shard.control &&
@@ -43559,9 +43563,12 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     REQUIRE(runner.request_one_admitted);
     REQUIRE(runner.request_one_continuity_valid);
     REQUIRE(runner.request_one_owner_live);
-    REQUIRE_EQ(runner.request_one_recv_generation, 0u);
-    REQUIRE_EQ(runner.request_one_recv_user_data,
-               encode_non_upstream_user_data({runner.conn_id, IoEventType::Recv, 0}));
+    REQUIRE_NE(runner.request_one_recv_generation, 0u);
+    REQUIRE_EQ(
+        runner.request_one_recv_user_data,
+        encode_non_upstream_user_data({runner.conn_id,
+                                       IoEventType::Recv,
+                                       recv_target_tag(runner.request_one_recv_generation)}));
     REQUIRE_EQ(runner.request_one_recv_fd, shard.loop->conns[runner.conn_id].fd);
     REQUIRE(runner.request_one_sq_cursor_initialized);
     REQUIRE_EQ(runner.request_one_sq_cursor, runner.request_one_sq_barrier_tail);
@@ -43621,7 +43628,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     bool raw_timer_seen = false;
     static constexpr u32 kRawTimerConnId = 0x00FFFFFEu;
     const u64 expected_recv_user_data = encode_non_upstream_user_data(
-        {runner.conn_id, IoEventType::Recv, runner.request_one_recv_generation});
+        {runner.conn_id, IoEventType::Recv, recv_target_tag(runner.request_one_recv_generation)});
     const u64 expected_timer_user_data =
         encode_non_upstream_user_data({kRawTimerConnId, IoEventType::Timeout, 0});
     REQUIRE_NE(expected_recv_user_data, kInvalidIoUserData);
@@ -44044,7 +44051,9 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     if (self->request_one_admitted) {
                         self->request_one_recv_generation = request_one_witness_generation;
                         self->request_one_recv_user_data = encode_non_upstream_user_data(
-                            {self->conn_id, IoEventType::Recv, self->request_one_recv_generation});
+                            {self->conn_id,
+                             IoEventType::Recv,
+                             recv_target_tag(self->request_one_recv_generation)});
                         self->request_one_recv_fd = conn.fd;
                         // Start at this admission iteration's pre-wait tail.
                         // The original target Recv was submitted by that wait,
@@ -44118,11 +44127,13 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     self->request_one_owner_live =
                         self->request_one_continuity_valid &&
                         conn.fd == self->request_one_recv_fd && conn.recv_armed &&
-                        self->request_one_recv_generation == 0 &&
+                        self->request_one_recv_generation != 0 &&
+                        self->request_one_recv_generation == conn.recv_generation &&
                         self->request_one_recv_user_data ==
-                            encode_non_upstream_user_data({self->conn_id,
-                                                           IoEventType::Recv,
-                                                           self->request_one_recv_generation});
+                            encode_non_upstream_user_data(
+                                {self->conn_id,
+                                 IoEventType::Recv,
+                                 recv_target_tag(self->request_one_recv_generation)});
                     self->deferred_accepts_neutral = loop->deferred_accept_count == 0;
                     self->control_state_neutral =
                         loop->control == &self->shard.control &&
@@ -44199,9 +44210,12 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     REQUIRE(runner.request_one_admitted);
     REQUIRE(runner.request_one_continuity_valid);
     REQUIRE(runner.request_one_owner_live);
-    REQUIRE_EQ(runner.request_one_recv_generation, 0u);
-    REQUIRE_EQ(runner.request_one_recv_user_data,
-               encode_non_upstream_user_data({runner.conn_id, IoEventType::Recv, 0}));
+    REQUIRE_NE(runner.request_one_recv_generation, 0u);
+    REQUIRE_EQ(
+        runner.request_one_recv_user_data,
+        encode_non_upstream_user_data({runner.conn_id,
+                                       IoEventType::Recv,
+                                       recv_target_tag(runner.request_one_recv_generation)}));
     REQUIRE_EQ(runner.request_one_recv_fd, shard.loop->conns[runner.conn_id].fd);
     REQUIRE(runner.request_one_sq_cursor_initialized);
     REQUIRE_EQ(runner.request_one_sq_cursor, runner.request_one_sq_barrier_tail);
@@ -44276,7 +44290,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     bool raw_timer_seen = false;
     static constexpr u32 kRawTimerConnId = 0x00FFFFFEu;
     const u64 expected_recv_user_data = encode_non_upstream_user_data(
-        {runner.conn_id, IoEventType::Recv, runner.request_one_recv_generation});
+        {runner.conn_id, IoEventType::Recv, recv_target_tag(runner.request_one_recv_generation)});
     const u64 expected_timer_user_data =
         encode_non_upstream_user_data({kRawTimerConnId, IoEventType::Timeout, 0});
     REQUIRE_NE(expected_recv_user_data, kInvalidIoUserData);
