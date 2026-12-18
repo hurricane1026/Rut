@@ -497,7 +497,7 @@ struct SlicePool {
     // and an active bulk loan prevents shrink. Eight slots = 2 MiB per tick.
     void study_trim_bulk_idle_cache() {
         if (!study_adaptive_cache || study_bulk_borrowed != 0) return;
-        for (i64 n = 0; n != 8 && bulk_cached_count > study_bulk_cache_limit; ++n) {
+        for (range_int<0, 9> n; n != 8 && bulk_cached_count > study_bulk_cache_limit; ++n) {
             const auto capacity = range_int{bulk_max_count};
             BulkCount free;
             if (!free.try_set(bulk_free_top) || free > capacity.value())

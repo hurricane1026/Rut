@@ -23,7 +23,7 @@ void on_signal(int) {
 struct Signals {
     static constexpr int kSignals[] = {SIGINT, SIGTERM, SIGHUP, SIGPIPE};
     struct sigaction previous[4]{};
-    u32 installed = 0;
+    range_int<0, 5> installed;
     bool init() {
         for (u32 i = 0; i < 4; ++i) {
             struct sigaction action{};
@@ -35,9 +35,9 @@ struct Signals {
         return true;
     }
     ~Signals() {
-        while (installed) {
+        while (installed != 0) {
             --installed;
-            if (sigaction(kSignals[installed], &previous[installed], nullptr) != 0)
+            if (sigaction(kSignals[installed.index()], &previous[installed.index()], nullptr) != 0)
                 platform::write_diagnostic("Failed to restore password command signal handler\n");
         }
     }

@@ -105,7 +105,10 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         const RateLimitRule& rule = rules.rules[ri];
         if (rule.emit_interval_us == 0) continue;
         const u32 scope = rule.scope == RateLimitScope::Global ? 1u : 0u;
-        out.rules_evaluated_by_scope[scope]++;
+        range_int<0, kMaxRateLimitRules> evaluated;
+        if (!evaluated.try_set(out.rules_evaluated_by_scope[scope]))
+            RUT_TRAP("rate-limit evaluation count exceeds rule capacity");
+        out.rules_evaluated_by_scope[scope] = (evaluated + range_constant<1>()).to<u8>();
         u64 key = 0;
         if (!try_rate_limit_key(rate_limit_ids[ri], rule.key.comps, rule.key.count, key_in, &key)) {
             out.allowed = false;
@@ -122,7 +125,11 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         if (!current.retry_known) out.retry_known = false;
         if (!current.allowed) {
             const u32 reason = rate_limit_reason_index(current.reject_reason);
-            out.rules_rejected_by_scope_reason[scope][reason]++;
+            range_int<0, kMaxRateLimitRules> rejected;
+            if (!rejected.try_set(out.rules_rejected_by_scope_reason[scope][reason]))
+                RUT_TRAP("rate-limit rejection count exceeds rule capacity");
+            out.rules_rejected_by_scope_reason[scope][reason] =
+                (rejected + range_constant<1>()).to<u8>();
             out.allowed = false;
             if (out.reject_reason == RateLimitRejectReason::None ||
                 rate_limit_reason_precedes(current.reject_reason, out.reject_reason))

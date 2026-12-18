@@ -394,6 +394,18 @@ negative-literal encoding and language wrapping folds deliberately use modulo
 without changing exact/checked arithmetic or permitting signed wrapping inputs.
 The modulo helpers compile to the same native add/sub/mul bodies; bounded
 counters continue to use range_int rather than modulo arithmetic.
+MappedArray construction/destruction snapshots keep their full u32 count domain
+through typed forward/reverse cursors, preserving contiguous initialized-prefix
+and reverse-destruction order. Trie child admission retains packed u8/u16 metadata
+and publishes the next count before its scalar child store. SlicePool study
+maintenance includes the eighth terminal step; local rate-limit result counts
+use the existing four-rule capacity without changing native result arrays.
+Password CLI signal rollback carries its four-install bound through partial
+failure and reverse restoration. The mandatory timer-list proof keeps all 120
+original transitions and checks that exact total. Native helper lookup generates
+length bytes from the same symbol macro list, retaining the exported table ABI;
+129 marks names too long for the existing 128-byte query cap, so no new identifier
+limit or runtime string-count loop is needed.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

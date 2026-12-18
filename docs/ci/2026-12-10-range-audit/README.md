@@ -1,5 +1,13 @@
 # CI and integer-range audit evidence
 
+## Container cursors, rollback counts and static helper lengths
+
+The [container count report](container-counts.md) removes ten candidates while
+preserving packed records, full mapped counts and cleanup/publication order.
+Lifecycle/state comparisons and network, Arena, routing, timer, loader and CLI
+suites pass normal and sanitizers/leaks. The 120-case timer proof and ordinary
+runtime ELF/no-C++ checks pass. 178 entries remain (170 unannotated).
+
 ## Parser domains and explicit 128-bit modulo operations
 
 The [parser domain report](parser-domains.md) removes all thirteen parser and
