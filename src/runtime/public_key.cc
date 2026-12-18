@@ -41,7 +41,9 @@ u32 RsaPublicKey::bits() const {
 }
 
 bool RsaPublicKey::load(Str der) {
-    if (key_ || !der.ptr || der.len.value() <= 0 || der.len.value() > kMaxDerBytes) return false;
+    if (key_ || !der.ptr || der.len.value() <= 0 ||
+        der.len.value() > range_constant<kMaxDerBytes>().value())
+        return false;
     ErrorScope errors;
     range_int<1, __int128_t{kMaxDerBytes} + 1> der_size;
     if (!der_size.try_set(der.len.value())) return false;
@@ -111,7 +113,9 @@ namespace {
 }  // namespace
 
 bool RsaPublicKey::load_rs256_jwk(Str jwk) {
-    if (key_ || !jwk.ptr || jwk.len.value() <= 0 || jwk.len.value() > kMaxDerBytes) return false;
+    if (key_ || !jwk.ptr || jwk.len.value() <= 0 ||
+        jwk.len.value() > range_constant<kMaxDerBytes>().value())
+        return false;
     ErrorScope errors;
     json::Document document;
     if (!document.parse(jwk) || document.nodes[0].kind != json::Kind::Object) return false;
@@ -163,8 +167,9 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
 }
 
 bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
-    if (key_ || !jwks.ptr || jwks.len.value() <= 0 || jwks.len.value() > kMaxDerBytes ||
-        !configured_kid.ptr || configured_kid.len.value() <= 0 || configured_kid.len.value() > 128)
+    if (key_ || !jwks.ptr || jwks.len.value() <= 0 ||
+        jwks.len.value() > range_constant<kMaxDerBytes>().value() || !configured_kid.ptr ||
+        configured_kid.len.value() <= 0 || configured_kid.len.value() > 128)
         return false;
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object) return false;
@@ -237,8 +242,10 @@ bool RsaSha256Verifier::init(const RsaPublicKey& key) {
 }
 
 bool RsaSha256Verifier::verify(Str message, Str signature) {
-    if (!valid() || signature.ptr == nullptr || signature.len.value() != bytes_ ||
-        message.len.value() > kMaxHashInputBytes || (!message.ptr && message.len.value() != 0))
+    if (!valid() || signature.ptr == nullptr ||
+        signature.len.value() != range_int{bytes_}.value() ||
+        message.len.value() > range_constant<kMaxHashInputBytes>().value() ||
+        (!message.ptr && message.len.value() != 0))
         return false;
     range_int<0, __int128_t{kMaxHashInputBytes} + 1> message_size;
     if (!message_size.try_set(message.len.value())) return false;
@@ -259,7 +266,8 @@ bool RsaSha256Verifier::verify(Str message, Str signature) {
 bool Rs256KeySet::load(Str jwks, const Str* approved_ids, u32 count) {
     KeySlots slots;
     if (valid() || !approved_ids || count == 0 || !KeySlots::try_make(count, &slots) || !jwks.ptr ||
-        jwks.len.value() <= 0 || jwks.len.value() > RsaPublicKey::kMaxDerBytes)
+        jwks.len.value() <= 0 ||
+        jwks.len.value() > range_constant<RsaPublicKey::kMaxDerBytes>().value())
         return false;
     KeyIdBytes id_bytes[kMaxKeys];
     for (const auto i : slots) {

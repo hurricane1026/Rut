@@ -431,7 +431,7 @@ void rut_helper_req_http_version(const u8* req_data,
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return false;
     bool found = false;
-    for (i64 i = 0; i < pc.req.header_count; ++i) {
+    for (i64 i = 0; i < range_int{pc.req.header_count}.value(); ++i) {
         const auto& header = pc.req.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
             continue;
@@ -494,12 +494,12 @@ void rut_helper_req_header_at(const u8* req_data,
     *out_ptr = nullptr;
     *out_len = 0;
     if (!req_data || !name || name_len == 0 || index < 0) return;
-    for (i64 i = 0; i < name_len; ++i)
+    for (i64 i = 0; i < range_int{name_len}.value(); ++i)
         if (!is_http_tchar(byte_value(name[i]))) return;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
     range_int<0, kMaxHeaders + 1> seen;
-    for (i64 i = 0; i < pc.req.header_count; ++i) {
+    for (i64 i = 0; i < range_int{pc.req.header_count}.value(); ++i) {
         const auto& header = pc.req.headers[i];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
             continue;
@@ -1098,7 +1098,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
     Str password;
     if (!lookup_req_header(
             data, length, kHeaderView.ptr, kHeaderView.len.value(), &password, true) ||
-        password.len.value() == 0 || password.len.value() > kPasswordMaxBytes)
+        password.len.value() == 0 ||
+        password.len.value() > range_constant<kPasswordMaxBytes>().value())
         return 0;
     const auto kReply = verify_password_for_request(connection, password, kRecordView, timeout_ms);
     if (kReply.status == PasswordRequestStatus::Pending)
@@ -1532,7 +1533,7 @@ void rut_helper_resp_header(void* conn,
     *out_len = fallback_has ? fallback_len : 0;
     if (conn == nullptr) return;
     auto* c = static_cast<Connection*>(conn);
-    for (i64 i = 0; i < c->resp_header_mutation_pending_count; i++) {
+    for (i64 i = 0; i < range_int{c->resp_header_mutation_pending_count}.value(); i++) {
         const auto& mutation = c->resp_header_mutations[i];
         if (!ascii_header_name_eq(mutation.name, name, nlen)) continue;
         if (mutation.mode == Connection::RespHeaderMutationMode::Remove) {
@@ -1909,10 +1910,10 @@ void rut_helper_req_param(void* ctx,
     for (i64 i = 0; i < n; i++) {
         const RouteParam& p = hctx->route_params[i];
         if (p.name_len < 0 || p.value_len < 0 || (p.name_len != 0 && !p.name) ||
-            (p.value_len != 0 && !p.value) || p.name_len != name_len)
+            (p.value_len != 0 && !p.value) || p.name_len != range_int{name_len}.value())
             continue;
         bool match = true;
-        for (i64 j = 0; j < name_len; j++) {
+        for (i64 j = 0; j < range_int{name_len}.value(); j++) {
             if (p.name[j] != name[j]) {
                 match = false;
                 break;
@@ -2195,7 +2196,7 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
             // idle (A→B→C), C's birth differs from the birth this table was
             // built under, even though identity and capacity match A's.
             const bool live =
-                i < live_count && snap_idents[i] == t_identities[i] &&
+                range_int{i}.value() < live_count && snap_idents[i] == t_identities[i] &&
                 snap_births[i] == t_birth_generations[i] &&
                 rut::CacheTable::round_capacity(snap_caps[i]) == t_tables[i].slot_count.value();
             if (!live) {
@@ -2211,7 +2212,7 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
     // touching a table; a separate registry lookup could race another publish.
     if (expected_identity != 0) instance = snapshot.resolve(expected_identity, instance);
     if (instance < 0 || instance >= live_count ||
-        (expected_birth != 0 && snap_births[instance] != expected_birth))
+        (expected_birth != 0 && range_int{snap_births[instance]}.value() != expected_birth))
         return nullptr;
     const i64 cap = snap_caps[instance];
     if (cap <= 0) return nullptr;
@@ -4023,7 +4024,7 @@ namespace {
                                      sizeof(expected),
                                      &expected_len))
         return false;
-    if (signature_len != expected_len ||
+    if (signature_len != range_int{expected_len}.value() ||
         !rut_crypto_equal_v1(reinterpret_cast<const u8*>(signature), expected, expected_len))
         return false;
 
@@ -4810,9 +4811,12 @@ extern "C" void* rut_helper_collect_new(void* conn,
                                         rut::JitCollectionSize strings) {
     auto* storage = static_cast<rut::SliceArena*>(arena);
     if (!storage && conn) storage = &static_cast<rut::ConnectionBase*>(conn)->json_arena;
-    if (strings > rut::CollectedValues::kMaxStrings || (strings && !offsets)) return nullptr;
+    if (rut::range_int{strings}.value() > rut::CollectedValues::kMaxStrings ||
+        (strings && !offsets))
+        return nullptr;
     rut::i64 converted_offsets[rut::CollectedValues::kMaxStrings]{};
-    for (rut::i64 i = 0; i < strings; ++i) converted_offsets[i] = offsets[i];
+    for (rut::i64 i = 0; i < rut::range_int{strings}.value(); ++i)
+        converted_offsets[i] = offsets[i];
     return rut::CollectedValues::create(storage, width, capacity, converted_offsets, strings);
 }
 extern "C" rut::u8 rut_helper_collect_push(void* collection,

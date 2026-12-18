@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_index_range.h"
+#include "rut/common/range_int.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/json.h"
@@ -314,7 +315,8 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
     jit::HandlerFn handlers[RouteConfig::kMaxRoutes + RouteConfig::kMaxTimers]{};
     for (u32 i = 0; i < mod.func_count; i++) {
         const auto& fn = mod.functions[i];
-        if (fn.route_pattern.len.value() >= RouteEntry::kMaxPathLen) return false;
+        if (fn.route_pattern.len.value() >= range_constant<RouteEntry::kMaxPathLen>().value())
+            return false;
         if (fn.route_pattern.len.value() > 0 && fn.route_pattern.ptr == nullptr) return false;
         if (fn.name.len.value() > 0 && fn.name.ptr == nullptr) return false;
 
@@ -626,7 +628,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (!up.has_address || up.extra_count >= UpstreamTarget::kMaxBackends) return false;
         UpstreamTarget target{};
         if (!target.add_addr(up.ip, up.port)) return false;
-        for (i64 j = 0; j < up.extra_count; ++j)
+        for (i64 j = 0; j < range_int{up.extra_count}.value(); ++j)
             if (!target.add_addr(up.extra_ips[j], up.extra_ports[j])) return false;
         target.failover_mask = up.failover_mask;
         if (up.weight_count != 0 && up.weight_count != target.addr_count) return false;
@@ -663,7 +665,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             copy_config_text(name_buf, up.name.ptr, name_end);
             auto r = cfg.add_upstream(name_buf, up.ip, up.port);
             if (!r.has_value()) return false;
-            if (r.value() != i) return false;
+            if (r.value() != range_int{i}.value()) return false;
             if (up.dns_host.len.value() != 0) {
                 auto& target = cfg.upstreams[i];
                 range_int<0, sizeof(target.dns_host)> host_end;
@@ -743,8 +745,10 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         for (u32 i = 0; i < mod.upstream_count; i++) {
             const auto& up = mod.upstreams[i];
             if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
-            if (up.name.len.value() >= UpstreamTarget::kMaxUpstreamNameLen) return false;
-            if (cfg.upstreams[i].name_len != up.name.len.value()) return false;
+            if (up.name.len.value() >=
+                range_constant<UpstreamTarget::kMaxUpstreamNameLen>().value())
+                return false;
+            if (range_int{cfg.upstreams[i].name_len}.value() != up.name.len.value()) return false;
             for (i64 j = 0; j < up.name.len.value(); j++) {
                 if (cfg.upstreams[i].name[j] != up.name.ptr[j]) return false;
             }

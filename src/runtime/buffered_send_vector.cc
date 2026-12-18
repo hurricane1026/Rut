@@ -11,8 +11,8 @@ namespace {
 consteval bool suffix_matches(
     const BufferedSendVector& v, const u8* first, u32 n, const u8* second, u32 m, u32 sent) {
     const auto total = range_int{n} + range_int{m};
-    if (v.first_source != first || v.first_size != n || v.second_source != second ||
-        v.total_size != total.value())
+    if (v.first_source != first || v.first_size != range_int{n}.value() ||
+        v.second_source != second || v.total_size != total.value())
         return false;
     if (sent < n) {
         range_int<0, __int128_t{UINT32_MAX} + 1> remaining;
@@ -38,7 +38,9 @@ consteval bool vector_cursor_contract() {
     for (u32 n = 1; n <= sizeof(first); ++n) {
         for (u32 m = 1; m <= sizeof(second); ++m) {
             constexpr i64 kMaxTotal = 9;
-            static_assert(kMaxTotal > sizeof(first) + sizeof(second));
+            static_assert(
+                kMaxTotal >
+                (range_constant<sizeof(first)>() + range_constant<sizeof(second)>()).value());
             range_int<0, kMaxTotal> total;
             if (!total.try_set((range_int{n} + range_int{m}).value())) return false;
             const u8 kTotal = total.to<u8>();

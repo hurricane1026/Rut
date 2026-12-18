@@ -760,7 +760,7 @@ bool load_native_program(const char* source,
                 return fail("invalid native WebSocket lifecycle route");
             continue;
         }
-        if (route.ws_subprotocol.len.value() > SlicePool::kSliceSize ||
+        if (route.ws_subprotocol.len.value() > range_constant<SlicePool::kSliceSize>().value() ||
             (route.ws_subprotocol.len.value() != 0 && !ws_valid_subprotocol(route.ws_subprotocol)))
             return fail("invalid native WebSocket subprotocol");
         if (route.ws_frame_handler == nullptr ||
@@ -800,7 +800,7 @@ bool load_native_program(const char* source,
             ++cache_routes;
             c.http_cache_route_count = cache_routes.to<decltype(c.http_cache_route_count)>();
         }
-        if (r.http_cache_ttl > HttpCache::kMaxTtl ||
+        if (range_int{r.http_cache_ttl}.value() > HttpCache::kMaxTtl ||
             (r.http_cache_ttl && r.method != kRouteMethodGet))
             return fail("invalid native HTTP cache policy");
         if (r.path_len >= RouteEntry::kMaxPathLen || r.path[r.path_len] != '\0' ||
@@ -906,7 +906,7 @@ bool load_native_program(const char* source,
 void activate_native_program(const NativeProgram& p) {
     i64 caps[RouteConfig::kMaxCacheInstances]{};
     u64 ids[RouteConfig::kMaxCacheInstances]{};
-    for (i64 i = 0; i < p.config.cache_instance_count; i++) {
+    for (i64 i = 0; i < range_int{p.config.cache_instance_count}.value(); i++) {
         const auto& e = p.config.cache_instances[i];
         caps[i] = e.capacity;
         ids[i] = cache_instance_identity(e.name, e.name_len);

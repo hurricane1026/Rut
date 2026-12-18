@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/h1_tls_upstream.h"
@@ -108,7 +109,7 @@ void h1_tls_closed(void* lp, Connection& transport) {
     bool buffered_response_preserved = true;
     if (owner && ready && send_inflight && kBufferedLen != 0) {
         if ((!owner->upstream_recv_buf.write_avail() && !loop->alloc_upstream_buf(*owner)) ||
-            kBufferedLen > owner->upstream_recv_buf.write_avail()) {
+            kBufferedLen > range_int{owner->upstream_recv_buf.write_avail()}.value()) {
             buffered_response_preserved = false;
         } else {
             owner->upstream_recv_buf.append_up_to_capacity(transport.recv_buf.data(), kBufferedLen);
@@ -390,7 +391,8 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     const auto& upstream = owner.request_config.config_ptr()->upstreams[owner.upstream_idx];
     state->tls_spec = upstream.tls;
     if (owner.is_health_probe && upstream.hc_https_sni_len) {
-        for (i64 i = 0; i <= upstream.hc_https_sni_len; ++i)
+        const auto sni_end = range_int{upstream.hc_https_sni_len} + range_constant<1>();
+        for (i64 i = 0; i < sni_end.value(); ++i)
             state->tls_spec.server_name[i] = upstream.hc_https_sni[i];
     }
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {

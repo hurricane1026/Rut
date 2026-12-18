@@ -67,12 +67,12 @@ struct BufferedSendVector {
     [[nodiscard]] constexpr bool matches(const u8* first, i64 total) const {
         i64 second_size = 0;
         return first != nullptr && first_source == first && first_size >= 0 &&
-               first_size == parts[0].iov_len && second_source == parts[1].iov_base &&
-               total_size == total && message.msg_iov == parts && message.msg_iovlen == 2 &&
-               parts[0].iov_base == first && parts[0].iov_len != 0 &&
-               parts[1].iov_base != nullptr && parts[1].iov_len != 0 &&
+               range_int{first_size}.max(range_constant<0>()).to_u64() == parts[0].iov_len &&
+               second_source == parts[1].iov_base && total_size == total &&
+               message.msg_iov == parts && message.msg_iovlen == 2 && parts[0].iov_base == first &&
+               parts[0].iov_len != 0 && parts[1].iov_base != nullptr && parts[1].iov_len != 0 &&
                !sub_overflow(total, first_size, &second_size) && second_size >= 0 &&
-               parts[1].iov_len == second_size;
+               parts[1].iov_len == range_int{second_size}.max(range_constant<0>()).to_u64();
     }
 
     [[nodiscard]] constexpr bool advance(i64 n) {

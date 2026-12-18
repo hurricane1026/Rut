@@ -452,7 +452,8 @@ static bool same_tuple_shape(const VariantLoweringInfo& info,
                              const MirTypeKind* tuple_types,
                              const MirCompactIndex* tuple_variant_indices,
                              const MirCompactIndex* tuple_struct_indices) {
-    if (tuple_len < 0 || tuple_len > kMaxMirTupleSlots || info.payload_tuple_len != tuple_len)
+    if (tuple_len < 0 || tuple_len > range_constant<kMaxMirTupleSlots>().value() ||
+        range_int{info.payload_tuple_len}.value() != tuple_len)
         return false;
     for (i64 i = 0; i < tuple_len; i++) {
         if (info.payload_tuple_types[i] != tuple_types[i]) return false;
@@ -479,7 +480,9 @@ static bool same_tuple_shape(const VariantLoweringInfo& info,
                                            const MirCompactIndex* tuple_struct_indices,
                                            const bool* tuple_has_int_range = nullptr,
                                            const IntRange* tuple_int_ranges = nullptr) {
-    if (tuple_len < 0 || tuple_len > kMaxMirTupleSlots || info.tuple_len != tuple_len) return false;
+    if (tuple_len < 0 || tuple_len > range_constant<kMaxMirTupleSlots>().value() ||
+        range_int{info.tuple_len}.value() != tuple_len)
+        return false;
     for (i64 i = 0; i < tuple_len; i++) {
         if (info.tuple_types[i] != tuple_types[i]) return false;
         const bool has_range = tuple_has_int_range ? tuple_has_int_range[i] : false;
@@ -523,7 +526,8 @@ static FlatMirShape fallback_shape(const MirValue& value) {
                                                 i64 shape_index) {
     if (shape_index != 0xffffffffLL) {
         range_int<0, range_constant<MirModule::kMaxTypeShapes>().value()> index;
-        if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return false;
+        if (!index.try_set(shape_index) || shape_index >= range_int{mir.type_shapes.len}.value())
+            return false;
         return mir.type_shapes[index.index()].is_concrete;
     }
     return type != MirTypeKind::Unknown;
@@ -652,7 +656,8 @@ static FlatMirShape tuple_elem_shape(i64 index,
 
 static void expand_flat_shape(const MirModule& mir, i64 shape_index, FlatMirShape* out) {
     range_int<0, range_constant<MirModule::kMaxTypeShapes>().value()> index;
-    if (!index.try_set(shape_index) || shape_index >= mir.type_shapes.len) return;
+    if (!index.try_set(shape_index) || shape_index >= range_int{mir.type_shapes.len}.value())
+        return;
     const auto& shape = mir.type_shapes[index.index()];
     if (!shape.carrier_ready) return;
     out->type = shape.type;
@@ -1105,7 +1110,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
         return result.value();
     }
     if (type == MirTypeKind::Struct) {
-        if (struct_index >= mir.structs.len)
+        if (struct_index >= range_int{mir.structs.len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto result = b.emit_const_bool(true, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1170,7 +1175,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
         return result.value();
     }
     if (type == MirTypeKind::Variant) {
-        if (variant_index >= mir.variants.len)
+        if (variant_index >= range_int{mir.variants.len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         if (variant_infos[variant_slot.index()].struct_type == nullptr) {
             auto cmp = b.emit_cmp(rir::Opcode::CmpEq, lhs, rhs, {span.line, span.col});
@@ -1380,7 +1385,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         return result.value();
     }
     if (type == MirTypeKind::Struct) {
-        if (struct_index >= mir.structs.len)
+        if (struct_index >= range_int{mir.structs.len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto result = b.emit_const_bool(false, {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
@@ -1445,7 +1450,7 @@ static FrontendResult<rir::ValueId> emit_ord_for_shape(
         return result.value();
     }
     if (type == MirTypeKind::Variant) {
-        if (variant_index >= mir.variants.len)
+        if (variant_index >= range_int{mir.variants.len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         const auto& info = variant_infos[variant_slot.index()];
         auto i32_ty = b.make_type(rir::TypeKind::I32);
@@ -1614,7 +1619,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                       i64 local_count,
                                                       Span span,
                                                       RaceLoweringContext* race_ctx) {
-    if (local_count < 0 || local_count > MirFunction::kMaxLocals)
+    if (local_count < 0 || local_count > range_constant<MirFunction::kMaxLocals>().value())
         return frontend_error(FrontendError::UnsupportedSyntax, span);
     auto make_inner_type = [&](const FlatMirShape& shape) -> FrontendResult<const rir::Type*> {
         return rir_type_for_flat_shape(
@@ -2138,7 +2143,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                     if (!build_tuple_field_name(*b.mod->arena, slot, &field_name))
                         return frontend_error(FrontendError::OutOfMemory, span);
                     const auto tuple_shape = resolved_shape(mir, operand);
-                    if (slot >= tuple_shape.tuple_len)
+                    if (slot >= range_int{tuple_shape.tuple_len}.value())
                         return frontend_error(FrontendError::UnsupportedSyntax, span);
                     FlatMirShape field_shape{};
                     field_shape.type = tuple_shape.tuple_types[slot];
@@ -2258,7 +2263,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         rir::ValueId field_init_vals[MirStruct::kMaxFields]{};
         if (value.field_inits.len > MirStruct::kMaxFields)
             return frontend_error(FrontendError::TooManyItems, span);
-        for (i64 ii = 0; ii < value.field_inits.len; ii++) {
+        for (i64 ii = 0; ii < range_int{value.field_inits.len}.value(); ii++) {
             auto field_value = materialize_value(*value.field_inits[ii].value,
                                                  mir,
                                                  variant_infos,
@@ -2276,16 +2281,16 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!field_value) return core::make_unexpected(field_value.error());
             field_init_vals[ii] = field_value.value();
         }
-        for (i64 fi = 0; fi < mir.structs[struct_index].fields.len; fi++) {
+        for (i64 fi = 0; fi < range_int{mir.structs[struct_index].fields.len}.value(); fi++) {
             const auto& field = mir.structs[struct_index].fields[fi];
             i64 init_index = value.field_inits.len;
-            for (i64 ii = 0; ii < value.field_inits.len; ii++) {
+            for (i64 ii = 0; ii < range_int{value.field_inits.len}.value(); ii++) {
                 if (value.field_inits[ii].name.eq(field.name)) {
                     init_index = ii;
                     break;
                 }
             }
-            if (init_index == value.field_inits.len)
+            if (init_index == range_int{value.field_inits.len}.value())
                 return frontend_error(FrontendError::UnsupportedSyntax, span, field.name);
             field_vals[fi] = field_init_vals[init_index];
             if (decoding) {
@@ -3073,7 +3078,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         // ordinary eager initializers.  Materialize them even when the
         // caller only observes the fallback/error state; otherwise checked
         // arithmetic hidden in an unused field disappears.
-        for (i64 i = 0; i < value.field_inits.len; ++i) {
+        for (i64 i = 0; i < range_int{value.field_inits.len}.value(); ++i) {
             auto field = materialize_value(*value.field_inits[i].value,
                                            mir,
                                            variant_infos,
@@ -3151,13 +3156,13 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (custom == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
             i64 field_index = custom->field_count;
-            for (i64 i = 0; i < custom->field_count; ++i) {
+            for (i64 i = 0; i < range_int{custom->field_count}.value(); ++i) {
                 if (custom->fields()[i].name.eq(value.str_value)) {
                     field_index = i;
                     break;
                 }
             }
-            if (field_index == custom->field_count)
+            if (field_index == range_int{custom->field_count}.value())
                 return frontend_error(FrontendError::UnsupportedSyntax, span, value.str_value);
             auto payload = b.emit_struct_field(lhs.value(),
                                                error_payload_field_name(),
@@ -3337,7 +3342,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 Str key{};
                 Str value{};
             } pairs[16]{};
-            for (i64 hi = 0; hi < metadata.headers.len; ++hi)
+            for (i64 hi = 0; hi < range_int{metadata.headers.len}.value(); ++hi)
                 pairs[hi] = {metadata.headers[hi].key, metadata.headers[hi].value};
             headers_idx = b.intern_response_headers(pairs, metadata.headers.len);
             if (headers_idx == 0) return frontend_error(FrontendError::OutOfMemory, span);
@@ -4381,7 +4386,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                        span,
                                        value.kind == MirValueKind::Lt);
     }
-    if (value.local_index >= local_count)
+    if (range_int{value.local_index}.value() >= local_count)
         return frontend_error(FrontendError::UnsupportedSyntax, span);
     return locals[value.local_index];
 }
@@ -4404,7 +4409,7 @@ static FrontendResult<rir::ValueId> materialize_local_init(
     Str func_name,
     Str source_name,
     RaceLoweringContext* race_ctx) {
-    if (local_count < 0 || local_count > MirFunction::kMaxLocals)
+    if (local_count < 0 || local_count > range_constant<MirFunction::kMaxLocals>().value())
         return frontend_error(FrontendError::UnsupportedSyntax, local.span);
     const auto local_shape = resolved_shape(mir, local);
     auto make_inner_type = [&](const FlatMirShape& shape,
@@ -4520,7 +4525,9 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                     return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                 rir::ValueId custom_fields[MirStruct::kMaxFields]{};
                 bool field_set[MirStruct::kMaxFields]{};
-                for (i64 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len; ++fi) {
+                for (i64 fi = 0;
+                     fi < range_int{mir.structs[local.init.error_struct_index].fields.len}.value();
+                     ++fi) {
                     const auto& field = mir.structs[local.init.error_struct_index].fields[fi];
                     if (field.name.eq({"err", 3}) && field.is_error_type) {
                         custom_fields[fi] = error_val.value();
@@ -4531,10 +4538,12 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                 // Evaluate user fields in source order, then pack them into
                 // the declaration-order ABI layout below.  This matters for
                 // checked conversions and other observable initializers.
-                for (i64 ii = 0; ii < local.init.field_inits.len; ++ii) {
+                for (i64 ii = 0; ii < range_int{local.init.field_inits.len}.value(); ++ii) {
                     const auto& init = local.init.field_inits[ii];
                     i64 field_index = -1;
-                    for (i64 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len;
+                    for (i64 fi = 0;
+                         fi <
+                         range_int{mir.structs[local.init.error_struct_index].fields.len}.value();
                          ++fi) {
                         if (mir.structs[local.init.error_struct_index].fields[fi].name.eq(
                                 init.name)) {
@@ -4570,7 +4579,9 @@ static FrontendResult<rir::ValueId> materialize_local_init(
                     custom_fields[field_index] = field_value.value();
                     field_set[field_index] = true;
                 }
-                for (i64 fi = 0; fi < mir.structs[local.init.error_struct_index].fields.len; ++fi)
+                for (i64 fi = 0;
+                     fi < range_int{mir.structs[local.init.error_struct_index].fields.len}.value();
+                     ++fi)
                     if (!field_set[fi])
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
@@ -4712,7 +4723,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       i64 local_count,
                                       RaceLoweringContext* race_ctx,
                                       rir::ValueId* race_aggregate_out) {
-    if (local_count < 0 || local_count > MirFunction::kMaxLocals)
+    if (local_count < 0 || local_count > range_constant<MirFunction::kMaxLocals>().value())
         return frontend_error(FrontendError::UnsupportedSyntax, term.span);
     if (term.kind == MirTerminatorKind::Jump) {
         if (term.then_block >= fn->block_count)
@@ -4923,7 +4934,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
             !b.emit_resp_commit_headers({term.span.line, term.span.col}))
             return frontend_error(FrontendError::OutOfMemory, term.span);
         if (term.source_kind == MirTerminatorSourceKind::LocalRef) {
-            if (term.local_ref_index >= local_count)
+            if (range_int{term.local_ref_index}.value() >= local_count)
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
             // Runtime-value status doesn't carry a body literal today
             // (source syntax is `return <local>`, no response()
@@ -4939,7 +4950,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         // missing body ⇒ idx = 0 ⇒ runtime uses default status-reason.
         u16 body_idx = 0;
         if (term.response_body_local_index != 0xffffffffu) {
-            if (term.response_body_local_index >= local_count)
+            if (range_int{term.response_body_local_index}.value() >= local_count)
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
             if (!b.emit_resp_body(locals[term.response_body_local_index],
                                   {term.span.line, term.span.col}))
@@ -5263,7 +5274,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         return {};
     }
     if (term.kind == MirTerminatorKind::YieldHttpRace) {
-        if (term.yield_wait_index >= function.waits.len)
+        if (term.yield_wait_index >= range_int{function.waits.len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         const auto& wait = function.waits[term.yield_wait_index];
         if (wait.kind != WaitKind::HttpRace || wait.arm_count != 2)
@@ -5295,7 +5306,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                 wait.arms[arm].request_value_index,
                                 wait.arms[arm].timeout_value_index};
             for (i64 value = 0; value < 3; value++) {
-                if (ids[value] >= function.values.len)
+                if (ids[value] >= range_int{function.values.len}.value())
                     return frontend_error(FrontendError::UnsupportedSyntax, term.span);
                 auto materialized = materialize_value(function.values[ids[value]],
                                                       mir,
@@ -5580,7 +5591,7 @@ template <typename Predicate>
     if (value.rhs && mir_has_operation(*value.rhs, includes, next_depth)) return true;
     for (u32 i = 0; i < value.args.len; ++i)
         if (value.args[i] && mir_has_operation(*value.args[i], includes, next_depth)) return true;
-    for (i64 i = 0; i < value.field_inits.len; ++i) {
+    for (i64 i = 0; i < range_int{value.field_inits.len}.value(); ++i) {
         auto field = value.field_inits[i].value;
         if (field && mir_has_operation(*field, includes, next_depth)) return true;
     }
@@ -6023,7 +6034,7 @@ template <typename Predicate>
     bool struct_built[MirModule::kMaxStructs]{};
     auto build_user_struct = [&](i64 si) -> FrontendResult<bool> {
         range_int<0, range_constant<MirModule::kMaxStructs>().value()> index;
-        if (!index.try_set(si) || si >= mir.structs.len) return false;
+        if (!index.try_set(si) || si >= range_int{mir.structs.len}.value()) return false;
         if (struct_built[index.index()]) return true;
         if (!instance_fully_concrete(mir,
                                      mir.structs[index.index()].instance_type_arg_count,
@@ -6037,7 +6048,7 @@ template <typename Predicate>
             return true;
         }
         rir::FieldDef fields[MirStruct::kMaxFields]{};
-        for (i64 fi = 0; fi < mir.structs[index.index()].fields.len; fi++) {
+        for (i64 fi = 0; fi < range_int{mir.structs[index.index()].fields.len}.value(); fi++) {
             const auto& field = mir.structs[index.index()].fields[fi];
             const rir::Type* field_ty = nullptr;
             if (field.is_error_type) {
@@ -6111,7 +6122,7 @@ template <typename Predicate>
 
     auto build_variant_carrier = [&](i64 vi) -> FrontendResult<bool> {
         range_int<0, range_constant<MirModule::kMaxVariants>().value()> index;
-        if (!index.try_set(vi) || vi >= mir.variants.len) return false;
+        if (!index.try_set(vi) || vi >= range_int{mir.variants.len}.value()) return false;
         if (variant_built[index.index()]) return true;
         const bool has_tuple_payload = variant_has_tuple_payload[index.index()];
         const bool has_variant_payload = variant_has_variant_payload[index.index()];
@@ -6924,7 +6935,8 @@ template <typename Predicate>
             if (index.try_set(local_index)) ci.alias[index.index()] = true;
             for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
                 const auto& lc = mir.functions[i].locals[li];
-                if (lc.ref_index >= MirFunction::kMaxLocals || lc.ref_index == local_index)
+                if (lc.ref_index >= MirFunction::kMaxLocals ||
+                    range_int{lc.ref_index}.value() == local_index)
                     continue;
                 if (RecoveryScan::is_alias_copy_init(lc.init, ci)) {
                     ci.alias[lc.ref_index] = true;
@@ -6940,7 +6952,7 @@ template <typename Predicate>
         };
         auto is_dominating_recovery = [&](i64 bi, const RecoveryScan::CarrierInfo& ci) -> bool {
             range_int<0, range_constant<MirFunction::kMaxBlocks>().value()> index;
-            if (!index.try_set(bi) || bi >= mir.functions[i].blocks.len ||
+            if (!index.try_set(bi) || bi >= range_int{mir.functions[i].blocks.len}.value() ||
                 !linearly_dominated[index.index()])
                 return false;
             const auto& term = mir.functions[i].blocks[index.index()].term;
@@ -6961,7 +6973,8 @@ template <typename Predicate>
             for (i64 bi = 0; bi < kMaxBlocks; bi++) memo[bi] = -1;
             auto rec = [&](auto&& self, i64 bi) -> bool {
                 range_int<0, range_constant<MirFunction::kMaxBlocks>().value()> index;
-                if (!index.try_set(bi) || bi >= mir.functions[i].blocks.len) return false;
+                if (!index.try_set(bi) || bi >= range_int{mir.functions[i].blocks.len}.value())
+                    return false;
                 if (memo[index.index()] != -1) return memo[index.index()] == 1;
                 memo[index.index()] = 0;  // revisit-while-computing reads as false
                 const auto& block = mir.functions[i].blocks[index.index()];
@@ -7208,7 +7221,7 @@ template <typename Predicate>
             }
         }
         bool checked_locals = false;
-        for (i64 j = 0; j < mir.functions[i].locals.len; ++j)
+        for (i64 j = 0; j < range_int{mir.functions[i].locals.len}.value(); ++j)
             checked_locals |= mir_has_checked_arithmetic(mir.functions[i].locals[j].init);
         const bool checked_wait_locals = checked_locals && mir.functions[i].waits.len != 0;
         const bool lexical_checks =
@@ -7216,13 +7229,14 @@ template <typename Predicate>
         const bool has_error_prelude = error_local_count != 0 && !lexical_checks;
         bool has_action_managed_local = false;
         bool action_managed_local_ref[MirFunction::kMaxLocals]{};
-        for (i64 abi = 0; abi < mir.functions[i].blocks.len; ++abi) {
-            for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi) {
+        for (i64 abi = 0; abi < range_int{mir.functions[i].blocks.len}.value(); ++abi) {
+            for (i64 xi = 0; xi < range_int{mir.functions[i].blocks[abi].actions.len}.value();
+                 ++xi) {
                 const auto& action = mir.functions[i].blocks[abi].actions[xi];
                 if (action.kind == MirBlock::Action::Kind::Bind && action.local_slot >= 0) {
                     has_action_managed_local = true;
                     if (action.local_ref_index >= 0 &&
-                        action.local_ref_index < MirFunction::kMaxLocals)
+                        action.local_ref_index < range_constant<MirFunction::kMaxLocals>().value())
                         action_managed_local_ref[action.local_ref_index] = true;
                 }
             }
@@ -7547,16 +7561,20 @@ template <typename Predicate>
         b.set_insert_point(fn.value(), has_error_prelude ? prelude_block : block_ids[0]);
 
         rir::ValueId local_vals[MirFunction::kMaxLocals]{};
-        for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+        for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
             if (action_managed_local_ref[li]) local_vals[li] = rir::kNoValue;
         for (u32 li = 0; li < mir.functions[i].locals.len; li++) {
             if (lexical_locals) continue;
             bool action_managed = false;
-            for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
-                for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
+            for (i64 abi = 0;
+                 abi < range_int{mir.functions[i].blocks.len}.value() && !action_managed;
+                 ++abi)
+                for (i64 xi = 0; xi < range_int{mir.functions[i].blocks[abi].actions.len}.value();
+                     ++xi)
                     if (mir.functions[i].blocks[abi].actions[xi].kind ==
                             MirBlock::Action::Kind::Bind &&
-                        mir.functions[i].blocks[abi].actions[xi].local_slot == li)
+                        mir.functions[i].blocks[abi].actions[xi].local_slot ==
+                            range_int{li}.value())
                         action_managed = true;
             if (action_managed) continue;
             auto val = materialize_local_init(mir.functions[i].locals[li],
@@ -7583,10 +7601,10 @@ template <typename Predicate>
         }
 
         bool has_cfg_state = false;
-        for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+        for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
             if (mir.functions[i].locals[li].is_mutable) has_cfg_state = true;
         }
-        for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) {
+        for (i64 bi = 0; bi < range_int{mir.functions[i].blocks.len}.value(); ++bi) {
             const auto& blk = mir.functions[i].blocks[bi];
             if (blk.assigns.len != 0 || blk.term.kind == MirTerminatorKind::Jump ||
                 blk.term.kind == MirTerminatorKind::LoopHeader)
@@ -7683,10 +7701,11 @@ template <typename Predicate>
 
         rir::ValueId block_end_locals[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
         rir::BlockId rir_exit_block[MirFunction::kMaxBlocks]{};
-        for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi)
-            for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+        for (i64 bi = 0; bi < range_int{mir.functions[i].blocks.len}.value(); ++bi)
+            for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                 if (action_managed_local_ref[li]) block_end_locals[bi][li] = rir::kNoValue;
-        for (i64 bi = 0; bi < mir.functions[i].blocks.len; ++bi) rir_exit_block[bi] = block_ids[bi];
+        for (i64 bi = 0; bi < range_int{mir.functions[i].blocks.len}.value(); ++bi)
+            rir_exit_block[bi] = block_ids[bi];
 
         using CfgSlots = checked_index_range<MirFunction::kMaxBlocks>;
         using CfgSlot = CfgSlots::index_type;
@@ -7710,8 +7729,9 @@ template <typename Predicate>
         };
         CfgPreds preds[MirFunction::kMaxBlocks]{};
         rir::BlockId edge_target[MirFunction::kMaxBlocks][MirFunction::kMaxBlocks]{};
-        for (i64 a = 0; a < mir.functions[i].blocks.len; ++a)
-            for (i64 c = 0; c < mir.functions[i].blocks.len; ++c) edge_target[a][c] = block_ids[c];
+        for (i64 a = 0; a < range_int{mir.functions[i].blocks.len}.value(); ++a)
+            for (i64 c = 0; c < range_int{mir.functions[i].blocks.len}.value(); ++c)
+                edge_target[a][c] = block_ids[c];
 
         rir::ValueId loop_iter_phi[MirFunction::kMaxBlocks]{};
         i64 loop_iter_phi_inst[MirFunction::kMaxBlocks]{};
@@ -7722,10 +7742,10 @@ template <typename Predicate>
         bool loop_bounds_snapshotted[MirFunction::kMaxBlocks]{};
         rir::ValueId loop_var_phi[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
         i64 loop_var_phi_inst[MirFunction::kMaxBlocks][MirFunction::kMaxLocals]{};
-        for (i64 hi = 0; hi < MirFunction::kMaxBlocks; ++hi) {
+        for (i64 hi = 0; hi < range_constant<MirFunction::kMaxBlocks>().value(); ++hi) {
             loop_iter_phi[hi] = rir::kNoValue;
             loop_iter_phi_inst[hi] = -1;
-            for (i64 li = 0; li < MirFunction::kMaxLocals; ++li) {
+            for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li) {
                 loop_var_phi[hi][li] = rir::kNoValue;
                 loop_var_phi_inst[hi][li] = -1;
             }
@@ -7828,16 +7848,16 @@ template <typename Predicate>
         auto restore_cfg_state = [&](i64 bi) -> FrontendResult<void> {
             if (preds[bi].count == 1) {
                 const auto p0 = preds[bi].list[0];
-                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                     local_vals[li] = p0.at(block_end_locals)[li];
             } else if (preds[bi].count == 2) {
                 const auto p0 = preds[bi].list[0];
                 const auto p1 = preds[bi].list[1];
                 const rir::SourceLoc loc{mir.functions[i].blocks[bi].term.span.line,
                                          mir.functions[i].blocks[bi].term.span.col};
-                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                     local_vals[li] = p0.at(block_end_locals)[li];
-                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     const rir::ValueId v0 = p0.at(block_end_locals)[ref];
@@ -7871,9 +7891,9 @@ template <typename Predicate>
                                                      : tr.pred_a_idx.at(block_end_locals);
                     const rir::ValueId* vals_b = tr.pred_b_idx.at(block_end_locals);
                     auto& slot_locals = slot.at(tramp_locals);
-                    for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                    for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                         slot_locals[li] = vals_a[li];
-                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                         if (!mir.functions[i].locals[li].is_mutable) continue;
                         const i64 ref = mir.functions[i].locals[li].ref_index;
                         if (vals_a[ref] != vals_b[ref]) {
@@ -7897,8 +7917,9 @@ template <typename Predicate>
                 const auto last_pred = last_pred_slot.at(preds[bi].list);
                 const rir::ValueId* vals_a = join.last.at(tramp_locals);
                 const rir::ValueId* vals_b = last_pred.at(block_end_locals);
-                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li) local_vals[li] = vals_a[li];
-                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
+                    local_vals[li] = vals_a[li];
+                for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (vals_a[ref] != vals_b[ref]) {
@@ -7919,7 +7940,7 @@ template <typename Predicate>
         auto record_rir_exit_block = [&](i64 bi) {
             rir_exit_block[bi] = b.cur_block_id;
             if (!has_cfg_state) return;
-            for (i64 hi = 0; hi < mir.functions[i].blocks.len; ++hi) {
+            for (i64 hi = 0; hi < range_int{mir.functions[i].blocks.len}.value(); ++hi) {
                 const auto& header_term = mir.functions[i].blocks[hi].term;
                 if (header_term.kind != MirTerminatorKind::LoopHeader ||
                     header_term.latch_block != bi)
@@ -7928,7 +7949,7 @@ template <typename Predicate>
                 if (loop_iter_phi_inst[hi] >= 0)
                     header_block.insts[loop_iter_phi_inst[hi]].imm.block_targets[1] =
                         rir_exit_block[bi];
-                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (loop_var_phi_inst[hi][ref] >= 0)
                         header_block.insts[loop_var_phi_inst[hi][ref]].imm.block_targets[1] =
@@ -8069,7 +8090,7 @@ template <typename Predicate>
                     break;
                 }
                 if (is_resume_block) {
-                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                         const auto& local = mir.functions[i].locals[li];
                         const bool declared_before_wait = local.span.start < current_wait.start;
                         if (frame_slots[li] != 0 || !declared_before_wait ||
@@ -8103,8 +8124,12 @@ template <typename Predicate>
                     const auto li = next_local;
                     if (local_blocks[li.index()] != bi) continue;
                     bool action_managed = false;
-                    for (i64 abi = 0; abi < mir.functions[i].blocks.len && !action_managed; ++abi)
-                        for (i64 xi = 0; xi < mir.functions[i].blocks[abi].actions.len; ++xi)
+                    for (i64 abi = 0;
+                         abi < range_int{mir.functions[i].blocks.len}.value() && !action_managed;
+                         ++abi)
+                        for (i64 xi = 0;
+                             xi < range_int{mir.functions[i].blocks[abi].actions.len}.value();
+                             ++xi)
                             if (mir.functions[i].blocks[abi].actions[xi].kind ==
                                     MirBlock::Action::Kind::Bind &&
                                 mir.functions[i].blocks[abi].actions[xi].local_slot == li)
@@ -8160,7 +8185,7 @@ template <typename Predicate>
                 const auto& predecessors = preds[bi].list;
                 const auto pre_idx =
                     predecessors[0] != term.latch_block ? predecessors[0] : predecessors[1];
-                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                     local_vals[li] = pre_idx.at(block_end_locals)[li];
                 const bool is_int =
                     term.lhs.type == MirTypeKind::Int || term.rhs.type == MirTypeKind::Int;
@@ -8184,7 +8209,7 @@ template <typename Predicate>
                 loop_iter_phi_inst[bi] = b.cur_func->values[iter_phi_res.value().id].def_inst;
                 loop_is_i64[bi] = is_i64;
                 loop_is_int[bi] = is_int;
-                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                     if (!mir.functions[i].locals[li].is_mutable) continue;
                     const i64 ref = mir.functions[i].locals[li].ref_index;
                     if (local_vals[ref] == rir::kNoValue) continue;
@@ -8384,7 +8409,7 @@ template <typename Predicate>
                     return frontend_error(FrontendError::OutOfMemory, term.span);
                 }
                 record_rir_exit_block(bi);
-                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                     block_end_locals[bi][li] = local_vals[li];
                 continue;
             }
@@ -8393,7 +8418,8 @@ template <typename Predicate>
                                              const MirLocal* target,
                                              i64 value_index,
                                              Span span) -> FrontendResult<void> {
-                if (value_index < 0 || value_index >= mir.functions[i].values.len)
+                if (value_index < 0 ||
+                    value_index >= range_int{mir.functions[i].values.len}.value())
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
                 const auto& rhs = mir.functions[i].values[value_index];
                 FrontendResult<rir::ValueId> emitted = [&]() -> FrontendResult<rir::ValueId> {
@@ -8440,20 +8466,22 @@ template <typename Predicate>
                 }
                 return {};
             };
-            for (i64 xi = 0; xi < mir.functions[i].blocks[bi].actions.len; ++xi) {
+            for (i64 xi = 0; xi < range_int{mir.functions[i].blocks[bi].actions.len}.value();
+                 ++xi) {
                 const auto& action = mir.functions[i].blocks[bi].actions[xi];
                 if (action.local_ref_index < 0 ||
-                    action.local_ref_index >= MirFunction::kMaxLocals || action.local_slot < -1 ||
-                    action.local_slot >= mir.functions[i].locals.len ||
+                    action.local_ref_index >= range_constant<MirFunction::kMaxLocals>().value() ||
+                    action.local_slot < -1 ||
+                    action.local_slot >= range_int{mir.functions[i].locals.len}.value() ||
                     (action.local_slot < 0 &&
                      (action.value_index < 0 ||
-                      action.value_index >= mir.functions[i].values.len))) {
+                      action.value_index >= range_int{mir.functions[i].values.len}.value()))) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, action.span);
                 }
                 const MirLocal* target =
                     action.local_slot >= 0 ? &mir.functions[i].locals[action.local_slot] : nullptr;
-                if (target && target->ref_index != action.local_ref_index) {
+                if (target && range_int{target->ref_index}.value() != action.local_ref_index) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, action.span);
                 }
@@ -8474,7 +8502,7 @@ template <typename Predicate>
                         race_local.variant_index = init.variant_index;
                         race_local.struct_index = init.struct_index;
                         race_local.tuple_len = init.tuple_len;
-                        for (i64 ti = 0; ti < init.tuple_len; ++ti) {
+                        for (i64 ti = 0; ti < range_int{init.tuple_len}.value(); ++ti) {
                             race_local.tuple_types[ti] = init.tuple_types[ti];
                             race_local.tuple_variant_indices[ti] = init.tuple_variant_indices[ti];
                             race_local.tuple_struct_indices[ti] = init.tuple_struct_indices[ti];
@@ -8526,17 +8554,18 @@ template <typename Predicate>
                 }
             }
             for (i64 ai = 0; mir.functions[i].blocks[bi].actions.len == 0 &&
-                             ai < mir.functions[i].blocks[bi].assigns.len;
+                             ai < range_int{mir.functions[i].blocks[bi].assigns.len}.value();
                  ++ai) {
                 const auto& assign = mir.functions[i].blocks[bi].assigns[ai];
-                if (assign.value_index >= mir.functions[i].values.len ||
-                    assign.local_ref_index >= MirFunction::kMaxLocals) {
+                if (assign.value_index >= range_int{mir.functions[i].values.len}.value() ||
+                    assign.local_ref_index >= range_constant<MirFunction::kMaxLocals>().value()) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, assign.span);
                 }
                 const MirLocal* target = nullptr;
-                for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
-                    if (mir.functions[i].locals[li].ref_index == assign.local_ref_index) {
+                for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
+                    if (range_int{mir.functions[i].locals[li].ref_index}.value() ==
+                        assign.local_ref_index) {
                         target = &mir.functions[i].locals[li];
                         break;
                     }
@@ -8631,7 +8660,8 @@ template <typename Predicate>
                     bterm.then_block < mir.functions[i].blocks.len &&
                     mir.functions[i].blocks[bterm.then_block].term.kind ==
                         MirTerminatorKind::LoopHeader &&
-                    mir.functions[i].blocks[bterm.then_block].term.latch_block != bi) {
+                    mir.functions[i].blocks[bterm.then_block].term.latch_block !=
+                        range_int{bi}.value()) {
                     const i64 header = bterm.then_block;
                     const auto& loop = mir.functions[i].blocks[header].term;
                     auto start = materialize_value(loop.lhs,
@@ -8696,13 +8726,14 @@ template <typename Predicate>
                     loop_end_snapshot[header] = canonical_end.value();
                     loop_bounds_snapshotted[header] = true;
                 }
-                for (i64 li = 0; li < MirFunction::kMaxLocals; ++li)
+                for (i64 li = 0; li < range_constant<MirFunction::kMaxLocals>().value(); ++li)
                     block_end_locals[bi][li] = local_vals[li];
                 if (bterm.kind == MirTerminatorKind::Jump &&
                     bterm.then_block < mir.functions[i].blocks.len &&
                     mir.functions[i].blocks[bterm.then_block].term.kind ==
                         MirTerminatorKind::LoopHeader &&
-                    mir.functions[i].blocks[bterm.then_block].term.latch_block == bi) {
+                    mir.functions[i].blocks[bterm.then_block].term.latch_block ==
+                        range_int{bi}.value()) {
                     const i64 h = bterm.then_block;
                     const rir::SourceLoc loc{bterm.span.line, bterm.span.col};
                     auto one_c = loop_is_int[h]   ? b.emit_integer(rir::TypeKind::Int, 1, loc)
@@ -8717,7 +8748,7 @@ template <typename Predicate>
                     }
                     fn.value()->blocks[block_ids[h].id].insts[loop_iter_phi_inst[h]].operands[1] =
                         iter_next.value();
-                    for (i64 li = 0; li < mir.functions[i].locals.len; ++li) {
+                    for (i64 li = 0; li < range_int{mir.functions[i].locals.len}.value(); ++li) {
                         if (!mir.functions[i].locals[li].is_mutable) continue;
                         const i64 ref = mir.functions[i].locals[li].ref_index;
                         if (loop_var_phi_inst[h][ref] < 0) continue;
@@ -8756,7 +8787,8 @@ template <typename Predicate>
                 MirFunction::kMaxLocals,
                 &race_ctx,
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::YieldHttpRace &&
-                        mir.functions[i].blocks[bi].term.yield_wait_index < MirFunction::kMaxWaits
+                        mir.functions[i].blocks[bi].term.yield_wait_index <
+                            range_constant<MirFunction::kMaxWaits>().value()
                     ? &race_ctx.waits[mir.functions[i].blocks[bi].term.yield_wait_index].aggregate
                     : nullptr);
             if (!emitted) {
@@ -8765,7 +8797,7 @@ template <typename Predicate>
             }
             const auto& lowered_term = mir.functions[i].blocks[bi].term;
             if (lowered_term.kind == MirTerminatorKind::YieldHttpRace &&
-                lowered_term.yield_wait_index < mir.functions[i].waits.len &&
+                lowered_term.yield_wait_index < range_int{mir.functions[i].waits.len}.value() &&
                 race_ctx.waits[lowered_term.yield_wait_index].resume_gate != rir::kNoBlock) {
                 auto& race = race_ctx.waits[lowered_term.yield_wait_index];
                 if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock) {
@@ -8795,7 +8827,7 @@ template <typename Predicate>
                 mir.functions[i].blocks[bi].term.kind == MirTerminatorKind::Jump)
                 record_rir_exit_block(bi);
         }
-        for (i64 wi = 0; wi < mir.functions[i].waits.len; ++wi) {
+        for (i64 wi = 0; wi < range_int{mir.functions[i].waits.len}.value(); ++wi) {
             auto& race = race_ctx.waits[wi];
             if (race.resume_gate == rir::kNoBlock) continue;
             if (race.aggregate == rir::kNoValue || race.continuation == rir::kNoBlock ||

@@ -4,6 +4,7 @@
 #include "rut/common/forward_preflight.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/range_int.h"
 #include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/response_policy.h"
@@ -83,8 +84,11 @@ enum class TypeKind : u8 {
 };
 
 [[nodiscard]] constexpr bool persistent_scalar_fits(i64 slot, TypeKind kind) {
-    return (kind == TypeKind::Bool || integer_bits(kind)) && slot >= kPersistentLocalSlotBase &&
-           slot < kMaxJitHandlerSlots - (kind == TypeKind::Int ? 1u : 0u);
+    return (kind == TypeKind::Bool || integer_bits(kind)) &&
+           slot >= range_constant<kPersistentLocalSlotBase>().value() &&
+           slot < (kind == TypeKind::Int
+                       ? (range_constant<kMaxJitHandlerSlots>() - range_constant<1>()).value()
+                       : range_constant<kMaxJitHandlerSlots>().value());
 }
 
 // Type is arena-allocated and immutable once created.

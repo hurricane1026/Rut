@@ -67,7 +67,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
                                               0x0d, 0x0a, 0x53, 0x4d, 0x0d, 0x0a, 0x0d, 0x0a};
 
 [[nodiscard]] ParseStatus parse_frame_header(const u8* buf, i64 len, Http2FrameHeader* out) {
-    if (len < kFrameHeaderSize) return ParseStatus::Incomplete;
+    if (len < range_constant<kFrameHeaderSize>().value()) return ParseStatus::Incomplete;
     out->length = read_u24(buf);
     out->type = buf[3];
     out->flags = buf[4];
@@ -85,11 +85,12 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 }
 
 [[nodiscard]] ParseStatus match_client_preface(const u8* buf, i64 len) {
-    const i64 kCmp = len < kClientPrefaceLen ? len : kClientPrefaceLen;
+    constexpr i64 kPrefaceLen = range_constant<kClientPrefaceLen>().value();
+    const i64 kCmp = len < kPrefaceLen ? len : kPrefaceLen;
     for (i64 i = 0; i < kCmp; i++) {
         if (buf[i] != kClientPreface[i]) return ParseStatus::Error;
     }
-    if (len < kClientPrefaceLen) return ParseStatus::Incomplete;
+    if (len < kPrefaceLen) return ParseStatus::Incomplete;
     return ParseStatus::Complete;
 }
 

@@ -603,7 +603,7 @@ namespace {
                 return false;
             }
             const u64 kOutputSize = (prefix_len + decoded_len + suffix_len).to_u64();
-            if (kOutputSize <= kWsMaxMessageCapacity &&
+            if (kOutputSize <= range_constant<kWsMaxMessageCapacity>().to_u64() &&
                 (max_size == 0 || kOutputSize <= max_size)) {
                 emitted = emit_frame(out,
                                      out_cap,
@@ -654,7 +654,8 @@ namespace {
             return false;
         }
         const u64 kOutputSize = (prefix_len + lexeme_len + suffix_len).to_u64();
-        if (kOutputSize <= kWsMaxMessageCapacity && (max_size == 0 || kOutputSize <= max_size)) {
+        if (kOutputSize <= range_constant<kWsMaxMessageCapacity>().to_u64() &&
+            (max_size == 0 || kOutputSize <= max_size)) {
             emitted = emit_frame(out,
                                  out_cap,
                                  produced,
@@ -694,7 +695,8 @@ namespace {
     if (!ws_buffered_length(prefix, &prefix_len) || !ws_buffered_length(suffix, &suffix_len))
         return false;
     const u64 kOutputSize = (prefix_len + physical_serialized_len + suffix_len).to_u64();
-    if (kOutputSize > kWsMaxMessageCapacity || (max_size != 0 && kOutputSize > max_size))
+    if (kOutputSize > range_constant<kWsMaxMessageCapacity>().to_u64() ||
+        (max_size != 0 && kOutputSize > max_size))
         return false;
     return emit_frame(out,
                       out_cap,
@@ -740,12 +742,13 @@ bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
             ? (rewrite.prefix.ptr || rewrite.prefix.len.value() == 0) &&
                   (rewrite.suffix.ptr || rewrite.suffix.len.value() == 0)
             : ws_valid_text_payload(rewrite.prefix) && ws_valid_text_payload(rewrite.suffix);
-    return kSourceValid && literal_size <= kWsMaxMessageCapacity &&
+    return kSourceValid && literal_size <= range_constant<kWsMaxMessageCapacity>().to_u64() &&
            (max_size == 0 || literal_size <= max_size) && kPayloadValid;
 }
 
 bool ws_valid_close_reason(Str reason) {
-    return reason.len.value() <= kWsMaxCloseReasonBytes && ws_valid_text_payload(reason);
+    return reason.len.value() <= range_constant<kWsMaxCloseReasonBytes>().value() &&
+           ws_valid_text_payload(reason);
 }
 
 bool WsClosePayload::assign(u16 status, Str text) {
@@ -1064,12 +1067,12 @@ WsInspectStatus ws_inspect(WsInspector& st,
         TextPolicyIndex text_index;
         const bool policy_close = close_index.try_set(
             (action_code - range_int{std::to_underlying(WsFrameAction::ClosePolicy0)}).value());
-        if (policy_close && close_index.value() >= st.close_policy_count)
+        if (policy_close && close_index.value() >= range_int{st.close_policy_count}.value())
             return WsInspectStatus::Error;
         const bool policy_forward = text_index.try_set(
             (action_code - range_int{std::to_underlying(WsFrameAction::ForwardTextPolicy0)})
                 .value());
-        if (policy_forward && text_index.value() >= st.forward_text_count)
+        if (policy_forward && text_index.value() >= range_int{st.forward_text_count}.value())
             return WsInspectStatus::Error;
 #if RUT_ENABLE_WEBSOCKET
         const i64 kOutputBegin = *produced;
@@ -1347,7 +1350,8 @@ WsClosingRead ws_read_closing(
 
 [[nodiscard]] i64 ws_emit_pong_frame(
     u8* out, i64 out_cap, bool masked, const u64& mask_rng, const u8* payload, i64 len) {
-    if (len < 0 || len > kWsMaxControlPayload || (!payload && len)) return 0;
+    if (len < 0 || len > range_constant<kWsMaxControlPayload>().value() || (!payload && len))
+        return 0;
     i64 produced = 0;
     if (!emit_frame(out,
                     out_cap,

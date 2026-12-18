@@ -1,5 +1,6 @@
 #include "rut/runtime/jwt_es256.h"
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/ec_public_key.h"
 #include "rut/runtime/json.h"
@@ -87,7 +88,7 @@ struct Publication {
     *payload_len = 0;
     selected_kid = {};
     Publication publication{document};
-    if (required_type.len.value() > kMaxEs256TypeBytes ||
+    if (required_type.len.value() > range_constant<kMaxEs256TypeBytes>().value() ||
         (required_type.len.value() && !required_type.ptr))
         return false;
     for (i64 i = 0; i < required_type.len.value(); ++i)

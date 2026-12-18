@@ -20,6 +20,7 @@
 // fast loopback peer's next flight could overwrite a flight the kernel is still
 // sending.
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/connection.h"
@@ -692,7 +693,7 @@ void tls_process(Self* loop, Connection& c) {
             if (saw_close_notify && c.is_ws_terminate && c.ws_closing &&
                 c.tls_pending_on_recv == &on_ws_client_recv<Self>) {
                 c.ws_client_eof = true;
-                if (c.recv_buf.len() <= kBefore) {
+                if (range_int{c.recv_buf.len()}.value() <= kBefore) {
                     if (kHasControlOutput && !tls_ensure_draining<Self>(loop, c)) {
                         loop->close_conn(c);
                         return;
@@ -705,7 +706,7 @@ void tls_process(Self* loop, Connection& c) {
                 }
             }
         }
-        if (c.recv_buf.len() <= kBefore) {
+        if (range_int{c.recv_buf.len()}.value() <= kBefore) {
             if (kConsumed > 0 && c.tls_pending_on_recv == &tls_resume_pending_send_recv<Self>) {
                 tls_resume_pending_send_recv<Self>(loop, c, {});
                 return;

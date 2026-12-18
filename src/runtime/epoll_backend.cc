@@ -706,8 +706,8 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
     range_int<0, kMaxConnectionCapacity> id;
     range_int<0, __int128_t{INT32_MAX} + 1> bytes;
     range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> owner;
-    if (!id.try_set(connection) || connection >= connection_capacity || !bytes.try_set(length) ||
-        !owner.try_set(episode))
+    if (!id.try_set(connection) || id.value() >= range_int{connection_capacity}.value() ||
+        !bytes.try_set(length) || !owner.try_set(episode))
         return false;
     const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
     const auto len = bytes.to<decltype(SendState::remaining)>();
@@ -857,7 +857,8 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     decltype(Connection::fd) fd, i64 connection, const u8* buf, i64 length, bool more_follows) {
     range_int<0, kMaxConnectionCapacity> id;
     range_int<0, __int128_t{INT32_MAX} + 1> bytes;
-    if (!id.try_set(connection) || connection >= connection_capacity || !bytes.try_set(length))
+    if (!id.try_set(connection) || id.value() >= range_int{connection_capacity}.value() ||
+        !bytes.try_set(length))
         return false;
     const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
     const auto len = bytes.to<decltype(SendState::remaining)>();
@@ -1102,8 +1103,8 @@ bool EpollBackend::add_tls_shutdown(Connection& c) {
     range_int<0, kMaxConnectionCapacity> id;
     range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> owner;
     socklen_t native_length = 0;
-    if (!id.try_set(connection) || connection >= connection_capacity || !owner.try_set(episode) ||
-        !range_int{address_length}.try_to_unsigned(&native_length))
+    if (!id.try_set(connection) || id.value() >= range_int{connection_capacity}.value() ||
+        !owner.try_set(episode) || !range_int{address_length}.try_to_unsigned(&native_length))
         return false;
     const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
     const auto upstream_episode = owner.to<decltype(IoEvent::upstream_episode)>();
@@ -1215,7 +1216,7 @@ void EpollBackend::cancel_accept() {
             if (io_event_is_upstream(candidate.type) &&
                 (candidate.conn_id >= connection_capacity ||
                  active_upstream_episode[candidate.conn_id] != candidate.upstream_episode ||
-                 conns == nullptr || candidate.conn_id >= max_conns ||
+                 conns == nullptr || range_int{candidate.conn_id}.value() >= max_conns ||
                  conns[candidate.conn_id].upstream_episode != candidate.upstream_episode))
                 continue;
             events[0] = {};
@@ -1315,8 +1316,8 @@ void EpollBackend::cancel_accept() {
         // them before touching maps, socket state, connection buffers, or the
         // partial-send state; a malformed/stale record is simply consumed.
         if (io_event_uses_upstream_episode(type) &&
-            (conns == nullptr || conn_id >= max_conns || conn_id >= connection_capacity ||
-             !valid_upstream_episode(upstream_episode) ||
+            (conns == nullptr || range_int{conn_id}.value() >= max_conns ||
+             conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode) ||
              conns[conn_id].upstream_episode != upstream_episode ||
              active_upstream_episode[conn_id] != upstream_episode))
             continue;
@@ -1412,8 +1413,8 @@ void EpollBackend::cancel_accept() {
             continue;
         } else if (send_ready) {
             goto handle_epollout;
-        } else if (type == IoEventType::Recv && conn_id < max_conns && conns != nullptr &&
-                   conns[conn_id].tls_active && (has_read || has_write)) {
+        } else if (type == IoEventType::Recv && range_int{conn_id}.value() < max_conns &&
+                   conns != nullptr && conns[conn_id].tls_active && (has_read || has_write)) {
             goto handle_epollin;
         } else if (has_read) {
         handle_epollin:
@@ -1424,7 +1425,7 @@ void EpollBackend::cancel_accept() {
                 fd = (recv_type == IoEventType::UpstreamRecv) ? upstream_fd_map[conn_id]
                                                               : downstream_fd_map[conn_id];
             }
-            if (fd < 0 || conn_id >= max_conns || conns == nullptr) continue;
+            if (fd < 0 || range_int{conn_id}.value() >= max_conns || conns == nullptr) continue;
 
             auto& conn = conns[conn_id];
             auto& buf =
@@ -1650,7 +1651,7 @@ void EpollBackend::cancel_accept() {
                                     upstream_episode);
                 continue;
             }
-            if (ss.tls && (conns == nullptr || conn_id >= max_conns)) continue;
+            if (ss.tls && (conns == nullptr || range_int{conn_id}.value() >= max_conns)) continue;
             if (ss.remaining == 0 || (!ss.src.valid() && !ss.tls_shutdown) || ss.fd < 0) {
                 // No outstanding send associated with this connection.
                 // Drop EPOLLOUT so a stale level-triggered wakeup cannot spin.
@@ -1778,7 +1779,8 @@ void EpollBackend::cancel_accept() {
                             break;
                         }
                         made_progress = true;
-                        if (ss.type == IoEventType::UpstreamSend && conns && conn_id < max_conns) {
+                        if (ss.type == IoEventType::UpstreamSend && conns &&
+                            range_int{conn_id}.value() < max_conns) {
                             Connection& c = conns[conn_id];
                             if ((c.upstream_write_idle_armed ||
                                  c.upstream_write_idle_expiry_pending) &&

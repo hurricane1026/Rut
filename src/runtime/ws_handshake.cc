@@ -136,7 +136,7 @@ struct CommaItems {
 
 [[nodiscard]] bool request_protocols_valid(const ParsedRequest& request, i64* out_canonical_len) {
     i64 canonical_len = 0;
-    for (i64 i = 0; i < request.header_count; i++) {
+    for (i64 i = 0; i < range_int{request.header_count}.value(); i++) {
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
         CommaItems items{header.value};
@@ -185,7 +185,7 @@ struct CommaItems {
     const i64 capacity = storage_capacity - kAcceptLength.value();
     u8* const offers = storage + kAcceptLength.index();
     i64 cursor = 0;
-    for (i64 i = 0; i < request.header_count; i++) {
+    for (i64 i = 0; i < range_int{request.header_count}.value(); i++) {
         const Header& header = request.headers[i];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
         const Str kValue = header.value;
@@ -304,7 +304,7 @@ bool ws_connection_list_contains(Str value, Str name) {
     bool version_seen = false;
     bool host_seen = false;
     Str version{};
-    for (i64 i = 0; i < request.header_count; ++i) {
+    for (i64 i = 0; i < range_int{request.header_count}.value(); ++i) {
         const auto& h = request.headers[i];
         if (name_is(h.name, "sec-websocket-version", 21)) {
             if (version_seen) return WsHandshakeRequestResult::BadRequest;
@@ -371,8 +371,9 @@ bool ws_connection_list_contains(Str value, Str name) {
     Str required_subprotocol,
     WsDeflateAgreement* downstream_deflate) {
     if (downstream_deflate) *downstream_deflate = {};
-    if (request == nullptr || header_len <= 0 || header_len > SlicePool::kSliceSize ||
-        storage_capacity < 0 || out_offers_len == nullptr ||
+    if (request == nullptr || header_len <= 0 ||
+        header_len > range_constant<SlicePool::kSliceSize>().value() || storage_capacity < 0 ||
+        out_offers_len == nullptr ||
         (storage != nullptr && storage_capacity < kAcceptCapacity.value()))
         return WsHandshakeRequestResult::BadRequest;
     *out_offers_len = 0;
@@ -380,7 +381,7 @@ bool ws_connection_list_contains(Str value, Str name) {
     ParsedRequest parsed{};
     parser.reset();
     if (parser.parse(request, header_len, &parsed) != ParseStatus::Complete ||
-        parser.header_end != header_len || parsed.method != HttpMethod::GET ||
+        range_int{parser.header_end}.value() != header_len || parsed.method != HttpMethod::GET ||
         parsed.version != HttpVersion::Http11 || parsed.path.ptr == nullptr ||
         parsed.path.len.value() == 0 || parsed.path.ptr[0] != '/' || !parsed.upgrade ||
         !parsed.has_upgrade_header || !parsed.upgrade_is_websocket || parsed.chunked ||
@@ -396,7 +397,7 @@ bool ws_connection_list_contains(Str value, Str name) {
     bool version_seen = false;
     Str key{};
     Str version{};
-    for (i64 i = 0; i < parsed.header_count; i++) {
+    for (i64 i = 0; i < range_int{parsed.header_count}.value(); i++) {
         const Header& header = parsed.headers[i];
         if (name_is(header.name, "host", 4)) {
             if (host_seen || trim_ows(header.value).len.value() == 0)
@@ -443,7 +444,7 @@ bool ws_connection_list_contains(Str value, Str name) {
         if (!ws_valid_subprotocol(required_subprotocol))
             return WsHandshakeRequestResult::BadRequest;
         bool offered = false;
-        for (i64 i = 0; i < parsed.header_count; i++) {
+        for (i64 i = 0; i < range_int{parsed.header_count}.value(); i++) {
             const Header& header = parsed.headers[i];
             if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
             CommaItems items{header.value};
@@ -491,7 +492,7 @@ bool ws_connection_list_contains(Str value, Str name) {
     bool upgrade_ok = false;
     bool connection_upgrade = false;
     bool protocol_ok = required_subprotocol.len.value() == 0;
-    for (i64 i = 0; i < response.header_count; i++) {
+    for (i64 i = 0; i < range_int{response.header_count}.value(); i++) {
         const Header& header = response.headers[i];
         if (name_is(header.name, "upgrade", 7)) {
             if (upgrade_seen) return false;
@@ -508,7 +509,7 @@ bool ws_connection_list_contains(Str value, Str name) {
             if (accept_seen) return false;
             accept_seen = true;
             const Str kValue = trim_ows(header.value);
-            if (kValue.len.value() != kWsHandshakeAcceptLength ||
+            if (kValue.len.value() != range_constant<kWsHandshakeAcceptLength>().value() ||
                 !rut_crypto_equal_v1(
                     reinterpret_cast<const u8*>(kValue.ptr), storage, kWsHandshakeAcceptLength))
                 return false;
@@ -559,7 +560,7 @@ bool ws_connection_list_contains(Str value, Str name) {
             " HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ")) ||
         !put({reinterpret_cast<const char*>(key), key_len}) || !put(lit_str("\r\n")))
         return 0;
-    for (i64 i = 0; i < request.header_count; ++i) {
+    for (i64 i = 0; i < range_int{request.header_count}.value(); ++i) {
         const auto& h = request.headers[i];
         if (name_is(h.name, "connection", 10) || name_is(h.name, "upgrade", 7) ||
             name_is(h.name, "sec-websocket-key", 17) || name_is(h.name, "sec-websocket-accept", 20))

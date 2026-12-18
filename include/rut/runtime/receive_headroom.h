@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/slice_pool.h"
 
@@ -10,7 +11,7 @@ namespace rut {
 template <typename Pool>
 [[nodiscard]] bool reserve_request_receive_headroom(Pool& pool, Connection& conn, i64 minimum) {
     if (minimum < 0) return false;
-    if (conn.recv_buf.write_avail() >= minimum) return true;
+    if (range_int{conn.recv_buf.write_avail()}.value() >= minimum) return true;
     const i64 used = conn.recv_buf.len();
     constexpr i64 kCapacity = SlicePool::kBulkSliceSize;
     if (minimum > kCapacity || used > kCapacity - minimum) return false;

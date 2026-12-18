@@ -103,7 +103,8 @@ struct SlicePool {
 
     [[nodiscard]] static constexpr i64 capacity_for_connections(i64 connections) {
         range_int<0, UINT32_MAX + 1LL> count;
-        if (!count.try_set(connections) || count.value() > UINT32_MAX / kSlicesPerConnection)
+        if (!count.try_set(connections) ||
+            count.value() > range_constant<UINT32_MAX / kSlicesPerConnection>().value())
             return 0;
         return count.scaled_by<kSlicesPerConnection>().value();
     }

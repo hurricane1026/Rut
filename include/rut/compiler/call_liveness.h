@@ -17,7 +17,7 @@ static constexpr i64 kCallLivenessWordRounding = kCallLivenessWordBits - 1;
 inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     range_int<0, kCallLivenessMaxValueCount + 1> value_count;
     if (!saved || !fn.values || !fn.blocks || !value_count.try_set(fn.value_count) ||
-        fn.block_count > kCallLivenessMaxBlockCount)
+        range_int{fn.block_count}.value() > kCallLivenessMaxBlockCount)
         return false;
     // Only cross-block values and values in call-containing blocks can cross
     // a suspension. Compact them before building the liveness bitsets; large
@@ -41,7 +41,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto& block = fn.blocks[b];
         bool call = false;
-        for (i64 i = 0; i < block.inst_count; ++i)
+        for (i64 i = 0; i < range_int{block.inst_count}.value(); ++i)
             call |= is_http_call(block.insts[i]) || is_http_race(block.insts[i]);
         for (u32 i = 0; i < block.inst_count; ++i) {
             const auto& inst = block.insts[i];
@@ -65,7 +65,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     const auto kCells = kWordCount * block_count;
     u32 cells = 0;
     if (!kCells.to(&cells)) return false;
-    if (cells > kCallLivenessMaxCells) return false;  // bounded compiler scratch, at most 256 MiB
+    if (range_int{cells}.value() > kCallLivenessMaxCells)
+        return false;  // bounded compiler scratch, at most 256 MiB
     auto* uses = arena.alloc_array<u64>(cells);
     auto* defs = arena.alloc_array<u64>(cells);
     auto* inputs = arena.alloc_array<u64>(cells);
@@ -141,7 +142,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             for (i64 edge = 0; edge < successors; ++edge) {
                 const i64 target = targets[edge];
                 range_int<0, kCallLivenessMaxBlockCount + 1> target_idx;
-                if (target < 0 || target >= fn.block_count || !target_idx.try_set(target))
+                if (target < 0 || target >= range_int{fn.block_count}.value() ||
+                    !target_idx.try_set(target))
                     return false;
                 const auto kTargetOffset = target_idx * kWordCount;
                 for (u32 w = 0; w < kWords; ++w) {

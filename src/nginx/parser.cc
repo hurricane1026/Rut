@@ -219,8 +219,8 @@ template <i64 MaxLen, i64 StartBegin, __int128_t StartEnd, i64 EndBegin, __int12
 }
 
 bool proxy_pass_uri_is_clean(Str uri) {
-    if (uri.ptr == nullptr || uri.len.value() == 0 || uri.len.value() > kMaxProxyPassUriLen ||
-        uri.ptr[0] != '/' ||
+    if (uri.ptr == nullptr || uri.len.value() == 0 ||
+        uri.len.value() > range_constant<kMaxProxyPassUriLen>().value() || uri.ptr[0] != '/' ||
         (uri.len.value() > 1 &&
          uri.ptr[(uri.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '/'))
         return false;
@@ -244,7 +244,8 @@ bool proxy_pass_uri_is_clean(Str uri) {
 
 bool proxy_location_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() == 0 ||
-        path.len.value() > kMaxProxyLocationPathLen || path.ptr[0] != '/' ||
+        path.len.value() > range_constant<kMaxProxyLocationPathLen>().value() ||
+        path.ptr[0] != '/' ||
         (path.len.value() > 1 &&
          path.ptr[(path.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '/'))
         return false;
@@ -268,7 +269,8 @@ bool proxy_location_path_is_clean(Str path) {
 
 bool exact_local_return_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() < 2 ||
-        path.len.value() > kMaxExactLocalReturnPathLen || path.ptr[0] != '/')
+        path.len.value() > range_constant<kMaxExactLocalReturnPathLen>().value() ||
+        path.ptr[0] != '/')
         return false;
 
     range_int<1, kMaxExactLocalReturnPathLen + 1> segment_start = kOne;
@@ -293,8 +295,8 @@ bool exact_local_return_path_is_clean(Str path) {
 }
 
 bool access_log_path_is_clean(Str path) {
-    if (path.ptr == nullptr || path.len.value() < 2u || path.len.value() > kMaxAccessLogPathLen ||
-        path.ptr[0] != '/' ||
+    if (path.ptr == nullptr || path.len.value() < 2 ||
+        path.len.value() > range_constant<kMaxAccessLogPathLen>().value() || path.ptr[0] != '/' ||
         path.ptr[(path.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] == '/' ||
         eq(path, "/dev/stderr", 11))
         return false;
@@ -706,7 +708,7 @@ private:
             // appears before log_format. The dedicated off spelling is the only
             // new leading form; all existing path diagnostics remain anchored at
             // the access_log directive.
-            if (cur_.kind == TokenKind::Word && cur_.text.len.value() > 0u &&
+            if (cur_.kind == TokenKind::Word && cur_.text.len.value() > 0 &&
                 cur_.text.ptr[0] == '/')
                 return unsupported(start, lit_str("expected one log_format before access_log"));
             return unsupported(cur_.span, lit_str("access_log off requires literal off"));
@@ -744,15 +746,20 @@ private:
         ListenerAddress address = ListenerAddress::IPv4Wildcard;
         u32 ipv4_host = 0;
         Str port_text = port.text;
-        if (port_text.len.value() >= sizeof(kIpv4WildcardPrefix) - 1u &&
+        if (port_text.len.value() >=
+                (range_constant<sizeof(kIpv4WildcardPrefix)>() - range_constant<1>()).value() &&
             port_text.slice(0, sizeof(kIpv4WildcardPrefix) - 1u).eq(lit_str(kIpv4WildcardPrefix))) {
             port_text = port_text.slice(sizeof(kIpv4WildcardPrefix) - 1u, port_text.len.value());
-        } else if (port_text.len.value() >= sizeof(kAsteriskWildcardPrefix) - 1u &&
+        } else if (port_text.len.value() >=
+                       (range_constant<sizeof(kAsteriskWildcardPrefix)>() - range_constant<1>())
+                           .value() &&
                    port_text.slice(0, sizeof(kAsteriskWildcardPrefix) - 1u)
                        .eq(lit_str(kAsteriskWildcardPrefix))) {
             port_text =
                 port_text.slice(sizeof(kAsteriskWildcardPrefix) - 1u, port_text.len.value());
-        } else if (port_text.len.value() >= sizeof(kExactLoopbackPrefix) - 1u &&
+        } else if (port_text.len.value() >=
+                       (range_constant<sizeof(kExactLoopbackPrefix)>() - range_constant<1>())
+                           .value() &&
                    port_text.slice(0, sizeof(kExactLoopbackPrefix) - 1u)
                        .eq(lit_str(kExactLoopbackPrefix))) {
             address = ListenerAddress::IPv4Exact;
@@ -1314,7 +1321,7 @@ private:
     enum class UrlParseStatus : u8 { Ok, InvalidInteger, InvalidUri, Unsupported };
 
     static bool parser_proxy_pass_replacement_uri_is_modeled(Str uri) {
-        return (uri.ptr != nullptr && uri.len.value() == 2u && uri.ptr[0] == '/' &&
+        return (uri.ptr != nullptr && uri.len.value() == 2 && uri.ptr[0] == '/' &&
                 uri.ptr[1] == '?') ||
                proxy_pass_replacement_uri_is_clean(uri);
     }
@@ -1389,7 +1396,8 @@ private:
 bool proxy_pass_replacement_uri_is_clean(Str uri) {
     // Preserve the existing path-only grammar and validation branch unchanged.
     if (proxy_pass_uri_is_clean(uri)) return true;
-    if (uri.ptr == nullptr || uri.len.value() < 3 || uri.len.value() > kMaxProxyPassUriLen)
+    if (uri.ptr == nullptr || uri.len.value() < 3 ||
+        uri.len.value() > range_constant<kMaxProxyPassUriLen>().value())
         return false;
 
     i64 query_delimiter = 0;
@@ -1400,17 +1408,17 @@ bool proxy_pass_replacement_uri_is_clean(Str uri) {
 }
 
 FrontendResult<Server> parse(Str source) {
-    if (source.len.value() >= UINT32_MAX) return oversized_source();
+    if (source.len.value() >= range_constant<UINT32_MAX>().value()) return oversized_source();
     return Parser(source).run();
 }
 
 FrontendResult<HttpProfile> parse_http_profile(Str source) {
-    if (source.len.value() >= UINT32_MAX) return oversized_source();
+    if (source.len.value() >= range_constant<UINT32_MAX>().value()) return oversized_source();
     return Parser(source).run_http_profile();
 }
 
 FrontendResult<NginxHttpConfig> parse_nginx_http_config(Str source) {
-    if (source.len.value() >= UINT32_MAX) return oversized_source();
+    if (source.len.value() >= range_constant<UINT32_MAX>().value()) return oversized_source();
     return Parser(source).run_nginx_http_config();
 }
 

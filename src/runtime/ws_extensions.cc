@@ -98,7 +98,9 @@ struct Cursor {
                          i64 count,
                          bool response,
                          WsDeflateAgreement* agreement) {
-    if (!agreement || count < 0 || count > kMaxHeaders || (!headers && count)) return false;
+    if (!agreement || count < 0 || count > range_constant<kMaxHeaders>().value() ||
+        (!headers && count))
+        return false;
     *agreement = {};
     WsDeflateAgreement selected{};
     for (i64 i = 0; i < count; ++i) {

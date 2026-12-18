@@ -961,7 +961,7 @@ struct AstFile {
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy) {
         if (!forward_failure_policy_table_spec_valid(policy)) return 0;
-        for (i64 i = 0; i < failure_policies.len; i++) {
+        for (i64 i = 0; i < range_int{failure_policies.len}.value(); i++) {
             range_int<0, kMaxForwardFailurePolicies> id;
             if (forward_failure_policy_spec_equal(failure_policies[i], policy) && id.try_set(i))
                 return (id + range_constant<1>()).to<u16>();

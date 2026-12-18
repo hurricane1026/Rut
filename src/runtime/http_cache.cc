@@ -266,7 +266,8 @@ struct ResponseInfo {
             ParseStatus::Complete ||
         response.status_code != 200 || response.headers_truncated || response.chunked ||
         !response.has_content_length || response.content_length_count != 1 ||
-        response.content_length < 0 || parser.header_end > kMaxBufferedResponse ||
+        response.content_length < 0 ||
+        range_int{parser.header_end}.value() > kMaxBufferedResponse ||
         response.content_length >
             kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
         return false;
@@ -534,7 +535,7 @@ bool HttpCachePolicy::prepare_record(
     if (sub_overflow(now_us, fill.started_us, &kElapsed)) return false;
     ResponseInfo info;
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
-        info.header_end > length || info.parsed.content_length < 0 ||
+        range_int{info.header_end}.value() > length || info.parsed.content_length < 0 ||
         info.parsed.content_length != length - range_int{info.header_end}.template to<i64>())
         return false;
     const u64 kRemainingUs = info.remaining_us;

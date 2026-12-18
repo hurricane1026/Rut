@@ -2,6 +2,7 @@
 
 #include "core/placement_new.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
@@ -22,8 +23,8 @@ bool Es256Policy::load_jwks(
 bool Es256Policy::import_jwks(
     Str jwks, Str issuer, Str audience, const Str* approved_ids, i64 count) {
     if (key_set.valid() || !issuer.ptr || issuer.len.value() == 0 ||
-        issuer.len.value() > kMaxName || !audience.ptr || audience.len.value() == 0 ||
-        audience.len.value() > kMaxName)
+        issuer.len.value() > range_constant<kMaxName>().value() || !audience.ptr ||
+        audience.len.value() == 0 || audience.len.value() > range_constant<kMaxName>().value())
         return false;
     if (!approved_ids || count <= 0 || count > Es256KeySet::kMaxKeys) return false;
     if (!key_set.load(jwks, approved_ids, count)) return false;
@@ -39,7 +40,9 @@ bool Es256Policy::import_jwks(
 }
 
 bool Es256Policy::load(Str configuration) {
-    if (key_set.valid() || !configuration.ptr || configuration.len.value() > kMaxText) return false;
+    if (key_set.valid() || !configuration.ptr ||
+        configuration.len.value() > range_constant<kMaxText>().value())
+        return false;
     json::Document document;
     if (!document.parse(configuration) || document.nodes[0].kind != json::Kind::Object)
         return false;

@@ -27,7 +27,8 @@ static_assert(!has_raw_tick_arithmetic<decltype(TimerWheel::cursor)>);
     if (incremented_address != &wheel.cursor || wheel.cursor != Tick{}) return false;
     Tick* decremented_address = &--wheel.cursor;
     if (decremented_address != &wheel.cursor || wheel.cursor != Tick{UINT32_MAX}) return false;
-    return wheel.slot_after(0) == range_int{TimerWheel::kSlots}.template to<i64>() - 1 &&
+    return range_int{wheel.slot_after(0)}.value() ==
+               (range_constant<TimerWheel::kSlots>() - range_constant<1>()).value() &&
            wheel.tick_after(1) == Tick{} && wheel.slot_after(1) == 0 &&
            wheel.tick_after(UINT32_MAX) == Tick{UINT32_MAX - 1} &&
            TimerWheel::elapsed_ticks(Tick{UINT32_MAX - 1}, Tick{1}) == 3;

@@ -566,7 +566,7 @@ void dyn_clear(DynamicTable& d) {
 [[nodiscard]] bool dyn_set_max_size(DynamicTable& d, i64 size) {
     range_int<0, UINT32_MAX + 1LL> bounded_size;
     if (!bounded_size.try_set(size)) return false;
-    while (d.table_size > size)
+    while (range_int{d.table_size}.value() > size)
         if (!dyn_evict_oldest(d)) return false;
     d.max_size = bounded_size.to<decltype(d.max_size)>();
     return true;
@@ -589,7 +589,7 @@ void dyn_clear(DynamicTable& d) {
         dyn_clear(d);
         return true;
     }
-    while ((range_int(d.table_size) + cost).value() > d.max_size ||
+    while ((range_int(d.table_size) + cost).value() > range_int{d.max_size}.value() ||
            d.nent >= DynamicTable::kMaxEntries)
         if (!dyn_evict_oldest(d)) return false;
     range_int<0, DynamicTable::kMaxEntries> slot;
@@ -612,7 +612,7 @@ void dyn_clear(DynamicTable& d) {
 }
 
 [[nodiscard]] bool dyn_get(const DynamicTable& d, i64 i, Str* name, Str* value) {
-    if (i < 0 || d.nent > DynamicTable::kMaxEntries || i >= d.nent) return false;
+    if (i < 0 || d.nent > DynamicTable::kMaxEntries || i >= range_int{d.nent}.value()) return false;
     const auto end = d.ents + range_int{d.nent}.index();
     const DynamicTable::Entry& e = *(end - range_int{i}.max(range_constant<0>()).index() - 1);
     const auto offset = range_int{e.off};

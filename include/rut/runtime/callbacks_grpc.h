@@ -276,7 +276,7 @@ using GrpcDecimalDigit = range_int<0, 10>;
 
 inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = false) {
     bool valid = path.ptr && path.len.value() && path.ptr[0] == '/' &&
-                 path.len.value() <= kAccessLogObservedStrictH1TargetMax;
+                 path.len.value() <= range_constant<kAccessLogObservedStrictH1TargetMax>().value();
     for (i64 j = 0; valid && j < path.len.value(); ++j) {
         const u8 kByte = byte_value(path.ptr[j]);
         valid = kByte > 32 && kByte != 127;
@@ -292,7 +292,7 @@ inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = fa
         entry.target_state = AccessLogTargetState::Invalid;
         return;
     }
-    entry.target_state = path.len.value() > kAccessLogCompleteTargetMax
+    entry.target_state = path.len.value() > range_constant<kAccessLogCompleteTargetMax>().value()
                              ? AccessLogTargetState::OverLimit
                              : AccessLogTargetState::Complete;
     if (entry.target_state == AccessLogTargetState::Complete)
@@ -473,7 +473,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     x.response_mutation_bytes = {};
     constexpr auto kStorageSize = range_constant<GrpcExchange::kHeaders>();
     constexpr auto kLastByte = range_constant<__int128_t{GrpcExchange::kHeaders} - 1>();
-    for (i64 i = 0; i < x.response_mutation_count; i++) {
+    for (i64 i = 0; i < range_int{x.response_mutation_count}.value(); i++) {
         const auto& source = down.resp_header_mutations[i];
         GrpcExchange::MutationByteCount name_len;
         GrpcExchange::MutationByteCount value_len;
@@ -519,7 +519,7 @@ template <size_t N>
                                                         i64 capacity) {
     range_int<0, __int128_t{N} + 1> limit;
     if (!limit.try_set(capacity) || count->value() > capacity) return false;
-    for (i64 mi = 0; mi < x.response_mutation_count; mi++) {
+    for (i64 mi = 0; mi < range_int{x.response_mutation_count}.value(); mi++) {
         const auto& mutation = x.response_mutations[mi];
         const auto* storage = x.response_mutation_storage;
         range_int<0, GrpcExchange::kHeaders> name_start, value_start;
@@ -702,7 +702,7 @@ inline bool grpc_idle_upstream_should_close(
 template <typename Loop>
 void grpc_response_headers(
     void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool end) {
-    if (n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
+    if (n < 0 || n > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return;
     auto* dispatch = static_cast<GrpcClientDispatch<Loop>*>(ctx);
     auto* x = grpc_find(h, sid);
     if (!x) return;
@@ -949,7 +949,7 @@ void grpc_response_headers(
 template <typename Loop>
 void grpc_response_trailers(
     void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
-    if (n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
+    if (n < 0 || n > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return;
     auto* dispatch = static_cast<GrpcClientDispatch<Loop>*>(ctx);
     auto* x = grpc_find(h, sid);
     if (!x) return;
@@ -1482,7 +1482,7 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     }
     g.control_len = next.value();
     grpc_flush_pending_cancels(h);
-    if (result.consumed > conn.recv_buf.len()) {
+    if (result.consumed > range_int{conn.recv_buf.len()}.value()) {
         g.busy = false;
         loop->close_conn(conn);
         return;
@@ -1604,7 +1604,7 @@ template <typename Loop>
                                    i64 nh,
                                    const ParsedRequest& req,
                                    bool end) {
-    if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
+    if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
     if (!down_h2) return false;
     auto* downstream_stream = down_h2->find_stream(sid);
@@ -1950,7 +1950,7 @@ template <typename Loop>
                               i64 nh,
                               const ParsedRequest& req,
                               bool end) {
-    if (nh < 0 || nh > Http2Conn::kMaxHeadersPerReq) return false;
+    if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     if constexpr (requires {
                       loop->grpc_upstreams;
                       loop->pool.alloc_bulk_lease();
@@ -2021,7 +2021,7 @@ template <typename Loop>
                 done = x->response_end && !x->download_len && !x->response_trailers_len &&
                        (!x->websocket || (x->response_headers[4] & http2_flag::kEndStream));
             } else if (x->response_headers_sent && output_len && stream->send_window > 0 &&
-                       h.conn_send_window > 0 && cap > kFrameHeaderSize) {
+                       h.conn_send_window > 0 && cap > range_constant<kFrameHeaderSize>().value()) {
                 const auto room = capacity - range_constant<kFrameHeaderSize>();
                 const auto amount = range_int{output_len}
                                         .min(room)
@@ -2054,7 +2054,7 @@ template <typename Loop>
                 }
             } else if (x->websocket && x->response_headers_sent && !output_len &&
                        !x->download_len && x->response_end && !x->response_end_sent &&
-                       cap >= kFrameHeaderSize) {
+                       cap >= range_constant<kFrameHeaderSize>().value()) {
                 n = http2_write_data(out, cap, x->downstream_stream, nullptr, 0, true);
                 done = x->request_end_sent || !x->ws_accepted;
                 // Keep the mapping for a peer that has not half-closed yet.
@@ -2063,7 +2063,7 @@ template <typename Loop>
                     x->response_end_sent = true;
                 }
             } else if (x->response_headers_sent && !x->download_len && x->response_trailers_len) {
-                if (x->response_trailers_len > cap) continue;
+                if (range_int{x->response_trailers_len}.value() > cap) continue;
                 n = x->response_trailers_len;
                 __builtin_memcpy(out, x->response_trailers, n);
                 done = true;
@@ -2163,7 +2163,7 @@ void grpc_request_data(
 template <typename Loop>
 void grpc_request_trailers(
     void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
-    if (n < 0 || n > Http2Conn::kMaxHeadersPerReq) return;
+    if (n < 0 || n > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return;
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
     if constexpr (requires {
                       d->loop->grpc_upstreams;

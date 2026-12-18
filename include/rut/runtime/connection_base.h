@@ -613,14 +613,16 @@ struct ConnectionBase {
         if (resp_header_mutation_count == 0 || retry_req_send_len != 0 ||
             response_mutations_snapshotted)
             return true;
-        if (req_initial_send_len <= 0 || req_initial_send_len > recv_buf.len() ||
+        if (req_initial_send_len <= 0 || req_initial_send_len > range_int{recv_buf.len()}.value() ||
             req_initial_send_len > send_buf.capacity())
             return false;
         decltype(req_header_end) initial_len;
         if (!range_int{req_initial_send_len}.to(&initial_len)) return false;
         const u8* old_base = recv_buf.data();
         send_buf.reset();
-        if (send_buf.write(old_base, req_initial_send_len) != req_initial_send_len) return false;
+        if (range_int{send_buf.write(old_base, req_initial_send_len)}.value() !=
+            req_initial_send_len)
+            return false;
         reanchor_response_mutations(old_base, initial_len, send_buf.data());
         response_mutations_snapshotted = true;
         retry_req_snapshot_replayable =
@@ -672,7 +674,8 @@ struct ConnectionBase {
             if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
             const auto offset = range_int(response_header_buf.len());
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
-            if (response_header_buf.write(ptr, value.len.value()) != value.len.value())
+            if (range_int{response_header_buf.write(ptr, value.len.value())}.value() !=
+                value.len.value())
                 return false;
             value.ptr = reinterpret_cast<const char*>(response_header_buf.data() + offset.index());
         }
@@ -1258,7 +1261,8 @@ struct ConnectionBase {
                    response_read_deadline_send_owner_active &&
                    response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Header &&
                    response_read_deadline_send_src.data() == response_header_buf.data() &&
-                   response_read_deadline_send_len == len && response_header_buf.len() == len &&
+                   range_int{response_read_deadline_send_len}.value() == len &&
+                   range_int{response_header_buf.len()}.value() == len &&
                    response_read_deadline_send_fd == fd && fd >= 0 &&
                    response_read_deadline_post_commit_inflight_body == 0 &&
                    response_read_deadline_post_commit_downstream_submitted == 0 &&
@@ -1754,13 +1758,15 @@ struct ConnectionBase {
             req_raw_target_length == 0 || req_metadata_episode == 0 ||
             req_raw_target_episode != req_metadata_episode || !req_strict_h1_complete ||
             req_malformed || req_header_end == 0 || req_initial_send_len == 0 ||
-            req_header_end > req_initial_send_len || !recv_buf.valid() || recv_buf.is_released())
+            range_int{req_header_end}.value() > req_initial_send_len || !recv_buf.valid() ||
+            recv_buf.is_released())
             return invalid;
 
         const u32 capacity = recv_buf.capacity_u32();
         const u32 count = recv_buf.len();
         if (recv_slice.empty() || recv_slice_capacity == 0 || capacity != recv_slice_capacity ||
-            count > capacity || req_header_end > count || req_initial_send_len > count ||
+            count > capacity || req_header_end > count ||
+            req_initial_send_len > range_int{count}.value() ||
             req_raw_target_offset >= req_header_end)
             return invalid;
         constexpr auto one = range_constant<1>();
@@ -1854,7 +1860,8 @@ struct ConnectionBase {
         const RawRequestTargetWitnessResult witness = checked_raw_request_target();
         if (witness.state == RawRequestTargetWitnessState::Valid) {
             if (witness.target.len.value() == 0 ||
-                witness.target.len.value() > kAccessLogObservedStrictH1TargetMax) {
+                witness.target.len.value() >
+                    range_constant<kAccessLogObservedStrictH1TargetMax>().value()) {
                 access_log_target_snapshot.target_state = AccessLogTargetState::Invalid;
             } else {
                 const Str kTarget =
@@ -1863,7 +1870,7 @@ struct ConnectionBase {
                     access_log_target_snapshot.target_state = AccessLogTargetState::Invalid;
                     return;
                 }
-                if (kTarget.len.value() > kAccessLogCompleteTargetMax) {
+                if (kTarget.len.value() > range_constant<kAccessLogCompleteTargetMax>().value()) {
                     access_log_target_snapshot.target_state = AccessLogTargetState::OverLimit;
                 } else {
                     for (i64 i = 0; i < kTarget.len.value(); i++)
@@ -2180,7 +2187,8 @@ struct ConnectionBase {
         if (!tls_active &&
             response_read_deadline_post_commit_phase ==
                 ResponseReadDeadlinePostCommitPhase::Buffering &&
-            response_read_deadline_post_commit_declared_body > SlicePool::kBulkSliceSize)
+            response_read_deadline_post_commit_declared_body >
+                range_constant<SlicePool::kBulkSliceSize>().value())
             return 0;
         return tls_active ? ResponseBodyChain::kBulkAfterTls
                           : ResponseBodyChain::kBulkAfterPlaintext;
@@ -2199,15 +2207,17 @@ struct ConnectionBase {
     }
     bool buffered_response_send_range_is_valid(u32 len) const {
         const i64 first = buffered_response_front_size();
-        if (len <= first) return true;
-        if (len > buffered_response_send_span_size() || response_body_tail.head == nullptr ||
-            response_body_tail.head->next == nullptr || upstream_recv_buf.len() != 0)
+        if (range_int{len}.value() <= first) return true;
+        if (range_int{len}.value() > buffered_response_send_span_size() ||
+            response_body_tail.head == nullptr || response_body_tail.head->next == nullptr ||
+            upstream_recv_buf.len() != 0)
             return false;
         const auto* next = response_body_tail.head->next;
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
                    ResponseBodyChain::payload_at(next, next->offset) &&
-               response_send_vector.first_size == first && response_send_vector.total_size == len;
+               response_send_vector.first_size == first &&
+               response_send_vector.total_size == range_int{len}.value();
     }
     [[nodiscard]] auto buffered_response_length() const {
         return range_int{upstream_recv_buf.len()} + response_body_tail.size;

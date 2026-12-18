@@ -2,6 +2,7 @@
 
 #include "password_internal.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/hash.h"
 
@@ -22,11 +23,12 @@ constexpr char kHex[] = "0123456789abcdef";
 constexpr auto kPrefixBytes = range_int<26, 27>{};
 static_assert(kPrefix.len.value() == kPrefixBytes.value());
 static_assert(
-    kPasswordRecordBytes ==
+    range_constant<kPasswordRecordBytes>().value() ==
     (kPrefixBytes + range_int<32, 33>{} + range_int<1, 2>{} + range_int<64, 65>{}).value());
 
 bool valid_password(Str password) {
-    return password.ptr && password.len.value() > 0 && password.len.value() <= kPasswordMaxBytes;
+    return password.ptr && password.len.value() > 0 &&
+           password.len.value() <= range_constant<kPasswordMaxBytes>().value();
 }
 
 // RFC 8018 PBKDF2, one 32-byte block, using the existing allocation-free HMAC.
@@ -102,8 +104,9 @@ using HexNibble = range_int<0, 16>;
 
 bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& output_len) {
     output_len = 0;
-    if (!valid_password(password) || !salt.ptr || salt.len.value() != kPasswordSaltBytes ||
-        !output || capacity < kPasswordRecordBytes)
+    if (!valid_password(password) || !salt.ptr ||
+        salt.len.value() != range_constant<kPasswordSaltBytes>().value() || !output ||
+        capacity < kPasswordRecordBytes)
         return false;
     u8 key[32]{};
     // Stage the record so even overlapping input/output cannot overwrite salt.
@@ -136,7 +139,8 @@ bool password_hash(Str password, char* output, u32 capacity, u32& output_len) {
 }
 
 bool password_verify(Str password, Str record) {
-    if (!valid_password(password) || !record.ptr || record.len.value() != kPasswordRecordBytes ||
+    if (!valid_password(password) || !record.ptr ||
+        record.len.value() != range_constant<kPasswordRecordBytes>().value() ||
         !Str{record.ptr, kPrefix.len.value()}.eq(kPrefix) ||
         record.ptr[(kPrefixBytes + range_int<32, 33>{}).index()] != '$')
         return false;

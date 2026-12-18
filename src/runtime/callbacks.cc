@@ -363,7 +363,8 @@ void capture_request_metadata(Connection& conn) {
         if (reinterpret_cast<uintptr_t>(data) >= 4096 && req.path.len.value() != 0 &&
             range_int(req.path.len.value()).to(&path_len) &&
             byte_span_offset_within(data, kLen, req.path.ptr, path_len, &offset) &&
-            (range_int(offset) + range_int(path_len)).value() < parser.header_end &&
+            (range_int(offset) + range_int(path_len)).value() <
+                range_int{parser.header_end}.value() &&
             data[offset] == '/' && req.path_canon.ptr != nullptr) {
             raw_target_offset = offset;
             raw_target_length = path_len;
@@ -633,7 +634,7 @@ bool pipeline_stash(Connection& conn) {
     }
     const u32 kStashOff = conn.retry_req_send_len;
     if (kStashOff == 0) conn.send_buf.reset();
-    if (kLeftover > conn.send_buf.write_avail() ||
+    if (kLeftover > range_int{conn.send_buf.write_avail()}.value() ||
         !range_int{kLeftover}.to(&conn.pipeline_stash_len)) {
         conn.pipeline_stash_len = 0;
         return false;
@@ -963,39 +964,39 @@ static void write_response_headers(Connection& conn,
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("\r\n"), 2);
     // Content-Length: decimal digits, always emitted (even for 0).
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("Content-Length: "), 16);
-    if (body_len >= 1000000000u) {
+    if (body_len >= 1000000000) {
         char d = last_decimal_digit(body_len / 1000000000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100000000u) {
+    if (body_len >= 100000000) {
         char d = last_decimal_digit(body_len / 100000000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10000000u) {
+    if (body_len >= 10000000) {
         char d = last_decimal_digit(body_len / 10000000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 1000000u) {
+    if (body_len >= 1000000) {
         char d = last_decimal_digit(body_len / 1000000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100000u) {
+    if (body_len >= 100000) {
         char d = last_decimal_digit(body_len / 100000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10000u) {
+    if (body_len >= 10000) {
         char d = last_decimal_digit(body_len / 10000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 1000u) {
+    if (body_len >= 1000) {
         char d = last_decimal_digit(body_len / 1000u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100u) {
+    if (body_len >= 100) {
         char d = last_decimal_digit(body_len / 100u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10u) {
+    if (body_len >= 10) {
         char d = last_decimal_digit(body_len / 10u);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }

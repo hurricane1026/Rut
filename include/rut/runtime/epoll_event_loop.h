@@ -1006,8 +1006,8 @@ public:
         u8* current = c.upstream_recv_slice.data();
         if (current == nullptr || pool.is_bulk(current) || c.tls_active ||
             c.resp_body_mode != BodyMode::ContentLength ||
-            c.resp_body_remaining < kBulkRelayMinRemaining || c.id >= connection_capacity ||
-            backend.send_state[c.id].remaining != 0)
+            c.resp_body_remaining < range_constant<kBulkRelayMinRemaining>().value() ||
+            c.id >= connection_capacity || backend.send_state[c.id].remaining != 0)
             return;
         SliceLease bulk = pool.alloc_bulk_overwrite_lease();
         if (!bulk) return;

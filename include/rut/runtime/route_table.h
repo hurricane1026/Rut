@@ -291,11 +291,11 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         lhs.scope != rhs.scope || lhs.emit_interval_us != rhs.emit_interval_us ||
         lhs.tau_us != rhs.tau_us || lhs.key.count != rhs.key.count)
         return false;
-    for (i64 i = 0; i < lhs.key.count; i++) {
+    for (i64 i = 0; i < range_int{lhs.key.count}.value(); i++) {
         const auto& a = lhs.key.comps[i];
         const auto& b = rhs.key.comps[i];
         if (a.kind != b.kind || a.name_len != b.name_len) return false;
-        for (i64 j = 0; j < a.name_len; j++) {
+        for (i64 j = 0; j < range_int{a.name_len}.value(); j++) {
             const u8 lhs = a.kind == RateLimitKeyKind::Header
                                ? rate_limit_header_name_lower(byte_value(a.name[j]))
                                : byte_value(a.name[j]);
@@ -327,9 +327,10 @@ inline u8 rate_limit_header_name_lower(u8 c) {
                                             RateLimitHashWord duplicate_rank) {
     if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return 0;
     u64 hash = route_id;
-    const bool legacy = rule.max >= 0 && rule.max <= UINT32_MAX && rule.window_sec >= 0 &&
-                        rule.window_sec <= UINT32_MAX && rule.burst >= 0 &&
-                        rule.burst <= UINT32_MAX;
+    const bool legacy = rule.max >= 0 && rule.max <= range_constant<UINT32_MAX>().value() &&
+                        rule.window_sec >= 0 &&
+                        rule.window_sec <= range_constant<UINT32_MAX>().value() &&
+                        rule.burst >= 0 && rule.burst <= range_constant<UINT32_MAX>().value();
     const u8 domain = legacy ? 2 : 3;
     hash = rate_limit_id_mix(hash, &domain, sizeof(domain));
     if (legacy) {
@@ -359,13 +360,13 @@ inline u8 rate_limit_header_name_lower(u8 c) {
     hash = rate_limit_id_mix(hash, &rule.emit_interval_us, sizeof(rule.emit_interval_us));
     hash = rate_limit_id_mix(hash, &rule.tau_us, sizeof(rule.tau_us));
     hash = rate_limit_id_mix(hash, &rule.key.count, sizeof(rule.key.count));
-    for (i64 i = 0; i < rule.key.count; i++) {
+    for (i64 i = 0; i < range_int{rule.key.count}.value(); i++) {
         const auto& component = rule.key.comps[i];
         const u8 kind = static_cast<u8>(component.kind);
         hash = rate_limit_id_mix(hash, &kind, sizeof(kind));
         hash = rate_limit_id_mix(hash, &component.name_len, sizeof(component.name_len));
         if (component.kind == RateLimitKeyKind::Header) {
-            for (i64 j = 0; j < component.name_len; j++) {
+            for (i64 j = 0; j < range_int{component.name_len}.value(); j++) {
                 const u8 c = rate_limit_header_name_lower(byte_value(component.name[j]));
                 hash = rate_limit_id_mix(hash, &c, sizeof(c));
             }
@@ -380,7 +381,7 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 [[nodiscard]] inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
     if (route.path_len >= RouteEntry::kMaxPathLen || route.rate_limit.count > kMaxRateLimitRules)
         return false;
-    for (i64 i = 0; i < route.rate_limit.count; i++) {
+    for (i64 i = 0; i < range_int{route.rate_limit.count}.value(); i++) {
         const auto& rule = route.rate_limit.rules[i];
         if (rule.scope != RateLimitScope::Shard && rule.scope != RateLimitScope::Global)
             return false;
@@ -399,7 +400,7 @@ inline u8 rate_limit_header_name_lower(u8 c) {
                 return false;
         }
         if (rule.key.count > kMaxRateLimitKeyComponents) return false;
-        for (i64 j = 0; j < rule.key.count; j++) {
+        for (i64 j = 0; j < range_int{rule.key.count}.value(); j++) {
             const auto& component = rule.key.comps[j];
             if (component.kind < RateLimitKeyKind::Ip || component.kind > RateLimitKeyKind::Param ||
                 component.name_len > RateLimitKeyComponent::kMaxName ||
@@ -922,7 +923,7 @@ struct RouteConfig {
     }
 
     bool has_pre_route_metadata() const {
-        for (i64 i = 0; i < kStrictLocalResponseMethodSlots; i++)
+        for (i64 i = 0; i < range_constant<kStrictLocalResponseMethodSlots>().value(); i++)
             if (pre_route_policy_ids[i] != 0) return true;
         return false;
     }
@@ -931,7 +932,7 @@ struct RouteConfig {
     // pool owned solely by pre-route/exact selectors must not turn a route miss
     // into a configured unmatched response.
     bool has_unmatched_metadata() const {
-        for (i64 i = 0; i < kStrictLocalResponseMethodSlots; i++)
+        for (i64 i = 0; i < range_constant<kStrictLocalResponseMethodSlots>().value(); i++)
             if (unmatched_policy_ids[i] != 0) return true;
         return false;
     }
@@ -952,7 +953,7 @@ struct RouteConfig {
 
 private:
     bool has_slash_normalized_exact_strict_local_response_inventory_validated() const {
-        for (i64 i = 0; i < exact_strict_local_response_binding_count; i++)
+        for (i64 i = 0; i < range_int{exact_strict_local_response_binding_count}.value(); i++)
             if (exact_strict_local_response_bindings[i].path_view == ExactPathView::SlashNormalized)
                 return true;
         return false;
@@ -996,7 +997,7 @@ public:
                 (range_constant<kMaxExactStrictLocalResponseBindings>() - exact_count).value()))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
-        for (i64 i = 0; i < strict_local_response_policy_count; i++) {
+        for (i64 i = 0; i < range_int{strict_local_response_policy_count}.value(); i++) {
             const auto& policy = strict_local_response_policies[i];
             if (!strict_local_response_bytes_owned(policy.reason) ||
                 !strict_local_response_bytes_owned(policy.content_type) ||
@@ -1011,17 +1012,19 @@ public:
                     return false;
         }
         if (pre_route_policy_ids[kRouteMethodAny] != 0) return false;
-        for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+        for (i64 slot = 1; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+             slot++) {
             const u16 id = pre_route_policy_ids[slot];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
-            if (slot == kRouteMethodHead &&
+            if (slot == range_constant<kRouteMethodHead>().value() &&
                 strict_local_response_policies[range_int{id}.template to<i64>() - 1].head_mode !=
                     StrictLocalResponseHeadMode::SuppressBody)
                 return false;
             referenced[range_int{id}.template to<i64>() - 1] = true;
         }
-        for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+        for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+             slot++) {
             const u16 id = unmatched_policy_ids[slot];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
@@ -1057,7 +1060,7 @@ public:
             }
             referenced[range_int{binding.policy_id}.template to<i64>() - 1] = true;
         }
-        for (i64 i = 0; i < strict_local_response_policy_count; i++)
+        for (i64 i = 0; i < range_int{strict_local_response_policy_count}.value(); i++)
             if (!referenced[i]) return false;
         return true;
     }
@@ -1142,16 +1145,16 @@ private:
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return 0;
         auto match_method = [&](u8 wanted) -> u16 {
-            for (i64 i = 0; i < exact_strict_local_response_binding_count; i++) {
+            for (i64 i = 0; i < range_int{exact_strict_local_response_binding_count}.value(); i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != ExactPathView::Raw || binding.method != wanted ||
                     raw_target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (i64 byte = 0; byte < binding.path_len; byte++)
+                for (i64 byte = 0; byte < range_int{binding.path_len}.value(); byte++)
                     equal &= raw_target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
-                if (raw_target.len.value() == binding.path_len ||
+                if (raw_target.len.value() == range_int{binding.path_len}.value() ||
                     raw_target.ptr[binding.path_len] == '?')
                     return binding.policy_id;
             }
@@ -1184,7 +1187,8 @@ private:
             ExactStrictLocalResponseMatchState::InvalidInput, 0};
         if (raw_target.ptr == nullptr || raw_target.len.value() == 0 ||
             slash_normalized_path.ptr == nullptr || slash_normalized_path.len.value() == 0 ||
-            slash_normalized_path.len.value() > kMaxExactStrictLocalResponsePathLen ||
+            slash_normalized_path.len.value() >
+                range_constant<kMaxExactStrictLocalResponsePathLen>().value() ||
             method_key == kRouteMethodInvalid || method_key == kRouteMethodAny ||
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return invalid;
@@ -1206,18 +1210,19 @@ private:
 
         auto match = [&](ExactPathView view, u8 wanted) -> u16 {
             const Str target = view == ExactPathView::Raw ? raw_target : slash_normalized_path;
-            for (i64 i = 0; i < exact_strict_local_response_binding_count; i++) {
+            for (i64 i = 0; i < range_int{exact_strict_local_response_binding_count}.value(); i++) {
                 const auto& binding = exact_strict_local_response_bindings[i];
                 if (binding.path_view != view || binding.method != wanted ||
                     target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (i64 byte = 0; byte < binding.path_len; byte++)
+                for (i64 byte = 0; byte < range_int{binding.path_len}.value(); byte++)
                     equal &= target.ptr[byte] == binding.path[byte];
                 if (!equal) continue;
                 if (view == ExactPathView::SlashNormalized) {
-                    if (target.len.value() == binding.path_len) return binding.policy_id;
-                } else if (target.len.value() == binding.path_len ||
+                    if (target.len.value() == range_int{binding.path_len}.value())
+                        return binding.policy_id;
+                } else if (target.len.value() == range_int{binding.path_len}.value() ||
                            target.ptr[binding.path_len] == '?') {
                     return binding.policy_id;
                 }
@@ -1295,11 +1300,12 @@ private:
 
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (i64 i = 0; i < policy_count; i++) {
+            for (i64 i = 0; i < range_int{policy_count}.value(); i++) {
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
-            for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+            for (i64 slot = 1; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+                 slot++) {
                 range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
                 if (!bounded_slot.try_set(slot)) return false;
                 const u16 source_id = pre_route_ids[bounded_slot.index()];
@@ -1308,7 +1314,8 @@ private:
                         bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+            for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+                 slot++) {
                 range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
                 if (!bounded_slot.try_set(slot)) return false;
                 const u16 source_id = method_policy_ids[bounded_slot.index()];
@@ -1317,7 +1324,7 @@ private:
                         bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (i64 i = 0; i < exact_binding_count; i++) {
+            for (i64 i = 0; i < range_int{exact_binding_count}.value(); i++) {
                 const u16 source_id = exact_bindings[i].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
                         exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
@@ -1396,11 +1403,12 @@ public:
             return false;
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (i64 i = 0; i < policy_count; i++) {
+            for (i64 i = 0; i < range_int{policy_count}.value(); i++) {
                 remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
                 if (remap[i] == 0) return false;
             }
-            for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+            for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+                 slot++) {
                 range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
                 if (!bounded_slot.try_set(slot)) return false;
                 const u16 source_id = method_policy_ids[bounded_slot.index()];
@@ -1409,7 +1417,7 @@ public:
                         bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
                     return false;
             }
-            for (i64 i = 0; i < exact_binding_count; i++) {
+            for (i64 i = 0; i < range_int{exact_binding_count}.value(); i++) {
                 const u16 source_id = exact_bindings[i].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
                         exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
@@ -1920,7 +1928,7 @@ public:
     // load balancing). `idx` must be a previously added upstream. Returns
     // false on a bad index or a full backend list.
     [[nodiscard]] bool add_upstream_backend(i64 idx, IPv4AddressBits ip, u16 port) {
-        if (idx < 0 || idx >= upstream_count) return false;
+        if (idx < 0 || idx >= range_int{upstream_count}.value()) return false;
         return upstreams[idx].add_addr(ip, port);
     }
 
@@ -1962,7 +1970,7 @@ public:
     // Firewall helpers.
     // `ip` is host-order IPv4 (for consistency with UpstreamTarget::set_addr).
     [[nodiscard]] bool add_firewall_allow_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) {
             if (firewall_allow_ips[i] == ip) return true;
         }
         if (firewall_allow_count >= kMaxFirewallRules) return false;
@@ -1987,7 +1995,7 @@ public:
         return add_firewall_allow_ip(ntohl(ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_allow_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) {
             if (firewall_allow_ips[i] != ip) continue;
             return erase_firewall_rule(firewall_allow_ips, &firewall_allow_count, i);
         }
@@ -2006,7 +2014,7 @@ public:
         return remove_firewall_allow_ip(ntohl(ip_network_order));
     }
     [[nodiscard]] bool add_firewall_deny_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < firewall_deny_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) {
             if (firewall_deny_ips[i] == ip) return true;
         }
         if (firewall_deny_count >= kMaxFirewallRules) return false;
@@ -2030,7 +2038,7 @@ public:
         return add_firewall_deny_ip(ntohl(ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_deny_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < firewall_deny_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) {
             if (firewall_deny_ips[i] != ip) continue;
             return erase_firewall_rule(firewall_deny_ips, &firewall_deny_count, i);
         }
@@ -2050,7 +2058,7 @@ public:
     }
     [[nodiscard]] bool add_firewall_allow_port(u16 port) {
         if (port == 0) return false;
-        for (i64 i = 0; i < firewall_allow_port_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++) {
             if (firewall_allow_ports[i] == port) return true;
         }
         if (firewall_allow_port_count >= kMaxFirewallRules) return false;
@@ -2062,7 +2070,7 @@ public:
         return true;
     }
     [[nodiscard]] bool remove_firewall_allow_port(u16 port) {
-        for (i64 i = 0; i < firewall_allow_port_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++) {
             if (firewall_allow_ports[i] != port) continue;
             return erase_firewall_rule(firewall_allow_ports, &firewall_allow_port_count, i);
         }
@@ -2070,7 +2078,7 @@ public:
     }
     [[nodiscard]] bool add_firewall_deny_port(u16 port) {
         if (port == 0) return false;
-        for (i64 i = 0; i < firewall_deny_port_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++) {
             if (firewall_deny_ports[i] == port) return true;
         }
         if (firewall_deny_port_count >= kMaxFirewallRules) return false;
@@ -2082,7 +2090,7 @@ public:
         return true;
     }
     [[nodiscard]] bool remove_firewall_deny_port(u16 port) {
-        for (i64 i = 0; i < firewall_deny_port_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++) {
             if (firewall_deny_ports[i] != port) continue;
             return erase_firewall_rule(firewall_deny_ports, &firewall_deny_port_count, i);
         }
@@ -2092,7 +2100,7 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
@@ -2120,7 +2128,7 @@ public:
     }
     [[nodiscard]] bool add_firewall_allow_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++) {
             const auto& r = firewall_allow_ranges[i];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
@@ -2149,7 +2157,7 @@ public:
     [[nodiscard]] bool remove_firewall_allow_range(IPv4AddressBits start_ip,
                                                    IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++) {
             const auto& r = firewall_allow_ranges[i];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
             return erase_firewall_rule(firewall_allow_ranges, &firewall_allow_range_count, i);
@@ -2175,7 +2183,7 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++) {
             const auto& r = firewall_allow_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
             return erase_firewall_rule(firewall_allow_cidrs, &firewall_allow_cidr_count, i);
@@ -2200,7 +2208,7 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
@@ -2228,7 +2236,7 @@ public:
     }
     [[nodiscard]] bool add_firewall_deny_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++) {
             const auto& r = firewall_deny_ranges[i];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
@@ -2257,7 +2265,7 @@ public:
     [[nodiscard]] bool remove_firewall_deny_range(IPv4AddressBits start_ip,
                                                   IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++) {
             const auto& r = firewall_deny_ranges[i];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
             return erase_firewall_rule(firewall_deny_ranges, &firewall_deny_range_count, i);
@@ -2283,7 +2291,7 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++) {
             const auto& r = firewall_deny_cidrs[i];
             if (r.net_addr != net_addr || r.mask != mask) continue;
             return erase_firewall_rule(firewall_deny_cidrs, &firewall_deny_cidr_count, i);
@@ -2305,20 +2313,26 @@ public:
         return remove_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
     void clear_firewall_allow_rules() {
-        for (i64 i = 0; i < firewall_allow_count; i++) firewall_allow_ips[i] = 0;
-        for (i64 i = 0; i < firewall_allow_cidr_count; i++) firewall_allow_cidrs[i] = {0, 0};
-        for (i64 i = 0; i < firewall_allow_range_count; i++) firewall_allow_ranges[i] = {0, 0};
-        for (i64 i = 0; i < firewall_allow_port_count; i++) firewall_allow_ports[i] = 0;
+        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) firewall_allow_ips[i] = 0;
+        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++)
+            firewall_allow_cidrs[i] = {0, 0};
+        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++)
+            firewall_allow_ranges[i] = {0, 0};
+        for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++)
+            firewall_allow_ports[i] = 0;
         firewall_allow_count = 0;
         firewall_allow_cidr_count = 0;
         firewall_allow_range_count = 0;
         firewall_allow_port_count = 0;
     }
     void clear_firewall_deny_rules() {
-        for (i64 i = 0; i < firewall_deny_count; i++) firewall_deny_ips[i] = 0;
-        for (i64 i = 0; i < firewall_deny_cidr_count; i++) firewall_deny_cidrs[i] = {0, 0};
-        for (i64 i = 0; i < firewall_deny_range_count; i++) firewall_deny_ranges[i] = {0, 0};
-        for (i64 i = 0; i < firewall_deny_port_count; i++) firewall_deny_ports[i] = 0;
+        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) firewall_deny_ips[i] = 0;
+        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++)
+            firewall_deny_cidrs[i] = {0, 0};
+        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++)
+            firewall_deny_ranges[i] = {0, 0};
+        for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++)
+            firewall_deny_ports[i] = 0;
         firewall_deny_count = 0;
         firewall_deny_cidr_count = 0;
         firewall_deny_range_count = 0;
@@ -2372,20 +2386,20 @@ private:
     [[nodiscard]] FirewallDecision firewall_decision_impl(IPv4AddressBits peer_host,
                                                           bool use_port_rules,
                                                           u16 peer_port) const {
-        for (i64 i = 0; i < firewall_deny_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) {
             if (firewall_deny_ips[i] == peer_host) return FirewallDecision::DeniedByIp;
         }
-        for (i64 i = 0; i < firewall_deny_cidr_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++) {
             const auto& r = firewall_deny_cidrs[i];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::DeniedByCidr;
         }
-        for (i64 i = 0; i < firewall_deny_range_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++) {
             const auto& r = firewall_deny_ranges[i];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::DeniedByRange;
         }
         if (use_port_rules) {
-            for (i64 i = 0; i < firewall_deny_port_count; i++) {
+            for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++) {
                 if (firewall_deny_ports[i] == peer_port) return FirewallDecision::DeniedByPort;
             }
         }
@@ -2396,20 +2410,20 @@ private:
             return firewall_default_allow ? FirewallDecision::AllowedDefault
                                           : FirewallDecision::DeniedByMissingAllowMatch;
         }
-        for (i64 i = 0; i < firewall_allow_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) {
             if (firewall_allow_ips[i] == peer_host) return FirewallDecision::AllowedByIp;
         }
-        for (i64 i = 0; i < firewall_allow_cidr_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++) {
             const auto& r = firewall_allow_cidrs[i];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::AllowedByCidr;
         }
-        for (i64 i = 0; i < firewall_allow_range_count; i++) {
+        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++) {
             const auto& r = firewall_allow_ranges[i];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::AllowedByRange;
         }
         if (use_port_rules) {
-            for (i64 i = 0; i < firewall_allow_port_count; i++) {
+            for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++) {
                 if (firewall_allow_ports[i] == peer_port) return FirewallDecision::AllowedByPort;
             }
         }
@@ -2567,7 +2581,7 @@ public:
         if (host_scope_count != 0 && host.len.value() != 0) {
             i64 winner = kMaxHostScopes;
             i64 score = 0;
-            for (i64 i = 0; i < host_scope_count; i++) {
+            for (i64 i = 0; i < range_int{host_scope_count}.value(); i++) {
                 const auto& scope = host_scopes[i];
                 const i64 kScore = route_host_match_score({scope.name, scope.length}, host);
                 if (kScore <= score) continue;
@@ -2579,7 +2593,7 @@ public:
                     score = kScore;
                 }
             }
-            if (winner != kMaxHostScopes) {
+            if (winner != range_constant<kMaxHostScopes>().value()) {
                 const auto& scope = host_scopes[winner];
                 const u16 kIndex =
                     dispatch_kind_ == DispatchKind::ArtJit

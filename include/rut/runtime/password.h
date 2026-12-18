@@ -14,7 +14,7 @@ inline constexpr u32 kPasswordRecordBytes = 123;
 // Fixed public record/profile validation; never performs password derivation.
 inline bool password_record_valid(Str record) {
     constexpr auto kPrefix = lit_str("$rut-pbkdf2-sha256$600000$");
-    if (!record.ptr || record.len.value() != kPasswordRecordBytes ||
+    if (!record.ptr || record.len.value() != range_constant<kPasswordRecordBytes>().value() ||
         !Str{record.ptr, kPrefix.len.value()}.eq(kPrefix) ||
         record.ptr[range_int{kPrefix.len.value()}.template to<i64>() + 32] != '$')
         return false;

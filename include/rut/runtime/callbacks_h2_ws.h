@@ -373,7 +373,7 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
         range_int<0, kCapacity + 1> produced_bytes;
         range_int<0, kCapacity + 1> start_bytes;
         if (!produced_bytes.try_set(produced) || !start_bytes.try_set(start) || consumed < 0 ||
-            consumed > n || (start_bytes + produced_bytes).value() > consumed) {
+            consumed > range_int{n}.value() || (start_bytes + produced_bytes).value() > consumed) {
             x->failure = 13;
             break;
         }

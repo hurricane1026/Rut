@@ -48,7 +48,8 @@ static_assert(
                     (verify_callback_for_arm(contract.primary) == VerifyRuntimeCallbackSlot::None))
                     return false;
                 if ((primary & secondary) != 0 ||
-                    (primary | secondary) != verify_yield_default_arm_mask(kind, payload))
+                    (primary | secondary) !=
+                        range_int{verify_yield_default_arm_mask(kind, payload)}.value())
                     return false;
             }
         }

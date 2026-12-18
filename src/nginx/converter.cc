@@ -4,6 +4,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target_transform.h"
+#include "rut/common/range_int.h"
 #include "rut/common/strict_local_response.h"
 
 namespace rut::nginx {
@@ -38,7 +39,7 @@ template <i64 Delta, detail::RangeSource Native>
 }
 
 constexpr bool eq(Str a, const char* b, u32 n) {
-    if (a.ptr == nullptr || a.len.value() != n) return false;
+    if (a.ptr == nullptr || a.len.value() != range_int{n}.value()) return false;
     for (i64 i = 0; i < a.len.value(); i++) {
         if (a.ptr[i] != b[i]) return false;
     }
@@ -226,7 +227,8 @@ constexpr bool proxy_pass_uri_segment_byte_is_clean(char value) {
 
 bool proxy_location_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() == 0 ||
-        path.len.value() > kMaxProxyLocationPathLen || path.ptr[0] != '/' ||
+        path.len.value() > range_constant<kMaxProxyLocationPathLen>().value() ||
+        path.ptr[0] != '/' ||
         (path.len.value() > 1 &&
          path.ptr[(path.len.max(range_int<1, 2>{}) - range_int<1, 2>{}).index()] != '/'))
         return false;
@@ -302,7 +304,7 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
             if (!advance_source_offset(&pos)) return false;
             if (!digits.try_increment() || !value.try_set(next.value())) return false;
         }
-        if (digits == 0u || value.value() != proxy.address[octet]) return false;
+        if (digits == 0 || value.value() != range_int{proxy.address[octet]}.value()) return false;
         if (octet != 3) {
             if (pos >= end || *trusted_source_at(source_base, pos) != '.') return false;
             if (!advance_source_offset(&pos)) return false;
@@ -315,7 +317,7 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
 }
 
 bool proxy_hide_header_has_inventory(const ProxyHideHeader& header) {
-    return header.present || header.name.ptr != nullptr || header.name.len.value() != 0u ||
+    return header.present || header.name.ptr != nullptr || header.name.len.value() != 0 ||
            !is_default_span(header.name_span) || !is_default_span(header.span);
 }
 
@@ -495,7 +497,7 @@ bool proxy_buffering_has_inventory(const ProxyBuffering& buffering) {
     const Server& server) {
     const Location& location = server.location;
     const ProxyPass& proxy = location.proxy_pass;
-    if (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
+    if (proxy.has_uri || proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0 ||
         !is_default_span(proxy.uri_span))
         return unsupported(proxy.span, lit_str("invalid proxy_pass URI state"));
     if (!span_position_is_coherent(server.span, location.span))
@@ -658,7 +660,7 @@ bool exact_ipv4_listener_endpoint_matches(uintptr_t source_base,
 // Call only after validate_proxy_location has established the complete common-source
 // provenance and source positions for both borrows.
 bool is_exact_api_root_empty_query_composition(const Location& location) {
-    return location.path.len.value() == 5u && location.proxy_pass.uri.len.value() == 2u &&
+    return location.path.len.value() == 5 && location.proxy_pass.uri.len.value() == 2 &&
            eq(location.path, "/api/", sizeof("/api/") - 1u) &&
            eq(location.proxy_pass.uri, "/?", sizeof("/?") - 1u);
 }
@@ -788,9 +790,9 @@ bool exact_api_root_empty_query_source_is_coherent(uintptr_t source_base,
     const bool exact_prefix_replacement =
         proxy_profile == ProxyLocationProfile::PrefixWithUri && proxy.has_uri &&
         has_no_exact_action &&
-        ((proxy.uri.len.value() == 1u && proxy.uri.ptr[0] == '/') ||
-         (server.location.path.len.value() == 5u &&
-          eq(server.location.path, "/api/", sizeof("/api/") - 1u) && proxy.uri.len.value() == 4u &&
+        ((proxy.uri.len.value() == 1 && proxy.uri.ptr[0] == '/') ||
+         (server.location.path.len.value() == 5 &&
+          eq(server.location.path, "/api/", sizeof("/api/") - 1u) && proxy.uri.len.value() == 4 &&
           eq(proxy.uri, "/v1/", sizeof("/v1/") - 1u)) ||
          is_exact_api_root_empty_query_composition(server.location));
     const bool exact_prefix_without_uri = proxy_profile == ProxyLocationProfile::PrefixWithoutUri &&
@@ -827,11 +829,12 @@ bool basic_borrow_address_is_safe(Str text, const Span& span) {
 [[nodiscard]] FrontendResult<ProxyLocationProfile> validate_proxy_location(const Server& server) {
     const Location& location = server.location;
     const ProxyPass& proxy = location.proxy_pass;
-    if (location.path.len.value() == 0 || location.path.len.value() > kMaxProxyLocationPathLen)
+    if (location.path.len.value() == 0 ||
+        location.path.len.value() > range_constant<kMaxProxyLocationPathLen>().value())
         return unsupported(location.path_span,
                            lit_str("invalid bounded proxy location path model"));
     if (proxy.has_uri && (proxy.uri.ptr == nullptr || proxy.uri.len.value() == 0 ||
-                          proxy.uri.len.value() > kMaxProxyPassUriLen))
+                          proxy.uri.len.value() > range_constant<kMaxProxyPassUriLen>().value()))
         return unsupported(proxy.uri_span, lit_str("invalid bounded proxy_pass URI model"));
 
     if (location.path.len.value() == 1) {
@@ -1035,7 +1038,7 @@ bool basic_borrow_address_is_safe(Str text, const Span& span) {
         return unsupported(response.authority_span,
                            lit_str("invalid exact absolute redirect authority"));
     if (reinterpret_cast<uintptr_t>(response.authority.ptr) != authority_address ||
-        response.authority.len.value() != kAuthorityLen ||
+        response.authority.len.value() != range_constant<kAuthorityLen>().value() ||
         !eq(response.authority, "redirect.example", kAuthorityLen))
         return unsupported(response.authority_span,
                            lit_str("invalid exact absolute redirect authority"));
@@ -1067,7 +1070,8 @@ bool exact_local_return_path_is_clean(Str path);
     // This validator is the first dynamic-borrow boundary in lower_to_rut. All
     // scalar bounds, nested structure, source arithmetic, and cross-action
     // inventory are therefore checked before any model byte is inspected.
-    if (location.path.len.value() < 2u || location.path.len.value() > kMaxExactLocalReturnPathLen)
+    if (location.path.len.value() < 2 ||
+        location.path.len.value() > range_constant<kMaxExactLocalReturnPathLen>().value())
         return unsupported(is_valid_span(location.path_span) ? location.path_span
                                                              : exact_no_content_return_span(server),
                            lit_str("invalid bounded exact no-content return path model"));
@@ -1108,7 +1112,7 @@ bool exact_local_return_path_is_clean(Str path);
     if (!span_position_is_coherent(server.span, fallback.span) ||
         !span_position_is_coherent(fallback.span, fallback.path_span) ||
         fallback.path.ptr == nullptr || fallback_path_address < fallback.path_span.start ||
-        fallback.path.len.value() != 1u ||
+        fallback.path.len.value() != 1 ||
         (range_int{fallback.path_span.end} - range_int{fallback.path_span.start}) !=
             fallback.path.len.value())
         return unsupported(is_valid_span(fallback.path_span) ? fallback.path_span : server.span,
@@ -1283,7 +1287,8 @@ bool local_return_body_byte_is_safe(char value) {
 }
 
 bool local_return_body_is_clean(Str body) {
-    if (body.ptr == nullptr || body.len.value() == 0 || body.len.value() > kMaxLocalReturnBodyLen)
+    if (body.ptr == nullptr || body.len.value() == 0 ||
+        body.len.value() > range_constant<kMaxLocalReturnBodyLen>().value())
         return false;
     for (i64 i = 0; i < body.len.value(); i++) {
         if (body.ptr[i] == ' ') {
@@ -1299,7 +1304,8 @@ bool local_return_body_is_clean(Str body) {
 
 bool exact_local_return_path_is_clean(Str path) {
     if (path.ptr == nullptr || path.len.value() < 2 ||
-        path.len.value() > kMaxExactLocalReturnPathLen || path.ptr[0] != '/')
+        path.len.value() > range_constant<kMaxExactLocalReturnPathLen>().value() ||
+        path.ptr[0] != '/')
         return false;
 
     range_int<1, kMaxExactLocalReturnPathLen + 1> start = range_constant<1>();
@@ -1335,11 +1341,13 @@ bool exact_local_return_path_is_clean(Str path) {
 
     // Dynamic path/body bytes remain unread until scalar bounds, complete nested
     // spans, arithmetic, common-source borrowing, and source positions are proven.
-    if (location.path.len.value() < 2 || location.path.len.value() > kMaxExactLocalReturnPathLen)
+    if (location.path.len.value() < 2 ||
+        location.path.len.value() > range_constant<kMaxExactLocalReturnPathLen>().value())
         return unsupported(is_valid_span(location.path_span) ? location.path_span
                                                              : exact_local_return_span(server),
                            lit_str("invalid bounded exact local return path model"));
-    if (response.body.len.value() == 0 || response.body.len.value() > kMaxLocalReturnBodyLen)
+    if (response.body.len.value() == 0 ||
+        response.body.len.value() > range_constant<kMaxLocalReturnBodyLen>().value())
         return unsupported(is_valid_span(response.body_span) ? response.body_span : response.span,
                            lit_str("invalid exact local return body"));
     if (!span_position_is_coherent(server.span, location.span))
@@ -1593,7 +1601,7 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
         if (!pos.try_increment()) return false;
     }
     return seconds.value() != 0 && seconds.value() <= 63 &&
-           timeout.milliseconds == seconds.scaled_by<1000>().value();
+           range_int{timeout.milliseconds}.value() == seconds.scaled_by<1000>().value();
 }
 
 [[nodiscard]] FrontendResult<bool> validate_proxy_hide_header(const Server& server,
@@ -1609,8 +1617,8 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
 
     // Pointer/length/span/arithmetic gates precede every dynamic byte read.
     const uintptr_t name_address = reinterpret_cast<uintptr_t>(header.name.ptr);
-    if (header.name.ptr == nullptr || header.name.len.value() < 3u ||
-        header.name.len.value() > 46u || name_address > UINTPTR_MAX - header.name.len.to_u64())
+    if (header.name.ptr == nullptr || header.name.len.value() < 3 || header.name.len.value() > 46 ||
+        name_address > UINTPTR_MAX - header.name.len.to_u64())
         return unsupported(fallback, lit_str("invalid proxy_hide_header name model"));
     range_int<3, 47> name_length;
     if (!name_length.try_set(header.name.len.value()))
@@ -1655,7 +1663,7 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
                 proxy.uri.len.value() ||
             proxy.uri_span.end >= proxy.span.end)
             return unsupported(fallback, lit_str("invalid proxy_hide_header spans"));
-    } else if (proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
+    } else if (proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0 ||
                !is_default_span(proxy.uri_span)) {
         return unsupported(fallback, lit_str("invalid proxy_hide_header spans"));
     }
@@ -1794,9 +1802,9 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
     const bool minimal_profile =
         exact_listener && server.listen.address == ListenerAddress::IPv4Exact &&
         server.listen.ipv4_host == 0x7f000001u && eq(location.path, "/", 1u) && !proxy.has_uri &&
-        proxy.uri.ptr == nullptr && proxy.uri.len.value() == 0u &&
-        is_default_span(proxy.uri_span) && !server.exact_local_return.present &&
-        !server.exact_no_content_return.present && !server.exact_absolute_redirect.present;
+        proxy.uri.ptr == nullptr && proxy.uri.len.value() == 0 && is_default_span(proxy.uri_span) &&
+        !server.exact_local_return.present && !server.exact_no_content_return.present &&
+        !server.exact_absolute_redirect.present;
     if (!minimal_profile)
         return unsupported(
             header.span,
@@ -2015,7 +2023,7 @@ bool put_response_policy(Writer& writer, bool suppress_body, Str hide_header_nam
            writer.put_cstr("            server: \"nginx/1.29.7\",\n") &&
            writer.put_cstr("            date: .current,\n") &&
            writer.put_cstr("            hide_headers: [\"Date\", \"Server\", \"X-Pad\"") &&
-           (hide_header_name.len.value() == 0u
+           (hide_header_name.len.value() == 0
                 ? writer.put_cstr("]\n")
                 : writer.put_cstr(", \"") &&
                       writer.put_lit(hide_header_name.ptr, hide_header_name.len.value()) &&
@@ -2725,7 +2733,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
 
 FrontendResult<HttpProfileRutSource> lower_to_rut(const HttpProfile& profile) {
     const uintptr_t source_address = reinterpret_cast<uintptr_t>(profile.source.ptr);
-    if (profile.source.ptr == nullptr || profile.source.len.value() == 0u ||
+    if (profile.source.ptr == nullptr || profile.source.len.value() == 0 ||
         source_address > UINTPTR_MAX - profile.source.len.to_u64())
         return unsupported(profile.span, lit_str("invalid readable http profile source"));
 
@@ -2781,7 +2789,7 @@ FrontendResult<HttpProfileRutSource> lower_to_rut(const HttpProfile& profile) {
 
 FrontendResult<HttpProfileRutSource> lower_to_rut(const NginxHttpConfig& config) {
     const uintptr_t source_address = reinterpret_cast<uintptr_t>(config.source.ptr);
-    if (config.source.ptr == nullptr || config.source.len.value() == 0u ||
+    if (config.source.ptr == nullptr || config.source.len.value() == 0 ||
         source_address > UINTPTR_MAX - config.source.len.to_u64())
         return unsupported(config.span, lit_str("invalid readable nginx config source"));
 

@@ -656,7 +656,8 @@ bool load_rut_program(const char* path,
             Str subprotocol{};
             if (route.ws_handler.subprotocol.len.value() != 0) {
                 const Str kSource = route.ws_handler.subprotocol;
-                if (kSource.len.value() > SlicePool::kSliceSize || !ws_valid_subprotocol(kSource))
+                if (kSource.len.value() > range_constant<SlicePool::kSliceSize>().value() ||
+                    !ws_valid_subprotocol(kSource))
                     return false;
                 if (!copy_terminated(kSource, subprotocol)) return false;
             }

@@ -63,7 +63,7 @@ using ParserSize = range_int<0, __int128_t{UINT32_MAX} + 1>;
     request.reset();
     if (parser.parse(data, old_total.to<decltype(HttpParser::header_end)>(), &request) !=
             ParseStatus::Complete ||
-        parser.header_end != old_header_end.value() || request.chunked ||
+        range_int{parser.header_end}.value() != old_header_end.value() || request.chunked ||
         request.transfer_encoding != RequestTransferEncoding::None || !request.has_content_length ||
         request.content_length_count != 1)
         return false;

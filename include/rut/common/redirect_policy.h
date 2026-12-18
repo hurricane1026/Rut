@@ -97,7 +97,8 @@ struct RedirectPolicySpec {
 
 inline bool redirect_policy_safe_target_path(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
-        value.len.value() > kMaxRedirectTargetPathLen || value.ptr[0] != '/')
+        value.len.value() > range_constant<kMaxRedirectTargetPathLen>().value() ||
+        value.ptr[0] != '/')
         return false;
     range_int<0, kMaxRedirectTargetPathLen> cursor;
     while (cursor < value.len.value()) {
@@ -114,7 +115,7 @@ inline bool redirect_policy_safe_target_path(Str value) {
 
 inline bool redirect_policy_safe_static_authority(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
-        value.len.value() > kMaxRedirectStaticAuthorityLen)
+        value.len.value() > range_constant<kMaxRedirectStaticAuthorityLen>().value())
         return false;
     range_int<0, 64> label_len;
     bool previous_hyphen = false;
@@ -144,7 +145,7 @@ inline bool redirect_policy_safe_static_authority(Str value) {
 
 inline bool redirect_policy_safe_body(Str value) {
     return (value.ptr != nullptr || value.len.value() == 0) &&
-           value.len.value() <= kMaxRedirectBodyLen;
+           value.len.value() <= range_constant<kMaxRedirectBodyLen>().value();
 }
 
 inline bool redirect_policy_fixed_status_supported(u16 status_code) {

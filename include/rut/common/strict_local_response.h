@@ -175,12 +175,12 @@ static_assert(offsetof(StrictLocalResponsePolicySpec, body) == 56);
 
 inline bool strict_local_response_body_valid(Str value) {
     return (value.ptr != nullptr || value.len.value() == 0) &&
-           value.len.value() <= kMaxStrictLocalResponseBodyLen;
+           value.len.value() <= range_constant<kMaxStrictLocalResponseBodyLen>().value();
 }
 
 inline bool strict_local_response_content_type_valid(Str value) {
     return value.ptr != nullptr && value.len.value() >= 1 &&
-           value.len.value() <= kMaxStrictLocalResponseContentTypeLen &&
+           value.len.value() <= range_constant<kMaxStrictLocalResponseContentTypeLen>().value() &&
            validate_response_header(
                "Content-Type", StrLength::constant<12>(), value.ptr, value.len) ==
                HttpHeaderValidation::Ok;
@@ -282,9 +282,10 @@ namespace detail {
     const u16* method_policy_ids,
     i64 method_slot_count,
     bool internal_propagation) {
-    if (policy_count < 0 || policy_count > kMaxStrictLocalResponsePolicies ||
-        method_slot_count != kStrictLocalResponseMethodSlots || policies == nullptr ||
-        method_policy_ids == nullptr)
+    if (policy_count < 0 ||
+        policy_count > range_constant<kMaxStrictLocalResponsePolicies>().value() ||
+        method_slot_count != range_constant<kStrictLocalResponseMethodSlots>().value() ||
+        policies == nullptr || method_policy_ids == nullptr)
         return false;
 
     range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
@@ -310,7 +311,7 @@ namespace detail {
         const u16 id = method_policy_ids[slot];
         if (id == 0) continue;
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
-        if (!policy_id.try_set(id) || id > policy_count) return false;
+        if (!policy_id.try_set(id) || policy_id.value() > policy_count) return false;
         const auto kIndex = policy_id - range_int<1, 2>{};
         if (kIndex.at(referenced) ||
             !reference_count.try_set((reference_count + range_constant<1>()).value()))
@@ -362,8 +363,8 @@ namespace detail {
     if (!policy_limit.try_set(policy_count) || policies == nullptr ||
         pre_route_policy_ids == nullptr || unmatched_policy_ids == nullptr ||
         exact_bindings == nullptr ||
-        exact_binding_capacity != kMaxExactStrictLocalResponseBindings || exact_binding_count < 0 ||
-        exact_binding_count > exact_binding_capacity)
+        exact_binding_capacity != range_constant<kMaxExactStrictLocalResponseBindings>().value() ||
+        exact_binding_count < 0 || exact_binding_count > exact_binding_capacity)
         return false;
 
     range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
@@ -387,7 +388,7 @@ namespace detail {
     range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> reference_count;
     auto add_reference = [&](u16 id, range_int<0, kMaxStrictLocalResponsePolicies>* out) {
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
-        if (!policy_id.try_set(id) || id > policy_count) return false;
+        if (!policy_id.try_set(id) || policy_id.value() > policy_count) return false;
         const auto kIndex = policy_id - range_int<1, 2>{};
         if (kIndex.at(referenced)) return false;
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> next;
@@ -399,22 +400,22 @@ namespace detail {
         return true;
     };
     if (pre_route_policy_ids[kStrictLocalResponseAnyMethodSlot] != 0) return false;
-    for (i64 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
+    for (i64 slot = 1; slot < range_constant<kStrictLocalResponseMethodSlots>().value(); slot++) {
         const u16 id = pre_route_policy_ids[slot];
         if (id == 0) continue;
         range_int<0, kMaxStrictLocalResponsePolicies> index;
         if (!add_reference(id, &index)) return false;
-        if (slot == kStrictLocalResponseHeadMethodSlot &&
+        if (slot == range_constant<kStrictLocalResponseHeadMethodSlot>().value() &&
             policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
-    for (i64 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
+    for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value(); slot++) {
         const u16 id = unmatched_policy_ids[slot];
         if (id == 0) continue;
         range_int<0, kMaxStrictLocalResponsePolicies> index;
         if (!add_reference(id, &index)) return false;
-        if ((slot == kStrictLocalResponseAnyMethodSlot ||
-             slot == kStrictLocalResponseHeadMethodSlot) &&
+        if ((slot == range_constant<kStrictLocalResponseAnyMethodSlot>().value() ||
+             slot == range_constant<kStrictLocalResponseHeadMethodSlot>().value()) &&
             policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
@@ -438,7 +439,7 @@ namespace detail {
                 earlier.path_len != binding.path_len)
                 continue;
             bool equal = true;
-            for (i64 byte = 0; byte < binding.path_len; byte++)
+            for (i64 byte = 0; byte < range_int{binding.path_len}.value(); byte++)
                 equal &= earlier.path[byte] == binding.path[byte];
             if (equal) return false;
         }

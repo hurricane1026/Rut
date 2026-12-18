@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/rate_limit_key_spec.h"
 #include "rut/common/types.h"
 #include "rut/runtime/route_params.h"
@@ -103,8 +104,9 @@ using HeaderPosition = range_int<0, __int128_t{UINT32_MAX} + 3>;
 // {ptr,len}, trimmed of optional whitespace, or {nullptr,0} if absent. Scans the
 // header block in req_buf[0..header_end), skipping the request line.
 [[nodiscard]] inline Str header_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
-    if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
-    if (!in.req_buf || in.req_header_end <= 0 || in.req_header_end > UINT32_MAX)
+    if (name_len < 0 || name_len > range_constant<UINT32_MAX>().value()) return {nullptr, 0};
+    if (!in.req_buf || in.req_header_end <= 0 ||
+        in.req_header_end > range_constant<UINT32_MAX>().value())
         return {nullptr, 0};
     const char* p = in.req_buf;
     RequestLength end;
@@ -177,7 +179,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     *out = {nullptr, 0};
     const auto trusted_fallback = [&in, out]() -> RequestTargetStatus {
         if (!in.path_is_trusted) return RequestTargetStatus::Missing;
-        if (in.path_len < 0 || in.path_len > UINT32_MAX || (in.path_len != 0 && in.path == nullptr))
+        if (in.path_len < 0 || in.path_len > range_constant<UINT32_MAX>().value() ||
+            (in.path_len != 0 && in.path == nullptr))
             return RequestTargetStatus::Invalid;
         *out = {in.path, in.path_len};
         return RequestTargetStatus::Present;
@@ -185,7 +188,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
     if (!in.req_buf || in.req_header_end == 0) {
         return trusted_fallback();
     }
-    if (in.req_header_end < 0 || in.req_header_end > UINT32_MAX)
+    if (in.req_header_end < 0 || in.req_header_end > range_constant<UINT32_MAX>().value())
         return RequestTargetStatus::Invalid;
     const char* p = in.req_buf;
     RequestLength end;
@@ -216,7 +219,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
 }
 
 [[nodiscard]] inline Str query_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
-    if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
+    if (name_len < 0 || name_len > range_constant<UINT32_MAX>().value()) return {nullptr, 0};
     if (!name || name_len == 0) return {nullptr, 0};
     Str kTarget{nullptr, 0};
     const RequestTargetStatus target_status = try_request_target(in, &kTarget);
@@ -260,9 +263,10 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
 // the HTTP/2 synthesizer, but HTTP/1 may carry multiple Cookie lines. Match and
 // trimming follow rut_helper_req_cookie so key extraction agrees with handlers.
 [[nodiscard]] inline Str cookie_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
-    if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
+    if (name_len < 0 || name_len > range_constant<UINT32_MAX>().value()) return {nullptr, 0};
     if (!name || name_len == 0) return {nullptr, 0};
-    if (!in.req_buf || in.req_header_end <= 0 || in.req_header_end > UINT32_MAX)
+    if (!in.req_buf || in.req_header_end <= 0 ||
+        in.req_header_end > range_constant<UINT32_MAX>().value())
         return {nullptr, 0};
     const char* p = in.req_buf;
     RequestLength end;
@@ -356,8 +360,8 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
 
 // Find a route parameter value by name.
 [[nodiscard]] inline Str param_value(const RateLimitKeyInput& in, const char* name, i64 name_len) {
-    if (name_len < 0 || name_len > UINT32_MAX) return {nullptr, 0};
-    if (in.param_count < 0 || in.param_count > kMaxRouteParams ||
+    if (name_len < 0 || name_len > range_constant<UINT32_MAX>().value()) return {nullptr, 0};
+    if (in.param_count < 0 || in.param_count > range_constant<kMaxRouteParams>().value() ||
         (in.param_count != 0 && in.params == nullptr))
         return {nullptr, 0};
     range_int<0, __int128_t{kMaxRouteParams} + 1> checked_count;
@@ -384,7 +388,7 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
                                              const RateLimitKeyInput& in,
                                              u64* out) {
     if (out == nullptr) return false;
-    if (comp_count < 0 || comp_count > kMaxRateLimitKeyComponents ||
+    if (comp_count < 0 || comp_count > range_constant<kMaxRateLimitKeyComponents>().value() ||
         (comp_count != 0 && comps == nullptr))
         return false;
     using namespace rl_detail;
@@ -410,18 +414,19 @@ enum class RequestTargetStatus : u8 { Missing, Present, Invalid };
             uses_query |= k.kind == RateLimitKeyKind::Query;
             if (!component.try_set((component + range_constant<1>()).value())) break;
         } while (component < component_count.value());
-        if (uses_header && (in.req_header_end < 0 || in.req_header_end > UINT32_MAX ||
-                            (in.req_buf == nullptr && in.req_header_end > 0)))
+        if (uses_header &&
+            (in.req_header_end < 0 || in.req_header_end > range_constant<UINT32_MAX>().value() ||
+             (in.req_buf == nullptr && in.req_header_end > 0)))
             return false;
         if (uses_query) {
-            if (in.req_header_end < 0 || in.req_header_end > UINT32_MAX ||
+            if (in.req_header_end < 0 || in.req_header_end > range_constant<UINT32_MAX>().value() ||
                 (in.req_buf == nullptr && in.req_header_end > 0))
                 return false;
             Str target{nullptr, 0};
             if (try_request_target(in, &target) == RequestTargetStatus::Invalid) return false;
         }
         if (uses_param) {
-            if (in.param_count < 0 || in.param_count > kMaxRouteParams ||
+            if (in.param_count < 0 || in.param_count > range_constant<kMaxRouteParams>().value() ||
                 (in.param_count != 0 && in.params == nullptr))
                 return false;
             range_int<0, __int128_t{kMaxRouteParams} + 1> count;

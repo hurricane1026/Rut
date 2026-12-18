@@ -39,7 +39,7 @@ template <ByteSpanSize Size>
     if (sub_overflow(address, begin, &offset)) return false;
 
     if constexpr (sizeof(Size) <= sizeof(u32)) {
-        if ((range_int(offset) + range_int(len)).value() > used) return false;
+        if ((range_int(offset) + range_int(len)).value() > range_int(used).value()) return false;
     } else {
         // Bound the last start without adding two potentially full-width values.
         Size last_start;

@@ -95,7 +95,8 @@ bool issue(Str key,
            u32 capacity,
            u32& output_len) {
     output_len = 0;
-    if (!key.ptr || key.len.value() < 32 || key.len.value() > kMaxJwtHs256KeyBytes ||
+    if (!key.ptr || key.len.value() < 32 ||
+        key.len.value() > range_constant<kMaxJwtHs256KeyBytes>().value() ||
         !valid_claim_string(subject) || !valid_claim_string(issuer) ||
         !valid_claim_string(audience) || (include_id && !valid_claim_string(token_id)) ||
         (include_scope && !jwt_scope_list_valid(scope)) || unix_seconds <= 0 || ttl_seconds <= 0 ||

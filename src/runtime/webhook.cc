@@ -29,9 +29,11 @@ int base64_value(char c) {
     if (!id.ptr || id.len.value() <= 0 || id.len.value() > 256 || !timestamp.ptr ||
         timestamp.len.value() <= 0 || timestamp.len.value() > 19 || !signature.ptr ||
         signature.len.value() <= 0 || signature.len.value() > 4096 ||
-        (!body.ptr && body.len.value() != 0) || body.len.value() > kMaxHashInputBytes ||
-        !raw_key.ptr || raw_key.len.value() <= 0 || raw_key.len.value() > kMaxHashKeyBytes ||
-        tolerance_seconds < 0 || tolerance_seconds > 300)
+        (!body.ptr && body.len.value() != 0) ||
+        body.len.value() > range_constant<kMaxHashInputBytes>().value() || !raw_key.ptr ||
+        raw_key.len.value() <= 0 ||
+        raw_key.len.value() > range_constant<kMaxHashKeyBytes>().value() || tolerance_seconds < 0 ||
+        tolerance_seconds > 300)
         return false;
     range_int<1> now;
     if (!now.try_set(unix_seconds)) return false;

@@ -18,7 +18,7 @@ namespace {
     for (u32 age = TimerWheel::kSlots; age > 0;) {
         --age;
         if (timeout >= TimerWheel::kSlots || age >= timeout ||
-            age < IdleTrimWindow::kMinIdleTicks || age >= kMaxAge)
+            age < IdleTrimWindow::kMinIdleTicks || range_int{age}.value() >= kMaxAge)
             continue;
         const auto kExpiry = range_int(cursor) - range_int(age) + range_int(timeout) +
                              range_int<kCycle, kCycle + 1>{};
@@ -33,8 +33,9 @@ namespace {
     constexpr u32 kCursors[] = {
         0, range_int{TimerWheel::kSlots}.template to<i64>() - 1, 0xfffffff0u, 0xffffffffu};
     for (const u32 kCursor : kCursors) {
-        for (u32 timeout = 0; timeout <= range_int{TimerWheel::kSlots}.template to<i64>() + 1;
-             ++timeout)
+        constexpr auto kMaxTimeout =
+            (range_constant<TimerWheel::kSlots>() + range_constant<1>()).to<unsigned>();
+        for (unsigned timeout = 0; timeout <= kMaxTimeout; ++timeout)
             if (!matches_armed_timers(kCursor, timeout)) return false;
         if (!matches_armed_timers(kCursor, 0xffffffffu)) return false;
     }

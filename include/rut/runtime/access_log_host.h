@@ -2,6 +2,7 @@
 
 #include "rut/common/byte_span.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/http_parser.h"
 #include <cstddef>
 
@@ -173,13 +174,13 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
         snapshot.record.state = AccessLogDownstreamHostState::Absent;
     } else if (host_count > 1u) {
         snapshot.record.state = AccessLogDownstreamHostState::Duplicate;
-    } else if (host.len.value() == 0u) {
+    } else if (host.len.value() == 0) {
         snapshot.record.state = AccessLogDownstreamHostState::Empty;
     } else {
         u32 observed_length = 0;
         if (!host.len.to(&observed_length)) {
             snapshot.record.state = AccessLogDownstreamHostState::Invalid;
-        } else if (host.len.value() > kAccessLogDownstreamHostMax) {
+        } else if (host.len.value() > range_constant<kAccessLogDownstreamHostMax>().value()) {
             snapshot.record.state = AccessLogDownstreamHostState::OverLimit;
             snapshot.record.observed_length = observed_length;
         } else {

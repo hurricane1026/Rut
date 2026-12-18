@@ -88,7 +88,8 @@ struct RateLimitRule {
 };
 
 [[nodiscard]] constexpr bool rate_limit_u128_to_u64(__int128_t value, u64* out) {
-    if (out == nullptr || value < 0 || value > UINT64_MAX) return false;
+    constexpr __int128_t kMaxU64 = UINT64_MAX;
+    if (out == nullptr || value < 0 || value > kMaxU64) return false;
     u64 converted = 0;
     if (add_overflow(value, __int128_t{0}, &converted)) return false;
     *out = converted;

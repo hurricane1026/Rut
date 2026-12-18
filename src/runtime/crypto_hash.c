@@ -11,9 +11,12 @@ typedef union {
     SHA512_CTX sha512;
 } HashContext;
 
+static const rut_crypto_digest_id_v1 kSha384Algorithm = RUT_CRYPTO_SHA384_V1;
+static const rut_crypto_digest_id_v1 kSha512Algorithm = RUT_CRYPTO_SHA512_V1;
+
 static uint32_t digest_size(uint32_t algorithm) {
     static const uint8_t sizes[] = {16, 20, 28, 32, 48, 64};
-    return algorithm <= RUT_CRYPTO_SHA512_V1 ? sizes[algorithm] : 0;
+    return algorithm <= kSha512Algorithm ? sizes[algorithm] : 0;
 }
 static void hash_init(HashContext* ctx, uint32_t algorithm) {
     switch (algorithm) {
@@ -111,7 +114,7 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
             hash_update(&ctx, algorithm, parts[i].data, parts[i].len);
         hash_finish(&ctx, algorithm, result);
     } else {
-        const uint32_t block_size = algorithm >= RUT_CRYPTO_SHA384_V1 ? 128 : 64;
+        const rut_crypto_size_v1 block_size = algorithm >= kSha384Algorithm ? 128 : 64;
         const int64_t block_bytes = block_size;
         const int64_t key_bytes = key_len;
         uint8_t block[128] = {0};
@@ -156,8 +159,8 @@ rut_crypto_flag_v1 rut_crypto_digest_v1(rut_crypto_digest_id_v1 algorithm,
                                         rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
-    if (algorithm > RUT_CRYPTO_SHA512_V1 || keyed > 1 || data_len > 1024u * 1024u ||
-        key_len > 4096 || (!data && data_len) || (!key && key_len))
+    if (algorithm > kSha512Algorithm || keyed > 1 || data_len > 1024u * 1024u || key_len > 4096 ||
+        (!data && data_len) || (!key && key_len))
         return 0;
     const rut_crypto_span_v1 part = {data, data_len};
     return rut_crypto_digest_unbounded_internal(
@@ -175,7 +178,7 @@ rut_crypto_flag_v1 rut_crypto_digest_parts_v1(rut_crypto_digest_id_v1 algorithm,
                                               rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
-    if (algorithm > RUT_CRYPTO_SHA512_V1 || keyed > 1 || count > 16 || (!parts && count) ||
+    if (algorithm > kSha512Algorithm || keyed > 1 || count > 16 || (!parts && count) ||
         key_len > 4096 || (!key && key_len))
         return 0;
     int64_t total = 0;
@@ -204,7 +207,7 @@ rut_crypto_flag_v1 rut_crypto_hmac_long_key_v1(rut_crypto_digest_id_v1 algorithm
                                                rut_crypto_size_v1* output_len) {
     if (!output_len) return 0;
     *output_len = 0;
-    if (algorithm > RUT_CRYPTO_SHA512_V1 || data_len > 1024u * 1024u || key_len > 0x7fffffffu ||
+    if (algorithm > kSha512Algorithm || data_len > 1024u * 1024u || key_len > 0x7fffffffu ||
         (!data && data_len) || (!key && key_len))
         return 0;
     const rut_crypto_span_v1 part = {data, data_len};
