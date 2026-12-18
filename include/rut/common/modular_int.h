@@ -78,35 +78,23 @@ public:
         return ModularBits{out};
     }
 
-    [[gnu::always_inline]] constexpr ModularBits& operator+=(ModularBits rhs) {
+    [[gnu::always_inline]] constexpr void operator+=(ModularBits rhs) {
         bits_ = detail::ModularAccess::add(bits_, rhs.bits_);
-        return *this;
     }
 
-    [[gnu::always_inline]] constexpr ModularBits& operator-=(ModularBits rhs) {
+    [[gnu::always_inline]] constexpr void operator-=(ModularBits rhs) {
         bits_ = detail::ModularAccess::sub(bits_, rhs.bits_);
-        return *this;
     }
 
-    [[gnu::always_inline]] constexpr ModularBits& operator*=(ModularBits rhs) {
+    [[gnu::always_inline]] constexpr void operator*=(ModularBits rhs) {
         bits_ = detail::ModularAccess::mul(bits_, rhs.bits_);
-        return *this;
     }
 
-    [[gnu::always_inline]] constexpr ModularBits& operator^=(ModularBits rhs) {
-        bits_ ^= rhs.bits_;
-        return *this;
-    }
+    [[gnu::always_inline]] constexpr void operator^=(ModularBits rhs) { bits_ ^= rhs.bits_; }
 
-    [[gnu::always_inline]] constexpr ModularBits& operator&=(ModularBits rhs) {
-        bits_ &= rhs.bits_;
-        return *this;
-    }
+    [[gnu::always_inline]] constexpr void operator&=(ModularBits rhs) { bits_ &= rhs.bits_; }
 
-    [[gnu::always_inline]] constexpr ModularBits& operator|=(ModularBits rhs) {
-        bits_ |= rhs.bits_;
-        return *this;
-    }
+    [[gnu::always_inline]] constexpr void operator|=(ModularBits rhs) { bits_ |= rhs.bits_; }
 
     [[nodiscard, gnu::always_inline]] constexpr bool operator==(const ModularBits&) const = default;
 
