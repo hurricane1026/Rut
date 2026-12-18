@@ -189,7 +189,7 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         REQUIRE(loop->init(0, -1, 0).has_value());
         i32 peers[kOwners];
         for (u32 i = 0; i < kOwners; ++i) peers[i] = -1;
-        u8 byte = 'x';
+        static const u8 byte = 'x';
         for (u32 i = 0; i < kOwners; ++i) {
             i32 sockets[2] = {-1, -1};
             REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets), 0);

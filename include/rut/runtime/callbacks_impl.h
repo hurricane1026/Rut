@@ -2651,7 +2651,10 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
 }
 
 template <typename Loop>
-[[nodiscard]] bool client_send(Loop* loop, Connection& conn, const u8* buf, i64 len) {
+[[nodiscard]] bool client_send(Loop* loop,
+                               Connection& conn,
+                               const u8* buf RUT_ASYNC_RETAINED,
+                               i64 len) {
     range_int<0, __int128_t{UINT32_MAX} + 1> admitted;
     if (!admitted.try_set(len)) return false;
     throttle_advance(conn, admitted);

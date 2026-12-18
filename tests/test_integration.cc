@@ -5250,7 +5250,7 @@ TEST(partial_send, real_epollout_completion) {
     // complete synchronously and defeat the partial-send path. add_send stores
     // this pointer in send_state for the EPOLLOUT remainder, so fill_data must
     // outlive the drain loop below; as a function-scope stack array, it does.
-    u8 fill_data[65536];
+    static u8 fill_data[65536];
     for (u32 j = 0; j < sizeof(fill_data); j++) fill_data[j] = static_cast<u8>(j & 0xFF);
     const u32 kExpectedSendLen = sizeof(fill_data);
 

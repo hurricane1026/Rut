@@ -4,6 +4,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/integer_conversion.h"
+#include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/timer_status.h"
 #include "rut/common/types.h"
@@ -520,7 +521,7 @@ public:
     }
 
     bool submit_recv(Connection& c) { return self().submit_recv_impl(c); }
-    [[nodiscard]] bool submit_send(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send(Connection& c, const u8* buf RUT_ASYNC_RETAINED, i64 len) {
         if (len < 0) return false;
         return self().submit_send_impl(c, buf, len);
     }
@@ -609,7 +610,9 @@ public:
     }
 
     // Upstream I/O: send/recv on upstream_fd instead of fd.
-    [[nodiscard]] bool submit_send_upstream(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream(Connection& c,
+                                            const u8* buf RUT_ASYNC_RETAINED,
+                                            i64 len) {
         if (len < 0) return false;
         if (c.h1_tls_upstream) return h1_tls_send(&self(), c, buf, len);
         const bool submitted = self().submit_send_upstream_impl(c, buf, len);
@@ -2081,7 +2084,7 @@ public:
         }
         return false;
     }
-    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf RUT_ASYNC_RETAINED, i64 len) {
         if constexpr (requires(Backend& be, Connection& conn, const u8* ptr, u32 n) {
                           be.add_send_tls(conn, ptr, n);
                       }) {
@@ -2115,7 +2118,9 @@ public:
         }
         return false;
     }
-    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
+                                                 const u8* buf RUT_ASYNC_RETAINED,
+                                                 i64 len) {
         const bool submitted = [&] {
             if constexpr (requires {
                               backend.add_send_upstream(

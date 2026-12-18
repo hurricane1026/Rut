@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/linear_type.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
@@ -255,12 +256,15 @@ struct EpollBackend {
     // same stream from this send's completion.
     [[nodiscard]] bool add_send(decltype(Connection::fd) fd,
                                 i64 connection,
-                                const u8* buf,
+                                const u8* buf RUT_ASYNC_RETAINED,
                                 i64 length,
                                 bool more_follows = false);
-    [[nodiscard]] bool add_send_upstream(
-        decltype(Connection::fd) fd, i64 connection, const u8* buf, i64 length, i64 episode);
-    [[nodiscard]] bool add_send_tls(Connection& c, const u8* buf, i64 length);
+    [[nodiscard]] bool add_send_upstream(decltype(Connection::fd) fd,
+                                         i64 connection,
+                                         const u8* buf RUT_ASYNC_RETAINED,
+                                         i64 length,
+                                         i64 episode);
+    [[nodiscard]] bool add_send_tls(Connection& c, const u8* buf RUT_ASYNC_RETAINED, i64 length);
     bool add_tls_shutdown(Connection& c);
 
     // Register fd for connect completion (EPOLLOUT).

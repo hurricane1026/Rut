@@ -398,7 +398,7 @@ TEST(iouring_connect, invalid_signed_inputs_fail_before_reserving_sqe) {
 TEST(iouring_send, invalid_signed_inputs_fail_before_reserving_sqe) {
     IoUringBackend backend{};
     backend.connection_capacity = 1;
-    const u8 byte = 'x';
+    static const u8 byte = 'x';
     CHECK_FALSE(backend.add_send(-1, -1, &byte, 1));
     CHECK_FALSE(backend.add_send(-1, 0, &byte, -1));
     CHECK_FALSE(backend.add_send(-1, 0, &byte, 1LL << 31));
@@ -415,7 +415,7 @@ TEST(iouring_send, invalid_signed_inputs_fail_before_reserving_sqe) {
 TEST(iouring_send, invalid_direct_write_inputs_fail_before_reserving_sqe) {
     IoUringBackend backend{};
     backend.connection_capacity = 1;
-    const u8 byte = 'x';
+    static const u8 byte = 'x';
     CHECK_FALSE(backend.add_send_after_direct_write(-1, -1, &byte, 1, 0, 0));
     CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, -1, 0, 0));
     CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1LL << 31, 0, 0));

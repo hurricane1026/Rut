@@ -7392,6 +7392,77 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return nullptr;
     }
 
+    static bool retained_async(const ParmVarDecl* parameter) {
+        for (const auto* attr : parameter->specific_attrs<AnnotateAttr>())
+            if (attr->getAnnotation() == "rut.async_retained") return true;
+        return false;
+    }
+
+    // Follow storage, not merely the local variable holding a pointer.
+    // In particular, &p is stack-backed even when p points into a pool.
+    llvm::DenseSet<const VarDecl*> stack_pointers;
+
+    bool stack_address(const Expr* expr, bool address = false, unsigned depth = 0) const {
+        if (!expr || depth >= 32) return false;
+        expr = expr->IgnoreParens();
+        if (const auto* cast = dyn_cast<CastExpr>(expr))
+            return stack_address(cast->getSubExpr(),
+                                 address || cast->getCastKind() == CK_ArrayToPointerDecay,
+                                 depth + 1);
+        if (const auto* op = dyn_cast<UnaryOperator>(expr)) {
+            if (op->getOpcode() == UO_AddrOf)
+                return stack_address(op->getSubExpr(), true, depth + 1);
+            if (op->getOpcode() == UO_Deref || op->isIncrementDecrementOp())
+                return stack_address(op->getSubExpr(), false, depth + 1);
+        }
+        if (const auto* op = dyn_cast<BinaryOperator>(expr)) {
+            if (op->getOpcode() == BO_Comma || op->getOpcode() == BO_Assign)
+                return stack_address(op->getRHS(), address, depth + 1);
+            if (op->isAdditiveOp() && op->getType()->isPointerType())
+                return stack_address(
+                    op->getLHS()->getType()->isPointerType() ? op->getLHS() : op->getRHS(),
+                    false,
+                    depth + 1);
+        }
+        if (const auto* choice = dyn_cast<ConditionalOperator>(expr))
+            return stack_address(choice->getTrueExpr(), address, depth + 1) ||
+                   stack_address(choice->getFalseExpr(), address, depth + 1);
+        if (const auto* index = dyn_cast<ArraySubscriptExpr>(expr))
+            return address && stack_address(index->getBase(), false, depth + 1);
+        if (const auto* member = dyn_cast<MemberExpr>(expr))
+            return address && stack_address(member->getBase(), !member->isArrow(), depth + 1);
+        if (isa<MaterializeTemporaryExpr>(expr)) return address;
+        const auto* ref = dyn_cast<DeclRefExpr>(expr);
+        const auto* var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+        if (!var) return false;
+        if (var->getType()->isReferenceType())
+            return stack_address(var->getInit(), address, depth + 1);
+        if (address) return var->hasLocalStorage();
+        return stack_pointers.contains(var->getCanonicalDecl()) ||
+               (var->getType()->isPointerType() && stack_address(var->getInit(), false, depth + 1));
+    }
+
+    void check_async_arguments(const CallExpr* call) {
+        const auto* target = borrow_target(call);
+        if (!target || call->isTypeDependent()) return;
+        const auto* method = dyn_cast<CXXMethodDecl>(target);
+        const unsigned offset =
+            isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
+        for (unsigned i = offset; i < call->getNumArgs() && i - offset < target->getNumParams();
+             ++i) {
+            if (!retained_async(target->getParamDecl(i - offset))) continue;
+            const auto* arg = call->getArg(i);
+            if (!stack_address(arg)) continue;
+            const auto loc = context.getSourceManager().getExpansionLoc(arg->getExprLoc());
+            if (!reported.insert({loc.getRawEncoding(), 0}).second) continue;
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Error,
+                "asynchronous operation retains stack storage; use storage valid until completion");
+            diagnostics.Report(loc, id);
+        }
+    }
+
     static bool accepts_borrow(const CallExpr* call, const Expr* argument) {
         // The visitor checks dependent overloads once the template is instantiated.
         if (call->isTypeDependent()) return true;
@@ -7409,7 +7480,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
             const unsigned param = i - offset;
-            return param < callee->getNumParams() &&
+            return param < callee->getNumParams() && !retained_async(callee->getParamDecl(param)) &&
                    callee->getParamDecl(param)->hasAttr<NoEscapeAttr>();
         }
         return false;
@@ -7452,6 +7523,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (call->getArg(i) != argument) continue;
             if (i - offset >= definition->getNumParams()) return false;
             const auto* param = definition->getParamDecl(i - offset);
+            if (retained_async(callee->getParamDecl(i - offset)) || retained_async(param))
+                return false;
             if (!param->getType()->isPointerType() && !param->getType()->isReferenceType())
                 return true;
             if (borrowed_elements
@@ -7565,7 +7638,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     bool replaying_loop = false;
 
     size_t fact_count() const {
-        return field_count + alias_count + borrowed_elements.size() + borrowed_closures.size();
+        return stack_pointers.size() + field_count + alias_count + borrowed_elements.size() +
+               borrowed_closures.size();
     }
 
     bool checked_borrow(const ValueDecl* decl) const {
@@ -7828,7 +7902,11 @@ public:
             check_record_use(op);
         if (op->getOpcode() == BO_Assign && op->getLHS()->getType()->isPointerType()) {
             const auto* lhs = dyn_cast<DeclRefExpr>(op->getLHS()->IgnoreParenImpCasts());
-            if (lhs) remember_alias(dyn_cast<VarDecl>(lhs->getDecl()), op->getRHS());
+            if (const auto* var = lhs ? dyn_cast<VarDecl>(lhs->getDecl()) : nullptr) {
+                remember_alias(var, op->getRHS());
+                if (var->hasLocalStorage() && stack_address(op->getRHS()))
+                    stack_pointers.insert(var->getCanonicalDecl());
+            }
         }
         return true;
     }
@@ -7898,6 +7976,7 @@ public:
     }
 
     bool VisitCallExpr(const CallExpr* call) {
+        check_async_arguments(call);
         // A temporary address such as callback(&scratch) has no local
         // pointer declaration. Check it at the indirect call boundary too.
         if (!borrowed_fields.empty() && !call->getDirectCallee() && !call->isTypeDependent()) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/linear_type.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/io_backend.h"
@@ -48,10 +49,16 @@ struct KqueueBackend {
     void pause_upstream_recv(u32 conn_id, u32 episode, bool preserve_send_interest = false);
     void quiesce_recv(u32 conn_id, bool upstream, u32 episode);
     void clear_send_state(u32 conn_id);
-    [[nodiscard]] bool add_send(decltype(Connection::fd) fd, i64 conn_id, const u8* buf, i64 len);
-    [[nodiscard]] bool add_send_upstream(
-        decltype(Connection::fd) fd, i64 conn_id, const u8* buf, i64 len, i64 episode);
-    [[nodiscard]] bool add_send_tls(Connection& conn, const u8* buf, i64 len);
+    [[nodiscard]] bool add_send(decltype(Connection::fd) fd,
+                                i64 conn_id,
+                                const u8* buf RUT_ASYNC_RETAINED,
+                                i64 len);
+    [[nodiscard]] bool add_send_upstream(decltype(Connection::fd) fd,
+                                         i64 conn_id,
+                                         const u8* buf RUT_ASYNC_RETAINED,
+                                         i64 len,
+                                         i64 episode);
+    [[nodiscard]] bool add_send_tls(Connection& conn, const u8* buf RUT_ASYNC_RETAINED, i64 len);
     bool add_recv_tls(Connection& conn);
     [[nodiscard]] bool add_connect(
         decltype(Connection::fd) fd, i64 conn_id, const void* addr, i64 addr_len, i64 episode);
@@ -93,7 +100,7 @@ private:
     [[nodiscard]] i64 pop_pending(IoEvent* event, Connection* conns, i64 max_conns);
     [[nodiscard]] bool start_send(decltype(Connection::fd) fd,
                                   i64 conn_id,
-                                  const u8* buf,
+                                  const u8* buf RUT_ASYNC_RETAINED,
                                   i64 len,
                                   bool upstream,
                                   i64 episode);

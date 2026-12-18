@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/buffer.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/linear_type.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/buffered_send_vector.h"
@@ -83,6 +84,8 @@ using Connection = ConnectionBase;  // alias (matches connection.h)
 //
 struct IoUringBackend {
     using CompletionUserData = decltype(io_uring_cqe::user_data);
+    using SqeLength = decltype(io_uring_sqe::len);  // RUT_32BIT: ABI SQE length.
+    using TokenSlot = decltype(IoEvent::conn_id);  // RUT_32BIT: PROTOCOL user_data slot bits 8..31.
 
     IoUringInitFailureDetail last_init_failure_detail = IoUringInitFailureDetail::None;
     SlicePool* response_pool = nullptr;
@@ -306,7 +309,11 @@ struct IoUringBackend {
     // every intermediate arrival, so an origin that trickles steadily (each
     // gap under the timeout) but fills `len` more slowly than the timeout
     // would be expired as idle.
-    bool add_recv_upstream_direct(i32 fd, u32 conn_id, u32 upstream_episode, u8* dst, u32 len);
+    [[nodiscard]] bool add_recv_upstream_direct(decltype(io_uring_sqe::fd) fd,
+                                                TokenSlot conn_id,
+                                                IoUpstreamEpisode upstream_episode,
+                                                u8* dst RUT_ASYNC_RETAINED,
+                                                SqeLength len);
     bool add_relay_poll(i32 fd, u32 conn_id, IoEventType type, u32 upstream_episode);
     // Dedicated single submission point for the bounded explicit
     // first-response deadline.  It intentionally does not inherit the ordinary
@@ -338,11 +345,11 @@ struct IoUringBackend {
     // Returns false if SQ is full (no SQE submitted).
     [[nodiscard]] bool add_send(decltype(io_uring_sqe::fd) fd,
                                 i64 conn_id,
-                                const u8* buf,
+                                const u8* buf RUT_ASYNC_RETAINED,
                                 i64 len,
                                 i64 generation = 0,
                                 bool more_follows = false,
-                                BufferedSendVector* vector = nullptr);
+                                BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr);
 
     // Send `len` bytes of `file_fd` starting at `file_off` with sendfile(2):
     // page-cache pages go to the socket without a user-space copy. Writes
@@ -415,17 +422,18 @@ struct IoUringBackend {
     // Complete a downstream send the caller already started with a direct
     // write of `written` bytes: a NOP injecting `len` when all bytes were
     // written, else a Send of the remainder whose completion reports `len`.
-    [[nodiscard]] bool add_send_after_direct_write(decltype(io_uring_sqe::fd) fd,
-                                                   i64 conn_id,
-                                                   const u8* buf,
-                                                   i64 len,
-                                                   i64 written,
-                                                   i64 generation,
-                                                   BufferedSendVector* vector = nullptr,
-                                                   i64 extra_flags = 0);
+    [[nodiscard]] bool add_send_after_direct_write(
+        decltype(io_uring_sqe::fd) fd,
+        i64 conn_id,
+        const u8* buf RUT_ASYNC_RETAINED,
+        i64 len,
+        i64 written,
+        i64 generation,
+        BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr,
+        i64 extra_flags = 0);
     [[nodiscard]] bool add_send_upstream(decltype(io_uring_sqe::fd) fd,
                                          i64 conn_id,
-                                         const u8* buf,
+                                         const u8* buf RUT_ASYNC_RETAINED,
                                          i64 len,
                                          i64 upstream_episode = 1);
 

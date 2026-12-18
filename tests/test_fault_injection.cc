@@ -815,7 +815,7 @@ TEST(epoll_fault, add_send_records_injected_partial_send) {
     REQUIRE(backend.init(0, -1).has_value());
     backend.downstream_fd_map[0] = fds[0];
 
-    u8 data[8] = {'p', 'a', 'r', 't', 'i', 'a', 'l', '!'};
+    static const u8 data[8] = {'p', 'a', 'r', 't', 'i', 'a', 'l', '!'};
     IoFaultConfig fault_config;
     fault_config.fd = fds[0];
     fault_config.send_short_len = 3;
@@ -850,7 +850,7 @@ TEST(epoll_fault, add_send_reports_injected_eagain_epoll_ctl_failure) {
     REQUIRE(backend.init(0, -1).has_value());
     backend.downstream_fd_map[0] = fds[0];
 
-    u8 data[4] = {'f', 'a', 'i', 'l'};
+    static const u8 data[4] = {'f', 'a', 'i', 'l'};
     IoFaultConfig io_fault;
     io_fault.fd = fds[0];
     io_fault.send_eagains = 1;

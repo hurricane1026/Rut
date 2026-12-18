@@ -9801,8 +9801,8 @@ TEST(throttle, high_bandwidth_still_paces) {
 
     conn->throttle_down_bps = 2'000'000'000u;  // 2 GB/s — old precompute → 0 ns/byte
     conn->throttle_tat_ns = 0;
-    u8 buf[8] = {0};              // mock backend records ptr+len, never reads bytes
-    const u32 kLen = 1'000'000u;  // 1 MB
+    static const u8 buf[8] = {0};    // mock backend records ptr+len, never reads bytes
+    constexpr i64 kLen = 1'000'000;  // 1 MB
     const u64 kBefore = rut::monotonic_ns();
     client_send(&loop, *conn, buf, kLen);
 
@@ -14449,7 +14449,7 @@ TEST(iouring_send, study_direct_vector_keeps_total_bytes_and_flags_after_prefix)
         backend.nop_inject_result = true;
         static const u8 first[16] = {};
         static const u8 second[48] = {};
-        BufferedSendVector vector;
+        auto& vector = guard.loop->conns[0].response_send_vector;
         vector.bind(first, sizeof(first), second, sizeof(second));
         REQUIRE(
             backend.add_send_after_direct_write(9, 0, first, 64, written, 5, &vector, MSG_MORE));
@@ -14569,8 +14569,8 @@ TEST(iouring_send, malformed_vector_completion_keeps_physical_offset_before_term
     ScopedTlsRawSendLoop guard;
     REQUIRE(guard.init());
     auto& backend = guard.loop->backend;
-    u8 first[4]{}, second[3]{};
-    BufferedSendVector vector;
+    static u8 first[4]{}, second[3]{};
+    auto& vector = guard.loop->conns[0].response_send_vector;
     REQUIRE(vector.bind(first, 4, second, 3));
     REQUIRE(backend.add_send(9, 0, first, 7, 5, false, &vector));
     vector.parts[1].iov_base = first;
@@ -14592,7 +14592,7 @@ TEST(iouring_send, vector_resubmits_the_exact_suffix_at_the_span_boundary) {
     auto& backend = guard.loop->backend;
     static const u8 first[] = {1, 2, 3, 4};
     static const u8 second[] = {5, 6, 7};
-    BufferedSendVector vector;
+    auto& vector = guard.loop->conns[0].response_send_vector;
     vector.bind(first, sizeof(first), second, sizeof(second));
     REQUIRE(backend.add_send(9, 0, first, 7, 5, false, &vector));
     u32 sent = 0;
@@ -34934,7 +34934,7 @@ TEST(epoll_episode, oversized_send_leaves_the_submission_queue_empty) {
     Connection conn{};
     conn.reset();
     conn.id = 0;
-    const u8 byte = 1;
+    static const u8 byte = 1;
     constexpr u32 kTooLarge = static_cast<u32>(INT32_MAX) + 1;
     CHECK_FALSE(backend.add_send(-1, 0, &byte, kTooLarge));
     CHECK_FALSE(backend.add_send_upstream(-1, 0, &byte, kTooLarge, 1));
@@ -36514,26 +36514,26 @@ TEST(epoll_episode_lifecycle, harvested_raw_recv_is_fenced_across_terminal_same_
 }
 
 TEST(epoll_episode_lifecycle, harvested_raw_partial_send_is_fenced_across_terminal_same_fd_reuse) {
-    const u8 first_payload[] = {'e', 'p', 'i', 's', 'o', 'd', 'e', '-', 'o', 'n', 'e'};
-    const u8 current_payload[] = {'e',
-                                  'p',
-                                  'i',
-                                  's',
-                                  'o',
-                                  'd',
-                                  'e',
-                                  '-',
-                                  't',
-                                  'w',
-                                  'o',
-                                  '-',
-                                  'c',
-                                  'u',
-                                  'r',
-                                  'r',
-                                  'e',
-                                  'n',
-                                  't'};
+    static const u8 first_payload[] = {'e', 'p', 'i', 's', 'o', 'd', 'e', '-', 'o', 'n', 'e'};
+    static const u8 current_payload[] = {'e',
+                                         'p',
+                                         'i',
+                                         's',
+                                         'o',
+                                         'd',
+                                         'e',
+                                         '-',
+                                         't',
+                                         'w',
+                                         'o',
+                                         '-',
+                                         'c',
+                                         'u',
+                                         'r',
+                                         'r',
+                                         'e',
+                                         'n',
+                                         't'};
     static constexpr u8 kFirstFiller = 0x51;
     static constexpr u8 kCurrentFiller = 0xa7;
 
