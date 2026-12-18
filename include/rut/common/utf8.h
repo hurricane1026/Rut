@@ -43,8 +43,10 @@ namespace rut {
         for ([[maybe_unused]] const auto slot : continuation_slots) {
             const u8 cc = *s++;
             if ((cc & 0xC0) != 0x80) return false;  // not a continuation byte
-            // RUT_INTEGER_RANGE: lead payload <=31; three six-bit shifts stay below 2^23.
-            cp = (cp << 6) | (cc & 0x3F);
+            range_int<0, 0x40000> prev;
+            range_int<0, 64> payload;
+            if (!prev.try_set(cp) || !payload.try_set(cc & 0x3F)) return false;
+            cp = (prev.scaled_by<64>() + payload).to<u32>();
         }
         // Reject overlong encodings, code points beyond Unicode, and surrogates.
         if (cp < min_cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;

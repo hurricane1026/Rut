@@ -29,8 +29,10 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
 [[nodiscard]] MemoryHttpCacheStore::Token MemoryHttpCacheStore::reserve(KeyView key,
                                                                         i64 ttl,
                                                                         u64 now_us) {
-    if (!key.bytes || key.len > kMaxKey || ttl < 0 || ttl > UINT32_MAX || generation_ == ~u64{0})
+    if (!key.bytes || key.len > kMaxKey || ttl < 0 || ttl > range_int{UINT32_MAX}.to<i64>())
         return {};
+    u64 next_generation = 0;
+    if (add_overflow(generation_, u64{1}, &next_generation)) return {};
     const auto start = bounded_remainder<kCapacity / kWays>(key.hash).scaled_by<kWays>();
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
@@ -48,7 +50,8 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     auto& entry = entries_[victim];
     entry.ready = entry.ready && matches(entry, key);
     entry.pending = true;
-    entry.generation = ++generation_;
+    generation_ = next_generation;
+    entry.generation = next_generation;
     entry.hash = key.hash;
     entry.config = key.config;
     entry.host = key.host;

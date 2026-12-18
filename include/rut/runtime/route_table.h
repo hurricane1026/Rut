@@ -1931,8 +1931,7 @@ private:
         range_int<0, 33> prefix;
         if (!prefix.try_set(prefix_len)) return false;
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
-        // RUT_INTEGER_RANGE: Shift is in [0, 31] and unsigned truncation forms the mask.
-        *mask = prefix == 0 ? 0u : (0xffffffffu << shift.value());
+        *mask = prefix == 0 ? 0u : ~((u32{1} << shift.to<u32>()) - u32{1});
         return true;
     }
 

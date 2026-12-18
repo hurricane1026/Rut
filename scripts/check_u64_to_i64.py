@@ -1421,11 +1421,14 @@ def main():
             f'{path.relative_to(ROOT)}:{line}:{column}: {message}\n'
             for path, line, column, _, message in range_casts
         ))
+    range_int_header = (ROOT / 'include/rut/common/range_int.h').resolve()
     rows = []
     for path, line, col, span, message in arithmetic:
         lines = source_lines(path)
-        note = next((entry.strip().decode() for entry in lines[max(0, line - 2):line]
-                     if RANGE_COMMENT.search(entry)), None)
+        note = None
+        if path.resolve() == range_int_header:
+            note = next((entry.strip().decode() for entry in lines[max(0, line - 2):line]
+                         if RANGE_COMMENT.search(entry)), None)
         rows.append(f'{path.relative_to(ROOT)}:{line}:{col}: {note or message}\n')
         first, last = (span[0], span[2]) if span else (line, line)
         enforce_narrowing = message == NARROWING_MESSAGE and (
