@@ -877,6 +877,20 @@ the colon, while semantic values trim only spaces and tabs. An ambiguous
 partial line uses the existing end-of-headers scan to distinguish incomplete
 input from malformed input.
 
+All six HTTP SIMD implementations retain typed ranges for vector cursors,
+look-ahead offsets, candidate lanes and canonical URI markers. A final SVE
+predicated window can advance past the input: its internal cursor therefore
+covers twice the unsigned 32-bit position domain, while markers cover four
+times that domain. The vector stride is admitted as a positive unsigned
+32-bit value. Position-plus-stride and position-plus-look-ahead fit signed
+64-bit arithmetic at compile time; external positions keep their existing
+unsigned 32-bit contract. Intrinsic masks preserve their physical lane width,
+including the signed high bit of an AVX2 movemask. A nonempty mask yields a
+bounded first lane; low-prefix masks shift only by lanes in [0, 64), and their
+subtraction uses explicit unsigned modular arithmetic. NEON nibble positions
+use bounded division by four. Scalar output conversion happens only at the
+scanner boundary. Invalid URI input still leaves canonical output untouched.
+
 Requests reject header storage overflow. Responses record truncation and
 continue processing semantic headers. Only a complete, case-insensitive
 Content-Length name and a valid unsigned decimal value contribute to the

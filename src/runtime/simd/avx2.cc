@@ -1,4 +1,5 @@
 #include "char_tables.h"
+#include "scan_bounds.h"
 #include "simd.h"
 
 #include <immintrin.h>  // AVX2
@@ -6,52 +7,57 @@
 namespace rut::simd {
 
 [[nodiscard]] i64 find_header_end(const u8* buf, ScanExtent length, ScanExtent from_offset) {
-    const i64 len = length.value();
-    const i64 from = from_offset.value();
-    i64 start = from > 3 ? from - 3 : 0;
-    i64 pos = start;
+    const auto len = scan_bound(length);
+    const auto from = scan_bound(from_offset);
+    const auto start = (range_int{from} - range_constant<3>()).max(range_constant<0>());
+    ScanCursor pos = start;
     const __m256i vcr = _mm256_set1_epi8('\r');
 
-    while (pos + 32 <= len) {
-        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
-        u32 mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcr)));
+    while (pos + range_constant<32>() <= len) {
+        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos.index()));
+        auto mask = scan_mask<32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcr)));
         while (mask) {
-            u32 bit = static_cast<u32>(__builtin_ctz(mask));
-            i64 idx = pos + range_int{bit}.to<i64>();
-            if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
-                buf[idx + 3] == '\n') {
-                return idx + 4;
+            const auto bit = first_scan_lane<32>(mask);
+            const auto idx = pos + bit;
+            if (idx + range_constant<3>() < len &&
+                buf[(idx + range_constant<1>()).index()] == '\n' &&
+                buf[(idx + range_constant<2>()).index()] == '\r' &&
+                buf[(idx + range_constant<3>()).index()] == '\n') {
+                return (idx + range_constant<4>()).value();
             }
-            mask &= ~(decltype(mask){1} << bit);
+            mask &= ~(decltype(mask){1} << bit.value());
         }
-        pos += 32;
+        advance_scan<32>(pos);
     }
     // SSE2-width tail (16 bytes)
     const __m128i vcr128 = _mm_set1_epi8('\r');
-    while (pos + 16 <= len) {
-        __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos));
-        int mask128 = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr128));
+    while (pos + range_constant<16>() <= len) {
+        __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos.index()));
+        auto mask128 = scan_mask<16>(_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr128)));
         while (mask128) {
-            u32 bit = static_cast<u32>(__builtin_ctz(static_cast<u32>(mask128)));
-            i64 idx = pos + range_int{bit}.to<i64>();
-            if (idx + 3 < len && buf[idx + 1] == '\n' && buf[idx + 2] == '\r' &&
-                buf[idx + 3] == '\n')
-                return idx + 4;
-            mask128 &= mask128 - 1;
+            const auto bit = first_scan_lane<16>(mask128);
+            const auto idx = pos + bit;
+            if (idx + range_constant<3>() < len &&
+                buf[(idx + range_constant<1>()).index()] == '\n' &&
+                buf[(idx + range_constant<2>()).index()] == '\r' &&
+                buf[(idx + range_constant<3>()).index()] == '\n')
+                return (idx + range_constant<4>()).value();
+            mask128 &= wrapping_sub(mask128, decltype(mask128){1});
         }
-        pos += 16;
+        advance_scan<16>(pos);
     }
-    for (; pos + 3 < len; pos++) {
-        if (buf[pos] == '\r' && buf[pos + 1] == '\n' && buf[pos + 2] == '\r' &&
-            buf[pos + 3] == '\n')
-            return pos + 4;
+    for (; pos + range_constant<3>() < len; advance_scan<1>(pos)) {
+        if (buf[pos.index()] == '\r' && buf[(pos + range_constant<1>()).index()] == '\n' &&
+            buf[(pos + range_constant<2>()).index()] == '\r' &&
+            buf[(pos + range_constant<3>()).index()] == '\n')
+            return (pos + range_constant<4>()).value();
     }
     return 0;
 }
 
 [[nodiscard]] i64 scan_header_value(const u8* buf, ScanExtent position, ScanExtent limit) {
-    const i64 end = limit.value();
-    i64 pos = position.value();
+    const auto end = scan_bound(limit);
+    ScanCursor pos{scan_bound(position)};
     const __m256i vcr = _mm256_set1_epi8('\r');
     const __m256i vht = _mm256_set1_epi8(0x09);
     const __m256i vdel = _mm256_set1_epi8(0x7F);
@@ -60,32 +66,32 @@ namespace rut::simd {
     const __m256i v80 = _mm256_set1_epi8(static_cast<char>(0x80));
     const __m256i v20_biased = _mm256_set1_epi8(static_cast<char>(0x20 ^ 0x80));
 
-    while (pos + 32 <= end) {
-        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
-        u32 cr_mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcr)));
+    while (pos + range_constant<32>() <= end) {
+        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos.index()));
+        auto cr_mask = scan_mask<32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcr)));
         // bad: (< 0x20 unsigned && != HT) || == DEL
         __m256i biased = _mm256_xor_si256(chunk, v80);
         __m256i lt20 = _mm256_cmpgt_epi8(v20_biased, biased);  // unsigned chunk < 0x20
         __m256i bad = _mm256_or_si256(_mm256_andnot_si256(_mm256_cmpeq_epi8(chunk, vht), lt20),
                                       _mm256_cmpeq_epi8(chunk, vdel));
-        u32 bad_mask = static_cast<u32>(_mm256_movemask_epi8(bad));
+        auto bad_mask = scan_mask<32>(_mm256_movemask_epi8(bad));
 
         if (cr_mask | bad_mask) {
             if (cr_mask) {
-                u32 cr_pos = static_cast<u32>(__builtin_ctz(cr_mask));
-                const u64 real_bad = (bad_mask & ~(~u64{0} << cr_pos)) & ~cr_mask;
+                const auto cr_pos = first_scan_lane<32>(cr_mask);
+                const u64 real_bad = (bad_mask & scan_prefix_mask(cr_pos)) & ~cr_mask;
                 if (real_bad) return -1;
-                return pos + range_int{cr_pos}.to<i64>();
+                return (pos + cr_pos).value();
             }
             if (bad_mask & ~cr_mask) return -1;
         }
-        pos += 32;
+        advance_scan<32>(pos);
     }
     // Scalar tail
     while (pos < end) {
-        if (buf[pos] == '\r') return pos;
-        if (!kHeaderValueTable[buf[pos]]) return -1;
-        pos++;
+        if (buf[pos.index()] == '\r') return pos.value();
+        if (!kHeaderValueTable[buf[pos.index()]]) return -1;
+        advance_scan<1>(pos);
     }
     return end;
 }
@@ -94,82 +100,82 @@ namespace rut::simd {
                            ScanExtent position,
                            ScanExtent limit,
                            i64* canon_end_out) {
-    const i64 end = limit.value();
-    i64 pos = position.value();
+    const auto end = scan_bound(limit);
+    ScanCursor pos{scan_bound(position)};
     const __m256i vsp = _mm256_set1_epi8(' ');
     const __m256i v21 = _mm256_set1_epi8(0x21);
     const __m256i v7f = _mm256_set1_epi8(0x7F);
     const __m256i vq = _mm256_set1_epi8('?');
     const __m256i vh = _mm256_set1_epi8('#');
 
-    i64 canon_end = end;  // sentinel: '?'/'#' not yet found
+    ScanMarker canon_end{end};  // sentinel: '?'/'#' not yet found
 
-    while (pos + 32 <= end) {
-        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
-        u32 sp_mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vsp)));
-        u32 bad_mask = static_cast<u32>(_mm256_movemask_epi8(
+    while (pos + range_constant<32>() <= end) {
+        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos.index()));
+        auto sp_mask = scan_mask<32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vsp)));
+        auto bad_mask = scan_mask<32>(_mm256_movemask_epi8(
             _mm256_or_si256(_mm256_cmpgt_epi8(v21, chunk), _mm256_cmpeq_epi8(chunk, v7f))));
-        u32 qf_mask = static_cast<u32>(_mm256_movemask_epi8(
+        auto qf_mask = scan_mask<32>(_mm256_movemask_epi8(
             _mm256_or_si256(_mm256_cmpeq_epi8(chunk, vq), _mm256_cmpeq_epi8(chunk, vh))));
 
         if (sp_mask) {
-            u32 sp_pos = static_cast<u32>(__builtin_ctz(sp_mask));
-            const u64 pre_sp = ~(~u64{0} << sp_pos);
+            const auto sp_pos = first_scan_lane<32>(sp_mask);
+            const u64 pre_sp = scan_prefix_mask(sp_pos);
             const u64 real_bad = (bad_mask & pre_sp) & ~sp_mask;
             if (real_bad) return -1;
             if (canon_end == end) {
                 const u64 qf_before_sp = qf_mask & pre_sp;
-                canon_end = qf_before_sp
-                                ? (pos + range_int{__builtin_ctzll(qf_before_sp)}.to<i64>())
-                                : (pos + range_int{sp_pos}.to<i64>());
+                canon_end =
+                    qf_before_sp ? (pos + first_scan_lane<32>(qf_before_sp)) : (pos + sp_pos);
             }
-            *canon_end_out = canon_end;
-            return (pos + range_int{sp_pos}.to<i64>());
+            *canon_end_out = canon_end.value();
+            return (pos + sp_pos).value();
         }
         if (bad_mask) return -1;
         if (qf_mask && canon_end == end) {
-            canon_end = (pos + range_int{__builtin_ctz(qf_mask)}.to<i64>());
+            canon_end = (pos + first_scan_lane<32>(qf_mask));
         }
-        pos += 32;
+        advance_scan<32>(pos);
     }
     while (pos < end) {
-        u8 b = buf[pos];
+        u8 b = buf[pos.index()];
         if (b == ' ') {
-            *canon_end_out = (canon_end != end) ? canon_end : pos;
-            return pos;
+            *canon_end_out = ((canon_end != end) ? canon_end : ScanMarker{pos}).value();
+            return pos.value();
         }
         if (!kUriTable[b]) return -1;
         if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
-        pos++;
+        advance_scan<1>(pos);
     }
-    *canon_end_out = canon_end;
+    *canon_end_out = canon_end.value();
     return end;
 }
 
 [[nodiscard]] i64 scan_header_name(const u8* buf, ScanExtent position, ScanExtent limit) {
-    const i64 end = limit.value();
-    i64 pos = position.value();
+    const auto end = scan_bound(limit);
+    ScanCursor pos{scan_bound(position)};
     const __m256i vcolon = _mm256_set1_epi8(':');
 
-    while (pos + 32 <= end) {
-        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos));
-        u32 mask = static_cast<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcolon)));
+    while (pos + range_constant<32>() <= end) {
+        __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos.index()));
+        auto mask = scan_mask<32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, vcolon)));
         if (mask) {
-            u32 colon_pos = static_cast<u32>(__builtin_ctz(mask));
-            for (i64 j = pos; j < pos + range_int{colon_pos}.to<i64>(); j++) {
-                if (!kTokenTable[buf[j]]) return -1;
+            const auto colon_pos = first_scan_lane<32>(mask);
+            for (const auto lane : scan_lanes<32>(colon_pos.value())) {
+                const auto j = pos + lane;
+                if (!kTokenTable[buf[j.index()]]) return -1;
             }
-            return pos + range_int{colon_pos}.to<i64>();
+            return (pos + colon_pos).value();
         }
-        for (i64 j = pos; j < pos + 32; j++) {
-            if (!kTokenTable[buf[j]]) return -1;
+        for (ScanCursor j = pos; j < (pos + range_constant<32>()).value(); advance_scan<1>(j)) {
+            if (!kTokenTable[buf[j.index()]]) return -1;
         }
-        pos += 32;
+        advance_scan<32>(pos);
     }
     while (pos < end) {
-        if (buf[pos] == ':') return pos;
-        if (!kTokenTable[buf[pos]]) return -1;
-        pos++;
+        if (buf[pos.index()] == ':') return pos.value();
+        if (!kTokenTable[buf[pos.index()]]) return -1;
+        advance_scan<1>(pos);
     }
     return -1;
 }

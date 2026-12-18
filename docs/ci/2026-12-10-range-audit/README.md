@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## HTTP SIMD arithmetic domains
+
+The [SIMD report](simd-bounds.md) removes all 167 candidates from six scanner
+implementations. Scalar/SSE2/AVX2 pass differential and parser tests in normal
+and sanitizer builds; all six targets pass syntax/plugin scans. The project
+retains 519 entries.
+
 ## io_uring interval and cursor bounds
 
 The [interval report](iouring-intervals.md) removes all 27 remaining io_uring
