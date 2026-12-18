@@ -443,3 +443,40 @@ TEST(dns, distinct_address_overflow_is_reported_without_counting_duplicates) {
     CHECK_EQ(result.count, 8u);
     CHECK_FALSE(result.overflow);
 }
+
+TEST(dns, compression_pointer_depth_preserves_sixteen_jump_limit) {
+    const u8 depths[] = {16, 17};
+    for (const auto depth : depths) {
+        u8 packet[512]{};
+        range_int<0, sizeof(packet) + 1> at;
+        REQUIRE(at.try_set(dns_question("cache.example", 123, packet, sizeof(packet))));
+        range_int<0, sizeof(packet) + 1> previous = range_constant<12>();
+        for (u8 record = 0; record < depth; ++record) {
+            const auto owner = at;
+            REQUIRE(at.try_set(response(packet, at.to<decltype(DnsQuery::question_size)>())));
+            put(packet + owner.index(), (range_constant<0xc000>() + previous).to<u16>());
+            previous = owner;
+        }
+        put(packet + 6, depth);
+        DnsResult result;
+        const auto answer = dns_answer(packet, at.value(), "cache.example", 123, result);
+        CHECK(answer == (depth == 16 ? DnsAnswer::Addresses : DnsAnswer::Invalid));
+    }
+}
+
+TEST(dns, alias_limit_rejects_ninth_followup_and_invalid_counter_without_wrap) {
+    Peer peer;
+    peer.alias = true;
+    REQUIRE(peer.start());
+    DnsResolver resolver;
+    resolver.init();
+    const u8 counts[] = {8, 255};
+    for (const auto count : counts) {
+        DnsQuery query;
+        query.aliases = count;
+        u64 expires = 0;
+        CHECK_EQ(resolve(resolver, query, peer.port, expires), -1);
+        CHECK_EQ(query.fd, -1);
+        CHECK_EQ(query.aliases, count == 8 ? 9 : 255);
+    }
+}

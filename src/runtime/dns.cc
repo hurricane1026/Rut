@@ -38,43 +38,49 @@ void put(u8* p, u16 v) {
 }
 // Compression pointers must move backwards. Both jumps and expanded names are bounded.
 [[nodiscard]] bool name_at(const u8* p, i64 len, i64* offset, char (&out)[254]) {
-    i64 at = *offset, used = 0, jumps = 0;
-    i64 compressed_end = 0;
+    using WirePosition = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    WirePosition at, compressed_end, wire_size;
+    range_int<0, sizeof(out)> used;
+    range_int<0, 18> jumps;
     auto* output = reinterpret_cast<u8*>(out);
-    range_int<0, __int128_t{UINT32_MAX} + 1> wire_size;
-    if (!wire_size.try_set(len) || at < 0 || at > len) return false;
+    if (!wire_size.try_set(len) || !at.try_set(*offset) || at.value() > len) return false;
     for (i64 labels = 0; labels < 128; ++labels) {
         if (at >= len) return false;
-        const i64 kStart = at;
-        const u8 kN = p[at++];
+        const auto kStart = at;
+        const u8 kN = p[at.index()];
+        if (!at.try_set((at + range_constant<1>()).value())) return false;
         if ((kN & 0xc0) == 0xc0) {
-            if (at >= len || ++jumps > 16) return false;
+            if (at >= len || !jumps.try_set((jumps + range_constant<1>()).value()) || jumps > 16)
+                return false;
             const auto high = bounded_remainder<64>(kN).scaled_by<256>();
-            const i64 kTarget = (high + range_int{p[at++]}).value();
-            if (kTarget < 12 || kTarget >= kStart) return false;
+            const auto kTarget = high + range_int{p[at.index()]};
+            if (!at.try_set((at + range_constant<1>()).value())) return false;
+            if (kTarget < 12 || kTarget.value() >= kStart.value()) return false;
             if (compressed_end == 0) compressed_end = at;
             at = kTarget;
             continue;
         }
         if (kN & 0xc0) return false;
         if (!kN) {
-            *offset = compressed_end == 0 ? at : compressed_end;
-            output[used] = 0;
+            *offset = (compressed_end == 0 ? at : compressed_end).value();
+            output[used.index()] = 0;
             return true;
         }
         const auto label = range_int{kN};
-        range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
-        range_int<0, sizeof(out)> destination;
-        if (!cursor.try_set(at) || !destination.try_set(used)) return false;
         const auto separator = range_int{u8{used != 0}};
-        if ((cursor + label).value() > wire_size.value() ||
-            (destination + label + separator).value() >= sizeof(out))
+        if ((at + label).value() > wire_size.value() ||
+            (used + label + separator).value() >= range_constant<sizeof(out)>().value())
             return false;
-        if (used) output[used++] = '.';
+        if (used != 0) {
+            output[used.index()] = '.';
+            if (!used.try_set((used + range_constant<1>()).value())) return false;
+        }
         for (i64 i = 0; i < kN; ++i) {
-            const u8 kC = lower(p[at++]);
+            const u8 kC = lower(p[at.index()]);
+            if (!at.try_set((at + range_constant<1>()).value())) return false;
             if ((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') return false;
-            output[used++] = kC;
+            output[used.index()] = kC;
+            if (!used.try_set((used + range_constant<1>()).value())) return false;
         }
     }
     return false;
@@ -102,21 +108,24 @@ bool dns_hostname(char* name) {
     if (kRootDot) name[kLast.index()] = 0;
     if (!len || len > 253) return false;
     bool alphabetic = false;
-    u32 label = 0;
+    range_int<0, 256> label;
     auto* bytes = reinterpret_cast<u8*>(name);
-    for (i64 i = 0; i <= len; ++i) {
-        const u8 kC = lower(bytes[i]);
-        bytes[i] = kC;
+    for (range_int<0, 255> i; i <= len;) {
+        const u8 kC = lower(bytes[i.index()]);
+        bytes[i.index()] = kC;
         if (!kC || kC == '.') {
-            if (!label || label > 63 || bytes[i - 1] == '-') return false;
-            label = 0;
+            if (label == 0 || label > 63 ||
+                bytes[(i - range_constant<1>()).max(range_constant<0>()).index()] == '-')
+                return false;
+            label = {};
         } else {
             if (((kC < 'a' || kC > 'z') && (kC < '0' || kC > '9') && kC != '-') ||
-                (!label && kC == '-'))
+                (label == 0 && kC == '-'))
                 return false;
             alphabetic |= kC >= 'a' && kC <= 'z';
-            ++label;
+            if (!label.try_set((label + range_constant<1>()).value())) return false;
         }
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
     }
     // Ambiguous numeric spellings must not become DNS names.
     return alphabetic;
@@ -284,7 +293,12 @@ void DnsResolver::init() {
             while (*tail && *tail != ' ' && *tail != '\t' && *tail != '#') ++tail;
             *tail = 0;
             in_addr ip{};
-            if (inet_pton(AF_INET, line, &ip) == 1) servers[count++] = ip.s_addr;
+            if (inet_pton(AF_INET, line, &ip) == 1) {
+                range_int<0, sizeof(servers) / sizeof(servers[0])> slot;
+                if (!slot.try_set(count)) RUT_TRAP("DNS server count exceeds storage");
+                slot.at(servers) = ip.s_addr;
+                count = (slot + range_constant<1>()).to<decltype(count)>();
+            }
         }
         if (!end) break;
         line = end + 1;
@@ -462,7 +476,14 @@ void DnsResolver::init() {
     if (kValidUntil < q.valid_until) q.valid_until = kValidUntil;
     if (result.ttl < q.result.ttl) q.result.ttl = result.ttl;
     if (kAnswer == DnsAnswer::Alias) {
-        if (++q.aliases > 8) {
+        range_int<0, 9> aliases;
+        if (!aliases.try_set(q.aliases)) {
+            q.close();
+            return -1;
+        }
+        const auto next = aliases + range_constant<1>();
+        q.aliases = next.to<decltype(q.aliases)>();
+        if (next > 8) {
             q.close();
             return -1;
         }

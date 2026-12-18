@@ -856,6 +856,23 @@ selected/declared remaining bytes stay typed through the final comparisons.
 This adds no limit to streamed cumulative counts and changes no compact state
 layout, callback, generation or ownership contract.
 
+DNS name decoding retains the full unsigned 32-bit wire cursor, a bounded
+254-byte destination cursor and a compression-jump counter through each
+advance. The existing backward-pointer rule and sixteen-jump limit remain.
+Hostname normalization includes the terminator in a wider iterator domain;
+it keeps the original order of lowercasing and label rejection. Configured
+server insertion admits an actual array slot. CNAME follow-up admits counters
+zero through eight before incrementing and publishing the ninth, rejected
+attempt; an already invalid narrow counter is rejected without wrapping or
+retaining its socket. Query and cache layouts are unchanged.
+
+OAuth resource validation admits the existing 9–1024-byte input domain once
+and retains it in authority, host, port and percent-escape calculations.
+IPv6 text uses its actual array range, and hostname labels admit the rejected
+64th character before returning failure. Basic authorization admits written
+and capacity as nonnegative signed-64-bit ranges before subtracting them.
+URI policy, input/output limits and failure-before-write behavior are unchanged.
+
 HPACK integers use a one-to-eight-bit prefix and at most five continuation
 bytes. Each contribution must fit the 32-bit wire value before publication.
 Huffman encoding retains at most seven pending bits between symbols. The code

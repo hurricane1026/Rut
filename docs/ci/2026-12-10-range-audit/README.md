@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## DNS and OAuth resource arithmetic
+
+The [DNS/OAuth report](dns-oauth-bounds.md) removes all 26 candidates from
+name cursors, compression/follow-up counters and resource/authorization
+arithmetic. All 31 relevant cases pass normal and sanitizer/leak runs. The
+project retains 493 entries.
+
 ## HTTP SIMD arithmetic domains
 
 The [SIMD report](simd-bounds.md) removes all 167 candidates from six scanner
