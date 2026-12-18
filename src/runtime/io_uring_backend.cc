@@ -864,7 +864,9 @@ IoUringBackend::UpstreamSubmission::UpstreamSubmission(const Connection& conn,
 
 void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
     const bool recv = type == IoEventType::UpstreamRecv;
-    bool& armed = recv ? conn.upstream_recv_armed : conn.upstream_send_armed;
+    bool& armed = recv                                   ? conn.upstream_recv_armed
+                  : type == IoEventType::UpstreamConnect ? conn.upstream_connect_armed
+                                                         : conn.upstream_send_armed;
     if (slot < 0 || slot != range_int{conn.id}.value() || episode != conn.upstream_episode ||
         fd != conn.upstream_fd || armed || !try_add_to(&conn.pending_ops, 1))
         RUT_TRAP("invalid upstream submission accounting");
@@ -874,6 +876,15 @@ void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
         conn.upstream_recv_pause_rearm_pending = false;
     }
     slot = -1;
+}
+
+IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_connect(Connection& conn,
+                                                                           const void* addr,
+                                                                           i64 addr_len) {
+    if (conn.upstream_connect_armed || conn.pending_ops == UINT32_MAX ||
+        !add_connect(conn.upstream_fd, conn.id, addr, addr_len, conn.upstream_episode))
+        return UpstreamSubmission{};
+    return UpstreamSubmission{conn, IoEventType::UpstreamConnect, false};
 }
 
 IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_recv(Connection& conn,
@@ -1072,6 +1083,103 @@ IoUringBackend::RecvPauseSubmission IoUringBackend::submit_upstream_recv_pause(C
                              episode))
         return RecvPauseSubmission{-1};
     return RecvPauseSubmission{range_int{conn.id}.value(), generation, episode};
+}
+
+void IoUringBackend::CancelSubmission::record(Connection& conn) {
+    if (slot < 0 || slot != range_int{conn.id}.value() || count == 0)
+        RUT_TRAP("invalid cancellation receipt");
+    switch (kind) {
+        case Kind::Close:
+            if (episode != conn.upstream_episode) RUT_TRAP("close cancellation episode changed");
+            conn.upstream_close_cancel_owned |= mask;
+            conn.response_read_deadline_send_close_cancel_owned |= send;
+            break;
+        case Kind::Retirement:
+            if (!conn.upstream_retirement_active || episode != conn.upstream_retiring_episode ||
+                !(conn.upstream_retirement_target_owned & mask) ||
+                (conn.upstream_retirement_cancel_owned & mask))
+                RUT_TRAP("invalid retirement cancellation owner");
+            conn.upstream_retirement_cancel_owned |= mask;
+            break;
+        case Kind::RelayRead:
+        case Kind::RelayWrite: {
+            auto& relay = conn.relay_owner;
+            const bool read = kind == Kind::RelayRead;
+            bool& owned = read ? relay.read_cancel_owned : relay.write_cancel_owned;
+            if (episode != relay.upstream_episode || !relay.close_pending || owned ||
+                !(read ? relay.read_armed : relay.write_armed))
+                RUT_TRAP("invalid relay cancellation owner");
+            owned = true;
+            break;
+        }
+    }
+    if (!try_add_to(&conn.pending_ops, count)) RUT_TRAP("cancellation count overflow");
+    slot = -1;
+}
+
+IoUringBackend::CancelSubmission IoUringBackend::submit_retirement_cancel(Connection& conn, u8 op) {
+    IoEventType type;
+    if (op == kUpstreamOpConnect)
+        type = IoEventType::UpstreamConnect;
+    else if (op == kUpstreamOpRecv)
+        type = IoEventType::UpstreamRecv;
+    else if (op == kUpstreamOpSend)
+        type = IoEventType::UpstreamSend;
+    else
+        return CancelSubmission{};
+    const auto episode = conn.upstream_retiring_episode;
+    if (!conn.upstream_retirement_active || !(conn.upstream_retirement_target_owned & op) ||
+        (conn.upstream_retirement_cancel_owned & op) || conn.pending_ops == UINT32_MAX ||
+        !cancel_retiring_upstream(conn.id, type, episode))
+        return CancelSubmission{};
+    return CancelSubmission{
+        range_int{conn.id}.value(), episode, CancelSubmission::Kind::Retirement, op};
+}
+
+IoUringBackend::CancelSubmission IoUringBackend::submit_relay_cancel(Connection& conn,
+                                                                     IoEventType type) {
+    const auto& relay = conn.relay_owner;
+    const bool read = type == IoEventType::RelayRead;
+    if ((!read && type != IoEventType::RelayWrite) || !relay.close_pending ||
+        !(read ? relay.read_armed : relay.write_armed) ||
+        (read ? relay.read_cancel_owned : relay.write_cancel_owned) ||
+        conn.pending_ops == UINT32_MAX ||
+        !cancel_retiring_upstream(conn.id, type, relay.upstream_episode))
+        return CancelSubmission{};
+    return CancelSubmission{
+        range_int{conn.id}.value(),
+        relay.upstream_episode,
+        read ? CancelSubmission::Kind::RelayRead : CancelSubmission::Kind::RelayWrite};
+}
+
+IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
+    Connection& conn, bool idle_return_recv_draining) {
+    // A parked idle socket's receive already has a cancellation owner.
+    const bool recv = conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
+                      !idle_return_recv_draining;
+    u8 mask = 0;
+    bool send = false;
+    const auto count = cancel(conn.fd,
+                              conn.id,
+                              conn.recv_armed,
+                              conn.send_armed,
+                              conn.upstream_connect_armed,
+                              recv,
+                              conn.upstream_send_armed,
+                              conn.upstream_fd >= 0,
+                              conn.upstream_episode,
+                              conn.yield_timeout_armed,
+                              conn.yield_timer_gen,
+                              &mask,
+                              &send,
+                              conn.recv_generation);
+    if (count == 0) return CancelSubmission{};
+    return CancelSubmission{range_int{conn.id}.value(),
+                            conn.upstream_episode,
+                            CancelSubmission::Kind::Close,
+                            mask,
+                            count,
+                            send};
 }
 
 bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode) {

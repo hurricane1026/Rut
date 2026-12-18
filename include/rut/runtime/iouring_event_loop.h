@@ -872,6 +872,13 @@ public:
         if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
+    [[nodiscard]] bool submit_relay_cancel(Connection& c, IoEventType type) {
+        auto submission = backend.submit_relay_cancel(c, type);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
+    }
+
     // A close-path relay cancel can fail transiently when the SQ is full.  Keep
     // the ownership bit and retry before the next wait; reclaim must never
     // infer that an armed poll is gone merely because submission was refused.
@@ -891,13 +898,10 @@ public:
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                if (backend.cancel_retiring_upstream(
-                        c.id, IoEventType::RelayRead, r.upstream_episode)) {
-                    r.read_cancel_owned = true;
+                if (submit_relay_cancel(c, IoEventType::RelayRead)) {
                     r.read_cancel_retry = false;
                     relay_cancel_retry_count =
                         remaining_retries.to<decltype(relay_cancel_retry_count)>();
-                    record_submitted_op(c);
                 }
             }
             if (r.write_cancel_retry && r.write_armed && !r.write_cancel_owned) {
@@ -910,13 +914,10 @@ public:
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                if (backend.cancel_retiring_upstream(
-                        c.id, IoEventType::RelayWrite, r.upstream_episode)) {
-                    r.write_cancel_owned = true;
+                if (submit_relay_cancel(c, IoEventType::RelayWrite)) {
                     r.write_cancel_retry = false;
                     relay_cancel_retry_count =
                         remaining_retries.to<decltype(relay_cancel_retry_count)>();
-                    record_submitted_op(c);
                 }
             }
         }
@@ -1090,13 +1091,6 @@ public:
         if (type == IoEventType::UpstreamRecv) return kUpstreamOpRecv;
         if (type == IoEventType::UpstreamSend) return kUpstreamOpSend;
         return 0;
-    }
-
-    static constexpr IoEventType upstream_event_for_op(u8 op) {
-        if (op == kUpstreamOpConnect) return IoEventType::UpstreamConnect;
-        if (op == kUpstreamOpRecv) return IoEventType::UpstreamRecv;
-        if (op == kUpstreamOpSend) return IoEventType::UpstreamSend;
-        return IoEventType::Count;
     }
 
     static constexpr u32 upstream_op_count(u8 mask) {
@@ -1953,10 +1947,9 @@ private:
         constexpr u8 kRetirementOps[] = {kUpstreamOpConnect, kUpstreamOpSend, kUpstreamOpRecv};
         for (u8 op : kRetirementOps) {
             if ((selected_targets & op) == 0) continue;
-            if (backend.cancel_retiring_upstream(
-                    c.id, upstream_event_for_op(op), retiring_episode)) {
-                c.upstream_retirement_cancel_owned |= op;
-                record_submitted_op(c);
+            auto submission = backend.submit_retirement_cancel(c, op);
+            if (submission) {
+                submission.record(c);
             } else {
                 UpstreamRetirementRetryCount next_retry_count;
                 if (!next_retry_count.try_set(upstream_retirement_retry_count) ||
@@ -2884,12 +2877,10 @@ public:
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                if (!backend.cancel_retiring_upstream(
-                        c.id, upstream_event_for_op(op), c.upstream_retiring_episode))
-                    continue;
+                auto submission = backend.submit_retirement_cancel(c, op);
+                if (!submission) continue;
+                submission.record(c);
                 c.upstream_retirement_cancel_retry &= (~ModularBits{op}).bits();
-                c.upstream_retirement_cancel_owned |= op;
-                record_submitted_op(c);
                 upstream_retirement_retry_count =
                     remaining_retries.to<decltype(upstream_retirement_retry_count)>();
             }
@@ -4239,15 +4230,15 @@ public:
         return submit_send_raw(c, buf, len);
     }
 
-    bool submit_connect_impl(Connection& c, const void* addr, u32 addr_len) {
+    [[nodiscard]] bool submit_connect_impl(Connection& c,
+                                           const void* addr RUT_ASYNC_RETAINED,
+                                           IoUringBackend::SqeLength addr_len) {
         if (detail::injected_iouring_submit_failure(detail::kTestIoUringConnectSubmit))
             return false;
-        if (backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode)) {
-            record_submitted_op(c);
-            c.upstream_connect_armed = true;
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_upstream_connect(c, addr, addr_len);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
     [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
@@ -8128,36 +8119,26 @@ public:
         if (c.relay_owner.active()) {
             c.relay_owner.close_pending = true;
             if (c.relay_owner.read_armed && !c.relay_owner.read_cancel_owned &&
-                backend.cancel_retiring_upstream(
-                    c.id, IoEventType::RelayRead, c.relay_owner.upstream_episode)) {
-                c.relay_owner.read_cancel_owned = true;
-                record_submitted_op(c);
-            } else if (c.relay_owner.read_armed && !c.relay_owner.read_cancel_owned) {
-                if (!c.relay_owner.read_cancel_retry) {
-                    RelayCancelRetryCount next_retry_count;
+                !c.relay_owner.read_cancel_retry &&
+                !submit_relay_cancel(c, IoEventType::RelayRead)) {
+                RelayCancelRetryCount next_retry_count;
                     if (!next_retry_count.try_set(relay_cancel_retry_count) ||
                         !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
                         RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
                     c.relay_owner.read_cancel_retry = true;
                     relay_cancel_retry_count =
                         next_retry_count.to<decltype(relay_cancel_retry_count)>();
-                }
             }
             if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned &&
-                backend.cancel_retiring_upstream(
-                    c.id, IoEventType::RelayWrite, c.relay_owner.upstream_episode)) {
-                c.relay_owner.write_cancel_owned = true;
-                record_submitted_op(c);
-            } else if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned) {
-                if (!c.relay_owner.write_cancel_retry) {
-                    RelayCancelRetryCount next_retry_count;
+                !c.relay_owner.write_cancel_retry &&
+                !submit_relay_cancel(c, IoEventType::RelayWrite)) {
+                RelayCancelRetryCount next_retry_count;
                     if (!next_retry_count.try_set(relay_cancel_retry_count) ||
                         !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
                         RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
                     c.relay_owner.write_cancel_retry = true;
                     relay_cancel_retry_count =
                         next_retry_count.to<decltype(relay_cancel_retry_count)>();
-                }
             }
             // A synchronous relay failure can leave the logical owner active
             // after both readiness targets have already retired.  There will
@@ -8171,34 +8152,8 @@ public:
         }
         // Only cancel when ops are in flight.
         if (c.pending_ops > 0) {
-            // If an idle upstream fd is parked waiting for its old multishot recv to
-            // drain, do not submit another close-path UpstreamRecv cancel for a newer
-            // upstream_fd on the same conn_id. The parked recv/cancel pair owns these
-            // flags until try_deferred_upstream_rearm observes both CQEs.
-            const bool cancel_upstream_recv = c.upstream_recv_armed &&
-                                              !c.upstream_recv_pause_cancel_pending &&
-                                              !idle_return_recv_draining;
-            u8 close_cancel_mask = 0;
-            bool close_send_cancel_owned = false;
-            const u32 submitted = backend.cancel(c.fd,
-                                                 c.id,
-                                                 c.recv_armed,
-                                                 c.send_armed,
-                                                 c.upstream_connect_armed,
-                                                 cancel_upstream_recv,
-                                                 c.upstream_send_armed,
-                                                 c.upstream_fd >= 0,
-                                                 c.upstream_episode,
-                                                 c.yield_timeout_armed,
-                                                 c.yield_timer_gen,
-                                                 &close_cancel_mask,
-                                                 &close_send_cancel_owned,
-                                                 c.recv_generation);
-            c.upstream_close_cancel_owned |= close_cancel_mask;
-            c.response_read_deadline_send_close_cancel_owned |= close_send_cancel_owned;
-            if (!try_add_to(&c.pending_ops, submitted))
-                RUT_TRAP("io_uring connection %u pending operation count overflow during close",
-                         c.id);
+            auto submission = backend.submit_close_cancels(c, idle_return_recv_draining);
+            if (submission) submission.record(c);
         }
         if (c.fd >= 0) {
             ::close(c.fd);
