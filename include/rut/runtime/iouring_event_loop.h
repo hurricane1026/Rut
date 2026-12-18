@@ -1938,11 +1938,12 @@ public:
         // Keep the header/first-body target on the dedicated provided ring.
         // Direct tail reads begin only after a later body recv's natural
         // terminal has been authenticated by whole-batch settlement.
-        return backend.add_first_response_recv(c.upstream_fd,
-                                               c.id,
-                                               c.upstream_episode,
-                                               complete_buffering,
-                                               /*one_shot=*/complete_buffering);
+        using Mode = IoUringBackend::UpstreamRecvMode;
+        auto submission = backend.submit_upstream_recv(
+            c, complete_buffering ? Mode::BufferedResponse : Mode::FirstResponse);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
     // A one-shot recv of the rest of a buffered Content-Length body
@@ -1999,11 +2000,11 @@ public:
         const auto len = available.min(range_int{kBodyRoom}).to<decltype(View::Borrowed{}.len())>();
         if (len == 0) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
-        if (!backend.add_recv_upstream_direct(c.upstream_fd, c.id, c.upstream_episode, dst, len))
-            return false;
+        auto submission =
+            backend.submit_upstream_recv(c, IoUringBackend::UpstreamRecvMode::Direct, len, dst);
+        if (!submission) return false;
+        submission.record(c);
         c.chain_direct_recv_owner = {View::Borrowed::from(dst, len), c.upstream_episode, true};
-        c.upstream_recv_direct_armed = true;
-        c.upstream_recv_pause_rearm_pending = false;
         return true;
     }
 
@@ -4086,12 +4087,10 @@ public:
     [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
                                                  const u8* buf RUT_ASYNC_RETAINED,
                                                  i64 len) {
-        if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
-            c.pending_ops++;
-            c.upstream_send_armed = true;
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_upstream_send(c, buf, len);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
 #if RUT_ENABLE_WEBSOCKET
@@ -4833,20 +4832,15 @@ public:
     }
 
     bool submit_recv_upstream_impl(Connection& c) {
+        using Mode = IoUringBackend::UpstreamRecvMode;
         if (c.is_health_probe) {
             if (c.upstream_recv_armed) return true;
-            const auto available = range_int{c.upstream_recv_buf.write_avail()};
-            if (available.value() == 0 ||
-                !backend.add_recv_upstream_direct(
-                    c.upstream_fd,
-                    c.id,
-                    c.upstream_episode,
-                    c.upstream_recv_buf.write_ptr(),
-                    available.to<decltype(c.upstream_recv_buf.write_avail())>()))
-                return false;
-            c.upstream_recv_direct_armed = true;
-            ++c.pending_ops;
-            c.upstream_recv_armed = true;
+            auto submission = backend.submit_upstream_recv(c,
+                                                           Mode::Direct,
+                                                           c.upstream_recv_buf.write_avail(),
+                                                           c.upstream_recv_buf.write_ptr());
+            if (!submission) return false;
+            submission.record(c);
             return true;
         }
         if (c.upstream_recv_paused_for_send) {
@@ -4874,44 +4868,27 @@ public:
             c.upstream_recv_pause_rearm_pending = true;
             return true;
         }
-        const bool one_shot = use_one_shot_upstream_recv(c);
-        bool submitted = false;
-        bool direct = false;
-        if (one_shot) {
+        Mode mode = Mode::Multishot;
+        IoUringBackend::SqeLength len = 0;
+        if (use_one_shot_upstream_recv(c)) {
             const auto available = range_int{c.upstream_recv_buf.write_avail()};
             if (available.value() == 0) return false;
             if (pool.is_bulk(c.upstream_recv_slice.data())) {
-                // The destination is a bulk relay buffer: recv straight into
-                // it (Part A/B) instead of through a provided-buffer ring, so
-                // a 256 KiB chunk costs one CQE and no ring-to-buffer copy.
-                direct = true;
-                submitted = backend.add_recv_upstream_direct(
-                    c.upstream_fd,
-                    c.id,
-                    c.upstream_episode,
-                    c.upstream_recv_buf.write_ptr(),
-                    available.to<decltype(c.upstream_recv_buf.write_avail())>());
+                // A bulk relay buffer can receive the entire chunk without a ring copy.
+                mode = Mode::Direct;
+                len = available.to<IoUringBackend::SqeLength>();
             } else {
-                const auto max_len = range_int{backend.upstream_once_max_len()};
-                const auto recv_len = available.min(max_len);
-                submitted = backend.add_recv_upstream_once(
-                    c.upstream_fd,
-                    c.id,
-                    c.upstream_episode,
-                    recv_len.to<decltype(backend.upstream_once_max_len())>());
+                mode = Mode::Bounded;
+                len = available.min(range_int{backend.upstream_once_max_len()})
+                          .to<IoUringBackend::SqeLength>();
             }
-        } else {
-            submitted = backend.add_recv_upstream(c.upstream_fd, c.id, c.upstream_episode);
         }
-        if (submitted) {
-            c.upstream_recv_direct_armed = direct;
-            c.pending_ops++;
-            c.upstream_recv_armed = true;
-            c.upstream_recv_pause_rearm_pending = false;
-            this->arm_response_body_idle(c);
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_upstream_recv(
+            c, mode, len, mode == Mode::Direct ? c.upstream_recv_buf.write_ptr() : nullptr);
+        if (!submission) return false;
+        submission.record(c);
+        this->arm_response_body_idle(c);
+        return true;
     }
 
     bool response_read_deadline_profile_is_stable(const Connection& c,
@@ -5019,8 +4996,6 @@ public:
             c.clear_response_read_deadline();
             return false;
         }
-        c.pending_ops++;
-        c.upstream_recv_armed = true;
         c.response_read_deadline_upstream_episode = c.upstream_episode;
         c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
         if (response_read_deadline_uses_precise_timer(c)) {
@@ -5947,8 +5922,6 @@ public:
             c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
             !add_response_read_recv(c))
             return false;
-        c.pending_ops++;
-        c.upstream_recv_armed = true;
         c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
         return true;
     }
@@ -6080,8 +6053,6 @@ public:
                     c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
                     !add_response_read_recv(c))
                     return false;
-                c.pending_ops++;
-                c.upstream_recv_armed = true;
             }
         }
         const bool fragmented_header_transition =
@@ -6218,8 +6189,6 @@ public:
                 c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
                 !add_response_read_recv(c))
                 return false;
-            c.pending_ops++;
-            c.upstream_recv_armed = true;
         }
         c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
         return true;
@@ -6858,8 +6827,6 @@ public:
                 c.upstream_recv_cancel_inflight ||
                 !add_response_read_recv(c, /*direct_buffered_body=*/owner.post_commit_at_start))
                 return false;
-            c.pending_ops++;
-            c.upstream_recv_armed = true;
         }
 
         if (saw_timer_target) {
@@ -7096,8 +7063,6 @@ public:
                         close_conn(c);
                         continue;
                     }
-                    c.pending_ops++;
-                    c.upstream_recv_armed = true;
                 }
                 if (!saw_semantic_target) continue;
                 const u64 now_ns = monotonic_ns();
@@ -7237,8 +7202,6 @@ public:
                         close_conn(c);
                         continue;
                     }
-                    c.pending_ops++;
-                    c.upstream_recv_armed = true;
                 }
                 const bool streaming_timer = post_commit_incremental_release_active(c);
                 if (streaming_timer) {
@@ -7316,8 +7279,6 @@ public:
                             close_conn(c);
                             continue;
                         }
-                        c.pending_ops++;
-                        c.upstream_recv_armed = true;
                     }
                     if (!response_read_deadline_uses_precise_timer(c))
                         timer.refresh(&c, c.response_read_deadline_seconds);
@@ -7347,8 +7308,6 @@ public:
                             close_conn(c);
                             continue;
                         }
-                        c.pending_ops++;
-                        c.upstream_recv_armed = true;
                     }
                     const bool streaming_timer = post_commit_incremental_release_active(c);
                     if (streaming_timer) {

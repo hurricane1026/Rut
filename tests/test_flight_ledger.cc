@@ -402,6 +402,74 @@ TEST(flight_ledger, closed_recv_and_pause_drain_once_in_either_order) {
     }
 }
 
+TEST(flight_ledger, upstream_receipts_account_each_direction_once) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->upstream_fd = 43;
+    conn->upstream_episode = 9;
+    const auto id = conn->id;
+    const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    auto recv = backend.submit_upstream_recv(
+        *conn, IoUringBackend::UpstreamRecvMode::Direct, 8, conn->recv_buf.write_ptr());
+    if (!recv) {
+        FAIL("direct receive was not queued");
+        return;
+    }
+    recv.record(*conn);
+    REQUIRE(loop->submit_send_upstream_impl(*conn, conn->send_buf.data(), 1));
+    CHECK(conn->upstream_recv_armed);
+    CHECK(conn->upstream_recv_direct_armed);
+    CHECK(conn->upstream_send_armed);
+    CHECK_EQ(conn->pending_ops, 2u);
+    const auto mask = *backend.sq_ring_mask;
+    CHECK_EQ(backend.sq_entries[first.slot(mask)].user_data,
+             encode_upstream_event_token({id, IoEventType::UpstreamRecv, 9}));
+    CHECK_EQ(backend.sq_entries[first.advanced_by(1).slot(mask)].user_data,
+             encode_upstream_event_token({id, IoEventType::UpstreamSend, 9}));
+    CHECK(loop->submit_recv_upstream_impl(*conn));
+    CHECK_FALSE(loop->submit_send_upstream_impl(*conn, conn->send_buf.data(), 1));
+    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.advanced_by(2).value);
+    CHECK_EQ(conn->pending_ops, 2u);
+    // Drop both synthetic SQEs before returning their buffers.
+    __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
+    backend.pending = 0;
+    conn->upstream_fd = -1;
+    conn->pending_ops = 0;
+    conn->upstream_send_armed = false;
+    conn->upstream_recv_armed = false;
+    conn->upstream_recv_direct_armed = false;
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, upstream_rejected_submissions_leave_queue_and_accounting_unchanged) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->upstream_fd = 43;
+    const auto tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
+    constexpr bool exhausted[] = {false, true};
+    for (const bool full : exhausted) {
+        conn->upstream_episode = full ? 7 : 0;
+        conn->pending_ops = full ? UINT32_MAX : 0;
+        const auto before = conn->pending_ops;
+        CHECK_FALSE(loop->submit_send_upstream_impl(*conn, conn->send_buf.data(), 1));
+        CHECK_FALSE(loop->submit_recv_upstream_impl(*conn));
+        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail);
+        CHECK_EQ(conn->pending_ops, before);
+        CHECK_FALSE(conn->upstream_recv_armed);
+        CHECK_FALSE(conn->upstream_send_armed);
+    }
+    conn->pending_ops = 0;
+    conn->upstream_fd = -1;
+    loop->free_conn(*conn);
+}
+
 TEST(flight_ledger, ordinary_send_close_and_reuse_reject_stale_completions) {
     constexpr bool orders[] = {false, true};
     for (const bool cancel_first : orders) {

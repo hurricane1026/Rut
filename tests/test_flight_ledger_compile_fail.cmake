@@ -45,6 +45,29 @@ void record_upstream_pause(IoUringBackend& backend, Connection& conn, bool branc
 #endif
 }
 
+void record_upstream_io(IoUringBackend& backend, Connection& conn, bool branch) {
+#if defined(BAD_FORGE_UPSTREAM_IO)
+    IoUringBackend::UpstreamSubmission forged{};
+    if (forged) forged.record(conn);
+#elif defined(BAD_DROP_UPSTREAM_IO)
+    (void)backend.submit_upstream_send(conn, nullptr, 64);
+#elif defined(BAD_DROP_UPSTREAM_RECV)
+    (void)backend.submit_upstream_recv(conn, IoUringBackend::UpstreamRecvMode::Multishot);
+#else
+    auto submission = backend.submit_upstream_send(conn, nullptr, 64);
+#if !defined(BAD_UNCHECKED_UPSTREAM_IO)
+    if (!submission) return;
+#endif
+#if defined(BAD_LEAK_UPSTREAM_IO_BRANCH)
+    if (branch) return;
+#endif
+    submission.record(conn);
+#if defined(BAD_DOUBLE_UPSTREAM_IO)
+    submission.record(conn);
+#endif
+#endif
+}
+
 void record_send(IoUringBackend& backend, Connection& conn, bool branch) {
 #if defined(BAD_FORGE_SEND)
     IoUringBackend::SendSubmission forged{0};
@@ -187,7 +210,9 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_FORGE_SEND BAD_DROP_SEND BAD_UNCHECKED_SEND
+    list(APPEND negative_cases BAD_FORGE_UPSTREAM_IO BAD_DROP_UPSTREAM_IO BAD_DROP_UPSTREAM_RECV
+         BAD_UNCHECKED_UPSTREAM_IO BAD_LEAK_UPSTREAM_IO_BRANCH BAD_DOUBLE_UPSTREAM_IO
+         BAD_FORGE_SEND BAD_DROP_SEND BAD_UNCHECKED_SEND
          BAD_LEAK_SEND_BRANCH BAD_DOUBLE_SEND BAD_FORGE_RECV BAD_DROP_RECV BAD_UNCHECKED_RECV
          BAD_LEAK_RECV_BRANCH BAD_DOUBLE_RECV BAD_FORGE_PAUSE BAD_DROP_PAUSE BAD_UNCHECKED_PAUSE
          BAD_LEAK_PAUSE_BRANCH BAD_DOUBLE_PAUSE
@@ -206,11 +231,11 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND)$")
+    if(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND|UPSTREAM_IO)$")
         if(NOT case_err MATCHES "private constructor")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
-    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND)" AND NOT case_err MATCHES "-Wconsumed")
+    elseif(case_macro MATCHES "_(PAUSE|RECV|SEND|UPSTREAM_IO)" AND NOT case_err MATCHES "-Wconsumed")
         message(FATAL_ERROR "Expected a linear ownership diagnostic for ${case_macro}: ${case_err}")
     endif()
 endforeach()
