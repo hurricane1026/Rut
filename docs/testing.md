@@ -161,11 +161,19 @@ copies, conditional choices and reassignment. It checks field reads through
 closures. It revisits an outer loop including its nested loops until no new
 aliases or borrowed fields are found, then checks subsequent statements.
 
+For local record arrays the plugin follows built-in subscripts and pointer
+offsets in either addition order, including subtraction of an offset.
+Subtracting two pointers yields a plain distance. A visible member accessor
+on a borrowed receiver is checked for direct stores and forwarding of
+`this` or its fields, even when it returns a scalar. Pointer and reference
+results are checked at the call site so synchronous reads remain valid.
+
 This conservative AST check merges possible pointees across branches and
 iterations. Reassigning a pointer does not clear an earlier borrow. Array
-elements of a local scratch buffer can also be merged. Pointer arithmetic,
-arbitrary accessor bodies and aliases hidden behind external calls remain
-outside this analysis. External declarations still require trusted contracts.
+elements of a local scratch buffer can also be merged. The check does not
+prove pointer bounds or model arbitrary casts, dynamic dispatch or aliases
+hidden behind external calls. External declarations still require trusted
+contracts.
 
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
