@@ -37,9 +37,9 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
 
     static constexpr char kPrefix[] = "handler_";
     const i64 kOutSize = range_int{out_size}.value();
-    i64 pos = 0;
-    while (kPrefix[pos] && pos + 1 < kOutSize) {
-        out[pos] = kPrefix[pos];
+    range_int<0, 256> pos;
+    while (kPrefix[pos.index()] && (pos + range_constant<1>()).value() < kOutSize) {
+        out[pos.index()] = kPrefix[pos.index()];
         pos++;
     }
 
@@ -47,12 +47,10 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     if (kOutSize > 1) max_pos = kOutSize - 2;
     if (max_pos > 254) max_pos = 254;
     for (i64 i = 0; i < name.len.value() && pos < max_pos; i++) {
-        out[pos++] = name.ptr[i];
+        out[(pos++).index()] = name.ptr[i];
     }
-    out[pos] = '\0';
-    decltype(out_size) written = 0;
-    if (!range_int{pos}.to(&written)) return 0;
-    return written;
+    out[pos.index()] = '\0';
+    return pos.to<decltype(out_size)>();
 }
 
 // ── Codegen Context ────────────────────────────────────────────────
@@ -191,7 +189,7 @@ struct Ctx {
         LLVMTypeRef value;
     };
     TypeCacheEntry type_cache[kMaxCachedTypes];
-    u32 type_cache_count;
+    range_int<0, kMaxCachedTypes + 1> type_cache_count;
     u32 regex_module_id;
     u32 regex_count;
     struct RegexGlobalEntry {
@@ -1078,14 +1076,14 @@ struct Ctx {
 
     LLVMTypeRef cache_type(const rir::Type* ty, LLVMTypeRef t) {
         if (type_cache_count < kMaxCachedTypes) {
-            type_cache[type_cache_count++] = {ty, t};
+            type_cache[(type_cache_count++).index()] = {ty, t};
         }
         return t;
     }
 
     LLVMTypeRef map_type(const rir::Type* ty) {
         if (!ty) return void_ty;
-        for (u32 i = 0; i < type_cache_count; i++) {
+        for (i64 i = 0; i < type_cache_count.value(); i++) {
             if (type_cache[i].key == ty) return type_cache[i].value;
         }
         switch (ty->kind) {
@@ -5349,15 +5347,15 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         fields[5] = c.i64_ty;
         fields[6] = c.i64_ty;
         fields[7] = c.i64_ty;
-        using CallFrameFieldIndex = u32;  // RUT_32BIT: ABI generated frame-field index.
-        CallFrameFieldIndex field_count = 8;
+        range_int<8, 1031> field_count;
         for (u32 vi = 0; vi < fn.value_count; ++vi) {
             if (c.call_frame_fields[vi] == 0) continue;
             if (field_count == 1030) return false;
-            c.call_frame_fields[vi] = field_count;
-            fields[field_count++] = c.map_type(fn.values[vi].type);
+            c.call_frame_fields[vi] = field_count.to<LlvmCount>();
+            fields[(field_count++).index()] = c.map_type(fn.values[vi].type);
         }
-        c.call_frame_type = LLVMStructTypeInContext(c.llvm_ctx, fields, field_count, 0);
+        c.call_frame_type =
+            LLVMStructTypeInContext(c.llvm_ctx, fields, field_count.to<LlvmCount>(), 0);
         auto entry = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.entry");
         LLVMMoveBasicBlockBefore(entry, c.block_map[fn.blocks[0].id.id]);
         auto dispatch = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.dispatch");
@@ -5437,18 +5435,17 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
              si < yield_count;
              si++) {
             char ylabel[24];
-            i64 lpos = 0;
-            const char* prefix = "yield_";
-            while (*prefix && lpos < range_constant<sizeof(ylabel) - 1>().value())
-                ylabel[lpos++] = *prefix++;
-            // minimal itoa for single-digit state indices; slice 0 limits wait_count <= 4
+            static constexpr char kPrefix[] = "yield_";
+            constexpr auto kPrefixLength = sizeof(kPrefix) - 1;
+            static_assert(kPrefixLength + 2 <= sizeof(ylabel));
+            __builtin_memcpy(ylabel, kPrefix, kPrefixLength);
             range_int<0, 10> digit;
             if (digit.try_set(si)) {
-                ylabel[lpos++] = (range_constant<'0'>() + digit).to<char>();
+                ylabel[kPrefixLength] = (range_constant<'0'>() + digit).to<char>();
             } else {
-                ylabel[lpos++] = '?';
+                ylabel[kPrefixLength] = '?';
             }
-            ylabel[lpos] = 0;
+            ylabel[kPrefixLength + 1] = 0;
             LLVMBasicBlockRef yield_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, ylabel);
             LLVMMoveBasicBlockBefore(yield_bb, terminal_bb);
             const u32 payload = fn.yield_payload ? fn.yield_payload[si] : 0;
@@ -5480,7 +5477,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     // edges are resolved separately, breaking loop-carried dependencies.
     auto* emitted = fn.block_cap <= 64 ? small_emitted : maps.arena.alloc_array<u8>(fn.block_count);
     if (!emitted) return false;
-    u32 emitted_count = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> emitted_count;
     const i64 block_count = range_int{fn.block_count}.value();
     while (emitted_count < fn.block_count) {
         bool progress = false;
@@ -5890,7 +5887,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_str_regex_match = nullptr;
     c.fn_str_trim_prefix = nullptr;
     c.cur_fn = nullptr;
-    c.type_cache_count = 0;
+    c.type_cache_count = {};
     c.regex_module_id = module_id.to<decltype(c.regex_module_id)>();
     c.regex_count = 0;
     c.regex_globals = nullptr;
@@ -5965,17 +5962,15 @@ u32 format_ws_handler_symbol(u32 id, char* out, u32 out_size) {
 u32 format_ws_callback_symbol(u32 id, WsCallbackPhase phase, char* out, u32 out_size) {
     char message[64];
     const auto kLength = range_int{format_ws_handler_symbol(id, message, sizeof(message))};
-    const char* suffix = phase == WsCallbackPhase::Open    ? "_open"
-                         : phase == WsCallbackPhase::Close ? "_close"
-                                                           : "";
-    i64 extra = 0;
-    while (suffix[extra]) ++extra;
+    const Str suffix = phase == WsCallbackPhase::Open    ? lit_str("_open")
+                       : phase == WsCallbackPhase::Close ? lit_str("_close")
+                                                         : lit_str("");
     range_int<0, 8> extra_len;
-    if (!extra_len.try_set(extra)) return 0;
+    if (!extra_len.try_set(suffix.len.value())) return 0;
     const auto kTotal = kLength + extra_len;
     if (!out || range_int{out_size}.value() <= kTotal.value()) return 0;
     __builtin_memcpy(out, message, kLength.to_u64());
-    __builtin_memcpy(out + kLength.index(), suffix, (extra_len + range_constant<1>()).to_u64());
+    __builtin_memcpy(out + kLength.index(), suffix.ptr, (extra_len + range_constant<1>()).to_u64());
     decltype(out_size) written = 0;
     if (!kTotal.to(&written)) return 0;
     return written;
@@ -6147,7 +6142,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
     // A bounded forest, in postorder: every operand has exactly one parent. Validate
     // before recursive emission so malformed specs cannot create cycles or code expansion.
     u8 parents[WsLenGuardSpec::kMaxConditions]{};
-    u32 sequential_roots = 0;
+    range_int<0, WsLenGuardSpec::kMaxGuards + 2> sequential_roots;
     for (u32 i = 0; i < guard_count; i++) {
         if (guards[i].accessor > 37 || guards[i].cmp > 2 || guards[i].verdict == 3 ||
             guards[i].verdict > 11)
@@ -6176,15 +6171,15 @@ bool emit_ws_handler(LLVMModuleRef mod,
             const u32 kCount = guards[i].accessor == 37 ? 3u : 2u;
             for (u32 j = 0; j < kCount; ++j) {
                 const u32 kChild = kChildren[j];
-                if (kChild >= i || !guards[kChild].is_operand || ++parents[kChild] != 1)
-                    return false;
+                if (kChild >= i || !guards[kChild].is_operand || parents[kChild] != 0) return false;
+                parents[kChild] = 1;
             }
         }
         // Source clauses remain bounded by the frontend. Explicit forward roots
         // also represent specialized value alternatives within those clauses.
         if (!guards[i].is_operand && guards[i].pass_target == kWsControlNext &&
             guards[i].fail_target == kWsControlNext &&
-            ++sequential_roots > WsLenGuardSpec::kMaxGuards)
+            (++sequential_roots) > WsLenGuardSpec::kMaxGuards)
             return false;
     }
     const i64 total_guards = range_int{guard_count}.value();
@@ -6233,7 +6228,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
     // get-or-declare so we don't duplicate a decl the HTTP codegen already put in this module.
     LLVMTypeRef rx_params[3] = {ptr_ty, i64_ty, ptr_ty};
     LLVMTypeRef rx_fn_ty = LLVMFunctionType(i8_ty, rx_params, 3, 0);
-    u32 regex_seq = 0;
+    range_int<0, WsLenGuardSpec::kMaxConditions + 1> regex_seq;
 
     // Emit branches rather than eager boolean operations: RHS regex scans must not run
     // when the left operand already determines the result.
@@ -6574,8 +6569,16 @@ bool emit_ws_handler(LLVMModuleRef mod,
             // suffix keeps these distinct from the HTTP regex globals already in this module.
             char pat_name[96];
             char db_name[96];
-            snprintf(pat_name, sizeof(pat_name), "__rut_regex_pattern_ws%u_%u", id, regex_seq);
-            snprintf(db_name, sizeof(db_name), "__rut_regex_db_ws%u_%u", id, regex_seq);
+            snprintf(pat_name,
+                     sizeof(pat_name),
+                     "__rut_regex_pattern_ws%u_%u",
+                     id,
+                     regex_seq.to<decltype(id)>());
+            snprintf(db_name,
+                     sizeof(db_name),
+                     "__rut_regex_db_ws%u_%u",
+                     id,
+                     regex_seq.to<decltype(id)>());
             regex_seq++;
             LLVMValueRef str_const =
                 LLVMConstStringInContext(ctx, pattern, kPatternLen, /*DontNullTerminate=*/0);

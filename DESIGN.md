@@ -373,6 +373,16 @@ most Capacity messages while retaining negative/zero limit behavior and cursor
 publication ordering. Host/unique-header counts retain the full u32 domain;
 TLS issuer matches retain [0,INT_MAX] from the OpenSSL object-count bound.
 Password active counts and eBPF candidates use their existing physical limits.
+JIT-only type-cache counts retain their 256-entry bound, call-frame field
+indices include the 1030-field terminal state after the eight reserved fields,
+and emitted-block counts retain the full u32 domain. Scalar conversion occurs
+at the existing LLVM/native frame-field ABI. Symbol-format cursors retain the
+existing 254-byte clamp; constant yield labels and callback suffix lengths use
+compile-time literal sizes. WebSocket forest validation records parent presence
+rather than incrementing a discarded rejection count; validated disjoint trees
+bound generated regex sequence IDs by kMaxConditions. Sequential root ranges
+include the existing rejecting event. Generated field order, symbol bytes,
+frame layouts and malformed-forest rejection remain unchanged.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

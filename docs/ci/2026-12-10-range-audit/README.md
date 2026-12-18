@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## JIT cache, frame, forest and symbol bounds
+
+The [JIT cardinality report](jit-cardinality.md) removes all twelve remaining
+codegen increments and one addition. Full JIT and name differential tests pass;
+the report records the baseline UBSan/JIT metadata incompatibility and the
+precise extra sanitizer configuration. 204 entries remain (196 unannotated).
+
 ## Runtime cardinalities, SPSC cursors and JWT dates
 
 The [runtime cardinality report](runtime-cardinality.md) removes 20 candidates

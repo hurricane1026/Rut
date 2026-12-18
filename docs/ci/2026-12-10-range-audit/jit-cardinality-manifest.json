@@ -1,0 +1,191 @@
+{
+  "base_commit": "b18a0626ef72c83df73d786eaf5d2d1bfa886f6c",
+  "archive": {
+    "bytes": 378625,
+    "sha256": "a2ca3952078ecdd0b916caac46cca6d27b4a7195fa7cb8719a4a5ea7c07b1e1c"
+  },
+  "files": {
+    "build.py": {
+      "bytes": 3334,
+      "sha256": "63a4f96b6015e217305b81493d86c0dcab43f2a6f05424d7c88bbc0d1fd850c8"
+    },
+    "ordinary-build.log": {
+      "bytes": 148232,
+      "sha256": "c0819edddab1b859ca7a5aee84d6bd53da2fad657a6739aaeefcf836bd411db5"
+    },
+    "san-build.log": {
+      "bytes": 289603,
+      "sha256": "9d1e22619c576b7776a4e96900465ee089b6ceb2411093fd622da0460c956577"
+    },
+    "jit.log": {
+      "bytes": 103810,
+      "sha256": "6bcec519c28bd5b56f290cd5531e9e4959dc61cc515016ea06547be6e200e470"
+    },
+    "san-jit.log": {
+      "bytes": 103810,
+      "sha256": "8f3805476b8f0aff8f32338a910fd7e70b21e6ed3ce58ba2e361cb222f786b0a"
+    },
+    "run-sanitizer.sh": {
+      "bytes": 288,
+      "sha256": "410c58a52689ce78abe72b220bb5b6fda056344f903110ccf0a2b5101da0152b"
+    },
+    "check_symbols.py": {
+      "bytes": 2242,
+      "sha256": "c1b1493e3dec71474818da9e408e24e6d5140eb1b39b06574864f4e5ce76f3d9"
+    },
+    "symbols.cc": {
+      "bytes": 926,
+      "sha256": "cba4b70a60d0324dc96c8ac126199234e91e8bd1bfc228c6cc406b946e50e5ed"
+    },
+    "before-codegen.cc": {
+      "bytes": 369733,
+      "sha256": "b1e1fab46c85b019a9aede263ed4fa6049ecdbd3c1a22c9dcfa4a130dc9ab343"
+    },
+    "symbol-build.log": {
+      "bytes": 1715,
+      "sha256": "d6f13bd544875dda96f588d9e2cf3b4088e10e66df7c0f88234350693bf4f0e5"
+    },
+    "symbol-comparison.json": {
+      "bytes": 373,
+      "sha256": "2979102a403d6ffd0599d56a926ebf8eaabd800f1bdf2a03e0c2047de39aa856"
+    },
+    "before-symbols.log": {
+      "bytes": 74,
+      "sha256": "fe595491e7deca0887034cf2baf385c9a7a81268a0cde2ce544702beab6ebdd6"
+    },
+    "after-symbols.log": {
+      "bytes": 74,
+      "sha256": "fe595491e7deca0887034cf2baf385c9a7a81268a0cde2ce544702beab6ebdd6"
+    },
+    "san-before-symbols.log": {
+      "bytes": 74,
+      "sha256": "fe595491e7deca0887034cf2baf385c9a7a81268a0cde2ce544702beab6ebdd6"
+    },
+    "san-after-symbols.log": {
+      "bytes": 74,
+      "sha256": "fe595491e7deca0887034cf2baf385c9a7a81268a0cde2ce544702beab6ebdd6"
+    },
+    "check_baseline_sanitizer.py": {
+      "bytes": 1837,
+      "sha256": "769e4802587362f5b99efa5bd64031a127533e092afc58c85f837bbc0f6047a9"
+    },
+    "baseline-sanitizer-build.log": {
+      "bytes": 148721,
+      "sha256": "fc8a411b7f8f14e8c536a71db92f2a529cc6d0c8ad35d686747ebba277cc9910"
+    },
+    "baseline-sanitizer.log": {
+      "bytes": 1837,
+      "sha256": "bfed5559e769fb64aac0759b5a8238b37769dcdfd5e5d0e1059e1c3aecec7509"
+    },
+    "san-with-function-link.txt": {
+      "bytes": 2119,
+      "sha256": "ad386c4c92afcec780e7879809b96b20087509049cb57156f965cfb1b5895089"
+    },
+    "function-probe-disassembly.log": {
+      "bytes": 1551,
+      "sha256": "a9bf9557ae7628d2d1e4577c5c1a5bf70ee303f64d9b45b44208b625afdd2469"
+    },
+    "san-jit-with-function-check.log": {
+      "bytes": 4765,
+      "sha256": "425653fadee963962a90fa645691619829a8be0968078dc2fc178aaa2797250e"
+    },
+    "gate.sh": {
+      "bytes": 10711,
+      "sha256": "79f65adaed2c757c95f76b84f4849928a655c6cf0ae4d9854cc7f181acf97764"
+    },
+    "policy.log": {
+      "bytes": 4870,
+      "sha256": "0ef36a41f2e1cc4c5ea5372777979c812400260a66067515b8aad525dc47e01e"
+    },
+    "focus.py": {
+      "bytes": 1350,
+      "sha256": "11aa0af0983a1dbb802a9db01864588c994adc048ded470456e0934ed69188cf"
+    },
+    "focus.log": {
+      "bytes": 24,
+      "sha256": "6aab3b3810def0331328783cb779dc8670c9db4a1dfed49ae12dc058c3f110d7"
+    },
+    "codegen-probe.cc": {
+      "bytes": 55,
+      "sha256": "5653db2f412c1e85eb4d54443d06005517aded777612344c11c18e9e3c667c96"
+    },
+    "codegen-diagnostics.log": {
+      "bytes": 383777,
+      "sha256": "85c386136c28f62aa80f8668a0ca44c710ab0f1dabb8a011efeb81e5be66ce2b"
+    },
+    "format.py": {
+      "bytes": 778,
+      "sha256": "88c623afbf29a528416cfe8c2f5f926c03b93cf52679834e2eac28df18ea7f15"
+    },
+    "format.log": {
+      "bytes": 42,
+      "sha256": "c8a4f287f2c5bd184f20b44570b13cefa8581dae9799b7f56a858693189a28f4"
+    },
+    "width.log": {
+      "bytes": 141,
+      "sha256": "c54690e20886e6dd71c0a86b31fcb25ce61e860c104f6cbaa979e01069915de3"
+    },
+    "width.jsonl": {
+      "bytes": 5460167,
+      "sha256": "da593ef3ccb8c3cdbe3a4ed46adc981d6deae6886c9f8327d8c9aca58f8ac80f"
+    },
+    "compare.py": {
+      "bytes": 1198,
+      "sha256": "ef71ba77b9c3061e77cfe4c9561c284bba89cbe111f2d845c6302672303c1131"
+    },
+    "delta.json": {
+      "bytes": 3143,
+      "sha256": "cc5a00dd0d3e9d33a910d1f4004a5dfd1976d920421536252a971d3549934449"
+    },
+    "categories.py": {
+      "bytes": 1249,
+      "sha256": "af3a3f10632b9c6f4eb70fb26178d59dbddf0c7bbb1a8a526f6ad29e4909fdfb"
+    },
+    "categories.json": {
+      "bytes": 7229,
+      "sha256": "221f031503445aed3a723d896875ca0291e71ffbee5870e54ba35198e8ac984e"
+    },
+    "before": {
+      "bytes": 16269,
+      "sha256": "e3efbbe32e0bc510300ee3117375ff223dc228135f37936bcdeb6edabd99eee2"
+    },
+    "integer-arithmetic.txt": {
+      "bytes": 15404,
+      "sha256": "c629ba35254849ffdfe0c9e5f64e2265e4a22769dc3e59d37dd55fb304e9f744"
+    },
+    "compile_commands.json": {
+      "bytes": 556161,
+      "sha256": "19ac057714bbf17a6732ea3e93260ec552fe1d40ae05de97fce8ca27ac1188f6"
+    },
+    "publish.py": {
+      "bytes": 2171,
+      "sha256": "a14239c4c0bed1bef867e243bf931e351bf5e7f10b8f56c19075e65777a09074"
+    },
+    "publish-config.json": {
+      "bytes": 1788,
+      "sha256": "45903d1621e0770fb9d9e19c60e8bf57567867c90a941f5d9dcc1af7f68b7ad2"
+    },
+    "report.md": {
+      "bytes": 2580,
+      "sha256": "00f415d3832390f20ef8eded1738c1fecc46df76bb30edb6cbf5b18b0140a4de"
+    }
+  },
+  "sources": {
+    "src/jit/codegen.cc": {
+      "bytes": 370063,
+      "sha256": "92626c7ebd94aa69ed405b634cc46748741aaf94c637671e2216c2ea5e0a1099"
+    },
+    "DESIGN.md": {
+      "bytes": 704311,
+      "sha256": "cd6ca63281db6e0a9161f4cdc44ae41b26862448e223eeb10499e41e9ba7118c"
+    },
+    "docs/ci/2026-12-10-range-audit/jit-cardinality.md": {
+      "bytes": 2580,
+      "sha256": "00f415d3832390f20ef8eded1738c1fecc46df76bb30edb6cbf5b18b0140a4de"
+    },
+    "docs/ci/2026-12-10-range-audit/jit-cardinality-sites.json": {
+      "bytes": 3143,
+      "sha256": "cc5a00dd0d3e9d33a910d1f4004a5dfd1976d920421536252a971d3549934449"
+    }
+  }
+}
