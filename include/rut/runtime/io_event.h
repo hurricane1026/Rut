@@ -96,6 +96,56 @@ struct NonUpstreamUserData {
     u32 generation = 0;
 };
 
+using HandlerTimerGeneration =
+    decltype(NonUpstreamUserData::generation);  // RUT_32BIT: PROTOCOL timeout generation.
+inline constexpr HandlerTimerGeneration kHandlerTimerCancelBit = 0x80000000u;
+inline constexpr HandlerTimerGeneration kHandlerTimerMax = 0x7fffffffu;
+inline constexpr u8 kHandlerTimerCancelAux = 7;
+
+// Disarming a yield suppresses its callback but leaves its target CQE
+// outstanding. Bit zero denotes the latest target, older targets shift
+// left on each submission. Only the latest timer can have a close cancel.
+class HandlerTimerOwners {
+    using Bits = HandlerTimerGeneration;
+    static constexpr Bits kClose = kHandlerTimerCancelBit;
+    Bits bits = 0;
+
+    [[nodiscard]] static constexpr Bits mask(HandlerTimerGeneration latest,
+                                             HandlerTimerGeneration generation,
+                                             bool cancel) {
+        if (generation == 0 || generation > latest || latest > kHandlerTimerMax) return 0;
+        if (cancel) return generation == latest ? kClose : 0;
+        const i64 age = (range_int{latest} - range_int{generation}).value();
+        return age < 31 ? Bits{1} << age : 0;
+    }
+
+public:
+    [[nodiscard]] constexpr bool empty() const { return bits == 0; }
+    [[nodiscard]] constexpr bool can_submit() const {
+        return (bits & (kClose | (kClose >> 1))) == 0;
+    }
+    [[nodiscard]] constexpr bool record_target() {
+        if (!can_submit()) return false;
+        bits = (bits << 1) | Bits{1};
+        return true;
+    }
+    [[nodiscard]] constexpr bool record_close() {
+        if ((bits & (kClose | Bits{1})) != Bits{1}) return false;
+        bits |= kClose;
+        return true;
+    }
+    [[nodiscard]] constexpr bool owns(HandlerTimerGeneration latest,
+                                      HandlerTimerGeneration generation,
+                                      bool cancel) const {
+        return (bits & mask(latest, generation, cancel)) != 0;
+    }
+    constexpr void retire(HandlerTimerGeneration latest,
+                          HandlerTimerGeneration generation,
+                          bool cancel) {
+        bits &= ~mask(latest, generation, cancel);
+    }
+};
+
 // Only receive cancel CQEs use this layout. Their target still carries
 // its original user_data, including the upstream episode.
 using IoPauseGeneration = u32;  // RUT_32BIT: PROTOCOL high word of io_uring user_data.

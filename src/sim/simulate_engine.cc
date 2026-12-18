@@ -812,6 +812,7 @@ static void copy_sim_connection_state(Connection& dst, const Connection& src) {
     dst.request_config = src.request_config;
     dst.yield_timespec = src.yield_timespec;
     dst.yield_timer_gen = src.yield_timer_gen;
+    dst.yield_timer_owners = src.yield_timer_owners;
     dst.keep_alive = src.keep_alive;
     dst.tls_active = src.tls_active;
     dst.tls_handshake_complete = src.tls_handshake_complete;

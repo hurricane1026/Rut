@@ -929,7 +929,8 @@ bool IoUringBackend::add_recv_upstream_direct(
 void IoUringBackend::WaitSubmission::record(Connection& conn) {
     if (slot != conn.id || type == IoEventType::Count) RUT_TRAP("invalid io_uring wait receipt");
     if (type == IoEventType::HandlerTimer) {
-        if (token != conn.yield_timer_gen || fd != conn.fd || conn.yield_timeout_armed)
+        if (token != conn.yield_timer_gen || fd != conn.fd || conn.yield_timeout_armed ||
+            !conn.yield_timer_owners.record_target())
             RUT_TRAP("invalid handler timeout owner");
         FlightLedger::record_submission(conn);
         conn.yield_armed = true;
@@ -1060,6 +1061,10 @@ void IoUringBackend::CancelSubmission::record(Connection& conn) {
                     RUT_TRAP("invalid receive close cancellation owner");
                 conn.recv_close_cancel_owned = true;
             }
+            if (timer_cancel != 0 &&
+                (timer_cancel != conn.yield_timer_gen || !conn.yield_timeout_armed ||
+                 !conn.yield_timer_owners.record_close()))
+                RUT_TRAP("invalid handler timeout close owner");
             conn.upstream_close_cancel_owned |= mask;
             conn.response_read_deadline_send_close_cancel_owned |= send;
             break;
@@ -1129,6 +1134,10 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
     u8 mask = 0;
     bool send = false;
     bool downstream = false;
+    YieldTimerGeneration timer_cancel = 0;
+    const bool timer =
+        conn.yield_timeout_armed &&
+        !conn.yield_timer_owners.owns(conn.yield_timer_gen, conn.yield_timer_gen, true);
     const auto count = cancel(conn.fd,
                               conn.id,
                               conn.recv_armed && !conn.recv_close_cancel_owned,
@@ -1138,12 +1147,13 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                               conn.upstream_send_armed,
                               conn.upstream_fd >= 0,
                               conn.upstream_episode,
-                              conn.yield_timeout_armed,
+                              timer,
                               conn.yield_timer_gen,
                               &mask,
                               &send,
                               conn.recv_generation,
-                              &downstream);
+                              &downstream,
+                              &timer_cancel);
     if (count == 0) return CancelSubmission{};
     return CancelSubmission{range_int{conn.id}.value(),
                             conn.upstream_episode,
@@ -1152,7 +1162,8 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                             count,
                             send,
                             downstream,
-                            conn.recv_generation};
+                            conn.recv_generation,
+                            timer_cancel};
 }
 
 bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode) {
@@ -1512,7 +1523,13 @@ IoUringBackend::WaitSubmission IoUringBackend::submit_yield_timeout(Connection& 
     const auto conn_id = conn.id;
     range_int<0, __int128_t{UINT32_MAX} + 1> milliseconds;
     if (conn_id >= connection_capacity || !milliseconds.try_set(ms) || conn.yield_timeout_armed ||
-        conn.pending_ops == UINT32_MAX)
+        conn.pending_ops == UINT32_MAX || !conn.yield_timer_owners.can_submit() ||
+        conn.yield_timer_gen >= kHandlerTimerMax)
+        return WaitSubmission{};
+    // A disarmed target may still be queued. Submit it before reusing its
+    // timespec, or leave the successor to the caller's fallback.
+    if (!conn.yield_timer_owners.empty() && pending != 0 &&
+        (!flush_pending_nonblocking() || pending != 0))
         return WaitSubmission{};
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return WaitSubmission{};
@@ -1527,8 +1544,10 @@ IoUringBackend::WaitSubmission IoUringBackend::submit_yield_timeout(Connection& 
     sqe->addr = reinterpret_cast<u64>(&conn.yield_timespec);
     sqe->len = 1;  // one timespec
     sqe->off = 0;  // count=0 → plain relative timeout (no "wait for N events" semantics)
-    conn.yield_timer_gen++;
-    sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, conn.yield_timer_gen);
+    YieldTimerGeneration generation = 0;
+    if (!allocate_io_generation(conn.yield_timer_gen, generation, kHandlerTimerMax))
+        return WaitSubmission{};
+    sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, generation);
 
     sqe_advance_tail(sq_tail);
     pending++;
@@ -1685,7 +1704,9 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     u8* upstream_cancel_mask,
     bool* send_cancel_owned,
     IoRecvGeneration recv_generation,
-    bool* recv_cancel_owned) {
+    bool* recv_cancel_owned,
+    YieldTimerGeneration* timer_cancel) {
+    if (timer_cancel) *timer_cancel = 0;
     if (recv_cancel_owned) *recv_cancel_owned = false;
     if (upstream_cancel_mask) *upstream_cancel_mask = 0;
     if (send_cancel_owned) *send_cancel_owned = false;
@@ -1765,8 +1786,10 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
                 encode_user_data(conn_id, IoEventType::HandlerTimer, yield_timer_gen),
                 conn_id,
                 IoEventType::HandlerTimer,
-                yield_timer_gen))
+                yield_timer_gen | kHandlerTimerCancelBit)) {
             submitted++;
+            if (timer_cancel) *timer_cancel = yield_timer_gen;
+        }
     }
 
     // Submit immediately so cancels take effect before close_conn_impl()
@@ -2078,7 +2101,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         // A timeout/cancel completion never owns a provided buffer and is
         // never multishot. Reject malformed flags before any generic recv
         // handling can inspect, copy, or return a selected buffer.
-        if (type == IoEventType::ResponseReadTimer &&
+        if ((type == IoEventType::ResponseReadTimer || type == IoEventType::HandlerTimer) &&
             (cqe->flags & (IORING_CQE_F_BUFFER | IORING_CQE_F_MORE)) != 0) {
             protocol_failure();
             break;
@@ -2821,7 +2844,15 @@ u32 IoUringBackend::wait(IoEvent* events,
         // --- Default: non-buffer events (Accept, Connect, error Send/Recv) ---
         events[count].conn_id = conn_id;
         events[count].type = type;
-        events[count].result = type == IoEventType::HandlerTimer ? static_cast<i32>(aux) : cqe->res;
+        events[count].result = cqe->res;
+        if (type == IoEventType::HandlerTimer) {
+            const auto generation = aux & kHandlerTimerMax;
+            if (generation == 0 || !range_int{generation}.to(&events[count].result)) {
+                protocol_failure();
+                break;
+            }
+            aux = (aux & kHandlerTimerCancelBit) != 0 ? kHandlerTimerCancelAux : 0;
+        }
         events[count].buf_id = 0;
         events[count].has_buf = 0;
         events[count].more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;

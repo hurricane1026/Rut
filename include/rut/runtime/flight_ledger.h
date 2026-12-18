@@ -24,6 +24,7 @@ struct FlightQuiescenceInput {
     bool recv_pause_cancel_pending = false;
     bool recv_target_owned = false;
     bool recv_close_cancel_owned = false;
+    bool handler_timer_owned = false;
     bool upstream_retirement_active = false;
     bool upstream_retirement_has_owned = false;
     bool upstream_close_has_owned = false;
@@ -35,10 +36,11 @@ struct FlightQuiescenceInput {
 
     [[nodiscard]] constexpr bool is_quiescent() const {
         return pending_ops == 0 && !batch_reuse_pinned && !recv_pause_cancel_pending &&
-               !recv_target_owned && !recv_close_cancel_owned && !upstream_retirement_active &&
-               !upstream_retirement_has_owned && !upstream_close_has_owned &&
-               !chain_direct_recv_active && !relay_has_owned && response_read_timer_neutral &&
-               !deadline_send_close_has_owned && !flight_accounting_quarantined;
+               !recv_target_owned && !recv_close_cancel_owned && !handler_timer_owned &&
+               !upstream_retirement_active && !upstream_retirement_has_owned &&
+               !upstream_close_has_owned && !chain_direct_recv_active && !relay_has_owned &&
+               response_read_timer_neutral && !deadline_send_close_has_owned &&
+               !flight_accounting_quarantined;
     }
 };
 
@@ -398,7 +400,7 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
     friend class CompletionDispatch;
     friend struct FlightLedger;
     static constexpr i64 kConsumed = -2;
-    enum class Owner : u8 { Other, RecvTarget, RecvPause, RecvClose };
+    enum class Owner : u8 { Other, RecvTarget, RecvPause, RecvClose, TimerTarget, TimerClose };
     struct Identity {
         i64 slot = -1;
         IoRecvGeneration generation = 0;
@@ -456,8 +458,13 @@ public:
             } else {
                 return;
             }
-        } else if (ev.type != IoEventType::Send && ev.type != IoEventType::HandlerTimer &&
-                   !io_event_uses_upstream_episode(ev.type)) {
+        } else if (ev.type == IoEventType::HandlerTimer) {
+            if (ev.has_buf || ev.result <= 0 || (ev.aux != 0 && ev.aux != kHandlerTimerCancelAux) ||
+                !range_int{ev.result}.to(&identity.generation))
+                return;
+            identity.owner = ev.aux == 0 ? CompletionProof::Owner::TimerTarget
+                                         : CompletionProof::Owner::TimerClose;
+        } else if (ev.type != IoEventType::Send && !io_event_uses_upstream_episode(ev.type)) {
             return;
         }
         identity.slot = range_int{ev.conn_id}.value();
@@ -486,12 +493,16 @@ struct FlightLedger {
     [[nodiscard]] static bool consume_completion(Conn& conn,
                                                  RUT_CONSUME_PARAM CompletionProof&& proof) {
         const auto id = proof.consume();
+        const bool timer_cancel = id.owner == CompletionProof::Owner::TimerClose;
+        const bool timer = timer_cancel || id.owner == CompletionProof::Owner::TimerTarget;
         const bool target = id.owner == CompletionProof::Owner::RecvTarget;
         const bool pause = id.owner == CompletionProof::Owner::RecvPause;
         const bool close_cancel = id.owner == CompletionProof::Owner::RecvClose;
         // Recheck at consumption, even if a different dispatch already
         // harvested this CQE. Generation zero denotes an untagged target.
         if (id.slot < 0 || id.slot != range_int{conn.id}.value() ||
+            (timer &&
+             !conn.yield_timer_owners.owns(conn.yield_timer_gen, id.generation, timer_cancel)) ||
             (target &&
              (id.generation != conn.recv_generation || (id.generation != 0 && !conn.recv_armed))) ||
             (close_cancel &&
@@ -502,6 +513,8 @@ struct FlightLedger {
             return false;
         }
         if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
+        if (timer)
+            conn.yield_timer_owners.retire(conn.yield_timer_gen, id.generation, timer_cancel);
         if (target && id.generation != 0) conn.recv_armed = false;
         if (pause) conn.recv_pause_cancel_pending = false;
         if (close_cancel) conn.recv_close_cancel_owned = false;
