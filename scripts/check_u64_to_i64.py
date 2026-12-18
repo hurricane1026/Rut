@@ -891,6 +891,9 @@ def main():
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-isystem', ROOT / 'include', '-std=c++23',
                     ROOT / 'scripts/clang/integer_arithmetic_cases.cc'], check=True)
+    verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
+                    str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
+                    '-std=c11', ROOT / 'scripts/clang/integer_arithmetic_c_cases.c'], check=True)
     verify_fixture([sys.executable, str(ROOT / 'scripts/test_integer_step_gate.py'),
                     str(args.plugin.resolve()), '--clang', args.clang], check=True)
     verify_fixture([args.clang, *load_plugin, *parameter_width_check, '-Xclang', '-verify',

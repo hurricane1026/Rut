@@ -453,6 +453,18 @@ LLVMGetAsString: an i8 array can instead be ConstantAggregateZero. Reject invali
 representations and roll back earlier prepared regex slots. A bounded trim count
 includes UINT32_MAX+1 before optional trailing-NUL removal; oversized inputs are
 rejected without losing any native-u32-representable result.
+A loop-scoped step proof may accept direct outgoing cleanup gotos while still
+rejecting every label inside the loop, indirect/asm jumps and counter aliases or
+other writes. No direct jump can then enter its body/progress without the guard;
+function/branch-scoped proofs retain the stricter control-flow rule. C relational
+and logical expressions carry their semantic [0,1] range despite int storage.
+Unsigned remainder by a fixed nonzero constant carries [0,divisor); nonnegative
+OR summaries cover every available bit, rather than assuming max(a)|max(b)
+bounds all results. Inner arithmetic keeps its own proof obligation.
+Owned EC glue normalizes BN_is_bit_set's truth values before combining the two
+selection bits; fixed 32-byte coordinate copies use a counter type whose full
+range keeps offset arithmetic representable. Native crypto signatures, public
+key byte layout and big-integer algorithms remain unchanged.
 Binary subtraction also preserves direct operand ordering, so an immutable
 unsigned `a >= b` can prove `a - b` does not underflow. Constant headroom
 checks such as `a <= MAX - b` bound `a + b`; the guard's own arithmetic must

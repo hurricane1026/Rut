@@ -651,6 +651,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
 
     struct StepControlFlow : RecursiveASTVisitor<StepControlFlow> {
         unsigned switch_depth = 0;
+        bool outgoing_gotos = false;
+        explicit StepControlFlow(bool outgoing_gotos = false) : outgoing_gotos(outgoing_gotos) {}
         bool TraverseSwitchStmt(SwitchStmt* statement) {
             ++switch_depth;
             const bool valid = RecursiveASTVisitor<StepControlFlow>::TraverseSwitchStmt(statement);
@@ -660,7 +662,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         bool VisitCaseStmt(const CaseStmt*) { return switch_depth != 0; }
         bool VisitDefaultStmt(const DefaultStmt*) { return switch_depth != 0; }
         bool VisitLabelStmt(const LabelStmt*) { return false; }
-        bool VisitGotoStmt(const GotoStmt*) { return false; }
+        // With no labels inside a loop, every direct goto leaves its guard.
+        // LabelStmt, indirect jumps and asm-goto remain rejected separately.
+        bool VisitGotoStmt(const GotoStmt*) { return outgoing_gotos; }
         bool VisitIndirectGotoStmt(const IndirectGotoStmt*) { return false; }
         bool VisitGCCAsmStmt(const GCCAsmStmt* statement) { return !statement->isAsmGoto(); }
     };
@@ -722,6 +726,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             const Int exact = value->extend(Width);
             if (fits({exact, exact}, limits)) return {exact, exact};
         }
+        // C comparisons have int type but still produce exactly zero or one.
+        const Range boolean{Int(Width, 0), Int(Width, 1)};
+        if (expr->isKnownToHaveBooleanValue() && fits(boolean, limits)) return boolean;
         if (const auto* list = dyn_cast<InitListExpr>(expr); list && list->getNumInits() == 1)
             return expr_range(list->getInit(0), type, depth + 1);
         if (const auto* cast = dyn_cast<CastExpr>(expr)) {
@@ -762,6 +769,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             if (const auto* op = dyn_cast<BinaryOperator>(expr);
                 op &&
                 (arithmetic(op->getOpcode()) || op->getOpcode() == BO_And ||
+                 op->getOpcode() == BO_Or || op->getOpcode() == BO_Rem ||
                  op->getOpcode() == BO_Shl) &&
                 op->getLHS()->getType()->isIntegerType() &&
                 op->getRHS()->getType()->isIntegerType()) {
@@ -778,6 +786,25 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                         result = product(a,
                                          {Int::getOneBitSet(Width, b.min.getZExtValue()),
                                           Int::getOneBitSet(Width, b.max.getZExtValue())});
+                } else if (op->getOpcode() == BO_Rem) {
+                    // A fixed nonzero unsigned divisor bounds every remainder,
+                    // independently of aliases or changes to the numerator.
+                    if (expr->getType()->isUnsignedIntegerType()) {
+                        const auto divisor = rhs->getIntegerConstantExpr(context);
+                        if (divisor && !divisor->isZero() && divisor->getBitWidth() < Width) {
+                            const Int upper = divisor->extend(Width) - Int(Width, 1);
+                            if (!upper.isNegative()) result = {Int(Width, 0), upper};
+                        }
+                    }
+                } else if (op->getOpcode() == BO_Or) {
+                    // max(a)|max(b) is not an upper bound (3|4 > 4|4).
+                    // Cover all bits available to either nonnegative operand.
+                    if (!a.min.isNegative() && !b.min.isNegative() && !a.max.isNegative() &&
+                        !b.max.isNegative()) {
+                        const auto bits =
+                            a.max.ugt(b.max) ? a.max.getActiveBits() : b.max.getActiveBits();
+                        if (bits < Width) result = {Int(Width, 0), Int::getLowBitsSet(Width, bits)};
+                    }
                 } else {
                     // A nonnegative operand has no sign bit set. The AND can
                     // only clear further bits and cannot grow past that operand.
@@ -1073,7 +1100,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 subtracted_amount &&
                 condition_bounds_subtraction(condition, counter, subtracted_amount, taken);
             return (independent || relational) &&
-                   StepControlFlow{}.TraverseStmt(const_cast<Stmt*>(scope)) &&
+                   StepControlFlow{isa<ForStmt>(scope) || isa<WhileStmt>(scope)}.TraverseStmt(
+                       const_cast<Stmt*>(scope)) &&
                    LocalReads(context, counter, false, &step)
                        .TraverseStmt(const_cast<Stmt*>(scope));
         };

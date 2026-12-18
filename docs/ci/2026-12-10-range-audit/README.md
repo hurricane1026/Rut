@@ -1,5 +1,12 @@
 # CI and integer-range audit evidence
 
+## C cleanup loops and bounded bit expressions
+
+The [C proof report](c-native-proofs.md) removes twelve candidates with guarded
+outgoing-loop exits, semantic boolean ranges and sound modulo/OR summaries.
+Owned EC indices, new C/C++ counterexamples, numeric probes, crypto sanitizer
+suites and full gate pass. 94 entries remain (86 unannotated).
+
 ## Stable member guards and fixed compile-time domains
 
 The [member/fixed-domain report](member-fixed-domains.md) removes seventeen

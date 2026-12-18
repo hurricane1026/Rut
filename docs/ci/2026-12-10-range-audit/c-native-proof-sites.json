@@ -1,0 +1,88 @@
+{
+  "base": "b9362b5154529bfc9855ebde0309219c27b2fc43",
+  "sources": [
+    "src/runtime/crypto_ec_math.c"
+  ],
+  "test_sources": [],
+  "prover_sources": [
+    "scripts/clang/check_u64_to_i64.cc",
+    "scripts/clang/integer_arithmetic_cases.cc"
+  ],
+  "removed": [
+    [
+      "include/rut/runtime/ebpf_handoff.h",
+      312,
+      54,
+      "<<"
+    ],
+    [
+      "include/rut/runtime/shard.h",
+      421,
+      17,
+      null
+    ],
+    [
+      "include/rut/runtime/shard.h",
+      425,
+      17,
+      null
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      30,
+      41,
+      "++"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      50,
+      30,
+      "+"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      51,
+      35,
+      "+"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      95,
+      75,
+      "<<"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      97,
+      81,
+      "-"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      119,
+      34,
+      "++"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      127,
+      33,
+      "++"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      131,
+      33,
+      "++"
+    ],
+    [
+      "src/runtime/crypto_ec_math.c",
+      144,
+      34,
+      "++"
+    ]
+  ],
+  "remaining": [],
+  "total": 94,
+  "unchanged_source_proofs": 3
+}
