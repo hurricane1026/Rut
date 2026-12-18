@@ -244,7 +244,7 @@ NetReply NetClientWorker::call(u32 owner,
         found->endpoint = *endpoint;
         found->owner = owner;
         found->generation = generation;
-        next_token = (current_token + range_constant<1>()).to<u32>();
+        next_token = (current_token + range_constant<1>()).to<decltype(next_token)>();
         found->token = next_token;
         found->datagram = operation == NetOp::Udp;
         found->pool_epoch = reinterpret_cast<uintptr_t>(config) == pool_config_token
@@ -473,8 +473,8 @@ bool NetClientWorker::retry_connect(Slot& s) {
     range_int<0, kMaxAddresses> current_index;
     if (!current_index.try_set(s.address_index)) return failed(s);
     const auto next_index = current_index + range_constant<1>();
-    s.address_index = next_index.to<u32>();
-    if (next_index.to<u32>() >= s.dns.result.count) return failed(s);
+    s.address_index = next_index.to<decltype(s.address_index)>();
+    if (next_index.to<decltype(s.dns.result.count)>() >= s.dns.result.count) return failed(s);
     range_int<0, kMaxAddresses> valid_index;
     if (!valid_index.try_set(next_index.value())) return failed(s);
     s.resolved = valid_index.at(s.dns.result.addresses);

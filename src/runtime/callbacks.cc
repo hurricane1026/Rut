@@ -136,36 +136,45 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
 }
 
 using RequestMetadataIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+using RequestMetadataByteIndex = range_int<0, UINT32_MAX>;
 
 [[nodiscard]] static bool connect_authority_target_is_valid(const u8* data,
                                                             RequestMetadataIndex start,
                                                             RequestMetadataIndex end) {
-    if (!data || end <= start.value()) return false;
+    const auto last = end - range_constant<1>();
+    RequestMetadataByteIndex start_byte;
+    if (!data || !start_byte.try_set_at_most(start, last)) return false;
     auto host_end = start;
-    if (data[start.index()] == '[') {
-        host_end++;
-        while (host_end < end.value() && data[host_end.index()] != ']') host_end++;
-        if (host_end == (start + range_constant<1>()).value() || host_end >= end.value() ||
-            data[host_end.index()] != ']')
+    RequestMetadataByteIndex host_end_byte;
+    if (data[start_byte.index()] == '[') {
+        host_end = start_byte + range_constant<1>();
+        while (host_end_byte.try_set_at_most(host_end, last) && data[host_end_byte.index()] != ']')
+            host_end = host_end_byte + range_constant<1>();
+        if (host_end == (start_byte + range_constant<1>()).value() ||
+            !host_end_byte.try_set_at_most(host_end, last) || data[host_end_byte.index()] != ']')
             return false;
-        auto ipv_future = start + range_constant<1>();
-        if (data[ipv_future.index()] == 'v' || data[ipv_future.index()] == 'V') {
-            ipv_future++;
+        const auto host_last = host_end_byte - range_constant<1>();
+        auto ipv_future = start_byte + range_constant<1>();
+        RequestMetadataByteIndex ipv_future_byte;
+        if (!ipv_future_byte.try_set_at_most(ipv_future, host_last)) return false;
+        if (data[ipv_future_byte.index()] == 'v' || data[ipv_future_byte.index()] == 'V') {
+            ipv_future = ipv_future_byte + range_constant<1>();
             const auto version_start = ipv_future;
-            while (ipv_future < host_end.value()) {
-                const u8 c = data[ipv_future.index()];
+            while (ipv_future_byte.try_set_at_most(ipv_future, host_last)) {
+                const u8 c = data[ipv_future_byte.index()];
                 const bool hex =
                     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
                 if (!hex) break;
-                ipv_future++;
+                ipv_future = ipv_future_byte + range_constant<1>();
             }
-            if (ipv_future == version_start.value() || ipv_future >= host_end.value() ||
-                data[ipv_future.index()] != '.')
+            if (ipv_future == version_start.value() ||
+                !ipv_future_byte.try_set_at_most(ipv_future, host_last) ||
+                data[ipv_future_byte.index()] != '.')
                 return false;
-            ipv_future++;
+            ipv_future = ipv_future_byte + range_constant<1>();
             const auto payload_start = ipv_future;
-            for (; ipv_future < host_end.value(); ipv_future++) {
-                const u8 c = data[ipv_future.index()];
+            while (ipv_future_byte.try_set_at_most(ipv_future, host_last)) {
+                const u8 c = data[ipv_future_byte.index()];
                 const bool alpha_num =
                     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
                 const bool unreserved = alpha_num || c == '-' || c == '.' || c == '_' || c == '~';
@@ -173,24 +182,29 @@ using RequestMetadataIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
                                       c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
                                       c == '=';
                 if (!unreserved && !subdelim && c != ':') return false;
+                ipv_future = ipv_future_byte + range_constant<1>();
             }
             if (ipv_future == payload_start.value()) return false;
-            host_end++;
+            host_end = host_end_byte + range_constant<1>();
         } else {
             range_int<0, 128> host_len;
             char host[128];
-            if (!host_len.try_set((host_end - start - range_constant<1>()).value())) return false;
-            __builtin_memcpy(host, data + (start + range_constant<1>()).index(), host_len.to_u64());
+            if (!host_len.try_set((host_end_byte - ipv_future_byte).value())) return false;
+            __builtin_memcpy(host, data + ipv_future_byte.index(), host_len.to_u64());
             host[host_len.index()] = '\0';
             in6_addr address{};
             if (inet_pton(AF_INET6, host, &address) != 1) return false;
-            host_end++;
+            host_end = host_end_byte + range_constant<1>();
         }
     } else {
-        while (host_end < end.value() && data[host_end.index()] != ':') host_end++;
-        if (host_end == start.value()) return false;
-        for (auto i = start; i < host_end.value(); i++) {
-            const u8 c = data[i.index()];
+        while (host_end_byte.try_set_at_most(host_end, last) && data[host_end_byte.index()] != ':')
+            host_end = host_end_byte + range_constant<1>();
+        if (host_end == start_byte.value()) return false;
+        const auto host_last = host_end - range_constant<1>();
+        auto cursor = start;
+        RequestMetadataByteIndex body;
+        while (body.try_set_at_most(cursor, host_last)) {
+            const u8 c = data[body.index()];
             const bool alpha_num =
                 (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
             const bool unreserved = alpha_num || c == '-' || c == '.' || c == '_' || c == '~';
@@ -198,31 +212,38 @@ using RequestMetadataIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
                                   c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
                                   c == '=';
             if (c == '%') {
-                if ((i + range_constant<2>()) >= host_end.value()) return false;
-                const u8 h = data[(i + range_constant<1>()).index()],
-                         l = data[(i + range_constant<2>()).index()];
+                RequestMetadataByteIndex h_idx;
+                RequestMetadataByteIndex l_idx;
+                if (!h_idx.try_set_at_most(body + range_constant<1>(), host_last) ||
+                    !l_idx.try_set_at_most(body + range_constant<2>(), host_last))
+                    return false;
+                const u8 h = data[h_idx.index()], l = data[l_idx.index()];
                 const bool hex_h =
                     (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
                 const bool hex_l =
                     (l >= '0' && l <= '9') || (l >= 'a' && l <= 'f') || (l >= 'A' && l <= 'F');
                 if (!hex_h || !hex_l) return false;
-                if (!i.try_set((i + range_constant<2>()).value())) return false;
+                cursor = l_idx + range_constant<1>();
             } else if (!unreserved && !subdelim) {
                 return false;
+            } else {
+                cursor = body + range_constant<1>();
             }
         }
     }
-    if (host_end >= end.value() || data[host_end.index()] != ':') return false;
-    host_end++;
+    if (!host_end_byte.try_set_at_most(host_end, last) || data[host_end_byte.index()] != ':')
+        return false;
+    host_end = host_end_byte + range_constant<1>();
     if (host_end == end.value()) return false;
     range_int<0, 65536> port;
-    for (; host_end < end.value(); host_end++) {
-        const u8 c = data[host_end.index()];
+    while (host_end_byte.try_set_at_most(host_end, last)) {
+        const u8 c = data[host_end_byte.index()];
         if (c < '0' || c > '9') return false;
         range_int<0, 10> digit;
         if (!digit.try_set((range_int{c} - range_constant<'0'>()).value()) ||
             !port.try_set((port.scaled_by<10>() + digit).value()))
             return false;
+        host_end = host_end_byte + range_constant<1>();
     }
     return port.value() != 0;
 }
@@ -289,19 +310,25 @@ void capture_request_metadata(Connection& conn) {
     // reaches the target, but a fragment is still invalid request-target
     // input and must never reach an any-method route or upstream.
     const auto header_len = range_int{kLen};
+    const auto header_last = header_len - range_constant<1>();
     RequestMetadataIndex target_start;
-    while (target_start < header_len.value() && data[target_start.index()] != ' ' &&
-           data[target_start.index()] != '\r' && data[target_start.index()] != '\n')
-        target_start++;
-    if (target_start < header_len.value() && data[target_start.index()] == ' ') {
-        target_start++;
+    RequestMetadataByteIndex target_start_byte;
+    while (target_start_byte.try_set_at_most(target_start, header_last) &&
+           data[target_start_byte.index()] != ' ' && data[target_start_byte.index()] != '\r' &&
+           data[target_start_byte.index()] != '\n')
+        target_start = target_start_byte + range_constant<1>();
+    if (target_start_byte.try_set_at_most(target_start, header_last) &&
+        data[target_start_byte.index()] == ' ') {
+        target_start = target_start_byte + range_constant<1>();
         auto target_end = target_start;
+        RequestMetadataByteIndex target_end_byte;
         bool target_has_slash = false;
-        while (target_end < header_len.value() && data[target_end.index()] != ' ' &&
-               data[target_end.index()] != '\r' && data[target_end.index()] != '\n') {
-            conn.req_target_has_fragment |= data[target_end.index()] == '#';
-            target_has_slash |= data[target_end.index()] == '/';
-            target_end++;
+        while (target_end_byte.try_set_at_most(target_end, header_last) &&
+               data[target_end_byte.index()] != ' ' && data[target_end_byte.index()] != '\r' &&
+               data[target_end_byte.index()] != '\n') {
+            conn.req_target_has_fragment |= data[target_end_byte.index()] == '#';
+            target_has_slash |= data[target_end_byte.index()] == '/';
+            target_end = target_end_byte + range_constant<1>();
         }
         // Ordinary routing supports origin-form, plus the existing asterisk
         // responder and CONNECT authority handling. Absolute-form is not
@@ -309,10 +336,10 @@ void capture_request_metadata(Connection& conn) {
         // an extension method bypasses the strict parser. A leading "//" is
         // still origin-form path data, not an absolute URI.
         const bool connect = target_start == 8 && __builtin_memcmp(data, "CONNECT ", 8) == 0;
-        if (target_end > target_start.value()) {
-            const bool origin = data[target_start.index()] == '/';
-            const bool asterisk = target_end == (target_start + range_constant<1>()).value() &&
-                                  data[target_start.index()] == '*';
+        if (target_start_byte.try_set_at_most(target_start, target_end - range_constant<1>())) {
+            const bool origin = data[target_start_byte.index()] == '/';
+            const bool asterisk = target_end == (target_start_byte + range_constant<1>()).value() &&
+                                  data[target_start_byte.index()] == '*';
             const bool connect_authority_valid =
                 !connect || connect_authority_target_is_valid(data, target_start, target_end);
             conn.req_target_form_unsupported =
@@ -515,17 +542,20 @@ void capture_request_metadata(Connection& conn) {
     }
 
     LogMethodLength method_len;
-    const i64 kLength = range_int{kLen}.value();
-    conn.req_method = parse_log_method_fallback(data, kLength, &method_len);
+    const auto kLength = range_int{kLen};
+    const auto kLast = kLength - range_constant<1>();
+    conn.req_method = parse_log_method_fallback(data, kLength.value(), &method_len);
     const auto kPathStart = method_len + range_constant<1>();
-    if (method_len.value() == 0 || kPathStart.value() >= kLength || data[method_len.index()] != ' ')
+    if (method_len.value() == 0 || kPathStart.value() >= kLength.value() ||
+        data[method_len.index()] != ' ')
         return;
 
     RequestMetadataIndex path_end = kPathStart;
-    while (path_end < kLength) {
-        const u8 byte = data[path_end.index()];
+    RequestMetadataByteIndex path_byte;
+    while (path_byte.try_set_at_most(path_end, kLast)) {
+        const u8 byte = data[path_byte.index()];
         if (byte == ' ' || byte == '\r' || byte == '\n') break;
-        ++path_end;
+        path_end = path_byte + range_constant<1>();
     }
 
     if (path_end == kPathStart.value() || data[kPathStart.index()] != '/') {

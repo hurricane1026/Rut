@@ -131,9 +131,9 @@ struct UpstreamTarget {
 
     bool failover_valid() const {
         if (failover_mask == 0) return true;
-        range_int<1, kMaxBackends + 1> count;
+        range_int<1, __int128_t{kMaxBackends} + 1> count;
         if (!count.try_set(addr_count) ||
-            (range_int{failover_mask}.template to<u32>() >> count.to<u32>()) != 0)
+            (range_int{failover_mask}.to_u64() >> count.to_u64()) != 0)
             return false;
         for (i64 i = 0; i < count.value(); ++i)
             for (i64 j = 0; j < i; ++j)
@@ -144,7 +144,7 @@ struct UpstreamTarget {
         for (i64 i = 0; i < count.value(); ++i) {
             range_int<0, kMaxBackends> slot;
             if (!slot.try_set(i) || weights[slot.index()] == 0) continue;
-            if (failover_mask & (1u << slot.to<u32>()))
+            if (failover_mask & (1ULL << slot.to_u64()))
                 backup = true;
             else
                 regular = true;
@@ -1931,7 +1931,9 @@ private:
         range_int<0, 33> prefix;
         if (!prefix.try_set(prefix_len)) return false;
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
-        *mask = prefix == 0 ? 0u : ~((u32{1} << shift.to<u32>()) - u32{1});
+        range_int<0, 0x100000000LL> host_mask;
+        if (!host_mask.try_set((1LL << shift.value()) - 1)) return false;
+        *mask = prefix == 0 ? 0u : ~host_mask.to<IPv4AddressBits>();
         return true;
     }
 

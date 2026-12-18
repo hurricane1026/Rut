@@ -65,7 +65,7 @@ struct SimSummary {
         if (!count.try_set(succeeded)) return 0;
         const u64 avg = latency_sum / count.to_u64();
         range_int<0, 0x100000000LL> bounded;
-        return bounded.try_set(avg) ? bounded.to<u32>() : UINT32_MAX;
+        return bounded.try_set(avg) ? bounded.to<decltype(total)>() : UINT32_MAX;
     }
 };
 

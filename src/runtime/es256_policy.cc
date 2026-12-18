@@ -285,20 +285,21 @@ bool Es256Policies::activate(u32 shard) {
     auto& row = rows[shard];
     if (row.attempted) return row.ready;
     row.attempted = true;
-    for (range_int<0, kMaxPolicies + 1> i; i < count; ++i) {
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < count; ++i) {
         // New-kid admission may publish an empty bootstrap bank until the
         // authenticated first refresh installs keys.
         if (policies[i.index()].keys().valid() &&
             !row.verifiers[i.index()].init(policies[i.index()].keys())) {
-            for (range_int<0, kMaxPolicies + 1> j; j <= i.value(); ++j)
+            for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j <= i.value(); ++j)
                 row.verifiers[j.index()].reset();
             return false;
         }
     }
-    for (range_int<0, kMaxPolicies + 1> i; i < count; ++i) {
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < count; ++i) {
         if (row.remote[i.index()] &&
             !row.remote[i.index()]->fetch.init(policies[i.index()].remote())) {
-            for (range_int<0, kMaxPolicies + 1> j; j < count; ++j) row.verifiers[j.index()].reset();
+            for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j < count; ++j)
+                row.verifiers[j.index()].reset();
             cancel(shard);
             return false;
         }

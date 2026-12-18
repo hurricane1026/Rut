@@ -108,14 +108,15 @@ void rut_crypto_rsa_workspace_reset_internal(EVP_PKEY** key,
     *bytes = 0;
 }
 
-__attribute__((warn_unused_result)) static uint32_t rsa_workspace_fail(EVP_PKEY** key,
-                                                                       const BIGNUM** modulus,
-                                                                       const BIGNUM** exponent,
-                                                                       BIGNUM** input,
-                                                                       BIGNUM** output,
-                                                                       BN_CTX** scratch,
-                                                                       BN_MONT_CTX** mont,
-                                                                       rut_crypto_size_v1* bytes) {
+__attribute__((warn_unused_result)) static rut_crypto_flag_v1 rsa_workspace_fail(
+    EVP_PKEY** key,
+    const BIGNUM** modulus,
+    const BIGNUM** exponent,
+    BIGNUM** input,
+    BIGNUM** output,
+    BN_CTX** scratch,
+    BN_MONT_CTX** mont,
+    rut_crypto_size_v1* bytes) {
     rut_crypto_rsa_workspace_reset_internal(
         key, modulus, exponent, input, output, scratch, mont, bytes);
     return 0;
@@ -204,8 +205,8 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
     for (int i = 2; i < padding_end; ++i) expected[i] = 0xff;
     expected[padding_end] = 0;
     const int digest_info_offset = padding_end + 1;
-    for (uint8_t i = 0; i < sizeof(digest_info); ++i)
-        expected[digest_info_offset + i] = digest_info[i];
+    uint8_t* dst_digest = expected + digest_info_offset;
+    for (int64_t i = 0; i < digest_info_size; ++i) dst_digest[i] = digest_info[i];
     uint32_t digest_len = 0;
     if (!rut_crypto_digest_v1(RUT_CRYPTO_SHA256_V1,
                               message,

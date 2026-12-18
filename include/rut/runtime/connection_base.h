@@ -2043,7 +2043,7 @@ struct ConnectionBase {
     bool capture_routing_host(const ParsedRequest& request) {
         routing_host_length = 0;
         Str authority{};
-        range_int<0, kMaxHeaders + 1> count;
+        range_int<0, __int128_t{kMaxHeaders} + 1> count;
         checked_index_range<kMaxHeaders> headers;
         if (!decltype(headers)::try_make(request.header_count, &headers)) return false;
         for (const auto i : headers) {

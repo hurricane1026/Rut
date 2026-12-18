@@ -1,6 +1,7 @@
 #include "rut/runtime/access_log_live_writer.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/write.h"
 
@@ -353,20 +354,22 @@ void SourceLiveAccessLogSession::writer_run() {
 }
 
 bool SourceLiveAccessLogSession::service_round() {
-    range_int<1, kMaxRings + 1> ring_count;
+    range_int<1, __int128_t{kMaxRings} + 1> ring_count;
     if (!ring_count.try_set(ring_count_)) return false;
     bool progressed = false;
     range_int<0, kMaxRings> start;
     if (!start.try_set(next_ring_)) start = {};
-    for (u32 offset = 0; offset < ring_count.to<u32>(); offset++) {
-        const u64 ring_slot = (start.to_u64() + range_int{offset}.to_u64()) % ring_count.to_u64();
+    checked_index_range<kMaxRings> ring_offsets;
+    if (!checked_index_range<kMaxRings>::try_make(ring_count.value(), &ring_offsets)) return false;
+    for (const auto offset : ring_offsets) {
+        const u64 ring_slot = (start + offset).to_u64() % ring_count.to_u64();
         range_int<0, kMaxRings> ring;
         if (!ring.try_set(ring_slot)) {
             publish_writer_fatal(
                 SourceLiveAccessLogFatalKind::Protocol, kSourceLiveAccessLogNoRing, 0);
             return progressed;
         }
-        const u32 ring_index = ring.to<u32>();
+        const auto ring_index = ring.to<decltype(ring_count_)>();
         LiveAccessLogPeek peek = rings_[ring_index]->peek();
         if (!peek.valid) continue;
         if (peek.entry == nullptr) {
@@ -411,7 +414,7 @@ bool SourceLiveAccessLogSession::service_round() {
     }
     const u64 next_slot = (start + range_constant<1>()).to_u64() % ring_count.to_u64();
     range_int<0, kMaxRings> next_ring;
-    next_ring_ = next_ring.try_set(next_slot) ? next_ring.to<u32>() : 0u;
+    next_ring_ = next_ring.try_set(next_slot) ? next_ring.to<decltype(next_ring_)>() : 0u;
     return progressed;
 }
 

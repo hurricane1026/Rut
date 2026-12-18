@@ -304,7 +304,7 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
     BatchReservation reservation{this, connection_id, generation, race_epoch, 0, {}};
     if (!started || !generation || !race_epoch) return {};
     range_int<0, 3> count;
-    for (range_int<0, kCapacity + 1> i; i < kCapacity && count.value() < 2; ++i) {
+    for (range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity && count.value() < 2; ++i) {
         auto& slot = slots[i.index()];
         i64 expected = kEmpty;
         if (!__atomic_compare_exchange_n(

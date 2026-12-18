@@ -100,7 +100,7 @@ static bool queue_pending_completion(IoEvent* pending_completions,
                                      i32 result,
                                      u8 aux = 0,
                                      u32 upstream_episode = 0) {
-    range_int<0, EpollBackend::kPendingCap + 1> count;
+    range_int<0, __int128_t{EpollBackend::kPendingCap} + 1> count;
     if (!count.try_set(pending_count) || count == EpollBackend::kPendingCap) return false;
     if ((io_event_is_upstream(type) && !valid_upstream_episode(upstream_episode)) ||
         (!io_event_is_upstream(type) && upstream_episode != 0))
@@ -1200,7 +1200,7 @@ void EpollBackend::cancel_accept() {
 
     auto pop_pending = [&]() -> i64 {
         while (pending_count > 0) {
-            range_int<0, kPendingCap + 1> count;
+            range_int<0, __int128_t{kPendingCap} + 1> count;
             if (!count.try_set(pending_count)) RUT_TRAP("epoll pending count exceeds capacity");
             --count;
             pending_count = count.to<decltype(pending_count)>();
@@ -1216,7 +1216,7 @@ void EpollBackend::cancel_accept() {
             if (pending_count == 0)
                 pending_streak = 0;
             else if (pending_streak < kPendingBurstQuota) {
-                range_int<0, kPendingBurstQuota + 1> streak;
+                range_int<0, __int128_t{kPendingBurstQuota} + 1> streak;
                 if (!streak.try_set(pending_streak)) RUT_TRAP("epoll pending streak exceeds quota");
                 pending_streak = (++streak).to<decltype(pending_streak)>();
             }

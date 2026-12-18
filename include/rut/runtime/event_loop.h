@@ -99,7 +99,7 @@ public:
     bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) {
         if (!live_dns_target(cfg, id)) return false;
         const auto& snapshot = live_dns_slots[id].snapshot;
-        range_int<1, UpstreamTarget::kMaxBackends + 1> address_count;
+        range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1> address_count;
         if (!address_count.try_set(snapshot.count) || monotonic_us() / 1000 >= snapshot.stale_until)
             return false;
         const auto& spec = c.forward_load_balance;
@@ -1268,7 +1268,8 @@ public:
             // that complete quickly cannot consume the whole budget every tick.
             static constexpr u32 kMaxProbesPerSweep = 32;
             static constexpr u32 kProbePendingReserve = 16;
-            range_int<0, kMaxProbesPerSweep + 1> budget = range_constant<kMaxProbesPerSweep>();
+            range_int<0, __int128_t{kMaxProbesPerSweep} + 1> budget =
+                range_constant<kMaxProbesPerSweep>();
             if constexpr (requires { self().health_probe_issue_budget(); }) {
                 const u32 available = self().health_probe_issue_budget();
                 budget = range_int{available}.min(budget);
@@ -1279,7 +1280,7 @@ public:
                                            .max(range_constant<0>());
                 budget = available.min(budget);
             }
-            range_int<1, RouteConfig::kMaxUpstreams + 1> active_count;
+            range_int<1, __int128_t{RouteConfig::kMaxUpstreams} + 1> active_count;
             range_int<0, RouteConfig::kMaxUpstreams> start;
             if (active_count.try_set(n))
                 start = bounded_remainder(health_probe_sweep_cursor, active_count);
@@ -1305,16 +1306,16 @@ public:
                 const UpstreamTarget& up = u.at(cfg->upstreams);
                 if (!up.hc_enabled) continue;
                 if (up.hc_unhealthy_interval_ms != 0 || up.hc_concurrency != 0) {
-                    range_int<0, 2 * UpstreamTarget::kMaxBackends + 1> in_flight;
+                    range_int<0, 2 * __int128_t{UpstreamTarget::kMaxBackends} + 1> in_flight;
                     if (up.hc_concurrency != 0) {
-                        for (range_int<0, UpstreamTarget::kMaxBackends + 1> b;
+                        for (range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> b;
                              b < UpstreamTarget::kMaxBackends;
                              ++b)
                             if (probe_in_flight(u.template to<u16>(),
                                                 b.template to<decltype(up.addr_count)>()))
                                 ++in_flight;
                     }
-                    range_int<1, UpstreamTarget::kMaxBackends + 1> count;
+                    range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1> count;
                     if (!count.try_set(up.addr_count)) continue;
                     const auto first =
                         bounded_remainder(health_probe_backend_cursor[u.index()], count);

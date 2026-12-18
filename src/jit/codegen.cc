@@ -6775,7 +6775,7 @@ bool emit_ws_handler(LLVMModuleRef mod,
             if (target == kWsControlNext || ws_control_is_return(target)) {
                 LLVMBasicBlockRef done = LLVMAppendBasicBlockInContext(ctx, fn, "verdict");
                 LLVMPositionBuilderAtEnd(builder, done);
-                const u32 kAction = target == kWsControlNext ? guards[source.index()].verdict
+                const u64 kAction = target == kWsControlNext ? guards[source.index()].verdict
                                                              : ws_control_value(target);
                 LLVMBuildRet(builder, LLVMConstInt(i8_ty, kAction, 0));
                 return done;

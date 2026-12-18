@@ -25,7 +25,7 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
         return 0;
     }
     const uint8_t digest_len = length;
-    const uint32_t encoded_len = digest_len * 2u;
+    const rut_crypto_size_v1 encoded_len = digest_len * 2u;
     if (!output || capacity < encoded_len) {
         OPENSSL_cleanse(digest, sizeof(digest));
         return 0;
@@ -104,12 +104,16 @@ rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
     _Static_assert(INT_MAX >= (kMaxInputSize + 2) / 3 * 4, "Base64 length must fit OpenSSL int");
     if ((!input && length) || !output) return 0;
     if (length > 1024u * 1024u) return 0;
-    const uint32_t groups = (length + 2u) / 3u;
-    if (groups > 1024u * 1024u) return 0;
-    const uint32_t groups2 = groups + groups;
-    if (groups2 > 2u * 1024u * 1024u) return 0;
-    const uint32_t needed = groups2 + groups2;
-    if (capacity <= needed) return 0;
+    const int64_t input_len = length;
+    if (input_len < 0 || input_len > 1024 * 1024) return 0;
+    const int64_t groups = (input_len + 2) / 3;
+    if (groups < 0 || groups > 1024 * 1024) return 0;
+    const int64_t groups2 = groups + groups;
+    if (groups2 < 0 || groups2 > 2 * 1024 * 1024) return 0;
+    const int64_t needed = groups2 + groups2;
+    if (needed < 0 || needed > 4 * 1024 * 1024) return 0;
+    const int64_t output_capacity = capacity;
+    if (output_capacity <= needed) return 0;
     const int input_size = length;
     const int encoded_size = needed;
     static const uint8_t empty = 0;

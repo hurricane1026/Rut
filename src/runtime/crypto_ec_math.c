@@ -45,10 +45,11 @@ EVP_PKEY* rut_crypto_ec_from_coordinates_internal(const uint8_t x[32], const uin
     uint8_t der[91];
     const int64_t prefix_len = sizeof(kPrefix);
     for (int64_t i = 0; i < prefix_len; ++i) der[i] = kPrefix[i];
-    const int coordinate_start = sizeof(kPrefix);
-    for (uint8_t i = 0; i < 32; ++i) {
-        der[coordinate_start + i] = x[i];
-        der[coordinate_start + 32 + i] = y[i];
+    uint8_t* dst_x = der + sizeof(kPrefix);
+    uint8_t* dst_y = dst_x + 32;
+    for (int64_t i = 0; i < 32; ++i) {
+        dst_x[i] = x[i];
+        dst_y[i] = y[i];
     }
     return rut_crypto_ec_load_der_internal(der, sizeof(der));
 }

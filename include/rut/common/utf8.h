@@ -18,8 +18,8 @@ namespace rut {
     while (s != end) {
         const u8 c = *s++;
         range_int<1, 4> extra;
-        u32 cp;
-        u32 min_cp;
+        i64 cp;
+        i64 min_cp;
         if (c < 0x80) {
             continue;
         } else if ((c & 0xE0) == 0xC0) {
@@ -46,7 +46,7 @@ namespace rut {
             range_int<0, 0x40000> prev;
             range_int<0, 64> payload;
             if (!prev.try_set(cp) || !payload.try_set(cc & 0x3F)) return false;
-            cp = (prev.scaled_by<64>() + payload).to<u32>();
+            cp = (prev.scaled_by<64>() + payload).value();
         }
         // Reject overlong encodings, code points beyond Unicode, and surrogates.
         if (cp < min_cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;

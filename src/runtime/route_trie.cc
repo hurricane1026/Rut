@@ -133,7 +133,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     FixedVec<u16, range_int{kMaxPathSegments}.template to<i64>() + 1> visited;
     [[maybe_unused]] const bool kRootRecorded = visited.push(0);
     u16 cur = 0;  // root
-    for (range_int<0, kMaxPathSegments + 1> i; i < n; ++i) {
+    for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < n; ++i) {
         u16 child = find_child(cur, segs[i.index()]);
         if (child == TrieNode::kInvalidNodeIdx) {
             // Capacity pre-flight — no mutation if either cap would
@@ -181,7 +181,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     // Publish the parameter partition only after all fallible work succeeds.
     // Until here every new child was merely appended, so rollback remains
     // a simple pop and cannot corrupt an existing parameter prefix.
-    for (range_int<0, kMaxPathSegments + 1> i; i < pushed_parents.len; ++i) {
+    for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < pushed_parents.len; ++i) {
         auto& parent = nodes[pushed_parents[i.index()]];
         // This parent recorded a successful append before publication.
         range_int<1, 256> child_count;
@@ -206,7 +206,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
         }
         needs_backtracking_ |= parent.children.param_count != 0 && parent.children.len > 1;
     }
-    for (range_int<0, kMaxPathSegments + 2> i; i < visited.len; ++i)
+    for (range_int<0, __int128_t{kMaxPathSegments} + 2> i; i < visited.len; ++i)
         nodes[visited[i.index()]].children.method_mask |= method_bit;
     method_mask_ |= method_bit;
     return true;
@@ -261,7 +261,7 @@ u16 RouteTrie::match_key(Str path,
         u16 current = 0;
         u16 winner = TrieNode::kInvalidRoute;
         StrLength position;
-        range_int<0, kMaxRouteParams + 1> captured;
+        range_int<0, __int128_t{kMaxRouteParams} + 1> captured;
         u32 winner_captures = 0;
         const u32 kCap = out_params && out_param_count
                              ? (out_param_cap < kMaxRouteParams ? out_param_cap : kMaxRouteParams)
@@ -346,19 +346,19 @@ u16 RouteTrie::match_key(Str path,
             // Record only node IDs for the winning path. Capture views are
             // materialized once, after the search, and only when requested.
             if (out_params && out_param_count && out_param_cap != 0 && depth != static_segments) {
-                for (range_int<1, kMaxPathSegments + 2> i; i < stack.len; ++i)
+                for (range_int<1, __int128_t{kMaxPathSegments} + 2> i; i < stack.len; ++i)
                     best_path[(i - range_constant<1>()).index()] = stack[i.index()].node;
             }
         }
     };
 
     const auto pop_frame = [&] {
-        range_int<1, kMaxPathSegments + 2> count;
+        range_int<1, __int128_t{kMaxPathSegments} + 2> count;
         if (!count.try_set(stack.len)) RUT_TRAP("RouteTrie backtracking stack is empty");
         stack.len = (count - range_constant<1>()).to<decltype(stack.len)>();
     };
     while (stack.len > 0) {
-        range_int<1, kMaxPathSegments + 2> stack_count;
+        range_int<1, __int128_t{kMaxPathSegments} + 2> stack_count;
         if (!stack_count.try_set(stack.len)) RUT_TRAP("RouteTrie stack exceeds path capacity");
         Frame& frame = stack[(stack_count - range_constant<1>()).index()];
         const auto& node = nodes[frame.node];
@@ -417,8 +417,9 @@ u16 RouteTrie::match_key(Str path,
     if (out_params && out_param_count && best.route_idx != TrieNode::kInvalidRoute &&
         best.static_segments != best.depth) {
         const u32 kCap = out_param_cap < kMaxRouteParams ? out_param_cap : kMaxRouteParams;
-        range_int<0, kMaxRouteParams + 1> captured;
-        for (range_int<0, kMaxPathSegments + 1> i; i < best.depth && captured < kCap; ++i) {
+        range_int<0, __int128_t{kMaxRouteParams} + 1> captured;
+        for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < best.depth && captured < kCap;
+             ++i) {
             const Str kName = nodes[best_path[i.index()]].segment;
             if (!is_param_segment(kName)) continue;
             const Str kValue = segs[i.index()];

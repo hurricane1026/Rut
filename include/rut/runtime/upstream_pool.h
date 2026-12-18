@@ -101,12 +101,13 @@ struct UpstreamPool {
         if (fd < 0 || upstream_id >= RouteConfig::kMaxUpstreams ||
             disabled_upstreams[upstream_id] || backend_idx >= UpstreamTarget::kMaxBackends ||
             !endpoint_count.try_set(endpoint_counts[upstream_id][backend_idx]) ||
-            endpoint_count.to<u32>() >= endpoint_capacity || !pop_free_slot(idx))
+            endpoint_count.to<decltype(endpoint_capacity)>() >= endpoint_capacity ||
+            !pop_free_slot(idx))
             return false;
         FreeCount next_endpoint_count;
         if (!next_endpoint_count.try_set((endpoint_count + range_constant<1>()).value()))
             RUT_TRAP("UpstreamPool endpoint count exceeds capacity");
-        endpoint_counts[upstream_id][backend_idx] = next_endpoint_count.to<u32>();
+        endpoint_counts[upstream_id][backend_idx] = next_endpoint_count.to<u16>();
         conns[idx] = {fd,
                       upstream_id,
                       backend_idx,
@@ -304,7 +305,7 @@ private:
         auto& endpoint_count = endpoint_counts[conns[i].upstream_id][conns[i].backend_idx];
         range_int<1, __int128_t{kMaxConns} + 1> current_endpoint_count;
         if (current_endpoint_count.try_set(endpoint_count))
-            endpoint_count = (current_endpoint_count - range_constant<1>()).to<u32>();
+            endpoint_count = (current_endpoint_count - range_constant<1>()).to<u16>();
         else
             endpoint_count = 0;
         conns[i] = UpstreamConn{};

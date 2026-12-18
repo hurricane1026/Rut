@@ -424,7 +424,7 @@ constexpr range_int<Begin, End> operator--(range_int<Begin, End>& value, int) {
 // Bit-pattern shifts retain unsigned modulo semantics. The count's entire
 // interval must fit the operand width, including after integer promotion.
 template <detail::WrappingInteger T, i64 Begin, __int128_t End>
-    requires(Begin >= 0 && End <= sizeof(T) * __CHAR_BIT__)
+    requires(Begin >= 0 && End <= __int128_t{sizeof(T)} * __CHAR_BIT__)
 [[nodiscard, gnu::always_inline]] constexpr T wrapping_shift_left(T value,
                                                                   range_int<Begin, End> distance) {
     const T factor = T{1} << distance.value();

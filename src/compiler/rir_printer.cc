@@ -1687,7 +1687,7 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
                 const auto& policy = mod.response_policies[i.index()];
                 buf.put_cstr("  response_policy#");
                 const auto slot = i.min(range_constant<UINT32_MAX - 1>());
-                buf.put_u32((slot + range_constant<1>()).to<u32>());
+                buf.put_i64((slot + range_constant<1>()).value());
                 buf.put_cstr(": head_mode=");
                 buf.put_cstr(response_policy_head_mode_name(policy.head_mode));
                 buf.put_cstr(", header_order=");
@@ -1721,7 +1721,7 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
                 const auto& policy = mod.failure_policies[i.index()];
                 buf.put_cstr("  failure_policy#");
                 const auto slot = i.min(range_constant<UINT32_MAX - 1>());
-                buf.put_u32((slot + range_constant<1>()).to<u32>());
+                buf.put_i64((slot + range_constant<1>()).value());
                 buf.put_cstr(": version=");
                 buf.put_cstr(forward_failure_policy_version_name(policy.version));
                 buf.put_cstr(", status=");
@@ -1764,7 +1764,7 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
                 const auto& policy = mod.strict_local_response_policies[i.index()];
                 buf.put_cstr("  local_response#");
                 const auto slot = i.min(range_constant<UINT32_MAX - 1>());
-                buf.put_u32((slot + range_constant<1>()).to<u32>());
+                buf.put_i64((slot + range_constant<1>()).value());
                 buf.put_cstr(": version=");
                 buf.put_cstr(strict_local_response_version_name(policy.version));
                 buf.put_cstr(", status=");
@@ -1841,7 +1841,7 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
             const auto& policy = mod.redirect_policies[i.index()];
             buf.put_cstr("  redirect_policy#");
             const auto slot = i.min(range_constant<UINT32_MAX - 1>());
-            buf.put_u32((slot + range_constant<1>()).to<u32>());
+            buf.put_i64((slot + range_constant<1>()).value());
             buf.put_cstr(": scheme=");
             print_redirect_scheme(buf, policy.scheme);
             buf.put_cstr(", authority=");

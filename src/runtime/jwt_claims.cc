@@ -168,7 +168,7 @@ bool scope_set_matches(json::Document& document,
         return false;
     // Preserve required bytes even when the caller borrowed document scratch.
     char required[kMaxRequiredBytes];
-    for (range_int<0, kMaxRequiredBytes + 1> i; i < required_scopes.len.value(); ++i)
+    for (range_int<0, __int128_t{kMaxRequiredBytes} + 1> i; i < required_scopes.len.value(); ++i)
         required[i.index()] = required_scopes.ptr[i.index()];
     if (claims.ptr == nullptr || claims.len.value() <= 0 || !document.parse(claims) ||
         document.nodes[0].kind != json::Kind::Object)
@@ -180,8 +180,8 @@ bool scope_set_matches(json::Document& document,
     const Str kGranted{document.scratch, decoded.len};
     if (!jwt_scope_list_valid(kGranted)) return false;
     bool any = false;
-    range_int<0, kMaxRequiredBytes + 3> start;
-    for (range_int<0, kMaxRequiredBytes + 2> i; i <= required_scopes.len.value(); ++i) {
+    range_int<0, __int128_t{kMaxRequiredBytes} + 3> start;
+    for (range_int<0, __int128_t{kMaxRequiredBytes} + 2> i; i <= required_scopes.len.value(); ++i) {
         if (i != required_scopes.len.value() && required[i.index()] != ' ') continue;
         bool found = false;
         if (!scope_list_matches(

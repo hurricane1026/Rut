@@ -346,10 +346,11 @@ private:
     template <typename T>
     [[nodiscard]] void* alloc_typed(AllocationSize bytes) {
         if (!current) return nullptr;
-        if constexpr (alignof(T) <= kAllocationAlignment) {
+        constexpr auto kAlign = range_constant<alignof(T)>();
+        if constexpr (kAlign.value() <= kAllocationAlignment) {
             return alloc_aligned(bytes);
         } else {
-            static_assert(alignof(T) <= kMaxPayloadBytes);
+            static_assert(kAlign.value() <= kMaxPayloadBytes);
             AllocationSize padded;
             if (!padded.try_set((bytes + range_constant<alignof(T) - 1>()).value())) return nullptr;
             auto* base = reinterpret_cast<u8*>(alloc_aligned(padded));

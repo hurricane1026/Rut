@@ -132,7 +132,7 @@ bool Rs256Policy::load(Str configuration) {
         return false;
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     Str approved[Rs256KeySet::kMaxKeys];
-    range_int<0, Rs256KeySet::kMaxKeys + 1> count;
+    range_int<0, __int128_t{Rs256KeySet::kMaxKeys} + 1> count;
     for (i64 n = document.nodes[kids].child; n != json::kNone; n = document.nodes[n].next) {
         if (count == Rs256KeySet::kMaxKeys) return false;
         json::Writer id{ids[count.index()], Rs256KeySet::kMaxKidBytes};
@@ -193,7 +193,7 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     i64 lengths[Rs256KeySet::kMaxKeys];
     Str approved[Rs256KeySet::kMaxKeys];
-    range_int<0, Rs256KeySet::kMaxKeys + 1> count, selected;
+    range_int<0, __int128_t{Rs256KeySet::kMaxKeys} + 1> count, selected;
     const auto append_approved = [&](Str id) {
         range_int<0, Rs256KeySet::kMaxKeys> slot;
         if (!slot.try_set(selected.value())) return false;
@@ -311,20 +311,20 @@ bool Rs256Policies::activate(u32 shard) {
     auto& row = rows_[shard];
     if (row.attempted) return row.ready;
     row.attempted = true;
-    for (range_int<0, kMaxPolicies + 1> i; i < count_; ++i) {
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < count_; ++i) {
         // New-kid admission may publish an empty bootstrap bank until the
         // authenticated first refresh installs keys.
         if (policies_[i.index()].keys().valid() &&
             !row.verifiers[i.index()].init(policies_[i.index()].keys())) {
-            for (range_int<0, kMaxPolicies + 1> j; j <= i.value(); ++j)
+            for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j <= i.value(); ++j)
                 row.verifiers[j.index()].reset();
             return false;
         }
     }
-    for (range_int<0, kMaxPolicies + 1> i; i < count_; ++i) {
+    for (range_int<0, __int128_t{kMaxPolicies} + 1> i; i < count_; ++i) {
         if (row.remote[i.index()] &&
             !row.remote[i.index()]->fetch.init(policies_[i.index()].remote())) {
-            for (range_int<0, kMaxPolicies + 1> j; j < count_; ++j)
+            for (range_int<0, __int128_t{kMaxPolicies} + 1> j; j < count_; ++j)
                 row.verifiers[j.index()].reset();
             cancel(shard);
             return false;

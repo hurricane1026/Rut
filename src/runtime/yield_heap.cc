@@ -11,11 +11,11 @@ namespace {
 consteval bool removal_preserves_timers() {
     constexpr u64 kDue[] = {1, 4, 2, 9, 4, 3, 8};
     constexpr u32 kCount = sizeof(kDue) / sizeof(kDue[0]);
-    for (range_int<0, kCount + 2> count; count <= kCount; ++count) {
+    for (range_int<0, __int128_t{kCount} + 2> count; count <= kCount; ++count) {
         for (range_int<0, (1LL << kCount) + 1> mask; mask < (1u << count.value()); ++mask) {
             Entry entries[kCount]{};
             u32 expected_survivors = 0;
-            for (range_int<0, kCount + 1> i; i < count.value(); ++i) {
+            for (range_int<0, __int128_t{kCount} + 1> i; i < count.value(); ++i) {
                 const bool kCancel = (mask.to_u64() & (1u << i.value())) != 0;
                 entries[i.index()] = {
                     kDue[i.index()],
@@ -26,11 +26,11 @@ consteval bool removal_preserves_timers() {
             }
             i64 size = count.value();
             const i64 kRemoved = remove_by_conn(entries, &size, 0);
-            range_int<0, kCount + 1> retained;
+            range_int<0, __int128_t{kCount} + 1> retained;
             if (!retained.try_set(size) || retained > count.value() ||
                 kRemoved != (count - retained).value())
                 return false;
-            for (range_int<0, kCount + 1> i; i < retained.value(); ++i) {
+            for (range_int<0, __int128_t{kCount} + 1> i; i < retained.value(); ++i) {
                 const auto& entry = entries[i.index()];
                 range_int<0, kCount> generation;
                 if (!generation.try_set(entry.handler_gen) || generation >= count.value() ||

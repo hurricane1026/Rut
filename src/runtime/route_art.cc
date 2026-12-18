@@ -1,5 +1,6 @@
 #include "rut/runtime/route_art.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/route_canon.h"
@@ -7,6 +8,17 @@
 namespace rut {
 
 namespace {
+
+[[nodiscard]] inline bool advance_edge_end(StrLength cursor,
+                                           StrLength edge_len,
+                                           StrLength limit,
+                                           StrLength* out) {
+    i64 sum = 0;
+    if (add_overflow(cursor.value(), edge_len.value(), &sum) || !out->try_set(sum) ||
+        out->value() > limit.value())
+        return false;
+    return true;
+}
 
 template <i64 Capacity>
 [[nodiscard]] range_int<0, Capacity> checked_art_slot(i64 count) {
@@ -582,7 +594,7 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             const ArtNode4& cn = n4_pool_[art_idx(child)];
             const Str e = cn.hdr.edge;
             StrLength end;
-            if (!end.try_set(i.to_u64() + e.len.to_u64()) || end > p.len.value()) return best;
+            if (!advance_edge_end(i, e.len, p.len, &end)) return best;
             if (!e.eq(Str{p.ptr + i.index(), e.len})) return best;
             cur_idx = art_idx(child);
             i = end;
@@ -693,7 +705,7 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
         }
 
         StrLength end;
-        if (!end.try_set(i.to_u64() + child_edge.len.to_u64()) || end > p.len.value()) break;
+        if (!advance_edge_end(i, child_edge.len, p.len, &end)) break;
         if (!child_edge.eq(Str{p.ptr + i.index(), child_edge.len})) return best;
         cur = child;
         i = end;

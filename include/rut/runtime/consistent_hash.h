@@ -78,9 +78,12 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     // Visit each fractional bit exactly once, from most to least significant.
     for (u32 bit = u32{1} << (kFractionBits - 1); bit != 0; bit >>= 1) {
         if (x >= (Wide{1} << 64)) return {};
-        const u32 hi = (x >> 32) & 0xffffffffu;
-        const u32 lo = x & 0xffffffffu;
-        const u64 x_u64 = (range_int{hi}.to_u64() << 32) | range_int{lo}.to_u64();
+        const u64 hi_bits = (x >> 32) & 0xffffffffu;
+        const u64 lo_bits = x & 0xffffffffu;
+        range_int<0, 0x100000000LL> hi;
+        range_int<0, 0x100000000LL> lo;
+        if (!hi.try_set(hi_bits) || !lo.try_set(lo_bits)) return {};
+        const u64 x_u64 = (hi.to_u64() << 32) | lo.to_u64();
         const Wide wide_x = x_u64;
         Wide y = (wide_x * wide_x) / (Wide{1} << 63);
         if (y >= (Wide{1} << 64)) {

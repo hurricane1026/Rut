@@ -16,7 +16,7 @@
 #include "rut/runtime/ws_handshake.h"
 
 namespace rut {
-using GrpcHeaderCount = range_int<0, Http2Conn::kMaxHeadersPerReq + 1>;
+using GrpcHeaderCount = range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1>;
 
 template <i64 Begin, __int128_t End>
 inline void grpc_advance_count(range_int<Begin, End>& count) {
@@ -755,7 +755,7 @@ void grpc_response_headers(
                     grpc_advance_count(i);
                     continue;
                 }
-                range_int<1, Http2Conn::kMaxHeadersPerReq + 1> j;
+                range_int<1, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> j;
                 if (!j.try_set((i + range_constant<1>()).value()))
                     RUT_TRAP("gRPC header removal position exceeds its array");
                 for (; j < filtered_n.value(); grpc_advance_count(j))

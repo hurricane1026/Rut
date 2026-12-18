@@ -1408,7 +1408,7 @@ private:
                     c.http1_prebuilt_body_len != timeout.body.len.value())
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
-                    range_int<0, kMaxHeaders + 1> count;
+                    range_int<0, __int128_t{kMaxHeaders} + 1> count;
                     checked_index_range<kMaxHeaders> headers;
                     if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
                     for (const auto i : headers) {
@@ -1428,7 +1428,7 @@ private:
                     return count == 1;
                 };
                 auto exact_date = [&] {
-                    range_int<0, kMaxHeaders + 1> count;
+                    range_int<0, __int128_t{kMaxHeaders} + 1> count;
                     checked_index_range<kMaxHeaders> headers;
                     if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
                     for (const auto i : headers) {
@@ -1487,7 +1487,7 @@ private:
                     parsed.headers_truncated || c.http1_prebuilt_body_len != 0)
                     return false;
                 auto exact_header = [&](const char* name, u32 name_len, Str expected) {
-                    range_int<0, kMaxHeaders + 1> count;
+                    range_int<0, __int128_t{kMaxHeaders} + 1> count;
                     checked_index_range<kMaxHeaders> headers;
                     if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
                     for (const auto i : headers) {
@@ -1506,7 +1506,7 @@ private:
                     }
                     return count == 1;
                 };
-                range_int<0, kMaxHeaders + 1> date_count;
+                range_int<0, __int128_t{kMaxHeaders} + 1> date_count;
                 checked_index_range<kMaxHeaders> headers;
                 if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
                 for (const auto i : headers) {
@@ -1625,7 +1625,7 @@ private:
             parsed.content_length != c.http1_prebuilt_body_len)
             return false;
         auto exact_header = [&](const char* name, u32 name_len, Str expected) {
-            range_int<0, kMaxHeaders + 1> count;
+            range_int<0, __int128_t{kMaxHeaders} + 1> count;
             checked_index_range<kMaxHeaders> headers;
             if (!decltype(headers)::try_make(parsed.header_count, &headers)) return false;
             for (const auto i : headers) {
@@ -3755,7 +3755,7 @@ public:
         const auto words = (slots + range_constant<63>()).divided_by<64>();
         if (words == 0) return;
         const auto divisor = words.max(range_constant<1>());
-        checked_index_range<(kMaxConnectionCapacity + 63) / 64> scan;
+        checked_index_range<(__int128_t{kMaxConnectionCapacity} + 63) / 64> scan;
         if (!decltype(scan)::try_make(words.value(), &scan)) return;
         const auto start = words > recv_rearm_cursor ? recv_rearm_cursor : 0;
         for (const auto n : scan) {
@@ -4530,7 +4530,7 @@ public:
             }
             const u32 kId = deferred_relay_read_ids[0];
             const u32 kEpisode = deferred_relay_read_episodes[0];
-            range_int<1, kDeferredRelayReadLimit + 1> queued;
+            range_int<1, __int128_t{kDeferredRelayReadLimit} + 1> queued;
             if (!queued.try_set(deferred_relay_read_count))
                 RUT_TRAP("invalid deferred relay count");
             deferred_relay_read_count =
@@ -4598,7 +4598,7 @@ public:
                 ++i;
                 continue;
             }
-            range_int<1, kDeferredRelayReadLimit + 1> queued;
+            range_int<1, __int128_t{kDeferredRelayReadLimit} + 1> queued;
             if (!queued.try_set(deferred_relay_read_count))
                 RUT_TRAP("invalid deferred relay count");
             deferred_relay_read_count =
@@ -4725,7 +4725,7 @@ public:
                 defer_response_splice_read(c);
                 return;
             }
-            range_int<1, kRelayTurnMaxCalls + 1> calls;
+            range_int<1, __int128_t{kRelayTurnMaxCalls} + 1> calls;
             if (!calls.try_set(relay_budget_calls))
                 RUT_TRAP("relay call budget exceeds turn limit");
             relay_budget_calls = (calls - range_constant<1>()).to<decltype(relay_budget_calls)>();
@@ -4805,7 +4805,7 @@ public:
             if (!arm_response_splice_write(c)) close_conn(c);
             return;
         }
-        range_int<1, kRelayTurnMaxCalls + 1> calls;
+        range_int<1, __int128_t{kRelayTurnMaxCalls} + 1> calls;
         if (!calls.try_set(relay_budget_calls)) RUT_TRAP("relay call budget exceeds turn limit");
         relay_budget_calls = (calls - range_constant<1>()).to<decltype(relay_budget_calls)>();
         using SegmentSize = range_int<0, range_constant<kResponseSpliceChunkSize>().value() + 1>;
@@ -7729,7 +7729,7 @@ private:
     void drain_response_read_deadline_body_pump_ready(Callback&& callback) {
         if (!response_read_deadline_body_pump_pending) return;
         response_read_deadline_body_pump_pending = false;
-        checked_index_range<(kMaxConnectionCapacity + 63) / 64> words;
+        checked_index_range<(__int128_t{kMaxConnectionCapacity} + 63) / 64> words;
         if (!decltype(words)::try_make(body_pump_ready_words.size(), &words))
             RUT_TRAP("body pump bitmap exceeds connection capacity");
         for (const auto word_index : words) {
@@ -8752,16 +8752,16 @@ public:
         const auto queued_raw = idle_trim_queued;
         idle_trim_nranges = 0;
         idle_trim_queued = 0;
-        range_int<0, kIdleTrimMaxRanges + 1> total;
+        range_int<0, __int128_t{kIdleTrimMaxRanges} + 1> total;
         if (!total.try_set(total_raw)) RUT_TRAP("idle trim range count exceeds capacity");
         if (total == 0) return;
-        range_int<1, kIdleTrimMaxTrims + 1> queued;
+        range_int<1, __int128_t{kIdleTrimMaxTrims} + 1> queued;
         if (!queued.try_set(queued_raw)) RUT_TRAP("idle trim owner count exceeds capacity");
         queued.at(idle_trim_first) = total.to<u16>();
         range_int<0, kIdleTrimMaxTrims> conn;  // connection owning range `i`
-        u32 counted = ~0u;  // last connection added to idle_trim_conns
+        i64 counted = -1;                      // last connection added to idle_trim_conns
         bool hard_failure = false;
-        range_int<0, kIdleTrimMaxRanges + 1> base;
+        range_int<0, __int128_t{kIdleTrimMaxRanges} + 1> base;
         while (base < total.value()) {
             const auto chunk =
                 (total - base).max(range_constant<0>()).min(range_constant<kIdleTrimIovChunk>());
@@ -8776,7 +8776,7 @@ public:
             // Whole ranges the kernel reports done; a partly advised range is redone.
             const auto advised =
                 range_int{r}.max(range_constant<0>()).divided_by<SlicePool::kSliceSize>();
-            range_int<0, kIdleTrimMaxRanges + 1> end;
+            range_int<0, __int128_t{kIdleTrimMaxRanges} + 1> end;
             if (!end.try_set((base + chunk).value())) RUT_TRAP("idle trim chunk exceeds capacity");
             for (auto position = base; position < end.value();) {
                 const auto i = position;
@@ -8791,7 +8791,7 @@ public:
                 if (!ok) continue;
                 idle_trim_madvise = wrapping_add(idle_trim_madvise, u64{1});
                 if (conn != counted) {
-                    counted = conn.to<decltype(counted)>();
+                    counted = conn.value();
                     idle_trim_conns = wrapping_add(idle_trim_conns, u64{1});
                 }
             }
