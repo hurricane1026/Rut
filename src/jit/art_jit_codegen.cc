@@ -234,7 +234,13 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
 #else
             const auto shift = j.scaled_by<8>();
 #endif
-            const auto byte = range_int{byte_value(edge.ptr[(k + j).index()])};
+            range_int<0, UINT32_MAX> edge_byte;
+            if (!edge_byte.try_set_at_most(k + j, edge_size - range_constant<1>())) {
+                c.failed = true;
+                LLVMBuildBr(c.builder, c.return_best_bb);
+                return;
+            }
+            const auto byte = range_int{byte_value(edge.ptr[edge_byte.index()])};
             expected |= byte.to_u64() << shift.value();
         }
         LLVMTypeRef ty = LLVMIntTypeInContext(c.ctx, width.scaled_by<8>().to<unsigned>());
@@ -297,6 +303,14 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
     u8 keys[kMaxKeys];
     ArtChildRef refs[kMaxKeys];
     range_int<0, kMaxKeys + 1> nkeys;
+    const auto append_key = [&](range_int<0, kMaxKeys> key_byte, ArtChildRef child) {
+        range_int<0, kMaxKeys> slot;
+        if (!slot.try_set(nkeys.value())) return false;
+        slot.at(keys) = key_byte.to<u8>();
+        slot.at(refs) = child;
+        nkeys = slot + range_constant<1>();
+        return true;
+    };
     const u16 idx = art_idx(node_ref);
     switch (art_type(node_ref)) {
         case kArtN4: {
@@ -322,11 +336,13 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
             for (i64 b = 0; b < 256; b++) {
                 const u8 slot1 = n.child_index[b];
                 if (slot1 == 0) continue;
-                range_int<0, 256> key_byte;
+                range_int<0, kMaxKeys> key_byte;
                 if (!key_byte.try_set(b)) continue;
-                keys[nkeys.index()] = key_byte.to<u8>();
-                refs[nkeys.index()] = n.children[slot1 - 1];
-                nkeys++;
+                if (!append_key(key_byte, n.children[slot1 - 1])) {
+                    c.failed = true;
+                    LLVMBuildBr(c.builder, c.return_best_bb);
+                    return;
+                }
             }
             break;
         }
@@ -334,11 +350,13 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
             const auto& n = c.trie->n256_pool_[idx];
             for (i64 b = 0; b < 256; b++) {
                 if (n.children[b] == kArtInvalidChildRef) continue;
-                range_int<0, 256> key_byte;
+                range_int<0, kMaxKeys> key_byte;
                 if (!key_byte.try_set(b)) continue;
-                keys[nkeys.index()] = key_byte.to<u8>();
-                refs[nkeys.index()] = n.children[b];
-                nkeys++;
+                if (!append_key(key_byte, n.children[b])) {
+                    c.failed = true;
+                    LLVMBuildBr(c.builder, c.return_best_bb);
+                    return;
+                }
             }
             break;
         }

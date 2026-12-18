@@ -16,9 +16,11 @@ consteval bool removal_preserves_timers() {
             Entry entries[kCount]{};
             u32 expected_survivors = 0;
             for (range_int<0, __int128_t{kCount} + 1> i; i < count.value(); ++i) {
+                range_int<0, kCount> slot;
+                if (!slot.try_set(i.value())) return false;
                 const bool kCancel = (mask.to_u64() & (1u << i.value())) != 0;
-                entries[i.index()] = {
-                    kDue[i.index()],
+                slot.at(entries) = {
+                    slot.at(kDue),
                     i.to<decltype(Entry::handler_gen)>(),
                     kCancel ? 0u
                             : (range_constant<1>() + bounded_remainder<2>(i.to_u64())).to<u8>()};
@@ -31,7 +33,9 @@ consteval bool removal_preserves_timers() {
                 kRemoved != (count - retained).value())
                 return false;
             for (range_int<0, __int128_t{kCount} + 1> i; i < retained.value(); ++i) {
-                const auto& entry = entries[i.index()];
+                range_int<0, kCount> slot;
+                if (!slot.try_set(i.value())) return false;
+                const auto& entry = slot.at(entries);
                 range_int<0, kCount> generation;
                 if (!generation.try_set(entry.handler_gen) || generation >= count.value() ||
                     !(expected_survivors & (1u << generation.value())) ||

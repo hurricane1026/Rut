@@ -336,14 +336,20 @@ bool load_rut_program(const char* path,
     // ownership of cg.mod. Symbols ws_handler_<n>, dense in HIR order. Each handler checks its
     // message.len guards then returns the default verdict.
     {
-        range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> ws_n;
-        for (range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> i;
-             i < ir.hir->routes.len;
-             ++i) {
-            const HirWsHandler& h = ir.hir->routes[i.index()].ws_handler;
-            if (!ir.hir->routes[i.index()].is_ws_terminate) continue;
+        using HirRouteCount = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1>;
+        using HirRouteSlot = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers>;
+        HirRouteCount ws_n;
+        for (HirRouteCount i; i < ir.hir->routes.len; ++i) {
+            HirRouteSlot route_slot;
+            if (!route_slot.try_set(i.value())) {
+                jit::dispose_module(cg.mod, cg.ctx);
+                return false;
+            }
+            const auto& terminate_route = route_slot.at(ir.hir->routes.data);
+            const HirWsHandler& h = terminate_route.ws_handler;
+            if (!terminate_route.is_ws_terminate) continue;
             const auto kEmitCallback = [&](u32 root, WsCallbackPhase phase) -> bool {
-                const HirRoute& source_route = ir.hir->routes[i.index()];
+                const HirRoute& source_route = route_slot.at(ir.hir->routes.data);
                 if (root >= source_route.exprs.len) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
@@ -510,12 +516,14 @@ bool load_rut_program(const char* path,
     // slot created by register_jit_routes.
     {
         constexpr i64 kWsDefaultMaxMessageSize = kWsTerminateMessageCapacity;
-        range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> ws_n;
-        range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> http_route_ordinal;
-        for (range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1> i;
-             i < ir.hir->routes.len;
-             ++i) {
-            const auto& route = ir.hir->routes[i.index()];
+        using HirRouteCount = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers + 1>;
+        using HirRouteSlot = range_int<0, HirModule::kMaxRoutes + HirModule::kMaxTimers>;
+        HirRouteCount ws_n;
+        HirRouteCount http_route_ordinal;
+        for (HirRouteCount i; i < ir.hir->routes.len; ++i) {
+            HirRouteSlot route_slot;
+            if (!route_slot.try_set(i.value())) return false;
+            const auto& route = route_slot.at(ir.hir->routes.data);
             if (route.is_timer) continue;
             if (!route.is_ws_terminate) {
                 http_route_ordinal++;
@@ -527,7 +535,10 @@ bool load_rut_program(const char* path,
             auto* addr = out.engine.lookup(sym);
             if (!addr) return false;
             auto handler = reinterpret_cast<WsMessageHandlerFn>(addr);
-            if (http_route_ordinal >= out.config.route_count) return false;
+            range_int<0, RouteConfig::kMaxRoutes> config_route_slot;
+            if (!config_route_slot.try_set(http_route_ordinal.value()) ||
+                config_route_slot >= out.config.route_count)
+                return false;
             char path[RouteEntry::kMaxPathLen];
             range_int<0, sizeof(path)> path_end;
             if (!path_end.try_set(route.path.len.value())) return false;
@@ -666,7 +677,7 @@ bool load_rut_program(const char* path,
                     return false;
             }
             if (!out.config.attach_ws_terminate_to_jit(
-                    http_route_ordinal.to<decltype(out.config.route_count)>(),
+                    config_route_slot.to<decltype(out.config.route_count)>(),
                     path,
                     route.method,
                     static_cast<u16>(route.ws_handler.upstream_index),
@@ -681,7 +692,7 @@ bool load_rut_program(const char* path,
                     forward_text_count,
                     subprotocol))
                 return false;
-            auto& attached = out.config.routes[http_route_ordinal.index()];
+            auto& attached = config_route_slot.at(out.config.routes);
             if (route.ws_handler.open_body_expr != 0xffffffffu) {
                 jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
                                                WsCallbackPhase::Open,
