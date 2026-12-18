@@ -858,12 +858,14 @@ bool IoUringBackend::queue_recv(decltype(io_uring_sqe::fd) fd,
 
 IoUringBackend::UpstreamSubmission::UpstreamSubmission(const Connection& conn,
                                                        IoEventType operation,
-                                                       bool direct_recv)
+                                                       bool direct_recv,
+                                                       ConnectGeneration sequence)
     : slot(range_int{conn.id}.value()),
       episode(conn.upstream_episode),
       fd(conn.upstream_fd),
       type(operation),
-      direct(direct_recv) {}
+      direct(direct_recv),
+      connect_generation(sequence) {}
 
 void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
     const bool recv = type == IoEventType::UpstreamRecv;
@@ -874,6 +876,11 @@ void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
         fd != conn.upstream_fd || armed)
         RUT_TRAP("invalid upstream submission accounting");
     FlightLedger::record_submission(conn);
+    if (type == IoEventType::UpstreamConnect) {
+        if (!conn.connect_flight.record(connect_generation, 0))
+            RUT_TRAP("invalid connect generation");
+        conn.connect_flight_episode = episode;
+    }
     armed = true;
     if (recv) {
         conn.upstream_recv_direct_armed = direct;
@@ -885,10 +892,11 @@ void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
 IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_connect(Connection& conn,
                                                                            const void* addr,
                                                                            i64 addr_len) {
-    if (conn.upstream_connect_armed || conn.pending_ops == UINT32_MAX ||
-        !add_connect(conn.upstream_fd, conn.id, addr, addr_len, conn.upstream_episode))
+    const auto sequence = conn.connect_flight.next();
+    if (!sequence || conn.upstream_connect_armed || conn.pending_ops == UINT32_MAX ||
+        !add_connect(conn.upstream_fd, conn.id, addr, addr_len, conn.upstream_episode, sequence))
         return UpstreamSubmission{};
-    return UpstreamSubmission{conn, IoEventType::UpstreamConnect, false};
+    return UpstreamSubmission{conn, IoEventType::UpstreamConnect, false, sequence};
 }
 
 IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_recv(Connection& conn,
@@ -1157,6 +1165,12 @@ void IoUringBackend::CancelSubmission::record(Connection& conn) {
             break;
         }
     }
+    if ((mask & kUpstreamOpConnect) && connect_generation != 0 &&
+        (episode != conn.connect_flight_episode ||
+         !conn.connect_flight.record(
+             connect_generation,
+             kind == Kind::Close ? kUpstreamCloseCancelAux : kUpstreamRetirementCancelAux)))
+        RUT_TRAP("invalid connect cancellation owner");
     FlightLedger::record_submission(conn, count);
     slot = -1;
 }
@@ -1172,12 +1186,22 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_retirement_cancel(Connec
     else
         return CancelSubmission{};
     const auto episode = conn.upstream_retiring_episode;
+    const auto sequence =
+        op == kUpstreamOpConnect ? conn.connect_flight.generation() : ConnectGeneration{0};
     if (!conn.upstream_retirement_active || !(conn.upstream_retirement_target_owned & op) ||
         (conn.upstream_retirement_cancel_owned & op) || conn.pending_ops == UINT32_MAX ||
-        !cancel_retiring_upstream(conn.id, type, episode))
+        !cancel_retiring_upstream(conn.id, type, episode, sequence))
         return CancelSubmission{};
-    return CancelSubmission{
-        range_int{conn.id}.value(), episode, CancelSubmission::Kind::Retirement, op};
+    return CancelSubmission{range_int{conn.id}.value(),
+                            episode,
+                            CancelSubmission::Kind::Retirement,
+                            op,
+                            1,
+                            false,
+                            false,
+                            0,
+                            0,
+                            sequence};
 }
 
 IoUringBackend::CancelSubmission IoUringBackend::submit_relay_cancel(Connection& conn,
@@ -1223,7 +1247,8 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                               &send,
                               conn.recv_generation,
                               &downstream,
-                              &timer_cancel);
+                              &timer_cancel,
+                              conn.connect_flight.generation());
     if (count == 0) return CancelSubmission{};
     return CancelSubmission{range_int{conn.id}.value(),
                             conn.upstream_episode,
@@ -1233,13 +1258,23 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                             send,
                             downstream,
                             conn.recv_generation,
-                            timer_cancel};
+                            timer_cancel,
+                            conn.connect_flight.generation()};
 }
 
-bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32 upstream_episode) {
+[[nodiscard]] bool IoUringBackend::cancel_retiring_upstream(TokenSlot conn_id,
+                                                            IoEventType type,
+                                                            IoUpstreamEpisode upstream_episode,
+                                                            ConnectGeneration sequence) {
     if (conn_id >= connection_capacity || !io_event_uses_upstream_episode(type) ||
         !valid_upstream_episode(upstream_episode))
         return false;
+    if (type == IoEventType::UpstreamConnect && sequence != 0)
+        return cancel_by_user_data(encode_user_data(conn_id, type, ConnectFlight::tag(sequence, 0)),
+                                   conn_id,
+                                   type,
+                                   ConnectFlight::tag(sequence, kUpstreamRetirementCancelAux),
+                                   upstream_episode);
     return cancel_by_user_data(encode_upstream_user_data(conn_id, type, upstream_episode),
                                conn_id,
                                type,
@@ -1571,7 +1606,8 @@ bool IoUringBackend::flush_pending_nonblocking() {
                                                i64 conn_id,
                                                const void* addr,
                                                i64 addr_len,
-                                               i64 upstream_episode) {
+                                               i64 upstream_episode,
+                                               ConnectGeneration sequence) {
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_conn, bounded_address;
     range_int<1, __int128_t{kIoUserDataMaxUpstreamEpisode} + 1> bounded_episode;
     if (!bounded_conn.try_set(conn_id) ||
@@ -1586,10 +1622,14 @@ bool IoUringBackend::flush_pending_nonblocking() {
     sqe->fd = fd;
     sqe->addr = reinterpret_cast<u64>(addr);
     sqe->off = bounded_address.to_u64();  // connect uses off field for addrlen
+    const auto id = bounded_conn.to<decltype(UpstreamEventToken::conn_id)>();
     sqe->user_data =
-        encode_upstream_user_data(bounded_conn.to<decltype(UpstreamEventToken::conn_id)>(),
-                                  IoEventType::UpstreamConnect,
-                                  bounded_episode.to<decltype(UpstreamEventToken::episode)>());
+        sequence != 0
+            ? encode_user_data(id, IoEventType::UpstreamConnect, ConnectFlight::tag(sequence, 0))
+            : encode_upstream_user_data(
+                  id,
+                  IoEventType::UpstreamConnect,
+                  bounded_episode.to<decltype(UpstreamEventToken::episode)>());
 
     commit_sqe();
     return true;
@@ -1746,7 +1786,8 @@ bool IoUringBackend::cancel_by_user_data(
     // Encode the caller-provided conn_id/type/aux in the cancel CQE. Close-path
     // cancels use the real conn_id so dispatch can account pending_ops; mid-wait
     // timeout disarms use kCancelConnId so the cancel CQE is consumed silently.
-    // Pause cancels own the high word independently of the target episode.
+    // Tagged connect and pause cancellations use the full high word.
+    // Other upstream records carry an episode and a one-byte control tag.
     sqe->user_data =
         io_event_uses_upstream_episode(type) && (aux & kRecvPauseBit) == 0
             ? encode_upstream_user_data(
@@ -1782,7 +1823,8 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     bool* send_cancel_owned,
     IoRecvGeneration recv_generation,
     bool* recv_cancel_owned,
-    YieldTimerGeneration* timer_cancel) {
+    YieldTimerGeneration* timer_cancel,
+    ConnectGeneration connect_generation) {
     if (timer_cancel) *timer_cancel = 0;
     if (recv_cancel_owned) *recv_cancel_owned = false;
     if (upstream_cancel_mask) *upstream_cancel_mask = 0;
@@ -1851,10 +1893,15 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
         }
         if (upstream_connect_armed &&
             cancel_by_user_data(
-                encode_upstream_user_data(conn_id, IoEventType::UpstreamConnect, upstream_episode),
+                connect_generation ? encode_user_data(conn_id,
+                                                      IoEventType::UpstreamConnect,
+                                                      ConnectFlight::tag(connect_generation, 0))
+                                   : encode_upstream_user_data(
+                                         conn_id, IoEventType::UpstreamConnect, upstream_episode),
                 conn_id,
                 IoEventType::UpstreamConnect,
-                kUpstreamCloseCancelAux,
+                connect_generation ? ConnectFlight::tag(connect_generation, kUpstreamCloseCancelAux)
+                                   : kUpstreamCloseCancelAux,
                 upstream_episode)) {
             record_submission();
             if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpConnect;
@@ -2239,6 +2286,21 @@ u32 IoUringBackend::wait(IoEvent* events,
                 break;
             }
             aux = kDownstreamCloseCancelAux;
+        } else if (type == IoEventType::UpstreamConnect && ConnectFlight::tagged(aux)) {
+            u8 role = 0;
+            if (!conns || conn_id >= max_conns || !ConnectFlight::decode(aux, &role) ||
+                (cqe->flags & (IORING_CQE_F_MORE | IORING_CQE_F_BUFFER)) != 0) {
+                protocol_failure();
+                break;
+            }
+            const auto sequence = aux & ConnectFlight::kMax;
+            if (!conns[conn_id].connect_flight.owns(sequence, role)) {
+                ++head;
+                continue;
+            }
+            events[count].connect_generation = sequence;
+            upstream_episode = conns[conn_id].connect_flight_episode;
+            aux = role;
         } else if (io_event_uses_upstream_episode(type)) {
             decode_user_data(cqe->user_data, conn_id, type, aux, upstream_episode);
         }

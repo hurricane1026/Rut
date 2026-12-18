@@ -49456,9 +49456,12 @@ void drain_prebuilt_d2_retirement(IoUringEventLoop* loop,
     const u32 episode = conn.upstream_retiring_episode;
     for (const Op& op : kOps) {
         if ((targets & op.bit) == 0) continue;
-        const IoEvent target{conn.id, -ECANCELED, 0, 0, op.type, 0, 0, episode};
-        const IoEvent cancel{
-            conn.id, -ENOENT, 0, 0, op.type, 0, kUpstreamRetirementCancelAux, episode};
+        IoEvent target{conn.id, -ECANCELED, 0, 0, op.type, 0, 0, episode};
+        IoEvent cancel{conn.id, -ENOENT, 0, 0, op.type, 0, kUpstreamRetirementCancelAux, episode};
+        if (op.type == IoEventType::UpstreamConnect) {
+            target.connect_generation = conn.connect_flight.generation();
+            cancel.connect_generation = conn.connect_flight.generation();
+        }
         loop->dispatch(cancel_first ? cancel : target);
         loop->dispatch(cancel_first ? target : cancel);
     }
@@ -49664,7 +49667,7 @@ bool stage_live_precise_request(
         return fail_with_diagnostics("validated-before-connect");
     out->episode = conn->upstream_episode;
     conn->upstream_reused = reused_upstream;
-    loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, out->episode});
+    loop->dispatch(make_connect_event(*conn, 0, out->episode, 0));
     if (!conn->upstream_send_armed) return fail_with_diagnostics("send-not-armed");
     auto& send = loop->backend.upstream_send_state[conn->id];
     static constexpr char kLegacyExpected[] =
@@ -49954,7 +49957,7 @@ TEST(tls_iouring, coalesced_bodyless_get_stashes_successor_and_begins_tls_504) {
         REQUIRE_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::Validated);
         REQUIRE(conn.upstream_connect_armed);
         fixture.episode = conn.upstream_episode;
-        loop.dispatch({conn.id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, fixture.episode});
+        loop.dispatch(make_connect_event(conn, 0, fixture.episode, 0));
         REQUIRE(conn.upstream_send_armed);
 
         auto& send = loop.backend.upstream_send_state[conn.id];
@@ -50070,7 +50073,7 @@ TEST(tls_iouring, deferred_504_boundary_decrypts_successor_tail_buffered_during_
         &loop, conn, outcome, &response_read_deadline_get_framing_selection_handler, false);
     REQUIRE(conn.upstream_connect_armed);
     fixture.episode = conn.upstream_episode;
-    loop.dispatch({conn.id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, fixture.episode});
+    loop.dispatch(make_connect_event(conn, 0, fixture.episode, 0));
     REQUIRE(conn.upstream_send_armed);
     auto& send = loop.backend.upstream_send_state[conn.id];
     const u32 sent_len = send.remaining;
@@ -50614,7 +50617,7 @@ TEST(response_read_deadline_request_framing_selection,
         REQUIRE(conn->upstream_connect_armed);
         REQUIRE_FALSE(conn->upstream_send_armed);
         const u32 episode = conn->upstream_episode;
-        loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+        loop->dispatch(make_connect_event(*conn, 0, episode, 0));
         REQUIRE(conn->upstream_send_armed);
         auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, sizeof(kNoClWire) - 1u);
@@ -50700,7 +50703,7 @@ TEST(response_read_deadline_request_framing_selection,
         REQUIRE(conn->request_body_fully_buffered);
         REQUIRE(conn->upstream_connect_armed);
         const u32 episode = conn->upstream_episode;
-        loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+        loop->dispatch(make_connect_event(*conn, 0, episode, 0));
         REQUIRE(conn->upstream_send_armed);
         auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, sizeof(kPositiveWire) - 1u);
@@ -50954,8 +50957,7 @@ bool stage_coalesced_phase1_armed(IoUringEventLoop* loop,
                                           1});
     if (conn->fd < 0 || !conn->upstream_connect_armed) return false;
     const u32 episode = conn->upstream_episode;
-    conn->upstream_connect_armed = false;
-    conn->pending_ops--;
+    consume_staged_connect(*conn);
     on_upstream_connected<IoUringEventLoop>(
         loop, *conn, {conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
     if (conn->fd < 0 || !conn->upstream_send_armed) return false;
@@ -51086,8 +51088,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             // Rewind the unsubmitted synthetic Connect owner to the exact local
             // failure site.  The second shape models dispatch having consumed a
             // positive terminal downstream Recv CQE before entering the callback.
-            conn.upstream_connect_armed = false;
-            conn.pending_ops--;
+            consume_staged_connect(conn);
             if (terminal_recv) {
                 conn.recv_armed = false;
                 conn.pending_ops--;
@@ -51252,8 +51253,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     // Inject the terminal connect completion after the backend has consumed
     // its owner. The configured 502 keeps request 1 alive, then #276 shifts
     // the byte-exact already-buffered successor into ordinary dispatch.
-    conn->upstream_connect_armed = false;
-    conn->pending_ops--;
+    consume_staged_connect(*conn);
     respond_validated_connect_completion_failure(loop,
                                                  *conn,
                                                  {conn->id,
@@ -51328,8 +51328,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
          1});
     REQUIRE(conn->upstream_connect_armed);
     const u32 episode = conn->upstream_episode;
-    conn->upstream_connect_armed = false;
-    conn->pending_ops--;
+    consume_staged_connect(*conn);
     on_upstream_connected<IoUringEventLoop>(
         loop, *conn, {conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
     REQUIRE(conn->upstream_send_armed);
@@ -51479,8 +51478,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
                 conn->recv_buf.data() + upload_len_expected, kSuccessor, sizeof(kSuccessor) - 1u),
             0);
         const u32 episode = conn->upstream_episode;
-        conn->upstream_connect_armed = false;
-        conn->pending_ops--;
+        consume_staged_connect(*conn);
         on_upstream_connected<IoUringEventLoop>(
             loop, *conn, {conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
         REQUIRE(conn->upstream_send_armed);
@@ -51582,8 +51580,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         REQUIRE_EQ(conn->req_initial_send_len, kUploadLen);
         CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), kUpload, kUploadLen), 0);
         const u32 episode = conn->upstream_episode;
-        conn->upstream_connect_armed = false;
-        conn->pending_ops--;
+        consume_staged_connect(*conn);
         on_upstream_connected<IoUringEventLoop>(
             loop, *conn, {conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
         REQUIRE(conn->upstream_send_armed);
@@ -52064,8 +52061,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             {conn->id, static_cast<i32>(sizeof(kRequests) - 1u), 0, 0, IoEventType::Recv, 1});
         REQUIRE(conn->upstream_connect_armed);
         const u32 episode = conn->upstream_episode;
-        conn->upstream_connect_armed = false;
-        conn->pending_ops--;
+        consume_staged_connect(*conn);
         on_upstream_connected<IoUringEventLoop>(
             loop, *conn, {conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
         REQUIRE(conn->upstream_send_armed);
@@ -52275,7 +52271,7 @@ bool stage_preconnect_connect_submit(IoUringEventLoop* loop,
     // exact local ConnectSubmit-failure shape used before ownership publication.
     __atomic_store_n(loop->backend.sq_tail, out->sq_tail, __ATOMIC_RELEASE);
     loop->backend.pending = out->backend_pending;
-    conn->upstream_connect_armed = false;
+    if (conn->upstream_connect_armed) consume_staged_connect(*conn);
     conn->pending_ops = 1;
     out->conn = conn;
     out->peer_fd = downstream[1];
@@ -52353,7 +52349,7 @@ bool stage_async_connect_completion(
 #endif
 
 IoEvent async_connect_failure_event(const Connection& conn, i32 result) {
-    return {conn.id, result, 0, 0, IoEventType::UpstreamConnect, 0, 0, conn.upstream_episode};
+    return make_connect_event(conn, result, conn.upstream_episode, 0);
 }
 
 enum class LateFailureSite : u8 { SocketCreate, ConnectSubmit, ConnectCompletion };
@@ -52379,8 +52375,7 @@ bool stage_late_failure_response(
         // rolls its SQE back before returning. Rewind that unsubmitted owner to
         // the immediately preceding ConnectSubmit site. SocketCreate is the same
         // stable state before the local fd and callback are published.
-        conn.upstream_connect_armed = false;
-        conn.pending_ops--;
+        consume_staged_connect(conn);
         if (site == LateFailureSite::SocketCreate) {
             close(conn.upstream_fd);
             conn.upstream_fd = -1;
@@ -52466,9 +52461,8 @@ bool stage_pipeline_generation_successor_upload(
     // drive the exact callbacks while rolling back only SQ publication.
     __atomic_store_n(loop->backend.sq_tail, ring_tail, __ATOMIC_RELEASE);
     loop->backend.pending = backend_pending;
-    conn.upstream_connect_armed = false;
     if (conn.pending_ops == 0) return false;
-    conn.pending_ops--;
+    consume_staged_connect(conn);
     on_upstream_connected<IoUringEventLoop>(
         loop, conn, {conn.id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, conn.upstream_episode});
     if (conn.fd < 0 || !conn.upstream_send_armed || conn.upstream_recv_armed) return false;
@@ -53231,8 +53225,7 @@ TEST(http1_pipeline_generation_activation,
                 if (site == LateFailureSite::ConnectCompletion) {
                     loop->dispatch(async_connect_failure_event(conn, -ECONNREFUSED));
                 } else {
-                    conn.upstream_connect_armed = false;
-                    conn.pending_ops--;
+                    consume_staged_connect(conn);
                     if (site == LateFailureSite::SocketCreate) {
                         close(conn.upstream_fd);
                         conn.upstream_fd = -1;
@@ -53382,8 +53375,7 @@ TEST(http1_pipeline_generation_activation,
             conn.response_read_deadline_route_method));
         __atomic_store_n(loop->backend.sq_tail, ring_tail_before_request2, __ATOMIC_RELEASE);
         loop->backend.pending = backend_pending_before_request2;
-        conn.upstream_connect_armed = false;
-        conn.pending_ops--;
+        consume_staged_connect(conn);
         IoEvent connected{id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, conn.upstream_episode};
 
         switch (forgery) {
@@ -54820,8 +54812,7 @@ TEST(iouring_validated_failure_pipeline,
             const u32 pipeline_depth_before_duplicate = conn.pipeline_depth;
             REQUIRE_EQ(request2_len, sizeof(kSuccessor) - 1u);
             REQUIRE_EQ(__builtin_memcmp(conn.recv_buf.data(), kSuccessor, request2_len), 0);
-            loop->dispatch(
-                {id, -ECONNREFUSED, 0, 0, IoEventType::UpstreamConnect, 0, 0, failed_episode});
+            loop->dispatch(make_connect_event(loop->conns[id], -ECONNREFUSED, failed_episode, 0));
             CHECK_EQ(conn.pending_ops, pending_before_duplicate);
             CHECK_EQ(conn.recv_buf.len(), request2_len);
             CHECK_EQ(__builtin_memcmp(conn.recv_buf.data(), kSuccessor, request2_len), 0);
@@ -55392,7 +55383,7 @@ TEST(iouring_connect_completion_failure,
         if (!terminal_downstream_recv) {
             conn.send_armed = false;
             conn.recv_armed = false;
-            conn.upstream_connect_armed = false;
+            if (conn.upstream_connect_armed) consume_staged_connect(conn);
             conn.pending_ops = 0;
             conn.clear_slots();
             loop->close_conn(conn);
@@ -55650,7 +55641,7 @@ TEST(iouring_connect_completion_failure,
 }
 
 TEST(iouring_connect_completion_failure,
-     wrong_episode_consumes_only_stale_owner_then_current_failure_completes) {
+     wrong_episode_preserves_current_owners_then_current_failure_completes) {
     ScopedBackendHealthReset health_reset{};
     ScopedIoUringLoopForRetirement guard;
     if (!guard.init()) SKIP("io_uring unavailable");
@@ -55703,11 +55694,9 @@ TEST(iouring_connect_completion_failure,
     REQUIRE(conn.upstream_connect_armed);
     REQUIRE_EQ(current_pending, 2u);
 
-    // The wrong-episode terminal belongs to an older submitted Connect lifetime
-    // that shares this slot's aggregate pending count but owns no current armed
-    // flag or callback. Dispatch must retire only that independent old owner.
-    conn.pending_ops++;
-    REQUIRE_EQ(conn.pending_ops, current_pending + 1u);
+    // An episode mismatch cannot prove ownership of a different submission.
+    // Replaying the same record must leave both current counts intact.
+    loop->dispatch(stale);
     loop->dispatch(stale);
 
     CHECK_EQ(conn.fd, fd_before);
@@ -55788,7 +55777,7 @@ TEST(iouring_connect_completion_failure,
     loop->backend.send_state[id] = {};
     conn.send_armed = false;
     conn.recv_armed = false;
-    conn.upstream_connect_armed = false;
+    if (conn.upstream_connect_armed) consume_staged_connect(conn);
     conn.pending_ops = 0;
     conn.clear_slots();
     loop->close_conn(conn);
@@ -57443,7 +57432,7 @@ bool stage_fixed_upload_complete_buffering_armed(IoUringEventLoop* loop,
     if (!conn->upstream_connect_armed ||
         conn->response_read_deadline_state != ResponseReadDeadlineState::Validated)
         return false;
-    loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, conn->upstream_episode});
+    loop->dispatch(make_connect_event(*conn, 0, conn->upstream_episode, 0));
     if (!conn->upstream_send_armed || conn->upstream_recv_armed) return false;
     const u32 upload_len = loop->backend.upstream_send_state[conn->id].remaining;
     if (upload_len == 0 || upload_len != conn->response_read_deadline_upload.expected_upload_length)
@@ -58597,9 +58586,8 @@ TEST(response_read_deadline, preflight_pins_only_the_exact_cleartext_head_shape)
     loop->close_conn(*conn);
     __atomic_store_n(loop->backend.sq_tail, sq_tail, __ATOMIC_RELEASE);
     loop->backend.pending = 0;
-    loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
-    loop->dispatch(
-        {id, -ENOENT, 0, 0, IoEventType::UpstreamConnect, 0, kUpstreamCloseCancelAux, episode});
+    loop->dispatch(make_connect_event(loop->conns[id], -ECANCELED, episode, 0));
+    loop->dispatch(make_connect_event(loop->conns[id], -ENOENT, episode, kUpstreamCloseCancelAux));
     CHECK_EQ(loop->conns[id].response_read_deadline_generation, generation);
     CHECK_EQ(loop->conns[id].response_read_deadline_state, ResponseReadDeadlineState::None);
     Connection* reused = loop->alloc_conn();
@@ -58653,7 +58641,7 @@ TEST(response_read_deadline, header_only_head_explicit_close_admits_fixed_strip_
     CHECK(conn->upstream_connect_armed);
     CHECK_FALSE(conn->upstream_recv_armed);
 
-    loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+    loop->dispatch(make_connect_event(loop->conns[id], 0, episode, 0));
     REQUIRE(conn->upstream_send_armed);
     auto& send = loop->backend.upstream_send_state[id];
     REQUIRE_EQ(send.type, IoEventType::UpstreamSend);
@@ -60514,7 +60502,7 @@ TEST(response_read_deadline, timeout_header_only_head_live_proof_is_strict) {
     REQUIRE(conn->upstream_connect_armed);
     const u32 id = conn->id;
     const u32 episode = conn->upstream_episode;
-    loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+    loop->dispatch(make_connect_event(loop->conns[id], 0, episode, 0));
     REQUIRE(conn->upstream_send_armed);
     auto& send = loop->backend.upstream_send_state[id];
     const u32 sent_len = send.remaining;
@@ -62472,7 +62460,10 @@ TEST(iouring_timeout_policy, production_jit_forward_reaches_recv_only_timer_admi
         const u32 tail = __atomic_load_n(loop->backend.cq_tail, __ATOMIC_ACQUIRE);
         auto& cqe = loop->backend.cq_entries[tail & *loop->backend.cq_ring_mask];
         cqe.user_data =
-            IoUringBackend::encode_upstream_user_data(conn->id, type, conn->upstream_episode);
+            type == IoEventType::UpstreamConnect
+                ? IoUringBackend::encode_user_data(
+                      conn->id, type, ConnectFlight::tag(conn->connect_flight.generation(), 0))
+                : IoUringBackend::encode_upstream_user_data(conn->id, type, conn->upstream_episode);
         cqe.res = result;
         cqe.flags = 0;
         __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
@@ -63203,7 +63194,7 @@ TEST(response_read_deadline_fixed_upload_head_activation,
             REQUIRE_EQ(conn->pending_ops, 1u);
             REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
             restore_ring();
-            loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+            loop->dispatch(make_connect_event(loop->conns[id], 0, episode, 0));
             REQUIRE(conn->upstream_send_armed);
             REQUIRE_FALSE(conn->upstream_recv_armed);
             REQUIRE_EQ(conn->pending_ops, 1u);
@@ -63567,14 +63558,7 @@ bool trigger_unreachable_fixed_upload_head_preconnect_failure(
         if (!complete_unreachable_fixed_upload_head_to_preconnect(loop, fixture)) return false;
         test_fault::ScopedIoUringSubmitFailure send_failure(
             /*connect_failures=*/0, fail_staged_send ? 2 : 0);
-        loop->dispatch({conn.id,
-                        -ECONNREFUSED,
-                        0,
-                        0,
-                        IoEventType::UpstreamConnect,
-                        0,
-                        0,
-                        conn.upstream_episode});
+        loop->dispatch(make_connect_event(conn, -ECONNREFUSED, conn.upstream_episode, 0));
     }
     if (fail_staged_send) return conn.fd < 0;
     return conn.fd >= 0 && conn.send_armed &&
@@ -63593,8 +63577,7 @@ bool stage_unreachable_fixed_upload_head_connect_submit_candidate(IoUringEventLo
     Connection& conn = *out->conn;
     __atomic_store_n(loop->backend.sq_tail, out->sq_tail_before, __ATOMIC_RELEASE);
     loop->backend.pending = out->backend_pending_before;
-    conn.upstream_connect_armed = false;
-    --conn.pending_ops;
+    consume_staged_connect(conn);
     return validated_preconnect_failure_owner_is_stable(
         loop, conn, ValidatedPreconnectFailureSite::ConnectSubmit);
 }
@@ -63616,7 +63599,7 @@ bool complete_unreachable_fixed_upload_head_and_arm(IoUringEventLoop* loop,
         !conn.request_body_fully_buffered)
         return false;
     const u32 episode = conn.upstream_episode;
-    loop->dispatch({conn.id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+    loop->dispatch(make_connect_event(conn, 0, episode, 0));
     if (conn.fd < 0 || !conn.upstream_send_armed || conn.upstream_recv_armed) return false;
     const u32 upload_len = loop->backend.upstream_send_state[conn.id].remaining;
     if (upload_len == 0 || upload_len != conn.response_read_deadline_upload.expected_upload_length)
@@ -63850,7 +63833,7 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         CHECK_EQ(proof.rewritten_total_length, proof.rewritten_header_end + sizeof(kBody));
         CHECK_EQ(proof.expected_upload_length, proof.rewritten_total_length);
         const u32 episode = conn.upstream_episode;
-        loop->dispatch({conn.id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+        loop->dispatch(make_connect_event(conn, 0, episode, 0));
         REQUIRE(conn.upstream_send_armed);
         REQUIRE_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::Validated);
         auto& send = loop->backend.upstream_send_state[conn.id];
@@ -64819,8 +64802,7 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
         const u32 id = conn.id;
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail_before, __ATOMIC_RELEASE);
         loop->backend.pending = fixture.backend_pending_before;
-        conn.upstream_connect_armed = false;
-        --conn.pending_ops;
+        consume_staged_connect(conn);
         IoEvent event{
             id, -ECONNREFUSED, 0, 0, IoEventType::UpstreamConnect, 0, 0, conn.upstream_episode};
         switch (mutation) {
@@ -64968,7 +64950,7 @@ TEST(response_read_deadline_fixed_upload_head_unreachable,
                    0);
 
         const u32 episode = conn.upstream_episode;
-        loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+        loop->dispatch(make_connect_event(loop->conns[id], 0, episode, 0));
         REQUIRE(conn.upstream_send_armed);
         REQUIRE_FALSE(conn.upstream_recv_armed);
         const auto armed_proof = conn.response_read_deadline_upload;
@@ -66075,7 +66057,7 @@ TEST(response_read_deadline_fixed_upload,
 
             __atomic_store_n(loop->backend.sq_tail, sq_tail, __ATOMIC_RELEASE);
             loop->backend.pending = pending;
-            conn->upstream_connect_armed = false;
+            if (conn->upstream_connect_armed) consume_staged_connect(*conn);
             conn->pending_ops = 0;
             conn->clear_slots();
             if (conn->upstream_fd >= 0) {
@@ -66232,7 +66214,7 @@ TEST(response_read_deadline_fixed_upload,
         __atomic_store_n(loop->backend.sq_tail, sq_tail_before, __ATOMIC_RELEASE);
         loop->backend.pending = backend_pending_before;
         conn->recv_armed = false;
-        conn->upstream_connect_armed = false;
+        if (conn->upstream_connect_armed) consume_staged_connect(*conn);
         conn->pending_ops = 0;
         conn->clear_slots();
         if (conn->upstream_fd >= 0) {
@@ -66388,7 +66370,7 @@ TEST(response_read_deadline_fixed_upload,
                 0);
 
             const u32 episode = conn->upstream_episode;
-            loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+            loop->dispatch(make_connect_event(loop->conns[id], 0, episode, 0));
             REQUIRE(conn->upstream_send_armed);
             REQUIRE_FALSE(conn->upstream_recv_armed);
             const auto proof = conn->response_read_deadline_upload;
@@ -66568,9 +66550,8 @@ TEST(response_read_deadline_fixed_upload,
             const u32 episode = conn->upstream_episode;
             __atomic_store_n(loop->backend.sq_tail, sq_tail, __ATOMIC_RELEASE);
             loop->backend.pending = pending;
-            conn->upstream_connect_armed = false;
             REQUIRE_GT(conn->pending_ops, 0u);
-            --conn->pending_ops;
+            consume_staged_connect(*conn);
             on_upstream_connected<IoUringEventLoop>(
                 loop, *conn, {id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
             REQUIRE(conn->upstream_send_armed);
@@ -66825,7 +66806,10 @@ TEST(response_read_deadline_fixed_upload,
         const u32 tail = __atomic_load_n(loop->backend.cq_tail, __ATOMIC_ACQUIRE);
         auto& cqe = loop->backend.cq_entries[tail & *loop->backend.cq_ring_mask];
         cqe.user_data =
-            IoUringBackend::encode_upstream_user_data(conn->id, type, conn->upstream_episode);
+            type == IoEventType::UpstreamConnect
+                ? IoUringBackend::encode_user_data(
+                      conn->id, type, ConnectFlight::tag(conn->connect_flight.generation(), 0))
+                : IoUringBackend::encode_upstream_user_data(conn->id, type, conn->upstream_episode);
         cqe.res = result;
         cqe.flags = 0;
         __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
@@ -66930,7 +66914,10 @@ TEST(response_read_deadline_fixed_upload,
         const u32 tail = __atomic_load_n(loop->backend.cq_tail, __ATOMIC_ACQUIRE);
         auto& cqe = loop->backend.cq_entries[tail & *loop->backend.cq_ring_mask];
         cqe.user_data =
-            IoUringBackend::encode_upstream_user_data(conn->id, type, conn->upstream_episode);
+            type == IoEventType::UpstreamConnect
+                ? IoUringBackend::encode_user_data(
+                      conn->id, type, ConnectFlight::tag(conn->connect_flight.generation(), 0))
+                : IoUringBackend::encode_upstream_user_data(conn->id, type, conn->upstream_episode);
         cqe.res = result;
         cqe.flags = 0;
         __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
@@ -67050,8 +67037,7 @@ TEST(response_read_deadline_fixed_upload,
             REQUIRE_EQ(conn->response_read_deadline_route_method, route_method);
             REQUIRE(conn->upstream_connect_armed);
             const u32 episode = conn->upstream_episode;
-            loop->dispatch(
-                {conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, conn->upstream_episode});
+            loop->dispatch(make_connect_event(*conn, 0, conn->upstream_episode, 0));
             REQUIRE(conn->upstream_send_armed);
             REQUIRE_FALSE(conn->upstream_recv_armed);
             const auto initial_proof = conn->response_read_deadline_upload;
@@ -73770,7 +73756,7 @@ TEST(response_buffering_runtime,
     REQUIRE_NE(conn.upstream_episode, retired_episode);
     const u32 request2_episode = conn.upstream_episode;
     REQUIRE(conn.upstream_connect_armed);
-    loop->dispatch({conn.id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, request2_episode});
+    loop->dispatch(make_connect_event(conn, 0, request2_episode, 0));
     REQUIRE(conn.upstream_send_armed);
     const u32 request2_len = conn.req_initial_send_len;
     loop->backend.upstream_send_state[conn.id].offset = request2_len;
@@ -77476,7 +77462,7 @@ TEST(response_read_deadline_get_positive_cl,
     const u32 request2_episode = conn.upstream_episode;
     REQUIRE(conn.upstream_connect_armed);
 
-    loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, request2_episode});
+    loop->dispatch(make_connect_event(loop->conns[id], 0, request2_episode, 0));
     REQUIRE(conn.upstream_send_armed);
     const u32 request2_len = conn.req_initial_send_len;
     loop->backend.upstream_send_state[id].offset = request2_len;
@@ -79796,7 +79782,7 @@ TEST(iouring_retirement, drained_latest_tombstone_replaces_twice_and_denies_olde
             CHECK(conn->upstream_connect_armed);
             CHECK_FALSE(g_callback_invoked);
         }
-        conn->upstream_connect_armed = false;
+        if (conn->upstream_connect_armed) consume_staged_connect(*conn);
         conn->pending_ops = 0;
         conn->upstream_fd = -1;
         conn->on_upstream_recv = nullptr;
@@ -79979,9 +79965,8 @@ TEST(iouring_retirement, latest_tombstone_composes_with_request_three_close_ledg
         CHECK_EQ(closed.upstream_close_cancel_owned, kUpstreamOpConnect);
     }
 
-    loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::UpstreamConnect, 0, 0, kThird});
-    loop->dispatch(
-        {id, -ENOENT, 0, 0, IoEventType::UpstreamConnect, 0, kUpstreamCloseCancelAux, kThird});
+    loop->dispatch(make_connect_event(loop->conns[id], -ECANCELED, kThird, 0));
+    loop->dispatch(make_connect_event(loop->conns[id], -ENOENT, kThird, kUpstreamCloseCancelAux));
     CHECK_EQ(closed.pending_ops, 2u);
     CHECK_EQ(closed.upstream_close_target_owned, 0u);
     CHECK_EQ(closed.upstream_close_cancel_owned, 0u);
@@ -79991,8 +79976,7 @@ TEST(iouring_retirement, latest_tombstone_composes_with_request_three_close_ledg
     CHECK_EQ(loop->pending_free_count, 0u);
     CHECK_EQ(loop->free_top, free_before + 1u);
     CHECK_EQ(closed.upstream_retiring_episode, kSecond);
-    loop->dispatch(
-        {id, -ENOENT, 0, 0, IoEventType::UpstreamConnect, 0, kUpstreamCloseCancelAux, kThird});
+    loop->dispatch(make_connect_event(loop->conns[id], -ENOENT, kThird, kUpstreamCloseCancelAux));
     CHECK_EQ(loop->free_top, free_before + 1u);
     close(downstream[1]);
 }
@@ -80636,7 +80620,7 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
 
     conn->pending_ops = 1;
     conn->upstream_connect_armed = true;
-    loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, kCurrent});
+    loop->dispatch(make_connect_event(*conn, 0, kCurrent, 0));
     CHECK_EQ(g_boundary_current_callback_count, 1u);
     CHECK_EQ(g_boundary_current_event.type, IoEventType::UpstreamConnect);
     CHECK_EQ(conn->pending_ops, 0u);
@@ -81069,13 +81053,14 @@ TEST(iouring_boundary, resumed_forward_connect_closes_and_reclaims_after_exact_s
     REQUIRE(conn->upstream_connect_armed);
     REQUIRE_GE(conn->upstream_fd, 0);
     REQUIRE_EQ(conn->upstream_episode, kSuccessor);
-    UpstreamEventToken connect_token{};
-    REQUIRE(decode_upstream_event_token(
-        loop->backend.sq_entries[connect_tail & *loop->backend.sq_ring_mask].user_data,
-        &connect_token));
-    CHECK_EQ(connect_token.type, IoEventType::UpstreamConnect);
-    CHECK_EQ(connect_token.episode, kSuccessor);
-    CHECK_EQ(connect_token.aux, 0u);
+    const auto connect_token =
+        loop->backend.sq_entries[connect_tail & *loop->backend.sq_ring_mask].user_data;
+    CHECK_EQ(
+        connect_token,
+        IoUringBackend::encode_user_data(id,
+                                         IoEventType::UpstreamConnect,
+                                         ConnectFlight::tag(conn->connect_flight.generation(), 0)));
+    CHECK_EQ(conn->connect_flight_episode, kSuccessor);
     REQUIRE(conn->recv_armed);          // the original downstream multishot remains live
     REQUIRE_EQ(conn->pending_ops, 2u);  // downstream recv + successor connect target
 
@@ -81090,12 +81075,13 @@ TEST(iouring_boundary, resumed_forward_connect_closes_and_reclaims_after_exact_s
 
     // A duplicate/wrong successor record owns nothing; exact target and close
     // cancel each retire one count while the old C1 tombstone remains intact.
-    loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::UpstreamConnect, 0, 0, kSuccessor + 1u});
+    loop->dispatch(make_connect_event(loop->conns[id], -ECANCELED, kSuccessor + 1u, 0));
     CHECK_EQ(closed.pending_ops, 4u);
-    const IoEvent connect_target{
-        id, -ECANCELED, 0, 0, IoEventType::UpstreamConnect, 0, 0, kSuccessor};
-    const IoEvent connect_cancel{
+    IoEvent connect_target{id, -ECANCELED, 0, 0, IoEventType::UpstreamConnect, 0, 0, kSuccessor};
+    IoEvent connect_cancel{
         id, -ENOENT, 0, 0, IoEventType::UpstreamConnect, 0, kUpstreamCloseCancelAux, kSuccessor};
+    connect_target.connect_generation = closed.connect_flight.generation();
+    connect_cancel.connect_generation = closed.connect_flight.generation();
     loop->dispatch(connect_cancel);
     loop->dispatch(connect_target);
     CHECK_EQ(closed.pending_ops, 2u);
@@ -81459,7 +81445,7 @@ TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_requ
     // Drive request 2's real connect/send callbacks. Direct dispatch bypasses
     // backend.wait's send-state completion bookkeeping, so mirror only that
     // bookkeeping before the production callback sees the completion.
-    loop->dispatch({id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, kSecond});
+    loop->dispatch(make_connect_event(loop->conns[id], 0, kSecond, 0));
     REQUIRE(conn->upstream_send_armed);
     REQUIRE_EQ(conn->pending_ops, 2u);
     const i32 request2_len = static_cast<i32>(conn->req_initial_send_len);
@@ -85644,7 +85630,7 @@ TEST(request_body_overflow, iouring_connect_owner_http10_cl_boundary_refresh) {
     CHECK(c->recv_pause_cancel_pending);
     CHECK(c->recv_pause_target_inflight);
     c->upstream_connect_armed = false;
-    loop->dispatch({c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
+    loop->dispatch(make_connect_event(*c, 0, c->upstream_episode, 0));
     CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
     CHECK_EQ(loop->backend.upstream_send_state[c->id].remaining, connect_boundary);
     CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src.data(),
@@ -85699,7 +85685,7 @@ TEST(request_body_overflow, iouring_connect_owner_partial_chunked_refresh) {
     CHECK(__builtin_memcmp(c->recv_buf.data() + c->req_initial_send_len - 5, "0\r\n\r\n", 5) == 0);
     if (c->fd >= 0) {
         c->upstream_connect_armed = false;
-        loop->dispatch({c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
+        loop->dispatch(make_connect_event(*c, 0, c->upstream_episode, 0));
         CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
         CHECK_EQ(loop->backend.upstream_send_state[c->id].remaining, c->req_initial_send_len);
         CHECK(__builtin_memcmp(loop->backend.upstream_send_state[c->id].src.data(),
@@ -86340,7 +86326,7 @@ TEST(request_body_overflow, iouring_connect_owner_requires_exact_bodyless_bounda
     CHECK_FALSE(c->keep_alive);
     CHECK_GE(c->fd, 0);
     c->upstream_connect_armed = false;
-    loop->dispatch({c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
+    loop->dispatch(make_connect_event(*c, 0, c->upstream_episode, 0));
     CHECK_GE(c->fd, 0);
     CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
     CHECK_EQ(loop->backend.upstream_send_state[c->id].remaining, c->req_initial_send_len);
@@ -86448,8 +86434,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_FALSE(c->recv_pause_cancel_pending);
             CHECK_FALSE(c->recv_pause_target_inflight);
             const u32 pending_before_connect_cancel = c->pending_ops;
-            loop->dispatch(
-                {c->id, -ECANCELED, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
+            loop->dispatch(make_connect_event(*c, -ECANCELED, c->upstream_episode, 0));
             CHECK_FALSE(c->upstream_connect_armed);
             CHECK_EQ(c->pending_ops, pending_before_connect_cancel - 1u);
             CHECK_EQ(c->state, ConnState::Sending);
@@ -86468,8 +86453,7 @@ TEST(request_body_overflow, iouring_connect_owner_exact_cl_and_incomplete_reject
             CHECK_FALSE(c->keep_alive);
             CHECK_GE(c->fd, 0);
             c->upstream_connect_armed = false;
-            loop->dispatch(
-                {c->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, c->upstream_episode});
+            loop->dispatch(make_connect_event(*c, 0, c->upstream_episode, 0));
             CHECK_GE(c->fd, 0);
             CHECK_EQ(c->on_upstream_send, &on_upstream_request_sent<IoUringEventLoop>);
             const auto& send = loop->backend.upstream_send_state[c->id];

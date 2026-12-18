@@ -104,6 +104,11 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
     }
     {
         FlightQuiescenceInput in = clean;
+        in.connect_owned = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
         in.handler_timer_owned = true;
         expect_blocked(in);
     }
@@ -909,6 +914,89 @@ TEST(flight_ledger, yield_wheel_fallback_has_no_kernel_receipt) {
     loop->free_conn(*conn);
 }
 
+TEST(flight_ledger, connect_retry_same_episode_rejects_replayed_cqe_and_harvested_event) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->upstream_fd = 43;
+    conn->upstream_episode = 17;
+    const auto pending = backend.pending;
+    const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
+    auto queue = [&]() -> decltype(io_uring_sqe::user_data) {
+        if (!loop->submit_connect_impl(*conn, conn->send_buf.data(), 16)) return 0;
+        const auto token = backend.sq_entries[first.slot(*backend.sq_ring_mask)].user_data;
+        __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
+        backend.pending = pending;
+        return token;
+    };
+    auto inject = [&](decltype(io_uring_cqe::user_data) token) {
+        const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+        auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+        cqe.user_data = token;
+        cqe.res = -ECONNREFUSED;
+        cqe.flags = 0;
+        __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+    };
+    const auto old_token = queue();
+    REQUIRE_NE(old_token, 0u);
+    inject(old_token);
+    IoEvent events[2]{};
+    REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+    const auto old = events[0];
+    CHECK_EQ(old.upstream_episode, 17u);
+    CHECK_EQ(old.connect_generation, 1u);
+    loop->dispatch(old);
+    REQUIRE_EQ(conn->pending_ops, 0u);
+    REQUIRE_FALSE(conn->upstream_connect_armed);
+    const auto current = queue();
+    REQUIRE_NE(current, 0u);
+    REQUIRE_NE(current, old_token);
+    loop->dispatch(old);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK(conn->upstream_connect_armed);
+    inject(old_token);
+    inject(current);
+    REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+    CHECK_EQ(events[0].upstream_episode, 17u);
+    CHECK_EQ(events[0].connect_generation, 2u);
+    loop->dispatch(events[0]);
+    loop->dispatch(events[0]);
+    CHECK_EQ(conn->pending_ops, 0u);
+    CHECK_FALSE(conn->connect_flight.pending());
+    CHECK_FALSE(conn->flight_accounting_quarantined);
+    conn->upstream_fd = -1;
+    loop->free_conn(*conn);
+}
+
+TEST(flight_ledger, connect_proof_rechecks_generation_and_cancel_kind) {
+    constexpr bool cases[] = {false, true};
+    for (const bool stale : cases) {
+        Connection conn{};
+        conn.connect_flight_episode = 9;
+        REQUIRE(conn.connect_flight.record(1, 0));
+        REQUIRE(conn.connect_flight.record(1, kUpstreamCloseCancelAux));
+        FlightLedger::record_submission(conn, 2);
+        IoEvent event{conn.id,
+                      -ENOENT,
+                      0,
+                      0,
+                      IoEventType::UpstreamConnect,
+                      0,
+                      stale ? kUpstreamCloseCancelAux : kUpstreamRetirementCancelAux,
+                      9};
+        event.connect_generation = stale ? 2 : 1;
+        CompletionDispatch flight(event);
+        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+        CHECK_EQ(conn.pending_ops, 2u);
+        CHECK(conn.connect_flight.owns(1, 0));
+        CHECK(conn.connect_flight.owns(1, kUpstreamCloseCancelAux));
+        CHECK(conn.flight_accounting_quarantined);
+    }
+}
+
 TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");
@@ -932,7 +1020,7 @@ TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once)
     CHECK_EQ(conn->pending_ops, 1u);
     const auto mask = *backend.sq_ring_mask;
     const auto target = backend.sq_entries[first.slot(mask)].user_data;
-    CHECK_EQ(target, encode_upstream_event_token({id, IoEventType::UpstreamConnect, 7}));
+    CHECK_EQ(target >> 32, ConnectFlight::tag(1, 0));
 
     conn->upstream_connect_armed = false;
     conn->upstream_retirement_active = true;
@@ -949,13 +1037,12 @@ TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once)
     CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.advanced_by(2).value);
     const auto& cancel = backend.sq_entries[first.advanced_by(1).slot(mask)];
     CHECK_EQ(cancel.addr, target);
-    CHECK_EQ(cancel.user_data,
-             encode_upstream_event_token(
-                 {id, IoEventType::UpstreamConnect, 7, kUpstreamRetirementCancelAux}));
+    CHECK_EQ(cancel.user_data >> 32, ConnectFlight::tag(1, kUpstreamRetirementCancelAux));
     __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
     backend.pending = pending;
     IoEvent done{
         id, -ENOENT, 0, 0, IoEventType::UpstreamConnect, 0, kUpstreamRetirementCancelAux, 7};
+    done.connect_generation = conn->connect_flight.generation();
     loop->dispatch(done);
     loop->dispatch(done);
     CHECK_EQ(conn->pending_ops, 1u);

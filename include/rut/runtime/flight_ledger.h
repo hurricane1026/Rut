@@ -27,6 +27,7 @@ struct FlightQuiescenceInput {
     bool recv_target_owned = false;
     bool recv_close_cancel_owned = false;
     bool handler_timer_owned = false;
+    bool connect_owned = false;
     bool upstream_retirement_active = false;
     bool upstream_retirement_has_owned = false;
     bool upstream_close_has_owned = false;
@@ -39,7 +40,7 @@ struct FlightQuiescenceInput {
     [[nodiscard]] constexpr bool is_quiescent() const {
         return pending_ops == 0 && !batch_reuse_pinned && !recv_pause_cancel_pending &&
                !recv_target_owned && !recv_close_cancel_owned && !handler_timer_owned &&
-               !upstream_retirement_active && !upstream_retirement_has_owned &&
+               !connect_owned && !upstream_retirement_active && !upstream_retirement_has_owned &&
                !upstream_close_has_owned && !chain_direct_recv_active && !relay_has_owned &&
                response_read_timer_neutral && !deadline_send_close_has_owned &&
                !flight_accounting_quarantined;
@@ -427,11 +428,21 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
     friend class CompletionDispatch;
     friend struct FlightLedger;
     static constexpr i64 kConsumed = -2;
-    enum class Owner : u8 { Other, RecvTarget, RecvPause, RecvClose, TimerTarget, TimerClose };
+    enum class Owner : u8 {
+        Other,
+        RecvTarget,
+        RecvPause,
+        RecvClose,
+        TimerTarget,
+        TimerClose,
+        Connect
+    };
     struct Identity {
         i64 slot = -1;
         IoRecvGeneration generation = 0;
         Owner owner = Owner::Other;
+        u8 aux = 0;
+        IoUpstreamEpisode episode = 0;
     };
     Identity identity;
 
@@ -468,7 +479,8 @@ class CompletionDispatch {
 
 public:
     explicit CompletionDispatch(const IoEvent& ev) {
-        if (ev.more) return;
+        if (ev.more || (ev.connect_generation != 0 && ev.type != IoEventType::UpstreamConnect))
+            return;
         if (ev.type == IoEventType::Recv) {
             if (ev.aux == 0) {
                 if (ev.pause_generation != 0) return;
@@ -485,6 +497,12 @@ public:
             } else {
                 return;
             }
+        } else if (ev.type == IoEventType::UpstreamConnect) {
+            if (ev.has_buf) return;
+            identity.owner = CompletionProof::Owner::Connect;
+            identity.generation = ev.connect_generation;
+            identity.episode = ev.upstream_episode;
+            identity.aux = ev.aux;
         } else if (ev.type == IoEventType::HandlerTimer) {
             if (ev.has_buf || ev.result <= 0 || (ev.aux != 0 && ev.aux != kHandlerTimerCancelAux) ||
                 !range_int{ev.result}.to(&identity.generation))
@@ -520,6 +538,8 @@ struct FlightLedger {
     [[nodiscard]] static bool consume_completion(Conn& conn,
                                                  RUT_CONSUME_PARAM CompletionProof&& proof) {
         const auto id = proof.consume();
+        const bool connect = id.owner == CompletionProof::Owner::Connect &&
+                             (id.generation != 0 || conn.connect_flight.generation() != 0);
         const bool timer_cancel = id.owner == CompletionProof::Owner::TimerClose;
         const bool timer = timer_cancel || id.owner == CompletionProof::Owner::TimerTarget;
         const bool target = id.owner == CompletionProof::Owner::RecvTarget;
@@ -528,6 +548,8 @@ struct FlightLedger {
         // Recheck at consumption, even if a different dispatch already
         // harvested this CQE. Generation zero denotes an untagged target.
         if (id.slot < 0 || id.slot != range_int{conn.id}.value() ||
+            (connect && (id.episode != conn.connect_flight_episode ||
+                         !conn.connect_flight.owns(id.generation, id.aux))) ||
             (timer &&
              !conn.yield_timer_owners.owns(conn.yield_timer_gen, id.generation, timer_cancel)) ||
             (target &&
@@ -540,6 +562,7 @@ struct FlightLedger {
             return false;
         }
         if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
+        if (connect) conn.connect_flight.retire(id.aux);
         if (timer)
             conn.yield_timer_owners.retire(conn.yield_timer_gen, id.generation, timer_cancel);
         if (target && id.generation != 0) conn.recv_armed = false;

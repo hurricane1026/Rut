@@ -187,6 +187,8 @@ struct CountedSlot {
     u32 pending_ops = 1;
     HandlerTimerGeneration yield_timer_gen = 0;
     HandlerTimerOwners yield_timer_owners;
+    ConnectFlight connect_flight;
+    IoUpstreamEpisode connect_flight_episode = 0;
     IoRecvGeneration recv_generation = 0;
     IoPauseGeneration recv_pause_generation = 0;
     bool recv_armed = false;
@@ -201,6 +203,8 @@ void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
     CompletionProof proof{{}};
 #elif defined(BAD_MISSING_PROOF)
     (void)FlightLedger::consume_completion(conn);
+#elif defined(BAD_DIRECT_CONNECT_RETIRE)
+    conn.connect_flight.retire(0);
 #elif defined(BAD_COPY_DISPATCH)
     auto duplicate = flight;
 #elif defined(BAD_DROP_COMPLETION)
@@ -289,7 +293,7 @@ if(NOT baseline_rc EQUAL 0)
 endif()
 
 set(negative_cases
-    BAD_MISSING_PROOF BAD_COPY_DISPATCH
+    BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_DIRECT_CONNECT_RETIRE
     BAD_FORGE_COMPLETION BAD_DROP_COMPLETION BAD_LEAK_COMPLETION_BRANCH BAD_DOUBLE_COMPLETION
     BAD_FORGE_QUIESCENT_PROOF
     BAD_LEAK_QUIESCENT_PROOF_BRANCH
@@ -326,6 +330,10 @@ foreach(case_macro IN LISTS negative_cases)
     endif()
     if(case_macro STREQUAL "BAD_MISSING_PROOF")
         if(NOT case_err MATCHES "no matching function for call to 'consume_completion'")
+            message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_DIRECT_CONNECT_RETIRE")
+        if(NOT case_err MATCHES "'retire' is a private member")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
     elseif(case_macro STREQUAL "BAD_COPY_DISPATCH")
