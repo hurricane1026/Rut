@@ -12,7 +12,7 @@
 
 namespace {
 
-constexpr rut::i64 kMaxInputBytes = 1024 * 1024;
+constexpr rut::i64 kMaxInputBytes = rut::i64{1024} * 1024;
 using InputLength = rut::range_int<0, kMaxInputBytes + 1>;
 
 bool write_all(int fd, const char* data, size_t length) {
