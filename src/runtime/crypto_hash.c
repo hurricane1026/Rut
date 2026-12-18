@@ -178,11 +178,17 @@ rut_crypto_flag_v1 rut_crypto_digest_parts_v1(rut_crypto_digest_id_v1 algorithm,
     if (algorithm > RUT_CRYPTO_SHA512_V1 || keyed > 1 || count > 16 || (!parts && count) ||
         key_len > 4096 || (!key && key_len))
         return 0;
-    int64_t total = 0;
+    uint32_t total = 0;
+    const uint32_t max_total = 1024u * 1024u + 4096u;
     for (uint32_t i = 0; i < count; ++i) {
-        const int64_t part_size = parts[i].len;
-        total += part_size;
-        if ((!parts[i].data && part_size) || total > 1024 * 1024 + 4096) return 0;
+        const uint32_t current = total;
+        const uint32_t part_size = parts[i].len;
+        if (!parts[i].data && part_size) return 0;
+        if (current > max_total) return 0;
+        if (part_size > max_total) return 0;
+        const uint32_t next_total = current + part_size;
+        if (next_total > max_total) return 0;
+        total = next_total;
     }
     return rut_crypto_digest_unbounded_internal(
         algorithm, parts, count, key, key_len, keyed, output, capacity, output_len);
