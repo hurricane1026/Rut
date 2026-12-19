@@ -169,7 +169,7 @@ bool tls_finish_single_shot_send(Self* loop, Connection& c) {
     if (!tls_single_shot_send_owner_is_current<Self>(c) || c.tls_send_off != c.tls_send_len ||
         c.tls_out_inflight || c.tls_out_buf.len() != 0 ||
         c.tls_pending_on_recv == &tls_resume_pending_send_recv<Self> || c.send_armed ||
-        c.tls_send_len > static_cast<u32>(INT32_MAX)) {
+        c.tls_send_len > INT32_MAX) {
         loop->close_conn(c);
         return false;
     }

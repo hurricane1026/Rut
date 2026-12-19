@@ -10,6 +10,7 @@
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/traffic_replay.h"
+#include <utility>
 
 namespace rut::sim {
 
@@ -76,7 +77,7 @@ enum class Verdict : u8 {
 };
 
 struct SimulateResult {
-    u8 method = static_cast<u8>(LogHttpMethod::Other);
+    u8 method = std::to_underlying(LogHttpMethod::Other);
     char path[64]{};
 
     jit::HandlerAction action = jit::HandlerAction::ReturnStatus;

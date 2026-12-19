@@ -4,6 +4,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <cerrno>
+#include <utility>
 
 namespace rut {
 
@@ -32,7 +33,7 @@ enum class IoEventType : u8 {
     Count,
 };
 
-static_assert(static_cast<u8>(IoEventType::Count) == 11u,
+static_assert(std::to_underlying(IoEventType::Count) == 11u,
               "IoEventType should keep all runtime event tags and remain small");
 
 // Future upstream-event token layout in the existing 64-bit user_data budget:
@@ -122,8 +123,9 @@ inline constexpr bool valid_upstream_event_token(const UpstreamEventToken& token
 
 inline constexpr u64 encode_upstream_event_token(const UpstreamEventToken& token) {
     if (!valid_upstream_event_token(token)) return kInvalidIoUserData;
-    return static_cast<u64>(static_cast<u8>(token.type)) | (static_cast<u64>(token.conn_id) << 8) |
-           (static_cast<u64>(token.episode) << 32) | (static_cast<u64>(token.aux) << 56);
+    return range_int{std::to_underlying(token.type)}.to_u64() |
+           (range_int{token.conn_id}.to_u64() << 8) | (range_int{token.episode}.to_u64() << 32) |
+           ((0ull | token.aux) << 56);
 }
 
 // A CQE may still own resources even when its token is malformed. Preserve the
@@ -131,9 +133,11 @@ inline constexpr u64 encode_upstream_event_token(const UpstreamEventToken& token
 inline constexpr UpstreamEventToken decode_upstream_completion_token(u64 data) {
     UpstreamEventToken token;
     token.type = static_cast<IoEventType>(data & 0xFFu);
-    token.conn_id = static_cast<u32>((data >> 8) & kIoUserDataMaxConnId);
-    token.episode = static_cast<u32>((data >> 32) & kIoUserDataMaxUpstreamEpisode);
-    token.aux = static_cast<u8>(data >> 56);
+    token.conn_id = bounded_remainder<__int128_t{kIoUserDataMaxConnId} + 1>(data >> 8)
+                        .to<decltype(token.conn_id)>();
+    token.episode = bounded_remainder<__int128_t{kIoUserDataMaxUpstreamEpisode} + 1>(data >> 32)
+                        .to<decltype(token.episode)>();
+    token.aux = bounded_remainder<256>(data >> 56).to<u8>();
     if (!valid_upstream_event_token(token)) token.episode = kInvalidUpstreamEventEpisode;
     return token;
 }
@@ -148,7 +152,7 @@ inline constexpr bool decode_upstream_event_token(u64 data, UpstreamEventToken* 
 
 inline constexpr bool valid_non_upstream_user_data(const NonUpstreamUserData& value) {
     if (value.conn_id > kIoUserDataMaxConnId ||
-        static_cast<u8>(value.type) >= static_cast<u8>(IoEventType::Count) ||
+        std::to_underlying(value.type) >= std::to_underlying(IoEventType::Count) ||
         io_event_uses_upstream_episode(value.type))
         return false;
     if (value.type == IoEventType::ResponseReadTimer)
@@ -158,16 +162,17 @@ inline constexpr bool valid_non_upstream_user_data(const NonUpstreamUserData& va
 
 inline constexpr u64 encode_non_upstream_user_data(const NonUpstreamUserData& value) {
     if (!valid_non_upstream_user_data(value)) return kInvalidIoUserData;
-    return static_cast<u64>(static_cast<u8>(value.type)) | (static_cast<u64>(value.conn_id) << 8) |
-           (range_int{value.generation}.to_u64() << 32);
+    return range_int{std::to_underlying(value.type)}.to_u64() |
+           (range_int{value.conn_id}.to_u64() << 8) | (range_int{value.generation}.to_u64() << 32);
 }
 
 inline constexpr bool decode_non_upstream_user_data(u64 data, NonUpstreamUserData* out) {
     if (out == nullptr) return false;
     NonUpstreamUserData value;
     value.type = static_cast<IoEventType>(data & 0xFFu);
-    value.conn_id = static_cast<u32>((data >> 8) & kIoUserDataMaxConnId);
-    value.generation = static_cast<u32>(data >> 32);
+    value.conn_id = bounded_remainder<__int128_t{kIoUserDataMaxConnId} + 1>(data >> 8)
+                        .to<decltype(value.conn_id)>();
+    value.generation = bounded_remainder<u64{1} << 32>(data >> 32).to<decltype(value.generation)>();
     if (!valid_non_upstream_user_data(value)) return false;
     *out = value;
     return true;

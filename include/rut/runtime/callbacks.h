@@ -404,7 +404,7 @@ inline u8 ascii_lower(u8 c) {
 [[nodiscard]] inline bool ascii_ci_eq(const u8* data, const char* lit, i64 len) {
     if (len < 0 || (len > 0 && (!data || !lit))) return false;
     for (i64 i = 0; i < len; i++) {
-        if (ascii_lower(data[i]) != ascii_lower(static_cast<u8>(lit[i]))) return false;
+        if (ascii_lower(data[i]) != ascii_lower(byte_value(lit[i]))) return false;
     }
     return true;
 }

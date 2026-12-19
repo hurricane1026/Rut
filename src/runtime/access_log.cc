@@ -33,9 +33,9 @@ static u64 saturating_mul_u64(u64 value, u64 scale) {
 
 [[nodiscard]] static u64 timespec_to_units(const timespec& ts, u64 scale) {
     if (ts.tv_sec < 0 || ts.tv_nsec < 0) return 0;
-    const u64 seconds = static_cast<u64>(ts.tv_sec);
-    const u64 fraction = scale == 1'000'000'000ULL ? static_cast<u64>(ts.tv_nsec)
-                                                   : static_cast<u64>(ts.tv_nsec) / 1000;
+    const u64 seconds = range_int{ts.tv_sec}.max(range_constant<0>()).to_u64();
+    const u64 nanoseconds = range_int{ts.tv_nsec}.max(range_constant<0>()).to_u64();
+    const u64 fraction = scale == 1'000'000'000ULL ? nanoseconds : nanoseconds / 1000;
     const u64 whole = saturating_mul_u64(seconds, scale);
     if (whole == UINT64_MAX) return UINT64_MAX;
     u64 result = 0;

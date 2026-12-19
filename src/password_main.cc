@@ -69,7 +69,8 @@ struct Secret {
     return remaining.value() == 0;
 }
 bool message(const char* text) {
-    return write_all(STDERR_FILENO, text, static_cast<u32>(strlen(text)));
+    StrLength length;
+    return length.try_set(strlen(text)) && write_all(STDERR_FILENO, text, length.value());
 }
 int failure(const char* text) {
     // Diagnostic output must still be attempted after cancellation.

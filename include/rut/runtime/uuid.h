@@ -16,8 +16,8 @@ bool generate_uuid(char (&out)[kUuidTextLength], ReadEntropy read_entropy) {
     const auto entropy_result = read_entropy(bytes, sizeof(bytes));
     if (entropy_result != kEntropyBytes) return false;
     // RFC 9562 UUID v4: 122 random bits, version 4, RFC variant 10xx.
-    bytes[6] = static_cast<u8>((bytes[6] & 0x0f) | 0x40);
-    bytes[8] = static_cast<u8>((bytes[8] & 0x3f) | 0x80);
+    bytes[6] = (bounded_remainder<16>(bytes[6]) + range_constant<0x40>()).to<u8>();
+    bytes[8] = (bounded_remainder<64>(bytes[8]) + range_constant<0x80>()).to<u8>();
     constexpr char kHex[] = "0123456789abcdef";
     using EntropyIndex = range_int<0, kEntropyBytes>;
     using OutputIndex = range_int<0, kUuidTextLength>;

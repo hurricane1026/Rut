@@ -49,7 +49,7 @@ struct Writer {
         text("\"");
         constexpr char kHex[] = "0123456789abcdef";
         for (i64 i = 0; i < length; ++i) {
-            const u8 kByte = static_cast<u8>(data[i]);
+            const u8 kByte = byte_value(data[i]);
             if (kByte == '"' || kByte == '\\') {
                 text("\\");
                 bytes(data + i, 1);
@@ -118,7 +118,9 @@ bool write_ebpf_plan_json(const NativeProgram& program, int fd) {
                                                                     : "\"userspace\"");
         writer.text(",\"reason\":");
         const char* reason = ebpf::reason_name(route.reason);
-        writer.string(reason, static_cast<u32>(strlen(reason)));
+        StrLength reason_len;
+        if (!reason_len.try_set(strlen(reason))) reason_len = {};
+        writer.string(reason, reason_len.value());
         if (route.decision == ebpf::Decision::BodyCandidate) {
             writer.text(",\"upstream_id\":");
             writer.number(route.upstream_id);
@@ -176,7 +178,8 @@ bool export_ebpf_bytecode(const NativeProgram& program,
     for (u32 i = 0; i < 5; ++i) {
         const int kLength =
             snprintf(outputs.paths[i], sizeof(outputs.paths[i]), "%s.%s", prefix, kSuffixes[i]);
-        if (kLength < 0 || static_cast<u32>(kLength) >= sizeof(outputs.paths[i])) {
+        range_int<0, sizeof(outputs.paths[i])> path_length;
+        if (!path_length.try_set(kLength)) {
             snprintf(error, error_size, "eBPF output path too long");
             return false;
         }

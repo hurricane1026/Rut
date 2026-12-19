@@ -482,7 +482,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 ArtNode256& n = n256_pool_[chi];
                 for (u32 byte = 0; byte < 256; byte++) {
                     if (n.children[byte] == kArtInvalidChildRef) continue;
-                    tail_ref = add_child(tail_ref, static_cast<u8>(byte), n.children[byte]);
+                    tail_ref = add_child(
+                        tail_ref, bounded_remainder<256>(byte).to<u8>(), n.children[byte]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
                         return false;
@@ -566,7 +567,10 @@ u16 ArtTrie::match(Str path, u8 method_char) const {
 
 u16 ArtTrie::match_canonical(Str path, u8 method_char) const {
     const u32 want_slot = method_slot(method_char);
-    return match_canonical_key(path, static_cast<u8>(want_slot));
+    if (want_slot == kMethodSlotInvalid) return TrieNode::kInvalidRoute;
+    range_int<0, kRouteMethodSlots> slot;
+    if (!slot.try_set(want_slot)) return TrieNode::kInvalidRoute;
+    return match_canonical_key(path, slot.to<u8>());
 }
 
 u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {

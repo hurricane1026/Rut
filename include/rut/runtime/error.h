@@ -83,7 +83,9 @@ struct Error {
     };
     Source source;
 
-    static Error from_errno(Source src) { return {static_cast<i32>(errno), src}; }
+    [[nodiscard]] static Error from_errno(Source src) {
+        return {range_int{errno}.to<decltype(code)>(), src};
+    }
     static Error make(i32 code, Source src) { return {code, src}; }
 
     // Only completion/result ABIs carry negative errno. Keep Error positive.

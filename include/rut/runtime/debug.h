@@ -2,6 +2,7 @@
 
 #include "rut/runtime/connection.h"
 #include "rut/runtime/format_integer.h"
+#include <utility>
 
 namespace rut {
 
@@ -37,7 +38,7 @@ struct ConnDebugSnapshot {
 };
 
 inline const char* conn_state_name(ConnState state) {
-    static constexpr const char* kConnStateNames[static_cast<u8>(ConnState::Count)] = {
+    static constexpr const char* kConnStateNames[std::to_underlying(ConnState::Count)] = {
         "Idle",
         "ReadingHeader",
         "ReadingBody",
@@ -46,11 +47,11 @@ inline const char* conn_state_name(ConnState state) {
         "Sending",
     };
     static_assert(
-        sizeof(kConnStateNames) / sizeof(*kConnStateNames) == static_cast<u8>(ConnState::Count),
+        sizeof(kConnStateNames) / sizeof(*kConnStateNames) == std::to_underlying(ConnState::Count),
         "conn_state_name table must cover all ConnState values");
 
-    const auto idx = static_cast<u8>(state);
-    if (idx < static_cast<u8>(ConnState::Count)) {
+    const auto idx = std::to_underlying(state);
+    if (idx < std::to_underlying(ConnState::Count)) {
         return kConnStateNames[idx];
     }
     return "Unknown";

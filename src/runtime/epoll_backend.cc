@@ -447,9 +447,12 @@ bool EpollBackend::add_recv_tls(Connection& c) {
     if (!c.recv_buf.write_avail())
         return queue_pending_completion(
             pending_completions, pending_count, c.id, IoEventType::Recv, -ENOBUFS);
-    const i32 n = get_tls_hooks()->ssl_read(
-        c.tls, c.recv_buf.write_ptr(), static_cast<i32>(c.recv_buf.write_avail()));
-    if (n > 0) c.recv_buf.commit(static_cast<u32>(n));
+    int read_cap = 0;
+    if (!range_int{c.recv_buf.write_avail()}.to(&read_cap))
+        return queue_pending_completion(
+            pending_completions, pending_count, c.id, IoEventType::Recv, -ENOBUFS);
+    const auto n = get_tls_hooks()->ssl_read(c.tls, c.recv_buf.write_ptr(), read_cap);
+    if (n > 0) c.recv_buf.commit(range_int{n}.max(range_constant<0>()).to<unsigned>());
     return queue_pending_completion(pending_completions,
                                     pending_count,
                                     c.id,
@@ -767,7 +770,8 @@ void EpollBackend::pause_upstream_recv(u32 conn_id,
                                         upstream_episode);
     }
 
-    u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
+    const auto sent =
+        range_int{nw}.max(range_constant<0>()).min(bytes).to<decltype(SendState::offset)>();
     if (conn_id < connection_capacity) {
         upstream_send_state[conn_id] = {
             View::Borrowed::from(buf, len),
@@ -862,7 +866,8 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
     const auto conn_id = id.to<decltype(IoEvent::conn_id)>();
     const auto len = bytes.to<decltype(SendState::remaining)>();
 
-    const u32 extra_flags = more_follows ? static_cast<u32>(MSG_MORE) : 0u;
+    const auto extra_flags =
+        more_follows ? range_constant<MSG_MORE>().to<decltype(SendState::msg_flags)>() : 0u;
     auto& state = send_state[conn_id];
     if (state.remaining || state.src.valid() || state.fd >= 0) return false;
 
@@ -913,7 +918,8 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
                                         Error::from_errno(Error::Source::Socket).negative_result());
     }
 
-    u32 sent = (nw > 0) ? static_cast<u32>(nw) : 0;
+    const auto sent =
+        range_int{nw}.max(range_constant<0>()).min(bytes).to<decltype(SendState::offset)>();
     if (conn_id < connection_capacity) {
         send_state[conn_id] = {
             View::Borrowed::from(buf, len),
@@ -1504,14 +1510,14 @@ void EpollBackend::cancel_accept() {
                     }
 
                     const i64 avail = buf.write_avail();
-                    if (avail == 0) {
+                    int read_cap = 0;
+                    if (avail == 0 || !range_int{avail}.to(&read_cap)) {
                         result = -ENOBUFS;
                     } else {
                         errno = 0;
-                        i32 nr = get_tls_hooks()->ssl_read(
-                            ssl, buf.write_ptr(), static_cast<i32>(avail));
+                        const auto nr = get_tls_hooks()->ssl_read(ssl, buf.write_ptr(), read_cap);
                         if (nr > 0) {
-                            buf.commit(static_cast<u32>(nr));
+                            buf.commit(range_int{nr}.max(range_constant<0>()).to<unsigned>());
                             result = nr;
                             if (type == IoEventType::Send && conn_id < connection_capacity &&
                                 send_state[conn_id].remaining > 0) {
@@ -1571,8 +1577,14 @@ void EpollBackend::cancel_accept() {
                         nr = recv(fd, buf.write_ptr(), avail, 0);
                     } while (nr < 0 && errno == EINTR);
                     if (nr > 0) {
-                        buf.commit(static_cast<u32>(nr));
-                        result = static_cast<i32>(nr);
+                        decltype(result) read_bytes = 0;
+                        if (!range_int{nr}.to(&read_bytes)) {
+                            result = -EOVERFLOW;
+                        } else {
+                            buf.commit(
+                                range_int{read_bytes}.max(range_constant<0>()).to<unsigned>());
+                            result = read_bytes;
+                        }
                     } else if (nr == 0) {
                         result = 0;
                     } else if (errno == EAGAIN || errno == EWOULDBLOCK) {

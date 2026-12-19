@@ -38,6 +38,7 @@
 #include "rut/runtime/ws_deflate.h"
 #include "rut/runtime/ws_extensions.h"
 #include "rut/runtime/ws_terminate.h"
+#include <utility>
 
 #include <openssl/types.h>
 
@@ -256,7 +257,7 @@ struct RawRequestTargetWitnessResult {
     Str target;
 };
 
-static_assert(static_cast<u8>(ConnState::Count) == 6u,
+static_assert(std::to_underlying(ConnState::Count) == 6u,
               "ConnState count is part of the static network state contract");
 
 // Transport ownership for a direct upstream recv targeting a complete-buffered
@@ -375,14 +376,14 @@ struct ConnectionBase {
         if (client)
             flags |= kMetricsClientFlag;
         else
-            flags &= static_cast<u16>(~kMetricsClientFlag);
+            flags &= range_constant<0xffffu ^ kMetricsClientFlag>().to<u16>();
     }
     bool live_dns_pinned() const { return (flags & kLiveDnsPinnedFlag) != 0; }
     void set_live_dns_pinned(bool pinned) {
         if (pinned)
             flags |= kLiveDnsPinnedFlag;
         else
-            flags &= static_cast<u16>(~kLiveDnsPinnedFlag);
+            flags &= range_constant<0xffffu ^ kLiveDnsPinnedFlag>().to<u16>();
     }
     u16 timer_slot;
     // Idle-buffer trim mark (io_uring sweep only; see IoUringEventLoop::
@@ -1835,8 +1836,8 @@ struct ConnectionBase {
         // Bind the offsets to the strictly parsed request line, not merely an
         // arbitrary slash-delimited substring elsewhere in the header block.
         // Bounds above are proven before these bytes are examined.
-        const bool h10 = req_http_version == static_cast<u8>(HttpVersion::Http10);
-        const bool h11 = req_http_version == static_cast<u8>(HttpVersion::Http11);
+        const bool h10 = req_http_version == std::to_underlying(HttpVersion::Http10);
+        const bool h11 = req_http_version == std::to_underlying(HttpVersion::Http11);
         constexpr auto version_bytes = range_constant<10>();
         range_int<0, UINT32_MAX> version_start;
         if ((!h10 && !h11) || base[(target_start - one).index()] != ' ' ||

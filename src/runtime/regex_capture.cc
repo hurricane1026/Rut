@@ -63,9 +63,10 @@ Str capture_regex_pattern(const void* raw) {
     return {pattern.data(), pattern_size.to<i64>()};
 }
 u32 capture_regex_group_count(const void* raw) {
-    return raw ? static_cast<u32>(
-                     static_cast<const CaptureProgram*>(raw)->regex.NumberOfCapturingGroups())
-               : 0;
+    if (!raw) return 0;
+    return range_int{reinterpret_cast<const CaptureProgram*>(raw)->regex.NumberOfCapturingGroups()}
+        .max(range_constant<0>())
+        .to<unsigned>();
 }
 [[nodiscard]] u8 capture_regex_match(
     void* raw, SliceArena& arena, Str subject, i64 group, Str* output) {

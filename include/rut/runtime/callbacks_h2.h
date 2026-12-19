@@ -31,6 +31,7 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/simd/simd.h"
 #include "rut/runtime/ws_handshake.h"
+#include <utility>
 
 #include <string.h>  // memmove
 
@@ -391,7 +392,7 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     }
     Http2FrameHeader frame{};
     frame.length = payload;
-    frame.type = static_cast<u8>(Http2FrameType::Data);
+    frame.type = std::to_underlying(Http2FrameType::Data);
     frame.flags = (n == kRemaining) ? http2_flag::kEndStream : 0;
     frame.stream_id = h2.outbound_stream;
     if (write_frame_header(out, frame) != kFrameHeaderSize) return 0;
@@ -954,7 +955,7 @@ template <typename Loop>
             __builtin_memcpy(h2.pending_synth + start.index(), src.value.ptr, vlen.to_u64());
         }
         h2.pending_local_mutation_bytes = value_end;
-        dst.mode = static_cast<u8>(src.mode);
+        dst.mode = std::to_underlying(src.mode);
         if (!slot.try_set((slot + range_constant<1>()).value())) break;
     }
     if (replace_owned_async) h2_clear_async(h2);
@@ -1435,7 +1436,7 @@ template <typename Loop>
     h2->async_request_content_length = open_request != nullptr ? open_request->content_length : 0;
     h2->async_timer_ms = o.timer_ms;
     h2->async_fn = fn;
-    h2->async_state = static_cast<u16>(o.next_state);
+    h2->async_state = o.next_state;
     return true;
 }
 
@@ -1555,7 +1556,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     conn->resp_header_mutation_overflow = false;
     if (conn->response_header_buf.valid()) conn->response_header_buf.reset();
     ctx->state = 0;
-    ctx->resume_event_kind = static_cast<u32>(jit::YieldKind::Timer);
+    ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
     ctx->resume_event_result = 0;
     ctx->route_param_count = bounded_count.to<decltype(ctx->route_param_count)>();
     if (param_count != 0)
@@ -1692,27 +1693,24 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             if (!grpc_start_synth(d,
                                   stream_id,
                                   cfg,
-                                  static_cast<u16>(kOutcome.upstream_id),
+                                  kOutcome.upstream_id,
                                   forward_synth,
                                   forward_len,
                                   !request_body_followed))
                 h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
             return;
         }
-        const bool parked = open_request != nullptr
-                                ? h2_defer_prepared_forward(d,
-                                                            stream_id,
-                                                            *open_request,
-                                                            cfg,
-                                                            static_cast<u16>(kOutcome.upstream_id),
-                                                            forward_synth,
-                                                            forward_len)
-                                : h2_suspend_proxy(d,
-                                                   stream_id,
-                                                   cfg,
-                                                   static_cast<u16>(kOutcome.upstream_id),
-                                                   forward_synth,
-                                                   forward_len);
+        const bool parked =
+            open_request != nullptr
+                ? h2_defer_prepared_forward(d,
+                                            stream_id,
+                                            *open_request,
+                                            cfg,
+                                            kOutcome.upstream_id,
+                                            forward_synth,
+                                            forward_len)
+                : h2_suspend_proxy(
+                      d, stream_id, cfg, kOutcome.upstream_id, forward_synth, forward_len);
         if (!parked)
             h2_emit_status(d, stream_id, 503);
         else {
@@ -2947,7 +2945,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     const bool kIsHead = h2->async_is_head;
     auto* ctx = conn.jit_ctx();
     ctx->state = conn.handler_state;
-    ctx->resume_event_kind = static_cast<u32>(conn.resume_event_kind);
+    ctx->resume_event_kind = std::to_underlying(conn.resume_event_kind);
     ctx->resume_event_result = conn.resume_event_result;
     bool retain_json = false;
     struct JsonLifetime {
@@ -3023,7 +3021,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     if (kOutcome.kind == JitDispatchOutcome::Kind::TimerYield) {
         retain_json = true;
         h2->async_timer_ms = kOutcome.timer_ms;
-        h2->async_state = static_cast<u16>(kOutcome.next_state);
+        h2->async_state = kOutcome.next_state;
         if (!h2_arm_async_timer<Loop>(loop, conn))
             loop->close_conn(conn);
         else
@@ -3121,7 +3119,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                            kStreamId,
                                            open_request,
                                            async_cfg,
-                                           static_cast<u16>(kOutcome.upstream_id),
+                                           kOutcome.upstream_id,
                                            forward_synth,
                                            forward_len,
                                            /*replace_owned_async=*/true)) {
@@ -3131,8 +3129,13 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                 h2_clear_async(*h2);
                 conn.transition_to_reading_header(&on_h2_data<Loop>);
                 if (conn.recv_buf.len() > 0) {
+                    range_int<0, __int128_t{INT32_MAX} + 1> recv_len;
+                    if (!recv_len.try_set(conn.recv_buf.len())) {
+                        loop->close_conn(conn);
+                        return;
+                    }
                     IoEvent synth{
-                        conn.id, static_cast<i32>(conn.recv_buf.len()), 0, 0, IoEventType::Recv, 0};
+                        conn.id, recv_len.to<IoEvent::Result>(), 0, 0, IoEventType::Recv, 0};
                     on_h2_data<Loop>(static_cast<void*>(loop), conn, synth);
                 } else {
                     loop->submit_recv(conn);
@@ -3150,7 +3153,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                 if (!grpc_start_synth(d,
                                       kStreamId,
                                       async_cfg,
-                                      static_cast<u16>(kOutcome.upstream_id),
+                                      kOutcome.upstream_id,
                                       forward_synth,
                                       forward_len,
                                       !h2->async_request_stream_open)) {
@@ -3160,12 +3163,13 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                     h2_clear_async(*h2);
                     conn.transition_to_reading_header(&on_h2_data<Loop>);
                     if (conn.recv_buf.len() > 0) {
-                        IoEvent synth{conn.id,
-                                      static_cast<i32>(conn.recv_buf.len()),
-                                      0,
-                                      0,
-                                      IoEventType::Recv,
-                                      0};
+                        range_int<0, __int128_t{INT32_MAX} + 1> recv_len;
+                        if (!recv_len.try_set(conn.recv_buf.len())) {
+                            loop->close_conn(conn);
+                            return;
+                        }
+                        IoEvent synth{
+                            conn.id, recv_len.to<IoEvent::Result>(), 0, 0, IoEventType::Recv, 0};
                         on_h2_data<Loop>(static_cast<void*>(loop), conn, synth);
                     } else {
                         if (h2->grpc.active)
@@ -3185,7 +3189,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             h2->async_is_head = false;
             h2->async_kind = H2AsyncKind::Proxy;
             h2->async_load_balance = conn.forward_load_balance;
-            h2->async_upstream_id = static_cast<u16>(kOutcome.upstream_id);
+            h2->async_upstream_id = kOutcome.upstream_id;
             h2->async_resp_len = 0;
             h2->async_timer_ms = 0;
             h2->async_fn = nullptr;
@@ -3238,12 +3242,13 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                     conn.pending_handler_fn = nullptr;
                     conn.transition_to_reading_header(&on_h2_data<Loop>);
                     if (conn.recv_buf.len() > 0) {
-                        IoEvent synth{conn.id,
-                                      static_cast<i32>(conn.recv_buf.len()),
-                                      0,
-                                      0,
-                                      IoEventType::Recv,
-                                      0};
+                        range_int<0, __int128_t{INT32_MAX} + 1> recv_len;
+                        if (!recv_len.try_set(conn.recv_buf.len())) {
+                            loop->close_conn(conn);
+                            return;
+                        }
+                        IoEvent synth{
+                            conn.id, recv_len.to<IoEvent::Result>(), 0, 0, IoEventType::Recv, 0};
                         on_h2_data<Loop>(static_cast<void*>(loop), conn, synth);
                     } else {
                         loop->submit_recv(conn);

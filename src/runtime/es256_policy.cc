@@ -106,7 +106,7 @@ bool Es256Policy::load(Str configuration) {
     if (required != 15 || jwks == json::kNone || kids == json::kNone) return false;
     if (remote_configuration.discovery_path[0] &&
         !issuer().eq({remote_configuration.discovery_issuer,
-                      static_cast<u32>(__builtin_strlen(remote_configuration.discovery_issuer))}))
+                      __builtin_strlen(remote_configuration.discovery_issuer)}))
         return false;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     Str approved[Es256KeySet::kMaxKeys];
@@ -183,8 +183,7 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
         if (member == json::kNone) return false;
         json::Writer value{document.other};
         if (!document.string(member, value)) return false;
-        return Str{document.other, value.len}.eq(
-            {expected, static_cast<u32>(__builtin_strlen(expected))});
+        return Str{document.other, value.len}.eq({expected, __builtin_strlen(expected)});
     };
     for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
         range_int<0, Es256KeySet::kMaxKeys> slot;

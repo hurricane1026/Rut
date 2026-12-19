@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     header.magic = rut::native::kMagic;
     header.version = rut::native::kVersion;
     memcpy(header.build_id, rut::native::kBuildId, sizeof(header.build_id));
-    header.artifact_size = static_cast<rut::u64>(st.st_size);
+    header.artifact_size = rut::range_int{st.st_size}.max(rut::range_constant<0>()).to_u64();
     ok = write_all(&header, sizeof(header));
     char buffer[65536];
     while (ok) {
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
             break;
         }
         if (n == 0) break;
-        ok = write_all(buffer, static_cast<rut::u64>(n));
+        ok = write_all(buffer, rut::range_int{n}.max(rut::range_constant<0>()).to_u64());
     }
     close(fd);
     return ok ? 0 : 1;

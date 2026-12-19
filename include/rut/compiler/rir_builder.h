@@ -9,6 +9,7 @@
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
+#include <utility>
 
 namespace rut {
 namespace rir {
@@ -18,7 +19,8 @@ inline u8 default_yield_arm_mask(u8 kind, u32 payload) {
         case jit::YieldKind::Timer:
             return 1u << 0;
         case jit::YieldKind::Any:
-            return static_cast<u8>((1u << 1) | (payload != 0 ? (1u << 0) : 0));
+            return payload != 0 ? range_constant<(1u << 1) | (1u << 0)>().to<u8>()
+                                : range_constant<1u << 1>().to<u8>();
         case jit::YieldKind::Recv:
             return 1u << 1;
         case jit::YieldKind::Send:
@@ -60,7 +62,7 @@ inline auto err(RirError e) {
 }
 
 struct Builder {
-    static constexpr u8 kDefaultYieldKind = static_cast<u8>(jit::YieldKind::Timer);
+    static constexpr u8 kDefaultYieldKind = std::to_underlying(jit::YieldKind::Timer);
 
     // Native RIR counts keep their compact layout; indices exclude the ID sentinel.
     using Count = range_int<0, __int128_t{UINT32_MAX} + 1>;
@@ -83,7 +85,8 @@ struct Builder {
     Block* cur_block;
 
     // Interned primitive types — allocated once, reused across all emissions.
-    static constexpr u32 kTypeKindCount = static_cast<u32>(TypeKind::Array) + 1;
+    static constexpr i64 kTypeKindCount =
+        (range_int{std::to_underlying(TypeKind::Array)} + range_constant<1>()).value();
     const Type* type_cache[kTypeKindCount];
     static constexpr i64 kMaxRangeTypeCache = 256;
     const Type* range_type_cache[kMaxRangeTypeCache];
@@ -96,7 +99,7 @@ struct Builder {
         cur_block_id = kNoBlock;
         cur_block = nullptr;
         opt_i64_cache = nullptr;
-        for (u32 i = 0; i < kTypeKindCount; i++) type_cache[i] = nullptr;
+        for (i64 i = 0; i < kTypeKindCount; i++) type_cache[i] = nullptr;
         range_type_cache_count = 0;
         for (i64 i = 0; i < kMaxRangeTypeCache; i++) range_type_cache[i] = nullptr;
     }
@@ -137,7 +140,7 @@ struct Builder {
         }
         if (kind == TypeKind::Struct && !sd) return err(RirError::InvalidState);
         // Return cached primitive type if available (no inner/struct_def).
-        auto idx = static_cast<u32>(kind);
+        const auto idx = range_int{std::to_underlying(kind)}.value();
         if (!inner && !sd && idx < kTypeKindCount && type_cache[idx]) {
             return type_cache[idx];
         }
@@ -796,7 +799,7 @@ struct Builder {
     }
 
     Result<ValueId> emit_ws_message_field(WsMessageFieldId field, SourceLoc loc = {}) {
-        if (!ws_message_field_valid(static_cast<u32>(field)))
+        if (!ws_message_field_valid(std::to_underlying(field)))
             return core::make_unexpected(RirError::InvalidState);
         const bool kBool = ws_message_field_is_bool(field);
         const TypeKind kKind = ws_message_field_is_string(field)                 ? TypeKind::Str
@@ -806,7 +809,7 @@ struct Builder {
                                                                                  : TypeKind::I32;
         auto* ty = TRY(make_type(kKind));
         auto result = TRY(emit(Opcode::WsMessageField, ty, loc));
-        result.inst->imm.i32_val = static_cast<i32>(field);
+        result.inst->imm.i32_val = std::to_underlying(field);
         return result.vid;
     }
 
@@ -885,9 +888,11 @@ struct Builder {
 
     Result<ValueId> emit_ctx_load_scalar(u32 slot, TypeKind kind, SourceLoc loc = {}) {
         if (!persistent_scalar_fits(slot, kind)) return err(RirError::InvalidState);
+        range_int<0, kMaxJitHandlerSlots> checked_slot;
+        if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(kind));
         auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, ty, loc));
-        inst->imm.i32_val = static_cast<i32>(slot);
+        inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
         return value;
     }
 
@@ -915,17 +920,21 @@ struct Builder {
         if (!valid_val(value) || !cur_func->values[value.id].type ||
             !persistent_scalar_fits(slot, cur_func->values[value.id].type->kind))
             return err(RirError::InvalidState);
+        range_int<0, kMaxJitHandlerSlots> checked_slot;
+        if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         auto result = TRY(emit(Opcode::CtxStoreSlotScalar, nullptr, loc));
-        result.inst->imm.i32_val = static_cast<i32>(slot);
+        result.inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
         result.inst->operand_count = 1;
         result.inst->operands[0] = value;
         return {};
     }
 
     Result<ValueId> emit_ctx_load_slot_i32(u32 slot, SourceLoc loc = {}) {
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_slot;
+        if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::CtxLoadSlotI32, ty, loc));
-        inst->imm.i32_val = static_cast<i32>(slot);
+        inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
@@ -1102,17 +1111,19 @@ struct Builder {
     }
 
     VoidResult emit_req_set_target_transform(u32 transform_id, SourceLoc loc = {}) {
-        if (transform_id == 0 || transform_id > kMaxForwardTargetTransforms)
-            return err(RirError::InvalidState);
+        range_int<1, __int128_t{kMaxForwardTargetTransforms} + 1> checked_transform;
+        if (!checked_transform.try_set(transform_id)) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::ReqSetTargetTransform, nullptr, loc));
-        r.inst->imm.i32_val = static_cast<i32>(transform_id);
+        r.inst->imm.i32_val = checked_transform.to<Instruction::Immediate::RirImmediateI32>();
         return {};
     }
 
     VoidResult emit_ctx_store_slot_i32(u32 slot, ValueId value, SourceLoc loc = {}) {
         if (!val_has_type(value, TypeKind::I32)) return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_slot;
+        if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::CtxStoreSlotI32, nullptr, loc));
-        r.inst->imm.i32_val = static_cast<i32>(slot);
+        r.inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
         r.inst->operands[0] = value;
         r.inst->operand_count = 1;
         return {};
@@ -1300,7 +1311,8 @@ struct Builder {
                                        ValueId needle,
                                        u32 predicate,
                                        SourceLoc loc = {}) {
-        if (predicate > 3 || !val_has_type(text, TypeKind::Str) ||
+        range_int<0, 4> checked_predicate;
+        if (!checked_predicate.try_set(predicate) || !val_has_type(text, TypeKind::Str) ||
             !val_has_type(needle, TypeKind::Str))
             return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::Bool));
@@ -1308,13 +1320,14 @@ struct Builder {
         inst->operands[0] = text;
         inst->operands[1] = needle;
         inst->operand_count = 2;
-        inst->imm.i32_val = static_cast<i32>(predicate);
+        inst->imm.i32_val = checked_predicate.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
     Result<ValueId> emit_str_transform(
         ValueId text, ValueId needle, ValueId replacement, u32 mode, SourceLoc loc = {}) {
-        if (mode > 2 || !val_has_type(text, TypeKind::Str) ||
+        range_int<0, 3> checked_mode;
+        if (!checked_mode.try_set(mode) || !val_has_type(text, TypeKind::Str) ||
             !val_has_type(needle, TypeKind::Str) || !val_has_type(replacement, TypeKind::Str))
             return err(RirError::InvalidState);
         auto* inner = TRY(make_type(TypeKind::Str));
@@ -1324,7 +1337,7 @@ struct Builder {
         inst->operands[1] = needle;
         inst->operands[2] = replacement;
         inst->operand_count = 3;
-        inst->imm.i32_val = static_cast<i32>(mode);
+        inst->imm.i32_val = checked_mode.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
@@ -1380,10 +1393,12 @@ struct Builder {
                                            Str pattern,
                                            u32 group,
                                            SourceLoc loc = {}) {
-        if (!val_has_type(str, TypeKind::Str) || group > 8 || !pattern.ptr ||
+        range_int<0, 9> checked_group;
+        if (!val_has_type(str, TypeKind::Str) || !checked_group.try_set(group) || !pattern.ptr ||
             pattern.len.value() == 0 || pattern.len.value() > 1024)
             return err(RirError::InvalidState);
-        auto index = TRY(emit_const_i32(static_cast<i32>(group), loc));
+        auto index =
+            TRY(emit_const_i32(checked_group.to<Instruction::Immediate::RirImmediateI32>(), loc));
         auto* inner = TRY(make_type(TypeKind::Str));
         auto* ty = TRY(make_type(TypeKind::Optional, inner));
         auto result = TRY(emit(Opcode::StrRegexCapture, ty, loc));
@@ -1579,8 +1594,8 @@ struct Builder {
              !val_has_type(args[1], TypeKind::I32) ||
              result != (bytes_read.wide ? TypeKind::I64 : TypeKind::I32) || !optional))
             return err(RirError::InvalidState);
-        const bool kFormat = op == static_cast<u32>(json::Op::FormatInt);
-        const bool kBytes = op == static_cast<u32>(json::Op::BytesFromString);
+        const bool kFormat = op == std::to_underlying(json::Op::FormatInt);
+        const bool kBytes = op == std::to_underlying(json::Op::BytesFromString);
         if ((kFormat || kBytes) &&
             (count != 1 || !args || result != TypeKind::Str || optional != kFormat ||
              (kBytes ? !val_has_type(args[0], TypeKind::Str)
@@ -1588,17 +1603,17 @@ struct Builder {
                            !val_has_type(args[0], TypeKind::I64) &&
                            !val_has_type(args[0], TypeKind::Int))))
             return err(RirError::InvalidState);
-        const bool bytes_slice = op == static_cast<u32>(json::Op::BytesSlice);
-        const bool bytes_find = op == static_cast<u32>(json::Op::BytesFind);
-        const bool bytes_concat = op == static_cast<u32>(json::Op::BytesConcat);
+        const bool bytes_slice = op == std::to_underlying(json::Op::BytesSlice);
+        const bool bytes_find = op == std::to_underlying(json::Op::BytesFind);
+        const bool bytes_concat = op == std::to_underlying(json::Op::BytesConcat);
         if ((bytes_slice || bytes_find || bytes_concat) &&
             (count != 3 || !args || !val_has_type(args[0], TypeKind::Str) ||
              !val_has_type(args[1], bytes_slice ? TypeKind::I32 : TypeKind::Str) ||
              !val_has_type(args[2], TypeKind::I32) || !optional ||
              result != (bytes_find ? TypeKind::I32 : TypeKind::Str)))
             return err(RirError::InvalidState);
-        const bool parse_int = op == static_cast<u32>(json::Op::ParseInt);
-        const bool parse_int64 = op == static_cast<u32>(json::Op::ParseInt64);
+        const bool parse_int = op == std::to_underlying(json::Op::ParseInt);
+        const bool parse_int64 = op == std::to_underlying(json::Op::ParseInt64);
         if ((parse_int || parse_int64) &&
             (count != 1 || !args || !val_has_type(args[0], TypeKind::Str) || !optional ||
              result != (parse_int64 ? TypeKind::I64 : TypeKind::I32)))
@@ -1608,13 +1623,14 @@ struct Builder {
              result != TypeKind::Str))
             return err(RirError::InvalidState);
         const bool kResource =
-            op == static_cast<u32>(json::Op::OauthClientCredentialsResourceRequest) ||
-            op == static_cast<u32>(json::Op::OauthTokenExchangeRequest);
+            op == std::to_underlying(json::Op::OauthClientCredentialsResourceRequest) ||
+            op == std::to_underlying(json::Op::OauthTokenExchangeRequest);
         const bool kIntrospectionRequest =
-            op == static_cast<u32>(json::Op::OauthIntrospectionRequest) ||
-            op == static_cast<u32>(json::Op::OauthClientCredentialsRequest) ||
-            op == static_cast<u32>(json::Op::OauthClientBasicAuthorization) || kResource;
-        const bool kIntrospectionValid = op == static_cast<u32>(json::Op::OauthIntrospectionValid);
+            op == std::to_underlying(json::Op::OauthIntrospectionRequest) ||
+            op == std::to_underlying(json::Op::OauthClientCredentialsRequest) ||
+            op == std::to_underlying(json::Op::OauthClientBasicAuthorization) || kResource;
+        const bool kIntrospectionValid =
+            op == std::to_underlying(json::Op::OauthIntrospectionValid);
         if (kIntrospectionRequest || kIntrospectionValid) {
             if (count != (kResource ? 3u : 2u) || !args || !val_has_type(args[0], TypeKind::Str) ||
                 !val_has_type(args[1], TypeKind::Str) ||
@@ -1623,10 +1639,10 @@ struct Builder {
                 optional != kIntrospectionRequest)
                 return err(RirError::InvalidState);
         }
-        const bool kJwtIssue = op == static_cast<u32>(json::Op::JwtIssueHs256);
-        const bool kJwtIssueWithId = op == static_cast<u32>(json::Op::JwtIssueHs256WithId);
+        const bool kJwtIssue = op == std::to_underlying(json::Op::JwtIssueHs256);
+        const bool kJwtIssueWithId = op == std::to_underlying(json::Op::JwtIssueHs256WithId);
         const bool kJwtIssueWithIdAndScope =
-            op == static_cast<u32>(json::Op::JwtIssueHs256WithIdAndScope);
+            op == std::to_underlying(json::Op::JwtIssueHs256WithIdAndScope);
         if ((kJwtIssue && count != 5) || (kJwtIssueWithId && count != 6) ||
             (kJwtIssueWithIdAndScope && count != 7) ||
             (!kJwtIssue && !kJwtIssueWithId && !kJwtIssueWithIdAndScope && count > 3) ||
@@ -1642,10 +1658,12 @@ struct Builder {
                 !optional)
                 return err(RirError::InvalidState);
         }
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_op;
+        if (!checked_op.try_set(op)) return err(RirError::InvalidState);
         const Type* ty = TRY(make_type(result));
         if (optional) ty = TRY(make_type(TypeKind::Optional, ty));
         auto [inst, vid] = TRY(emit(Opcode::JsonOp, ty, loc));
-        inst->imm.i32_val = static_cast<i32>(op);
+        inst->imm.i32_val = checked_op.to<Instruction::Immediate::RirImmediateI32>();
         auto stored = set_operands(inst, args, count);
         if (!stored) {
             rollback_emit({inst, vid});
@@ -1659,15 +1677,17 @@ struct Builder {
                                      u32 count,
                                      SourceLoc loc = {}) {
         const bool kKeyed = (operation & kHashHmacFlag) != 0;
-        if ((operation & ~kHashHmacFlag) > static_cast<u32>(HashAlgorithm::Sha512) ||
-            count != (kKeyed ? 2u : 1u) || args == nullptr)
+        range_int<0, __int128_t{kHashHmacFlag} + std::to_underlying(HashAlgorithm::Sha512) + 1>
+            checked_operation;
+        if ((operation & ~kHashHmacFlag) > std::to_underlying(HashAlgorithm::Sha512) ||
+            !checked_operation.try_set(operation) || count != (kKeyed ? 2u : 1u) || args == nullptr)
             return err(RirError::InvalidState);
         for (u32 i = 0; i < count; ++i)
             if (!val_has_type(args[i], TypeKind::Str)) return err(RirError::InvalidState);
         auto* str = TRY(make_type(TypeKind::Str));
         auto* optional = TRY(make_type(TypeKind::Optional, str));
         auto [inst, vid] = TRY(emit(Opcode::HashDigest, optional, loc));
-        inst->imm.i32_val = static_cast<i32>(operation);
+        inst->imm.i32_val = checked_operation.to<Instruction::Immediate::RirImmediateI32>();
         auto stored = set_operands(inst, args, count);
         if (!stored) return err(stored.error());
         return vid;
@@ -1777,12 +1797,13 @@ struct Builder {
     }
 
     Result<ValueId> emit_array_new(const Type* element, u32 capacity, SourceLoc loc = {}) {
-        if (!collected_element_type(element) || capacity < 1 || capacity > 64)
+        range_int<1, 65> checked_capacity;
+        if (!collected_element_type(element) || !checked_capacity.try_set(capacity))
             return err(RirError::InvalidState);
         const auto* array = TRY(make_type(TypeKind::Array, element));
         const auto* optional = TRY(make_type(TypeKind::Optional, array));
         auto [inst, vid] = TRY(emit(Opcode::ArrayNew, optional, loc));
-        inst->imm.i32_val = static_cast<i32>(capacity);
+        inst->imm.i32_val = checked_capacity.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
@@ -1923,6 +1944,8 @@ struct Builder {
 
     Result<ValueId> emit_cache_get(u32 instance, ValueId key, SourceLoc loc = {}) {
         if (!valid_val(key) || !val_has_type(key, TypeKind::IP)) return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
         if (opt_i64_cache == nullptr) {
             auto* inner = TRY(make_type(TypeKind::I64));
             opt_i64_cache = TRY(make_type(TypeKind::Optional, inner));
@@ -1931,7 +1954,7 @@ struct Builder {
         auto [inst, vid] = TRY(emit(Opcode::CacheGet, ty, loc));
         inst->operands[0] = key;
         inst->operand_count = 1;
-        inst->imm.i32_val = static_cast<i32>(instance);
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
@@ -1939,12 +1962,14 @@ struct Builder {
         if (!valid_val(key) || !val_has_type(key, TypeKind::IP) || !valid_val(value) ||
             !val_has_type(value, TypeKind::I64))
             return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I64));
         auto [inst, vid] = TRY(emit(Opcode::CacheSet, ty, loc));
         inst->operands[0] = key;
         inst->operands[1] = value;
         inst->operand_count = 2;
-        inst->imm.i32_val = static_cast<i32>(instance);
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
@@ -1989,13 +2014,15 @@ struct Builder {
             !val_has_type(value, TypeKind::I64) || !valid_val(target_shard) ||
             !val_has_type(target_shard, TypeKind::I64))
             return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I64));
         auto [inst, vid] = TRY(emit(Opcode::CacheNotify, ty, loc));
         inst->operands[0] = key;
         inst->operands[1] = value;
         inst->operands[2] = target_shard;
         inst->operand_count = 3;
-        inst->imm.i32_val = static_cast<i32>(instance);
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
         return vid;
     }
 
@@ -2039,7 +2066,8 @@ struct Builder {
         using StatusImmediate = range_int<0, u64{1} << 48>;
         constexpr i64 kBodyIndexScale = u64{1} << 16;
         constexpr i64 kHeaderIndexScale = u64{1} << 32;
-        const auto status = range_int(static_cast<u16>(code));
+        const auto status = bounded_remainder<u64{1} << 16>(
+            (range_int{code} + range_constant<1LL << 32>()).to_u64());
         const auto body = range_int(body_idx).scaled_by<kBodyIndexScale>();
         const auto headers = range_int(headers_idx).scaled_by<kHeaderIndexScale>();
         const StatusImmediate packed = status + body + headers;
@@ -2210,8 +2238,10 @@ struct Builder {
                                              !val_has_type(response_policy, TypeKind::I64) &&
                                              !val_has_type(response_policy, TypeKind::U64))))
             return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_lb;
+        if (!checked_lb.try_set(load_balance)) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::RetForward, nullptr, loc));
-        r.inst->imm.i32_val = static_cast<i32>(load_balance);
+        r.inst->imm.i32_val = checked_lb.to<Instruction::Immediate::RirImmediateI32>();
         r.inst->operands[0] = upstream;
         r.inst->operand_count = 1;
         if (request_policy != kNoValue) {
@@ -2240,8 +2270,10 @@ struct Builder {
             (!val_has_type(bundle, TypeKind::I32) && !val_has_type(bundle, TypeKind::U32) &&
              !val_has_type(bundle, TypeKind::I64) && !val_has_type(bundle, TypeKind::U64)))
             return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_lb;
+        if (!checked_lb.try_set(load_balance)) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::RetForwardBundle, nullptr, loc));
-        r.inst->imm.i32_val = static_cast<i32>(load_balance);
+        r.inst->imm.i32_val = checked_lb.to<Instruction::Immediate::RirImmediateI32>();
         r.inst->operands[0] = upstream;
         r.inst->operands[1] = request_policy;
         r.inst->operands[2] = bundle;

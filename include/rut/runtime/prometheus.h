@@ -4,6 +4,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/metrics.h"
+#include <utility>
 
 // Prometheus text-format (v0.0.4) serializer for aggregated ShardMetrics.
 // Pure and allocation-free: the caller provides the output buffer. No stdlib —
@@ -159,23 +160,36 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
     }
     static constexpr const char* kTimerOutcomes[] = {
         "started", "coalesced", "queue_full", "stale", "expired"};
+    static constexpr BackgroundTimerEvent kTimerEvents[] = {
+        BackgroundTimerEvent::Started,
+        BackgroundTimerEvent::Coalesced,
+        BackgroundTimerEvent::QueueFull,
+        BackgroundTimerEvent::Stale,
+        BackgroundTimerEvent::Expired,
+    };
     static_assert(sizeof(kTimerOutcomes) / sizeof(kTimerOutcomes[0]) ==
-                  static_cast<u32>(BackgroundTimerEvent::LateStart));
+                  std::to_underlying(BackgroundTimerEvent::LateStart));
+    static_assert(sizeof(kTimerEvents) / sizeof(kTimerEvents[0]) ==
+                  std::to_underlying(BackgroundTimerEvent::LateStart));
     w.str("# HELP rut_background_timer_triggers_total Background timer triggers by outcome.\n");
     w.str("# TYPE rut_background_timer_triggers_total counter\n");
-    for (u32 outcome = 0; outcome < static_cast<u32>(BackgroundTimerEvent::LateStart); ++outcome) {
+    for (unsigned outcome = 0; outcome < std::to_underlying(BackgroundTimerEvent::LateStart);
+         ++outcome) {
         w.str("rut_background_timer_triggers_total{outcome=\"");
         w.str(kTimerOutcomes[outcome]);
         w.str("\"} ");
-        w.u64v(
-            static_cast<u64>(m.background_timer_count(static_cast<BackgroundTimerEvent>(outcome))));
+        w.u64v(range_int{m.background_timer_count(kTimerEvents[outcome])}
+                   .max(range_constant<0>())
+                   .to_u64());
         w.ch('\n');
     }
     emit_scalar(w,
                 "rut_background_timer_late_starts_total",
                 "Background timer callbacks started after their scheduled time.",
                 "counter",
-                static_cast<u64>(m.background_timer_count(BackgroundTimerEvent::LateStart)));
+                range_int{m.background_timer_count(BackgroundTimerEvent::LateStart)}
+                    .max(range_constant<0>())
+                    .to_u64());
     emit_scalar(
         w, "rut_connections_total", "Total accepted connections.", "counter", m.connections_total);
     emit_scalar(

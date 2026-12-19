@@ -49,7 +49,7 @@ inline bool exact_strict_local_response_binding_is_neutral(
 }
 
 inline bool exact_strict_local_response_path_byte_valid(char value) {
-    const u8 byte = static_cast<u8>(value);
+    const u8 byte = byte_value(value);
     return byte >= 0x21 && byte != 0x7f && value != '?' && value != '#' && value != ':' &&
            value != '*' && value != '$' && value != '{' && value != '}' && value != '\\';
 }

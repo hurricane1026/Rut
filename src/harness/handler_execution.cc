@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/jit/runtime_helpers.h"
+#include <utility>
 
 namespace rut::harness {
 namespace {
@@ -62,7 +63,7 @@ jit::HandlerResult HandlerExecution::invoke() {
 void HandlerExecution::apply_resume(const jit::HandlerResult& yielded,
                                     jit::YieldKind kind,
                                     i32 result) {
-    frame.context.resume_event_kind = static_cast<u32>(kind);
+    frame.context.resume_event_kind = std::to_underlying(kind);
     frame.context.resume_event_result = result;
     frame.context.state = yielded.next_state;
 }
@@ -154,7 +155,7 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
 
     while (result.action == jit::HandlerAction::Yield) {
         if (!publisher.emit(ObservationKind::HandlerYielded,
-                            static_cast<u64>(result.yield_kind),
+                            std::to_underlying(result.yield_kind),
                             result.yield_payload_u32()))
             return out;
 
@@ -301,7 +302,7 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
     out.terminal = result;
     out.has_terminal = true;
     if (!publisher.emit(ObservationKind::HandlerTerminated,
-                        static_cast<u64>(result.action),
+                        std::to_underlying(result.action),
                         result.action == jit::HandlerAction::ReturnStatus ? result.status_code
                                                                           : result.upstream_id))
         return out;

@@ -66,6 +66,7 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#include <utility>
 
 namespace rut {
 
@@ -89,7 +90,7 @@ inline bool redirect_references_valid(const rir::Module& mod) {
                 if (inst.op != rir::Opcode::RetRedirect) continue;
                 const i64 id = inst.imm.i32_val;
                 if (inst.operand_count != 0 || id <= 0 ||
-                    static_cast<u64>(id) > mod.redirect_policy_count ||
+                    id > range_int{mod.redirect_policy_count}.value() ||
                     !redirect_policy_spec_valid(mod.redirect_policies[id - 1]))
                     return false;
             }
@@ -994,7 +995,8 @@ inline bool populate_es256_configurations(RouteConfig& cfg, const rir::Module& m
             for (u32 ii = 0; ok && ii < block.inst_count; ++ii) {
                 const auto& inst = block.insts[ii];
                 if (inst.op != rir::Opcode::JsonOp ||
-                    inst.imm.i32_val != static_cast<i32>(json::Op::JwtVerifyEs256))
+                    inst.imm.i32_val !=
+                        range_int{std::to_underlying(json::Op::JwtVerifyEs256)}.value())
                     continue;
                 if (inst.operand_count != 2 || !fn.values ||
                     inst.operands[1].id >= fn.value_count) {

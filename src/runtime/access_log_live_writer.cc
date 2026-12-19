@@ -5,6 +5,7 @@
 #include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/write.h"
+#include <utility>
 
 #include <errno.h>
 #include <poll.h>
@@ -48,16 +49,23 @@ i32 create_notification(i32& write_fd) {
 }
 
 constexpr u64 encode_fatal(SourceLiveAccessLogFatalKind kind, u8 ring_index, i32 system_error) {
-    return static_cast<u64>(kind) | (static_cast<u64>(ring_index) << 8u) |
-           (static_cast<u64>(static_cast<u32>(system_error)) << 16u);
+    const auto kErrorBits = bounded_remainder<u64{1} << 32>(
+        (range_int{system_error} + range_constant<0x100000000LL>()).to_u64());
+    return range_int{std::to_underlying(kind)}.to_u64() | (range_int{ring_index}.to_u64() << 8u) |
+           kErrorBits.scaled_by<u64{1} << 16>().to_u64();
 }
 
 SourceLiveAccessLogFatal decode_fatal(u64 encoded) {
     if (encoded == 0u) return {};
     SourceLiveAccessLogFatal fatal{};
     fatal.kind = static_cast<SourceLiveAccessLogFatalKind>(encoded & 0xffu);
-    fatal.ring_index = static_cast<u8>((encoded >> 8u) & 0xffu);
-    fatal.system_error = static_cast<i32>(static_cast<u32>(encoded >> 16u));
+    fatal.ring_index = bounded_remainder<256>(encoded >> 8u).to<u8>();
+    const auto kErrorBits = bounded_remainder<u64{1} << 32>(encoded >> 16u);
+    fatal.system_error =
+        kErrorBits.value() <= INT32_MAX
+            ? kErrorBits.min(range_constant<INT32_MAX>()).to<int>()
+            : (kErrorBits.max(range_constant<0x80000000LL>()) - range_constant<0x100000000LL>())
+                  .to<int>();
     return fatal;
 }
 
@@ -125,33 +133,43 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
 
     for (u32 i = 0; i < ring_count; i++) {
         if (bindings[i].ring == nullptr)
-            return core::make_unexpected(SourceLiveAccessLogStartError{
-                SourceLiveAccessLogStartErrorKind::NullRing, static_cast<u8>(i), 0});
+            return core::make_unexpected(
+                SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::NullRing,
+                                              bounded_remainder<256>(i).to<u8>(),
+                                              0});
         for (u32 j = 0; j < i; j++) {
             if (bindings[i].ring == bindings[j].ring)
-                return core::make_unexpected(SourceLiveAccessLogStartError{
-                    SourceLiveAccessLogStartErrorKind::DuplicateRing, static_cast<u8>(i), 0});
+                return core::make_unexpected(
+                    SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::DuplicateRing,
+                                                  bounded_remainder<256>(i).to<u8>(),
+                                                  0});
         }
         if (!allow_unleased && bindings[i].lease == nullptr)
-            return core::make_unexpected(SourceLiveAccessLogStartError{
-                SourceLiveAccessLogStartErrorKind::NullLease, static_cast<u8>(i), 0});
+            return core::make_unexpected(
+                SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::NullLease,
+                                              bounded_remainder<256>(i).to<u8>(),
+                                              0});
         if (bindings[i].lease != nullptr) {
             for (u32 j = 0; j < i; j++) {
                 if (bindings[i].lease == bindings[j].lease)
                     return core::make_unexpected(SourceLiveAccessLogStartError{
-                        SourceLiveAccessLogStartErrorKind::DuplicateLease, static_cast<u8>(i), 0});
+                        SourceLiveAccessLogStartErrorKind::DuplicateLease,
+                        bounded_remainder<256>(i).to<u8>(),
+                        0});
             }
         }
         if (host_rings != nullptr) {
             if (host_rings[i] == nullptr ||
                 !host_rings[i]->binding_valid(bindings[i].ring, bindings[i].lease))
                 return core::make_unexpected(SourceLiveAccessLogStartError{
-                    SourceLiveAccessLogStartErrorKind::InvalidRingState, static_cast<u8>(i), 0});
+                    SourceLiveAccessLogStartErrorKind::InvalidRingState,
+                    bounded_remainder<256>(i).to<u8>(),
+                    0});
             for (u32 j = 0; j < i; j++) {
                 if (host_rings[i] == host_rings[j])
                     return core::make_unexpected(SourceLiveAccessLogStartError{
                         SourceLiveAccessLogStartErrorKind::InvalidRingState,
-                        static_cast<u8>(i),
+                        bounded_remainder<256>(i).to<u8>(),
                         0});
             }
         }
@@ -160,8 +178,10 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
         const u64 pending =
             wrap_seq<RingSeqTag>(published).distance_since(wrap_seq<RingSeqTag>(committed));
         if (pending > LiveAccessLogRing::kCapacity)
-            return core::make_unexpected(SourceLiveAccessLogStartError{
-                SourceLiveAccessLogStartErrorKind::InvalidRingState, static_cast<u8>(i), 0});
+            return core::make_unexpected(
+                SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::InvalidRingState,
+                                              bounded_remainder<256>(i).to<u8>(),
+                                              0});
     }
 
     ring_count_ = ring_count;
@@ -173,7 +193,9 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
         if (!bindings[i].lease->compare_exchange_strong(
                 expected, this, std::memory_order_acq_rel, std::memory_order_acquire)) {
             const SourceLiveAccessLogStartError error{
-                SourceLiveAccessLogStartErrorKind::LeaseConflict, static_cast<u8>(i), 0};
+                SourceLiveAccessLogStartErrorKind::LeaseConflict,
+                bounded_remainder<256>(i).to<u8>(),
+                0};
             release_ring_borrows();
             return core::make_unexpected(error);
         }
@@ -236,8 +258,9 @@ SourceLiveAccessLogNotifyStatus SourceLiveAccessLogSession::notify(u32 ring_inde
         if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             return SourceLiveAccessLogNotifyStatus::Coalesced;
         const i32 system_error = written < 0 ? errno : 0;
-        publish_fatal(
-            SourceLiveAccessLogFatalKind::Notify, static_cast<u8>(ring_index), system_error);
+        publish_fatal(SourceLiveAccessLogFatalKind::Notify,
+                      bounded_remainder<256>(ring_index).to<u8>(),
+                      system_error);
         return SourceLiveAccessLogNotifyStatus::Fatal;
     }
 }
@@ -307,8 +330,9 @@ void SourceLiveAccessLogSession::report_producer_fatal(SourceLiveAccessLogFatalK
     if (kind != SourceLiveAccessLogFatalKind::RingFull &&
         kind != SourceLiveAccessLogFatalKind::Protocol)
         kind = SourceLiveAccessLogFatalKind::Protocol;
-    const u8 bounded_index = ring_index < kSourceLiveAccessLogNoRing ? static_cast<u8>(ring_index)
-                                                                     : kSourceLiveAccessLogNoRing;
+    range_int<0, kSourceLiveAccessLogNoRing> bounded_ring;
+    const u8 bounded_index =
+        bounded_ring.try_set(ring_index) ? bounded_ring.to<u8>() : kSourceLiveAccessLogNoRing;
     publish_fatal(kind, bounded_index, system_error);
 }
 
@@ -375,8 +399,9 @@ bool SourceLiveAccessLogSession::service_round() {
         LiveAccessLogPeek peek = rings_[ring_index]->peek();
         if (!peek.valid) continue;
         if (peek.entry == nullptr) {
-            publish_writer_fatal(
-                SourceLiveAccessLogFatalKind::Protocol, static_cast<u8>(ring_index), 0);
+            publish_writer_fatal(SourceLiveAccessLogFatalKind::Protocol,
+                                 bounded_remainder<256>(ring_index).to<u8>(),
+                                 0);
             return progressed;
         }
         const u64 position = peek.position;
@@ -390,8 +415,9 @@ bool SourceLiveAccessLogSession::service_round() {
                 host_rings_[ring_index]->slots[position & SourceLiveAccessLogHostRing::kMask];
             if (slot.start_position != position ||
                 slot.record.record_schema != kAccessLogDownstreamHostRecordSchema) {
-                publish_writer_fatal(
-                    SourceLiveAccessLogFatalKind::Protocol, static_cast<u8>(ring_index), 0);
+                publish_writer_fatal(SourceLiveAccessLogFatalKind::Protocol,
+                                     bounded_remainder<256>(ring_index).to<u8>(),
+                                     0);
                 return progressed;
             }
             const AccessLogDownstreamHostRecord host_record = slot.record;
@@ -407,8 +433,9 @@ bool SourceLiveAccessLogSession::service_round() {
         // slot reusable by its producer.
         peek = {};
         if (line_length == 0u) {
-            publish_writer_fatal(
-                SourceLiveAccessLogFatalKind::Protocol, static_cast<u8>(ring_index), 0);
+            publish_writer_fatal(SourceLiveAccessLogFatalKind::Protocol,
+                                 bounded_remainder<256>(ring_index).to<u8>(),
+                                 0);
             return progressed;
         }
         if (!write_record(ring_index, position, line, line_length)) return progressed;
@@ -478,14 +505,15 @@ bool SourceLiveAccessLogSession::wait_output_writable(u32 ring_index) {
         const i32 result = ::poll(&output_event, 1u, -1);
         if (result < 0 && errno == EINTR) continue;
         if (result < 0) {
-            publish_writer_fatal(
-                SourceLiveAccessLogFatalKind::Poll, static_cast<u8>(ring_index), errno);
+            publish_writer_fatal(SourceLiveAccessLogFatalKind::Poll,
+                                 bounded_remainder<256>(ring_index).to<u8>(),
+                                 errno);
             return false;
         }
         if (result == 0) continue;
         if ((output_event.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
             publish_writer_fatal(
-                SourceLiveAccessLogFatalKind::Poll, static_cast<u8>(ring_index), 0);
+                SourceLiveAccessLogFatalKind::Poll, bounded_remainder<256>(ring_index).to<u8>(), 0);
             return false;
         }
         if ((output_event.revents & POLLOUT) != 0) return true;
@@ -564,7 +592,9 @@ void SourceLiveAccessLogSession::release_ring_borrows() {
             SourceLiveAccessLogSession* expected = this;
             if (!leases_[i]->compare_exchange_strong(
                     expected, nullptr, std::memory_order_release, std::memory_order_relaxed))
-                publish_fatal(SourceLiveAccessLogFatalKind::Protocol, static_cast<u8>(i), EPROTO);
+                publish_fatal(SourceLiveAccessLogFatalKind::Protocol,
+                              bounded_remainder<256>(i).to<u8>(),
+                              EPROTO);
         }
         leases_[i] = nullptr;
         rings_[i] = nullptr;

@@ -4,13 +4,14 @@
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/net_client.h"
+#include <utility>
 
 namespace rut::rir {
 inline bool is_net_call(const Instruction& inst) {
     return inst.op == Opcode::JsonOp &&
-           ((inst.imm.i32_val >= static_cast<i32>(json::Op::NetTcp) &&
-             inst.imm.i32_val <= static_cast<i32>(json::Op::NetClose)) ||
-            inst.imm.i32_val == static_cast<i32>(json::Op::NetRelease));
+           ((inst.imm.i32_val >= range_int{std::to_underlying(json::Op::NetTcp)}.value() &&
+             inst.imm.i32_val <= range_int{std::to_underlying(json::Op::NetClose)}.value()) ||
+            inst.imm.i32_val == range_int{std::to_underlying(json::Op::NetRelease)}.value());
 }
 inline bool is_http_call(const Instruction& inst) {
     return inst.op == Opcode::JsonOp &&
