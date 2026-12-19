@@ -2701,7 +2701,8 @@ extern "C" void rut_helper_uuid(
             int result = -1;
             return range_int{got}.to(&result) ? result : -1;
 #else
-        return getentropy(bytes, size) == 0 ? static_cast<i32>(size) : -1;
+            int result = -1;
+            return getentropy(bytes, size) == 0 && range_int{size}.to(&result) ? result : -1;
 #endif
         }))
         return;
