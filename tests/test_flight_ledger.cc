@@ -9,6 +9,18 @@
 
 #include <errno.h>
 
+namespace rut {
+struct FlightLedgerFixture {
+    template <typename Conn>
+    static void record_submission(Conn& conn, i64 count = 1) {
+        FlightLedger::record_submission(conn, count);
+    }
+    static bool record_connect(Connection& conn, u8 aux) {
+        return conn.connect_flight.record(1, aux);
+    }
+};
+}  // namespace rut
+
 using namespace rut;
 
 namespace {
@@ -207,10 +219,10 @@ TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_unde
         CompletionDispatch flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Recv});
         return FlightLedger::consume_completion(conn, flight.claim());
     };
-    FlightLedger::record_submission(conn, 0);
+    FlightLedgerFixture::record_submission(conn, 0);
     CHECK_EQ(conn.pending_ops, 0u);
-    FlightLedger::record_submission(conn);
-    FlightLedger::record_submission(conn, 2);
+    FlightLedgerFixture::record_submission(conn);
+    FlightLedgerFixture::record_submission(conn, 2);
     CHECK_EQ(conn.pending_ops, 3u);
     CHECK(complete());
     CHECK(complete());
@@ -224,7 +236,7 @@ TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_unde
 
 TEST(flight_ledger, same_dispatch_cannot_retire_two_operations) {
     Connection conn{};
-    FlightLedger::record_submission(conn, 2);
+    FlightLedgerFixture::record_submission(conn, 2);
     CompletionDispatch flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Send});
     CHECK(FlightLedger::consume_completion(conn, flight.claim()));
     CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
@@ -250,7 +262,7 @@ TEST(flight_ledger, invalid_completion_preserves_count) {
         Connection conn{};
         conn.id = 0;
         conn.recv_pause_cancel_pending = true;
-        FlightLedger::record_submission(conn);
+        FlightLedgerFixture::record_submission(conn);
         CompletionDispatch flight(event);
         CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
         CHECK_EQ(conn.pending_ops, 1u);
@@ -266,7 +278,7 @@ TEST(flight_ledger, recv_and_pause_claims_cannot_replay_across_dispatches) {
         conn.recv_pause_generation = 7;
         conn.recv_armed = true;
         conn.recv_pause_cancel_pending = true;
-        FlightLedger::record_submission(conn, 2);
+        FlightLedgerFixture::record_submission(conn, 2);
         IoEvent event{.conn_id = conn.id, .type = IoEventType::Recv};
         if (pause) {
             event.aux = kPauseCancelAux;
@@ -294,7 +306,7 @@ TEST(flight_ledger, recv_proof_preserves_identity_until_consumption) {
         conn.recv_pause_generation = 1;
         conn.recv_armed = true;
         conn.recv_pause_cancel_pending = true;
-        FlightLedger::record_submission(conn, 2);
+        FlightLedgerFixture::record_submission(conn, 2);
         IoEvent event{.conn_id = conn.id, .type = IoEventType::Recv};
         if (pause) {
             event.aux = kPauseCancelAux;
@@ -581,7 +593,7 @@ TEST(flight_ledger, recv_close_cancel_proof_requires_current_owner) {
         conn.recv_generation = 2;
         conn.recv_close_cancel_owned = stale;
         conn.recv_armed = true;
-        FlightLedger::record_submission(conn);
+        FlightLedgerFixture::record_submission(conn);
         IoEvent cancel{conn.id, 1, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux};
         cancel.non_upstream_generation = stale ? 1 : 2;
         CompletionDispatch flight(cancel);
@@ -937,9 +949,9 @@ TEST(flight_ledger, connect_proof_rechecks_generation_and_cancel_kind) {
     for (const bool stale : cases) {
         Connection conn{};
         conn.connect_flight_episode = 9;
-        REQUIRE(conn.connect_flight.record(1, 0));
-        REQUIRE(conn.connect_flight.record(1, kUpstreamCloseCancelAux));
-        FlightLedger::record_submission(conn, 2);
+        REQUIRE(FlightLedgerFixture::record_connect(conn, 0));
+        REQUIRE(FlightLedgerFixture::record_connect(conn, kUpstreamCloseCancelAux));
+        FlightLedgerFixture::record_submission(conn, 2);
         IoEvent event{conn.id,
                       -ENOENT,
                       0,

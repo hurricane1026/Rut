@@ -294,16 +294,7 @@ class UpstreamFlight {
         return 0;
     }
 
-public:
-    static constexpr UpstreamGeneration kMax = 0x1fffffffu;
-    [[nodiscard]] constexpr UpstreamGeneration generation() const { return state & kMax; }
-    [[nodiscard]] constexpr bool pending() const { return (state & ~kMax) != 0; }
-    [[nodiscard]] constexpr UpstreamGeneration next() const {
-        auto sequence = generation();
-        UpstreamGeneration result = 0;
-        if (pending() || !allocate_io_generation(sequence, result, kMax)) return 0;
-        return result;
-    }
+    friend struct FlightLedgerFixture;
     [[nodiscard]] constexpr bool record(UpstreamGeneration sequence, u8 aux) {
         if (sequence == 0 || !owner(aux)) return false;
         if (aux == 0) {
@@ -314,6 +305,17 @@ public:
             state |= owner(aux);
         }
         return true;
+    }
+
+public:
+    static constexpr UpstreamGeneration kMax = 0x1fffffffu;
+    [[nodiscard]] constexpr UpstreamGeneration generation() const { return state & kMax; }
+    [[nodiscard]] constexpr bool pending() const { return (state & ~kMax) != 0; }
+    [[nodiscard]] constexpr UpstreamGeneration next() const {
+        auto sequence = generation();
+        UpstreamGeneration result = 0;
+        if (pending() || !allocate_io_generation(sequence, result, kMax)) return 0;
+        return result;
     }
     [[nodiscard]] constexpr bool owns(UpstreamGeneration sequence, u8 aux) const {
         return sequence == generation() && (state & owner(aux)) != 0;

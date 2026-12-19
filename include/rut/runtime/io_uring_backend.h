@@ -287,17 +287,6 @@ struct IoUringBackend {
 
     [[nodiscard]] RecvSubmission submit_recv(Connection& conn, bool bounded, SqeLength available);
 
-    // Submit a multishot recv with provided buffer selection.
-    // No user buffer needed — kernel picks from provided ring.
-    // Returns false if SQ is full (no SQE submitted).
-    [[nodiscard]] bool add_recv(decltype(io_uring_sqe::fd) fd, TokenSlot conn_id);
-    // Bounded downstream one-shot receive. A selected buffer is returned before
-    // rearming; max_len limits the copy to current plaintext/ciphertext space.
-    // Uses the ordinary ring, retaining downstream terminal/cancel validation.
-    [[nodiscard]] bool add_recv_once(decltype(io_uring_sqe::fd) fd,
-                                     TokenSlot conn_id,
-                                     SqeLength max_len);
-
     enum class UpstreamRecvMode : u8 {
         Multishot,
         Bounded,
@@ -351,53 +340,6 @@ struct IoUringBackend {
                                                           const u8* buf RUT_ASYNC_RETAINED,
                                                           i64 len);
 
-    // Same as add_recv but encodes UpstreamRecv in user_data so dispatch
-    // can distinguish upstream vs client recv CQEs.
-    [[nodiscard]] bool add_recv_upstream(decltype(io_uring_sqe::fd) fd,
-                                         TokenSlot conn_id,
-                                         IoUpstreamEpisode upstream_episode = 1,
-                                         UpstreamGeneration sequence = 0);
-    // One-shot counterpart used by bounded HTTP/1 proxy profiles. It retains
-    // provided-buffer selection and episode fencing but deliberately omits
-    // IORING_RECV_MULTISHOT so each CQE is consumed before another upstream
-    // buffer can be selected. max_len bounds the selected-buffer copy to the
-    // current destination space; zero and values above upstream_once_max_len()
-    // are rejected. Selects from the dedicated large ring when registered.
-    [[nodiscard]] bool add_recv_upstream_once(decltype(io_uring_sqe::fd) fd,
-                                              TokenSlot conn_id,
-                                              IoUpstreamEpisode upstream_episode = 1,
-                                              SqeLength max_len = kProvidedBufSize,
-                                              UpstreamGeneration sequence = 0);
-    // Direct one-shot recv: IORING_OP_RECV straight into a caller-owned
-    // buffer region (sqe->addr/len), with no IOSQE_BUFFER_SELECT and no
-    // provided-buffer ring involved — the kernel writes the bytes exactly
-    // where dst points, so wait() commits them with no copy. Used only when
-    // the destination is a bulk relay buffer (SlicePool::kBulkSliceSize);
-    // ordinary slice-sized targets keep using the provided-buffer rings.
-    //
-    // Ownership contract: once this returns true, [dst, dst+len) is pinned —
-    // the caller must not free or rebind that memory (e.g. trade the bulk
-    // buffer back for a slice, or hand it to a different recv) until the
-    // CQE for this exact recv has been consumed by wait(). wait() tracks
-    // this per connection (Connection::upstream_recv_direct_armed) and
-    // clears it only when that terminal CQE is processed — see the
-    // rebinding guards in IoUringEventLoop (upgrade_upstream_recv_to_bulk,
-    // release_upstream_relay_slice, take_relay_recv_buffer).
-    //
-    // Never MSG_WAITALL: the recv completes as soon as any bytes are
-    // readable. Every caller needs each partial arrival as its own CQE —
-    // the streaming relay/pump paths forward it, and the response-read
-    // deadline refreshes its inactivity timer on it. A WAITALL recv hides
-    // every intermediate arrival, so an origin that trickles steadily (each
-    // gap under the timeout) but fills `len` more slowly than the timeout
-    // would be expired as idle.
-    [[nodiscard]] bool add_recv_upstream_direct(decltype(io_uring_sqe::fd) fd,
-                                                TokenSlot conn_id,
-                                                IoUpstreamEpisode upstream_episode,
-                                                u8* dst RUT_ASYNC_RETAINED,
-                                                SqeLength len,
-                                                UpstreamGeneration sequence = 0);
-
     // A one-shot relay poll or handler timeout owns exactly one completion.
     class RUT_CONSUMABLE(unknown) WaitSubmission {
         friend struct IoUringBackend;
@@ -429,16 +371,6 @@ struct IoUringBackend {
     };
 
     [[nodiscard]] WaitSubmission submit_relay_poll(Connection& conn, IoEventType type);
-
-    // Dedicated single submission point for the bounded explicit
-    // first-response deadline.  It intentionally does not inherit the ordinary
-    // recv path's idempotent/deferred-rearm semantics.
-    [[nodiscard]] bool add_first_response_recv(decltype(io_uring_sqe::fd) fd,
-                                               TokenSlot conn_id,
-                                               IoUpstreamEpisode upstream_episode,
-                                               bool separate_body_ring = false,
-                                               bool one_shot = false,
-                                               UpstreamGeneration sequence = 0);
 
     // A neutral episode identifies downstream pauses. Upstream pauses carry
     // the same nonzero episode as the receive target.
@@ -539,18 +471,6 @@ struct IoUringBackend {
     [[nodiscard]] CancelSubmission submit_close_cancels(Connection& conn,
                                                         bool idle_return_recv_draining);
 
-    // Exact-token cancel used by bounded upstream-episode retirement. The
-    // cancel's own CQE retains the selected operation type and is tagged
-    // separately from pause/rearm cancellation. Returns true only after the
-    // cancel SQE has actually been queued.
-    [[nodiscard]] bool cancel_retiring_upstream(TokenSlot conn_id,
-                                                IoEventType type,
-                                                IoUpstreamEpisode upstream_episode,
-                                                UpstreamGeneration sequence = 0);
-    bool cancel_retiring_upstream_recv(u32 conn_id, u32 upstream_episode) {
-        return cancel_retiring_upstream(conn_id, IoEventType::UpstreamRecv, upstream_episode);
-    }
-
     using SendGeneration =
         decltype(SendState::generation);  // RUT_32BIT: PROTOCOL io_uring send target.
     class RUT_CONSUMABLE(unknown) SendSubmission {
@@ -596,46 +516,6 @@ struct IoUringBackend {
                                              bool allow_sync,
                                              bool* completed_sync);
 
-    // Submit a send (or zero-copy send). more_follows adds MSG_MORE (also on
-    // any partial-send resubmission): the caller submits more of the same
-    // stream from this send's completion.
-    // Returns false if SQ is full (no SQE submitted).
-    [[nodiscard]] bool add_send(decltype(io_uring_sqe::fd) fd,
-                                i64 conn_id,
-                                const u8* buf RUT_ASYNC_RETAINED,
-                                i64 len,
-                                i64 generation = 0,
-                                bool more_follows = false,
-                                BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr);
-
-    // Send `len` bytes of `file_fd` starting at `file_off` with sendfile(2):
-    // page-cache pages go to the socket without a user-space copy. Writes
-    // what the socket takes right away, then continues on POLLOUT inside
-    // wait(); the Send completion reports the whole length, as add_send's
-    // does. Returns false when no SQE is available or sendfile fails outright.
-    // shutdown_when_done ends the write side as soon as the last byte is out
-    // (a closing connection's final chunk: the FIN follows the data at once,
-    // as nginx does); *wrote_all reports that sendfile took everything now.
-    // When it did, shutdown_when_done is false (a keep-alive body that
-    // finished in this one call), and the caller allows it
-    // (allow_sync_completion — see IoUringEventLoop::submit_send_file, which
-    // is the only decider: this is never inferred from nop_inject_result or
-    // any other backend state), no SQE is queued at all — there is nothing to
-    // complete through the ring, and the caller must account the send
-    // synchronously. Otherwise (shutdown_when_done, or allow_sync_completion
-    // is false because the caller is already inside a synchronous
-    // completion) this always queues an SQE: an injected NOP when
-    // nop_inject_result, otherwise the existing POLL_ADD path.
-    [[nodiscard]] bool add_send_file(decltype(io_uring_sqe::fd) fd,
-                                     i64 conn_id,
-                                     decltype(io_uring_sqe::fd) file_fd,
-                                     i64 file_off,
-                                     i64 len,
-                                     i64 generation = 0,
-                                     bool shutdown_when_done = false,
-                                     bool* wrote_all = nullptr,
-                                     bool allow_sync_completion = true);
-
     // Submit the currently staged SQ entries without waiting for a completion.
     // This is a bounded pressure-relief primitive: callers decide whether to
     // retry their failed operation, and must not loop here.  A sticky backend
@@ -661,41 +541,12 @@ struct IoUringBackend {
     }
 #endif
 
-    // Same as add_send but encodes UpstreamSend in user_data.
     // True when get_sqe() can hand out at least one more SQE.
     bool sq_has_room() const {
         const u32 tail = __atomic_load_n(sq_tail, __ATOMIC_RELAXED);
         const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_ACQUIRE)};
         return head.distance_to(tail) < sq_ring_entries;
     }
-
-    // Complete a downstream send the caller already started with a direct
-    // write of `written` bytes: a NOP injecting `len` when all bytes were
-    // written, else a Send of the remainder whose completion reports `len`.
-    [[nodiscard]] bool add_send_after_direct_write(
-        decltype(io_uring_sqe::fd) fd,
-        i64 conn_id,
-        const u8* buf RUT_ASYNC_RETAINED,
-        i64 len,
-        i64 written,
-        i64 generation,
-        BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr,
-        i64 extra_flags = 0);
-    [[nodiscard]] bool add_send_upstream(decltype(io_uring_sqe::fd) fd,
-                                         i64 conn_id,
-                                         const u8* buf RUT_ASYNC_RETAINED,
-                                         i64 len,
-                                         i64 upstream_episode = 1,
-                                         UpstreamGeneration sequence = 0);
-
-    // Submit a connect to upstream.
-    // Returns false if SQ is full (no SQE submitted).
-    [[nodiscard]] bool add_connect(decltype(io_uring_sqe::fd) fd,
-                                   i64 conn_id,
-                                   const void* addr,
-                                   i64 addr_len,
-                                   i64 upstream_episode = 1,
-                                   UpstreamGeneration sequence = 0);
 
     // Submit IORING_OP_TIMEOUT for a JIT handler yield. ms granularity —
     // the timespec storage lives on the Connection because the kernel
@@ -713,29 +564,6 @@ struct IoUringBackend {
                                  u32 deadline_generation,
                                  u32 upstream_episode);
     bool cancel_response_read_timer(u32 conn_id, Connection& conn);
-
-    // Cancel outstanding operations for a connection (by user_data match).
-    // Only submits cancel SQEs for op types actually in flight.
-    // Returns the number of cancel SQEs submitted (for pending_ops tracking).
-    [[nodiscard]] CancelCount cancel(decltype(io_uring_sqe::fd) fd,
-                                     TokenSlot conn_id,
-                                     bool recv_armed,
-                                     bool send_armed,
-                                     bool upstream_connect_armed,
-                                     bool upstream_recv_armed,
-                                     bool upstream_send_armed,
-                                     bool has_upstream,
-                                     IoUpstreamEpisode upstream_episode = 1,
-                                     bool yield_armed = false,
-                                     YieldTimerGeneration yield_timer_gen = 0,
-                                     u8* upstream_cancel_mask = nullptr,
-                                     bool* send_cancel_owned = nullptr,
-                                     IoRecvGeneration recv_generation = 0,
-                                     bool* recv_cancel_owned = nullptr,
-                                     YieldTimerGeneration* timer_cancel = nullptr,
-                                     UpstreamGeneration connect_generation = 0,
-                                     UpstreamGeneration send_generation = 0,
-                                     UpstreamGeneration upstream_recv_generation = 0);
 
     bool cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen);
 
@@ -802,6 +630,185 @@ struct IoUringBackend {
     u32 upstream_once_max_len() const {
         return large_buf_ring != nullptr ? kLargeProvidedBufSize : kProvidedBufSize;
     }
+
+    // These primitives queue connection operations without recording ownership.
+    // Production callers must consume the corresponding submit_* receipt.
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_RAW_URING)
+private:
+#endif
+    // Submit a multishot recv with provided buffer selection.
+    // No user buffer needed — kernel picks from provided ring.
+    // Returns false if SQ is full (no SQE submitted).
+    [[nodiscard]] bool add_recv(decltype(io_uring_sqe::fd) fd, TokenSlot conn_id);
+    // Bounded downstream one-shot receive. A selected buffer is returned before
+    // rearming; max_len limits the copy to current plaintext/ciphertext space.
+    // Uses the ordinary ring, retaining downstream terminal/cancel validation.
+    [[nodiscard]] bool add_recv_once(decltype(io_uring_sqe::fd) fd,
+                                     TokenSlot conn_id,
+                                     SqeLength max_len);
+
+    // Same as add_recv but encodes UpstreamRecv in user_data so dispatch
+    // can distinguish upstream vs client recv CQEs.
+    [[nodiscard]] bool add_recv_upstream(decltype(io_uring_sqe::fd) fd,
+                                         TokenSlot conn_id,
+                                         IoUpstreamEpisode upstream_episode = 1,
+                                         UpstreamGeneration sequence = 0);
+    // One-shot counterpart used by bounded HTTP/1 proxy profiles. It retains
+    // provided-buffer selection and episode fencing but deliberately omits
+    // IORING_RECV_MULTISHOT so each CQE is consumed before another upstream
+    // buffer can be selected. max_len bounds the selected-buffer copy to the
+    // current destination space; zero and values above upstream_once_max_len()
+    // are rejected. Selects from the dedicated large ring when registered.
+    [[nodiscard]] bool add_recv_upstream_once(decltype(io_uring_sqe::fd) fd,
+                                              TokenSlot conn_id,
+                                              IoUpstreamEpisode upstream_episode = 1,
+                                              SqeLength max_len = kProvidedBufSize,
+                                              UpstreamGeneration sequence = 0);
+    // Direct one-shot recv: IORING_OP_RECV straight into a caller-owned
+    // buffer region (sqe->addr/len), with no IOSQE_BUFFER_SELECT and no
+    // provided-buffer ring involved — the kernel writes the bytes exactly
+    // where dst points, so wait() commits them with no copy. Used only when
+    // the destination is a bulk relay buffer (SlicePool::kBulkSliceSize);
+    // ordinary slice-sized targets keep using the provided-buffer rings.
+    //
+    // Ownership contract: once this returns true, [dst, dst+len) is pinned —
+    // the caller must not free or rebind that memory (e.g. trade the bulk
+    // buffer back for a slice, or hand it to a different recv) until the
+    // CQE for this exact recv has been consumed by wait(). wait() tracks
+    // this per connection (Connection::upstream_recv_direct_armed) and
+    // clears it only when that terminal CQE is processed — see the
+    // rebinding guards in IoUringEventLoop (upgrade_upstream_recv_to_bulk,
+    // release_upstream_relay_slice, take_relay_recv_buffer).
+    //
+    // Never MSG_WAITALL: the recv completes as soon as any bytes are
+    // readable. Every caller needs each partial arrival as its own CQE —
+    // the streaming relay/pump paths forward it, and the response-read
+    // deadline refreshes its inactivity timer on it. A WAITALL recv hides
+    // every intermediate arrival, so an origin that trickles steadily (each
+    // gap under the timeout) but fills `len` more slowly than the timeout
+    // would be expired as idle.
+    [[nodiscard]] bool add_recv_upstream_direct(decltype(io_uring_sqe::fd) fd,
+                                                TokenSlot conn_id,
+                                                IoUpstreamEpisode upstream_episode,
+                                                u8* dst RUT_ASYNC_RETAINED,
+                                                SqeLength len,
+                                                UpstreamGeneration sequence = 0);
+
+    // Dedicated single submission point for the bounded explicit
+    // first-response deadline.  It intentionally does not inherit the ordinary
+    // recv path's idempotent/deferred-rearm semantics.
+    [[nodiscard]] bool add_first_response_recv(decltype(io_uring_sqe::fd) fd,
+                                               TokenSlot conn_id,
+                                               IoUpstreamEpisode upstream_episode,
+                                               bool separate_body_ring = false,
+                                               bool one_shot = false,
+                                               UpstreamGeneration sequence = 0);
+
+    // Exact-token cancel used by bounded upstream-episode retirement. The
+    // cancel's own CQE retains the selected operation type and is tagged
+    // separately from pause/rearm cancellation. Returns true only after the
+    // cancel SQE has actually been queued.
+    [[nodiscard]] bool cancel_retiring_upstream(TokenSlot conn_id,
+                                                IoEventType type,
+                                                IoUpstreamEpisode upstream_episode,
+                                                UpstreamGeneration sequence = 0);
+    [[nodiscard]] bool cancel_retiring_upstream_recv(TokenSlot conn_id,
+                                                     IoUpstreamEpisode upstream_episode) {
+        return cancel_retiring_upstream(conn_id, IoEventType::UpstreamRecv, upstream_episode);
+    }
+
+    // Submit a send (or zero-copy send). more_follows adds MSG_MORE (also on
+    // any partial-send resubmission): the caller submits more of the same
+    // stream from this send's completion.
+    // Returns false if SQ is full (no SQE submitted).
+    [[nodiscard]] bool add_send(decltype(io_uring_sqe::fd) fd,
+                                i64 conn_id,
+                                const u8* buf RUT_ASYNC_RETAINED,
+                                i64 len,
+                                i64 generation = 0,
+                                bool more_follows = false,
+                                BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr);
+
+    // Send `len` bytes of `file_fd` starting at `file_off` with sendfile(2):
+    // page-cache pages go to the socket without a user-space copy. Writes
+    // what the socket takes right away, then continues on POLLOUT inside
+    // wait(); the Send completion reports the whole length, as add_send's
+    // does. Returns false when no SQE is available or sendfile fails outright.
+    // shutdown_when_done ends the write side as soon as the last byte is out
+    // (a closing connection's final chunk: the FIN follows the data at once,
+    // as nginx does); *wrote_all reports that sendfile took everything now.
+    // When it did, shutdown_when_done is false (a keep-alive body that
+    // finished in this one call), and the caller allows it
+    // (allow_sync_completion — see IoUringEventLoop::submit_send_file, which
+    // is the only decider: this is never inferred from nop_inject_result or
+    // any other backend state), no SQE is queued at all — there is nothing to
+    // complete through the ring, and the caller must account the send
+    // synchronously. Otherwise (shutdown_when_done, or allow_sync_completion
+    // is false because the caller is already inside a synchronous
+    // completion) this always queues an SQE: an injected NOP when
+    // nop_inject_result, otherwise the existing POLL_ADD path.
+    [[nodiscard]] bool add_send_file(decltype(io_uring_sqe::fd) fd,
+                                     i64 conn_id,
+                                     decltype(io_uring_sqe::fd) file_fd,
+                                     i64 file_off,
+                                     i64 len,
+                                     i64 generation = 0,
+                                     bool shutdown_when_done = false,
+                                     bool* wrote_all = nullptr,
+                                     bool allow_sync_completion = true);
+
+    // Complete a downstream send the caller already started with a direct
+    // write of `written` bytes: a NOP injecting `len` when all bytes were
+    // written, else a Send of the remainder whose completion reports `len`.
+    [[nodiscard]] bool add_send_after_direct_write(
+        decltype(io_uring_sqe::fd) fd,
+        i64 conn_id,
+        const u8* buf RUT_ASYNC_RETAINED,
+        i64 len,
+        i64 written,
+        i64 generation,
+        BufferedSendVector* vector RUT_ASYNC_RETAINED = nullptr,
+        i64 extra_flags = 0);
+    // Same as add_send but encodes UpstreamSend in user_data.
+    [[nodiscard]] bool add_send_upstream(decltype(io_uring_sqe::fd) fd,
+                                         i64 conn_id,
+                                         const u8* buf RUT_ASYNC_RETAINED,
+                                         i64 len,
+                                         i64 upstream_episode = 1,
+                                         UpstreamGeneration sequence = 0);
+
+    // Submit a connect to upstream.
+    // Returns false if SQ is full (no SQE submitted).
+    [[nodiscard]] bool add_connect(decltype(io_uring_sqe::fd) fd,
+                                   i64 conn_id,
+                                   const void* addr,
+                                   i64 addr_len,
+                                   i64 upstream_episode = 1,
+                                   UpstreamGeneration sequence = 0);
+
+    // Cancel outstanding operations for a connection (by user_data match).
+    // Only submits cancel SQEs for op types actually in flight.
+    // Returns the number of cancel SQEs submitted (for pending_ops tracking).
+    [[nodiscard]] CancelCount cancel(decltype(io_uring_sqe::fd) fd,
+                                     TokenSlot conn_id,
+                                     bool recv_armed,
+                                     bool send_armed,
+                                     bool upstream_connect_armed,
+                                     bool upstream_recv_armed,
+                                     bool upstream_send_armed,
+                                     bool has_upstream,
+                                     IoUpstreamEpisode upstream_episode = 1,
+                                     bool yield_armed = false,
+                                     YieldTimerGeneration yield_timer_gen = 0,
+                                     u8* upstream_cancel_mask = nullptr,
+                                     bool* send_cancel_owned = nullptr,
+                                     IoRecvGeneration recv_generation = 0,
+                                     bool* recv_cancel_owned = nullptr,
+                                     YieldTimerGeneration* timer_cancel = nullptr,
+                                     UpstreamGeneration connect_generation = 0,
+                                     UpstreamGeneration send_generation = 0,
+                                     UpstreamGeneration upstream_recv_generation = 0);
+
 #ifdef RUT_TESTING
 public:
 #else
