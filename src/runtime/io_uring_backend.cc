@@ -713,6 +713,44 @@ void IoUringBackend::setup_extra_buf_ring(i64 count,
     *ring_out = ring;
 }
 
+// Own one selected CQE buffer only once the CQE will be consumed. A
+// deferred CQE retains its selection until the next harvest. No source
+// pointer escapes through the copy operations.
+class IoUringBackend::SelectedBuffer {
+    IoUringBackend& ring;
+    const decltype(IoEvent::buf_id) id;
+    const bool registered;
+
+public:
+    SelectedBuffer(IoUringBackend& backend, decltype(IoEvent::buf_id) buffer_id)
+        : ring(backend), id(buffer_id), registered(backend.provided_buffer_id_valid(id)) {}
+    SelectedBuffer(const SelectedBuffer&) = delete;
+    [[nodiscard]] SelectedBuffer& operator=(const SelectedBuffer&) = delete;
+    SelectedBuffer(SelectedBuffer&&) = delete;
+    [[nodiscard]] SelectedBuffer& operator=(SelectedBuffer&&) = delete;
+    ~SelectedBuffer() {
+        if (registered) ring.return_buffer(id);
+    }
+
+    [[nodiscard]] bool contains(i64 bytes) const {
+        return registered && bytes >= 0 &&
+               bytes <= range_int{ring.provided_buffer_size(id)}.value();
+    }
+
+    void copy_prefix(u8* destination, i64 bytes) const {
+        if (!contains(bytes)) RUT_TRAP("invalid provided buffer copy");
+        __builtin_memcpy(destination, ring.provided_buffer_data(id), bytes);
+    }
+
+    [[nodiscard]] bool append_overflow(Connection& conn, i64 prefix, i64 total) const {
+        if (!contains(total) || prefix < 0 || prefix > total) return false;
+        return conn.response_body_tail.append(*ring.response_pool,
+                                              ring.provided_buffer_data(id) + prefix,
+                                              total - prefix,
+                                              conn.buffered_response_bulk_after());
+    }
+};
+
 void IoUringBackend::return_buffer(u16 buf_id) {
     if (buf_id >= kLargeProvidedBufIdBase) {
         if (!provided_buffer_id_valid(buf_id)) return;
@@ -2397,7 +2435,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                         protocol_failure();
                         break;
                     }
-                    return_buffer(id);
+                    const SelectedBuffer discarded(*this, id);
                 }
                 ++head;
                 continue;
@@ -2417,7 +2455,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                     decltype(IoEvent::buf_id) id = 0;
                     if (!range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id))
                         RUT_TRAP("invalid buffer id");
-                    if (provided_buffer_id_valid(id)) return_buffer(id);
+                    const SelectedBuffer discarded(*this, id);
                 }
                 ++head;
                 continue;
@@ -2563,7 +2601,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             if (positive_downstream_recv) {
                 const u16 buf_id =
                     bounded_remainder<65536>(cqe->flags >> IORING_CQE_BUFFER_SHIFT).to<u16>();
-                return_buffer(buf_id);
+                const SelectedBuffer discarded(*this, buf_id);
             }
             if (deferred_downstream_recv.active) deferred_downstream_recv = {};
             ++head;
@@ -2610,7 +2648,10 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         // MUST return the buffer to the ring regardless of result or conn_id validity,
         // otherwise the provided buffer ring drains and recv stalls.
         if (cqe->flags & IORING_CQE_F_BUFFER) {
-            u16 buf_id = bounded_remainder<65536>(cqe->flags >> IORING_CQE_BUFFER_SHIFT).to<u16>();
+            decltype(IoEvent::buf_id) id = 0;
+            if (!range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id))
+                RUT_TRAP("invalid buffer id");
+            const SelectedBuffer selected(*this, id);
 
             // Append data into the appropriate recv buffer only on success + valid conn.
             // UpstreamRecv → upstream_recv_buf; Recv → recv_buf.
@@ -2652,12 +2693,12 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                         (!conn.upstream_recv_armed && !conn.upstream_recv_cancel_inflight);
                 }
             }
-            const bool valid_buffer_id = provided_buffer_id_valid(buf_id);
+            const bool valid_payload = selected.contains(cqe->res);
             const bool stale_downstream =
                 type == IoEventType::Recv &&
                 (conns == nullptr || conn_id >= max_conns || conns[conn_id].fd < 0);
             if (cqe->res > 0 && conn_id < max_conns && !stale_upstream && !stale_downstream &&
-                valid_buffer_id) {
+                valid_payload) {
                 const i64 nbytes = cqe->res;
                 // TLS client connections receive ciphertext: land it in
                 // tls_in_buf so the event-loop TLS layer can decrypt into
@@ -2666,7 +2707,6 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                                        ? conns[conn_id].upstream_recv_buf
                                    : conns[conn_id].tls_active ? conns[conn_id].tls_in_buf
                                                                : conns[conn_id].recv_buf;
-                const u8* src = provided_buffer_data(buf_id);
                 const i64 avail = target_buf.write_avail();
                 auto& conn = conns[conn_id];
                 const bool buffered_overflow =
@@ -2676,7 +2716,6 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                     (conn.response_body_tail.size != 0 || nbytes > avail);
                 bool deadline_copy_eligible =
                     type == IoEventType::UpstreamRecv && deadline_owner &&
-                    nbytes <= range_int{provided_buffer_size(buf_id)}.value() &&
                     (nbytes <= avail || buffered_overflow) &&
                     ((last_read_owner_valid && last_read_owner_head.distance_to(head.value) == 1 &&
                       cqe->user_data == last_read_owner_token) ||
@@ -2690,17 +2729,10 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                     // allocation leaves both buffers and the witness unchanged.
                     prefix_copy =
                         conn.response_body_tail.size == 0 ? (nbytes < avail ? nbytes : avail) : 0;
-                    const i64 overflow = nbytes - prefix_copy;
-                    deadline_copy_eligible =
-                        overflow == 0 ||
-                        conn.response_body_tail.append(*response_pool,
-                                                       src + prefix_copy,
-                                                       overflow,
-                                                       conn.buffered_response_bulk_after());
+                    deadline_copy_eligible = prefix_copy == nbytes ||
+                                             selected.append_overflow(conn, prefix_copy, nbytes);
                     if (deadline_copy_eligible && prefix_copy != 0) {
-                        __builtin_memcpy(target_buf.write_ptr(),
-                                         src,
-                                         range_int{prefix_copy}.max(range_constant<0>()).to_u64());
+                        selected.copy_prefix(target_buf.write_ptr(), prefix_copy);
                         target_buf.commit(prefix_copy);
                     }
                 }
@@ -2710,9 +2742,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 const i64 to_copy = deadline_owner ? (deadline_copy_eligible ? nbytes : 0)
                                                    : (nbytes < avail ? nbytes : avail);
                 if (to_copy > 0 && !buffered_overflow) {
-                    __builtin_memcpy(target_buf.write_ptr(),
-                                     src,
-                                     range_int{to_copy}.max(range_constant<0>()).to_u64());
+                    selected.copy_prefix(target_buf.write_ptr(), to_copy);
                     target_buf.commit(to_copy);
                 }
                 // Adjacent fragments only append bytes: dispatch has not run,
@@ -2751,7 +2781,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                     std::to_underlying(conns[conn_id].response_read_deadline_profile);
                 event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
                 if (!stale_upstream) buf_result = -ENOBUFS;
-            } else if (cqe->res > 0 && !valid_buffer_id) {
+            } else if (cqe->res > 0 && !valid_payload) {
                 buf_result = -ENOBUFS;
             }
             if (deadline_active && (stale_upstream || cqe->res == -ECANCELED || aux != 0)) {
@@ -2762,10 +2792,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 event.copy_deadline_method = conns[conn_id].response_read_deadline_method;
             }
 
-            // Always return the buffer, even on error
-            if (valid_buffer_id) return_buffer(buf_id);
-
-            // Emit event (buffer already returned, clear has_buf)
+            // The selection returns to its ring on scope exit, before dispatch.
             event.conn_id = conn_id;
             event.type = type;
             event.result = buf_result;

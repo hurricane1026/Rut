@@ -136,6 +136,15 @@ private:
     io_uring_sqe* sq_entries = nullptr;
     u32 sq_ring_entries = 0;
 
+    // Provided buffer ring
+    io_uring_buf_ring* buf_ring = nullptr;
+    MappedArray<u8> buf_base;  // kProvidedBufCount * kProvidedBufSize bytes
+
+    // Dedicated ring for bounded one-shot upstream recvs (kLargeBufGroupId).
+    // Optional: when registration fails those recvs use the ordinary ring.
+    io_uring_buf_ring* large_buf_ring = nullptr;
+    MappedArray<u8> large_buf_base;  // kLargeProvidedBufCount * kLargeProvidedBufSize bytes
+
     // CQ ring mapped memory
     u32* cq_head = nullptr;
     u32* cq_tail = nullptr;
@@ -160,15 +169,6 @@ public:
     // Kernel supports IORING_NOP_INJECT_RESULT (probed at init); required to
     // complete a send that was written directly in full.
     bool nop_inject_result = false;
-
-    // Provided buffer ring
-    io_uring_buf_ring* buf_ring = nullptr;
-    MappedArray<u8> buf_base;  // kProvidedBufCount * kProvidedBufSize bytes
-
-    // Dedicated ring for bounded one-shot upstream recvs (kLargeBufGroupId).
-    // Optional: when registration fails those recvs use the ordinary ring.
-    io_uring_buf_ring* large_buf_ring = nullptr;
-    MappedArray<u8> large_buf_base;  // kLargeProvidedBufCount * kLargeProvidedBufSize bytes
 
     // Listen socket
     i32 listen_fd = -1;
@@ -714,6 +714,12 @@ public:
     // Shutdown and unmap all resources.
     void shutdown() RUT_UNBORROWED(this);
 
+private:
+    class SelectedBuffer;
+
+#if defined(RUT_TESTING) || defined(RUT_TEST_RAW_URING) || defined(RUT_TEST_URING_DISPATCH)
+public:
+#endif
     // Return a provided buffer back to the ring after processing.
     void return_buffer(u16 buf_id);
 
@@ -724,7 +730,7 @@ public:
         range_int<kLargeProvidedBufIdBase,
                   __int128_t{kLargeProvidedBufIdBase} + __int128_t{kLargeProvidedBufCount}>;
     bool provided_buffer_id_valid(u16 buf_id) const {
-        if (buf_id < kProvidedBufCount) return true;
+        if (buf_id < kProvidedBufCount) return buf_ring != nullptr;
         if (large_buf_ring == nullptr) return false;
         LargeProvidedBufferId id;
         return id.try_set(buf_id);
@@ -742,6 +748,8 @@ public:
         const auto large_slot = id - range_constant<kLargeProvidedBufIdBase>();
         return large_buf_base.data() + large_slot.scaled_by<kLargeProvidedBufSize>().value();
     }
+
+public:
     // Largest length a bounded one-shot *provided-buffer* upstream recv may
     // request. A bulk-sized target instead uses add_recv_upstream_direct,
     // which has no ring-size ceiling beyond the destination's own capacity.

@@ -685,6 +685,8 @@ TEST(flight_ledger, live_ring_owns_storage_between_completion_readers) {
     auto& loop = *guard.loop;
     for (auto conflict : storage_conflicts) check_storage_trap(_tc, loop, conflict);
     loop.shutdown();
+    CHECK_FALSE(loop.backend.provided_buffer_id_valid(0));
+    CHECK_FALSE(loop.backend.provided_buffer_id_valid(kLargeProvidedBufIdBase));
     CHECK_EQ(loop.backend.cq_unharvested(), 0u);
     CHECK_FALSE(loop.has_ordinary_cq_work());
     CHECK_EQ(loop.backend.sq_available(), 0u);
@@ -1533,11 +1535,23 @@ TEST(flight_ledger, upstream_multishot_receive_fences_copy_and_rearm) {
     CHECK(conn->upstream_recv_armed);
     inject(first_token, 1, data | (3u << IORING_CQE_BUFFER_SHIFT));
     inject(first_token, 0, 0);
+    // A selected buffer is still owed on error or an impossible length.
+    // An unregistered id must never publish an extra ring entry.
+    inject(second, kProvidedBufSize + 1, data | (4u << IORING_CQE_BUFFER_SHIFT));
+    inject(second, -EIO, data | (5u << IORING_CQE_BUFFER_SHIFT));
+    inject(second, 1, data | (0xffffu << IORING_CQE_BUFFER_SHIFT));
+    REQUIRE_EQ(FlightLedgerFixture::harvest(*loop, events, 4), 3u);
+    CHECK_EQ(events[0].result, -ENOBUFS);
+    CHECK_EQ(events[1].result, -EIO);
+    CHECK_EQ(events[2].result, -ENOBUFS);
+    CHECK_FALSE(events[0].has_buf || events[1].has_buf || events[2].has_buf);
+    CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), before + 6u);
     inject(second, 0, 0);
     REQUIRE_EQ(FlightLedgerFixture::harvest(*loop, events, 4), 1u);
     CHECK_EQ(events[0].upstream_generation, 2u);
     CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
-    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), before + 4u);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), before + 6u);
     loop->dispatch(events[0]);
     loop->dispatch(events[0]);
     CHECK_EQ(conn->pending_ops, 0u);

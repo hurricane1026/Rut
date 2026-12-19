@@ -278,6 +278,14 @@ submission capacity both read as zero. The flight ledger tests exercise
 cursor wraparound and reject direct access to the mapping, cursors and
 scheduler helper in production builds.
 
+Both provided buffer rings and their backing arrays are private in production.
+Once harvest decides to consume a selected completion, a noncopyable,
+nonmovable `SelectedBuffer` returns the registered slot on scope exit, including
+stale completions and errors. A deferred completion keeps its slot until
+consumption. The guard exposes only bounded copying and response chain
+appends. Dispatch receives no pointer into either ring. The compile-failure
+suite rejects direct access to the guard, ring storage and recycling helpers.
+
 The production io_uring loop reuses a noncopyable `CompletionBatch` bound
 to that loop. A batch reserves the loop's completion queue from construction
 through destruction, including callbacks and gaps between waits. Reuse that

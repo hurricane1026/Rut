@@ -47,6 +47,7 @@ void bypass_storage_lifetime(rut::IoUringEventLoop& loop) {
     loop.backend.destroy_send_state_storage();
     (void)rut::IoUringBackend::SchedulerAccess::has_ordinary_work(
         loop.backend, [](auto, bool) { return false; });
+    (void)sizeof(rut::IoUringBackend::SelectedBuffer*);
     (void)loop.backend.drain_for_shutdown();
     (void)&rut::IoUringBackend::release_drained_storage;
     loop.release_deferred_epoch(loop.conns[0]);
@@ -392,6 +393,8 @@ set(raw_io_members
     add_send_upstream add_connect cancel wait harvest
     ring_fd sq_head sq_tail sq_flags sq_ring_mask sq_array sq_entries sq_ring_entries
     sq_ring_ptr sq_ring_sz sqes_ptr sqes_sz disable_full_sq_flush pending needs_drain
+    buf_ring buf_base large_buf_ring large_buf_base return_buffer
+    provided_buffer_data provided_buffer_size provided_buffer_id_valid setup_buf_ring setup_extra_buf_ring
     cq_head cq_tail cq_ring_mask cq_entries cq_ring_entries cq_ring_ptr cq_ring_sz publish_cq_head
     get_sqe get_sqe_flushing publish_sqe account_enter_result enter_pending
     probe_nop_inject_result submit_timer_read submit_background_timer_poll)
@@ -488,7 +491,7 @@ foreach(case_macro IN LISTS negative_cases)
     elseif(case_macro STREQUAL "BAD_BATCH_STORAGE")
         foreach(method IN ITEMS init_slot_storage destroy_slot_storage init_send_state_storage
                                 destroy_send_state_storage release_deferred_epoch init destroy
-                                drain_for_shutdown release_drained_storage has_ordinary_work)
+                                drain_for_shutdown release_drained_storage has_ordinary_work SelectedBuffer)
             if(NOT case_err MATCHES "'${method}' is a private member")
                 message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
             endif()
