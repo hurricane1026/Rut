@@ -184,7 +184,7 @@ static void write_u64(u64 val) {
     range_int<1, kFormatIntegerBufferSize + 1> length;
     if (!length.try_set(formatted.len.value())) return;
     char buf[kFormatIntegerBufferSize + 1];
-    __builtin_memcpy(buf, formatted.ptr, length.index());
+    __builtin_memcpy(buf, formatted.ptr, length.to_u64());
     buf[length.index()] = '\0';
     write_str(buf);
 }

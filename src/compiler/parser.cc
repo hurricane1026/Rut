@@ -2302,7 +2302,10 @@ struct Parser {
             if (!status) return core::make_unexpected(status.error());
             auto parsed = parse_status_i32(*status.value());
             if (!parsed) return core::make_unexpected(parsed.error());
-            stmt.status_code = parsed.value();
+            if (!range_int(parsed.value()).to(&stmt.status_code))
+                return frontend_error(FrontendError::InvalidStatusCode,
+                                      span_from(*status.value()),
+                                      status.value()->text);
             stmt.span = Span{start.start, status.value()->end, start.line, start.col};
             if (take(TokenType::Comma)) {
                 if (cur().type == TokenType::Ident && cur().text.eq({"b", 1}) &&
@@ -3617,7 +3620,10 @@ struct Parser {
                 if (!status) return core::make_unexpected(status.error());
                 auto parsed = parse_status_i32(*status.value());
                 if (!parsed) return core::make_unexpected(parsed.error());
-                stmt.status_code = parsed.value();
+                if (!range_int(parsed.value()).to(&stmt.status_code))
+                    return frontend_error(FrontendError::InvalidStatusCode,
+                                          span_from(*status.value()),
+                                          status.value()->text);
                 // Optional kwargs: `body: "<StringLit>"` and/or
                 // `headers: { "K": "V", ... }`. Any order, each at
                 // most once. An explicit empty dict (`headers: {}`) is
@@ -3749,7 +3755,10 @@ struct Parser {
             if (!status) return core::make_unexpected(status.error());
             auto parsed = parse_status_i32(*status.value());
             if (!parsed) return core::make_unexpected(parsed.error());
-            stmt.status_code = parsed.value();
+            if (!range_int(parsed.value()).to(&stmt.status_code))
+                return frontend_error(FrontendError::InvalidStatusCode,
+                                      span_from(*status.value()),
+                                      status.value()->text);
             stmt.span = Span{start.start, status.value()->end, start.line, start.col};
             return stmt;
         }
@@ -4047,7 +4056,8 @@ struct Parser {
             if (!parsed) return core::make_unexpected(parsed.error());
             const u32 kStatus = parsed.value().to<u32>();
             range_int<200, 600> status;
-            if (!status.try_set(kStatus) || PassiveHealthPolicy::contains(statuses, kStatus))
+            if (!status.try_set(kStatus) ||
+                PassiveHealthPolicy::contains(statuses, status.to<u16>()))
                 return frontend_error(
                     FrontendError::InvalidInteger, span_from(*literal.value()), name);
             const auto ordinal = status - range_constant<200>();

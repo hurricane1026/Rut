@@ -93,7 +93,7 @@ inline void h2_release_completed_jit_json(Connection& conn) {
     if (!out_len || !length.try_set(synth_len) || !capacity.try_set(out_cap) ||
         length.value() > capacity.value())
         return false;
-    __builtin_memmove(out, synth, length.index());
+    __builtin_memmove(out, synth, length.to_u64());
     const i64 header_end_wide = simd::find_header_end(out, length, range_constant<0>());
     range_int<0, __int128_t{UINT32_MAX} + 1> header_end;
     if (header_end_wide == 0 || !header_end.try_set(header_end_wide)) return false;
@@ -477,11 +477,11 @@ template <typename Loop>
         }
         if (body_len <= range_constant<sizeof(h2.jit_outbound_body)>().value()) {
             u8* storage = queued ? h2.jit_queued_body : h2.jit_outbound_body;
-            __builtin_memcpy(storage, body, body_len);
+            __builtin_memcpy(storage, body, length.to_u64());
             body = storage;
         } else {
             if (!body_lease) return false;
-            __builtin_memcpy(body_lease.data(), body, body_len);
+            __builtin_memcpy(body_lease.data(), body, length.to_u64());
             body = body_lease.data();
         }
     } else if (source == H2OutboundBodySource::ProxySynth) {
@@ -997,7 +997,7 @@ inline bool h2_finalize_synth_body(Http2Conn& h2) {
     const auto tail = (bounded_len - at).max(range_constant<0>());
     __builtin_memmove(buf + (at + ins).index(), buf + at.index(), tail.to_u64());
     __builtin_memcpy(buf + at.index(), kKey.ptr, kKeyLen.index());
-    __builtin_memcpy(buf + (at + kKeyLen).index(), digits.ptr, digit_count.index());
+    __builtin_memcpy(buf + (at + kKeyLen).index(), digits.ptr, digit_count.to_u64());
     __builtin_memcpy(buf + (at + kKeyLen + digit_count).index(), "\r\n", kCRLF.index());
     *len = new_len.value();
     return true;

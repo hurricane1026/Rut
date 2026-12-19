@@ -235,7 +235,15 @@ public:
     template <detail::RangeSource T>
         requires(Begin >= detail::kRangeSourceBegin<T> && End <= detail::kRangeSourceEnd<T>)
     [[nodiscard]] constexpr T to() const {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#endif
         return value_;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
     }
 
     // A narrower destination for a value whose range is known only at runtime.
@@ -246,7 +254,15 @@ public:
             if (value_ < detail::kRangeSourceBegin<T>) return false;
         if constexpr (End > detail::kRangeSourceEnd<T>)
             if (value_ >= detail::kRangeSourceEnd<T>) return false;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#endif
         *out = value_;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
         return true;
     }
 
@@ -260,7 +276,14 @@ public:
     [[nodiscard]] constexpr u64 to_u64() const
         requires(Begin >= 0)
     {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#endif
         return value_;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
     }
 
     // out must point to writable storage. Write only if the ABI type can hold the value.
@@ -272,7 +295,14 @@ public:
             constexpr i64 kMax = kLimit - 1;
             if (value_ < kMin || value_ > kMax) return false;
         }
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#endif
         *out = value_;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
         return true;
     }
 
@@ -284,7 +314,15 @@ public:
             if (value_ < 0) return false;
         if constexpr (End > kLimit)
             if (value_ >= kLimit) return false;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#endif
         *out = value_;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
         return true;
     }
 
@@ -357,7 +395,14 @@ range_int(T) -> range_int<detail::kRangeSourceBegin<T>, detail::kRangeSourceEnd<
 template <u64 Divisor>
     requires(Divisor > 0 && Divisor <= (u64{1} << 63))
 constexpr auto bounded_remainder(u64 value) {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#endif
     return range_int<0, Divisor>(detail::kRangeProof, value % Divisor);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 }
 
 // A positive runtime divisor keeps a full-u64 remainder inside its declared

@@ -85,7 +85,8 @@ struct Terminal {
         if (tcgetattr(STDIN_FILENO, &saved) != 0) return false;
         active = true;
         auto hidden = saved;
-        hidden.c_lflag &= ~(ECHO | ECHONL | ICANON);
+        constexpr auto kHiddenFlags = range_constant<ECHO | ECHONL | ICANON>().to<tcflag_t>();
+        hidden.c_lflag &= ~kHiddenFlags;
         hidden.c_cc[VMIN] = 1;
         hidden.c_cc[VTIME] = 0;
         return tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden) == 0;
@@ -151,7 +152,7 @@ bool read_password(Secret& password) {
                     continue;
                 }
                 if (terminal_control_key(terminal, VKILL, kByte)) {
-                    rut_crypto_clear_v1(password.data, entered.to_u64());
+                    rut_crypto_clear_v1(password.data, entered.to<rut_crypto_size_v1>());
                     entered = {};
                     continue;
                 }

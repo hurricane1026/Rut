@@ -312,7 +312,7 @@ constexpr Str kMatchI64Detail =
     lit_str("match on an i64 subject is not supported yet; compare with if/guard instead");
 
 static std::string str_to_std_string(Str s) {
-    return std::string(s.ptr, s.len.value());
+    return std::string(s.ptr, s.len.to_u64());
 }
 
 static Str stash_owned_string(std::deque<std::string>& store, const std::string& value) {
@@ -1635,7 +1635,7 @@ static u32 find_variant_index(const HirModule& mod, Str name) {
     if (!checked_index_range<HirModule::kMaxVariants>::try_make(mod.variants.len, &slots))
         return mod.variants.len;
     for (const auto slot : slots) {
-        if (mod.variants[slot.index()].name.eq(name)) return slot.index();
+        if (mod.variants[slot.index()].name.eq(name)) return slot.to<unsigned>();
     }
     return mod.variants.len;
 }
@@ -1645,7 +1645,7 @@ static u32 find_struct_index(const HirModule& mod, Str name) {
     if (!checked_index_range<HirModule::kMaxStructs>::try_make(mod.structs.len, &slots))
         return mod.structs.len;
     for (const auto slot : slots) {
-        if (mod.structs[slot.index()].name.eq(name)) return slot.index();
+        if (mod.structs[slot.index()].name.eq(name)) return slot.to<unsigned>();
     }
     return mod.structs.len;
 }
@@ -1655,7 +1655,7 @@ static u32 find_function_index(const HirModule& mod, Str name) {
     if (!checked_index_range<HirModule::kMaxFunctions>::try_make(mod.functions.len, &slots))
         return mod.functions.len;
     for (const auto slot : slots) {
-        if (mod.functions[slot.index()].name.eq(name)) return slot.index();
+        if (mod.functions[slot.index()].name.eq(name)) return slot.to<unsigned>();
     }
     return mod.functions.len;
 }
@@ -2064,7 +2064,7 @@ static u32 find_protocol_index(const HirModule& mod, Str name) {
     if (!checked_index_range<HirModule::kMaxProtocols>::try_make(mod.protocols.len, &slots))
         return mod.protocols.len;
     for (const auto slot : slots) {
-        if (mod.protocols[slot.index()].name.eq(name)) return slot.index();
+        if (mod.protocols[slot.index()].name.eq(name)) return slot.to<unsigned>();
     }
     return mod.protocols.len;
 }
@@ -4742,6 +4742,12 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 // form: `mask | bitwise.and(_, 3)`).
 static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
 
+[[nodiscard]] static __uint128_t i128_bits(__int128 value) {
+    __uint128_t bits = 0;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
 [[nodiscard]] static bool fold_bitwise_literal(
     HirExprKind kind, HirTypeKind type, __int128 a, __int128 n, __int128* out) {
     range_int<1, 129> width;
@@ -4749,27 +4755,28 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     __uint128_t bits;
     switch (kind) {
         case HirExprKind::BitAnd:
-            bits = a & n;
+            bits = i128_bits(a & n);
             break;
         case HirExprKind::BitOr:
-            bits = a | n;
+            bits = i128_bits(a | n);
             break;
         case HirExprKind::BitXor:
-            bits = a ^ n;
+            bits = i128_bits(a ^ n);
             break;
         default:
             if (n < 0 || n >= width.value()) {
-                bits = kind == HirExprKind::BitShl ? 0 : (a < 0 ? -1 : 0);
+                bits = kind == HirExprKind::BitShl ? __uint128_t{0}
+                                                   : (a < 0 ? ~__uint128_t{0} : __uint128_t{0});
             } else {
                 i64 native_distance = 0;
                 range_int<0, 128> distance;
                 if (!try_narrow_integer(n, &native_distance) || !distance.try_set(native_distance))
                     return false;
                 if (kind == HirExprKind::BitShl) {
-                    bits = a;
+                    bits = i128_bits(a);
                     bits = ModularBits{bits}.shift_left(distance).bits();
                 } else {
-                    bits = a >> distance.value();
+                    bits = i128_bits(a >> distance.value());
                 }
             }
             break;
@@ -4807,9 +4814,12 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         bound_pipe.field_inits.len = 0;
         pipe_lhs = &bound_pipe;
     }
+    unsigned checked_local_count = 0;
+    if (!range_int(local_count).to(&checked_local_count))
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     auto analyze_arg = [&](const AstExpr& arg) -> FrontendResult<HirExpr> {
         if (arg.kind != AstExprKind::Placeholder)
-            return analyze_expr(arg, route, mod, locals, local_count, binding);
+            return analyze_expr(arg, route, mod, locals, checked_local_count, binding);
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
@@ -5785,7 +5795,9 @@ static void install_arithmetic_facts(
                 headers[hi] = {hdr.key, hdr.value};
             }
             ordered.respond_response_headers = headers;
-            ordered.respond_response_header_count = guard.fail_term.response_headers.len;
+            if (!range_int(guard.fail_term.response_headers.len)
+                     .to(&ordered.respond_response_header_count))
+                return frontend_error(FrontendError::TooManyItems, guard.span);
         }
         value = ordered;
     }
@@ -5851,9 +5863,9 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
                                       expr.span,
                                       lit_str("String concatenation exceeds its byte budget"));
             std::string text(lhs->str_value.ptr ? lhs->str_value.ptr : "",
-                             lhs->str_value.len.value());
+                             lhs->str_value.len.to_u64());
             if (rhs->str_value.len.value())
-                text.append(rhs->str_value.ptr, rhs->str_value.len.value());
+                text.append(rhs->str_value.ptr, rhs->str_value.len.to_u64());
             auto owned = intern_analysis_string(mod, std::move(text));
             if (!owned) return core::make_unexpected(owned.error());
             HirExpr literal{};
@@ -9687,10 +9699,13 @@ struct LexicalCallArguments {
             lit_str("helper reads a route capture the attached route does not provide "
                     "(req.params)"));
     }
+    unsigned checked_binding_count = 0;
+    if (!range_int(generic_binding_count).to(&checked_binding_count))
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     HirExpr out =
-        apply_generic_binding_to_expr(expr, generic_bindings, generic_binding_count, &mod);
+        apply_generic_binding_to_expr(expr, generic_bindings, checked_binding_count, &mod);
     auto concretized =
-        concretize_named_instance_shape(&out, mod, generic_bindings, generic_binding_count);
+        concretize_named_instance_shape(&out, mod, generic_bindings, checked_binding_count);
     if (!concretized) return core::make_unexpected(concretized.error());
     out.lhs = nullptr;
     out.rhs = nullptr;
@@ -9787,7 +9802,7 @@ struct LexicalCallArguments {
         HirExpr arg = args[expr.local_index];
         arg.span = expr.span;
         auto concretized =
-            concretize_named_instance_shape(&arg, mod, generic_bindings, generic_binding_count);
+            concretize_named_instance_shape(&arg, mod, generic_bindings, checked_binding_count);
         if (!concretized) return core::make_unexpected(concretized.error());
         return arg;
     }
@@ -10116,9 +10131,10 @@ struct LexicalCallArguments {
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("String concatenation exceeds its byte budget"));
-            std::string text(lhs.str_value.ptr ? lhs.str_value.ptr : "", lhs.str_value.len.value());
+            std::string text(lhs.str_value.ptr ? lhs.str_value.ptr : "",
+                             lhs.str_value.len.to_u64());
             if (rhs.str_value.len.value())
-                text.append(rhs.str_value.ptr, rhs.str_value.len.value());
+                text.append(rhs.str_value.ptr, rhs.str_value.len.to_u64());
             auto owned = intern_analysis_string(mod, std::move(text));
             if (!owned) return core::make_unexpected(owned.error());
             out.kind = HirExprKind::StrLit;
@@ -12004,8 +12020,9 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                                 headers[hi] = {hdr.key, hdr.value};
                             }
                             ordered.respond_response_headers = headers;
-                            ordered.respond_response_header_count =
-                                guard.fail_term.response_headers.len;
+                            if (!range_int(guard.fail_term.response_headers.len)
+                                     .to(&ordered.respond_response_header_count))
+                                return frontend_error(FrontendError::TooManyItems, inner.span);
                         }
                         return finish_message_initializer(initializer_key, ordered, inner.span);
                     }
@@ -12467,7 +12484,7 @@ static FrontendResult<HirWsClosePolicy> analyze_message_close_policy(const AstEx
         if (reason->kind != HirExprKind::StrLit || reason->type != HirTypeKind::Str ||
             reason->str_value.len.value() > range_constant<kWsMaxCloseReasonBytes>().value() ||
             !utf8_valid(reinterpret_cast<const u8*>(reason->str_value.ptr),
-                        reason->str_value.len.value()))
+                        reason->str_value.len.to_u64()))
             return frontend_error(FrontendError::UnsupportedSyntax, call.args[1]->span);
         if (!route.exprs.push(reason.value()))
             return frontend_error(FrontendError::OutOfMemory, call.span);
@@ -12558,8 +12575,8 @@ static FrontendResult<Str> ws_json_append_path(Str source,
     if (path.len.value() == 0) return source;
     // An invalid relative pointer must fail rather than name a sibling.
     if (path.ptr[0] != '/') return path;
-    std::string combined(source.ptr, source.len.value());
-    combined.append(path.ptr, path.len.value());
+    std::string combined(source.ptr, source.len.to_u64());
+    combined.append(path.ptr, path.len.to_u64());
     return intern_analysis_string(mod, std::move(combined));
 }
 
@@ -12670,7 +12687,7 @@ static FrontendResult<void> analyze_message_text_parts(const AstExpr& expr,
         !extra.try_set(text.len.value()) || before + after + extra > kWsMaxMessageCapacity)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     auto& part = after_source ? suffix : prefix;
-    if (text.len.value() != 0) part.append(text.ptr, text.len.value());
+    if (text.len.value() != 0) part.append(text.ptr, text.len.to_u64());
     return {};
 }
 
@@ -12714,7 +12731,7 @@ static FrontendResult<HirWsTextRewrite> analyze_message_forward_payload(
         if (result.source != HirWsTextSource::MessageBytes)
             result.source = HirWsTextSource::LiteralBinary;
         const Str kBytes = bytes;
-        if (kBytes.len.value() != 0) prefix.assign(kBytes.ptr, kBytes.len.value());
+        if (kBytes.len.value() != 0) prefix.assign(kBytes.ptr, kBytes.len.to_u64());
     } else {
         auto parts = analyze_message_text_parts(*call.args[0],
                                                 route,
@@ -15180,7 +15197,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         // Retain it in the module before AST/import storage can disappear.
         std::string bytes;
         if (expr.str_value.len.value() != 0)
-            bytes.assign(expr.str_value.ptr, expr.str_value.len.value());
+            bytes.assign(expr.str_value.ptr, expr.str_value.len.to_u64());
         auto retained = intern_analysis_string(mod, std::move(bytes));
         if (!retained) return core::make_unexpected(retained.error());
         out.kind = HirExprKind::BytesLit;
@@ -17740,8 +17757,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                                                const HirExpr* first_arg_override,
                                                                i64 first_arg_guard_begin,
                                                                i64 first_arg_guard_end) {
+    unsigned checked_local_count = 0;
+    if (!range_int(local_count).to(&checked_local_count))
+        return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     if (expr.name.eq(lit_str("regexCapture")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail = lit_str(
             "regexCapture expects unwrapped str, literal RE2 regex (1...1024 bytes, at most 8 "
             "groups; "
@@ -17751,7 +17771,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             expr.args[1]->kind != AstExprKind::RegexLit ||
             expr.args[2]->kind != AstExprKind::IntLit)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        auto subject = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto subject =
+            analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         const i64 group = expr.args[2]->int_value;
         if (!subject || subject->type != HirTypeKind::Str || subject->may_nil ||
             subject->may_error || group < 0 || group > 8)
@@ -17775,13 +17796,14 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return out;
     }
     if ((expr.name.eq(lit_str("tcp")) || expr.name.eq(lit_str("udp"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail =
             lit_str("tcp/udp expects a fixed endpoint policy and literal timeoutMs (1...60000)");
         if (!route || route->is_timer || expr.args.len != 2 || pipe_lhs || first_arg_override)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        auto policy = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
-        auto timeout = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        auto policy = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
+        auto timeout =
+            analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
         const bool datagram = expr.name.eq(lit_str("udp"));
         NetEndpoint endpoint;
         if (!policy || !timeout || policy->kind != HirExprKind::StrLit ||
@@ -17799,7 +17821,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             route);
     }
     if (expr.name.eq(lit_str("netError")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (!route || route->is_timer || expr.args.len || pipe_lhs || first_arg_override)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         return make_json_op(json::Op::NetError,
@@ -17812,7 +17834,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             route);
     }
     if (expr.name.eq(lit_str("httpCall")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail = lit_str(
             "httpCall expects a fixed HTTPS policy, Json request and timeoutMs (1...60000)");
         if (!route || route->is_timer || expr.args.len != 3 || pipe_lhs || first_arg_override)
@@ -17821,7 +17843,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         for (u32 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            auto value =
+                analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, binding);
             if (!value) return core::make_unexpected(value.error());
             values[i] = value.value();
         }
@@ -17842,7 +17865,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             route);
     }
     if ((expr.name.eq(lit_str("jwtIssueRs256")) || expr.name.eq(lit_str("jwtReissueRs256"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail =
             lit_str("RS256 signing requires fixed policy, unwrapped input and timeoutMs");
         if (!route || route->is_timer || expr.args.len != 3 || pipe_lhs || first_arg_override)
@@ -17851,7 +17874,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         for (i64 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            auto value =
+                analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, binding);
             if (!value) return core::make_unexpected(value.error());
             values[i] = value.value();
         }
@@ -17874,7 +17898,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
     if ((expr.name.eq(lit_str("passwordVerifyHeader")) ||
          expr.name.eq(lit_str("forwardAuthHeader"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto kDetail = lit_str(
             "asynchronous auth requires the first route let, fixed header/policy/timeoutMs, and "
             "no explicit wait");
@@ -17885,7 +17909,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         for (u32 i = 0; i < 3; ++i) {
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, nullptr);
+            auto value =
+                analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, nullptr);
             if (!value) return core::make_unexpected(value.error());
             values[i] = value.value();
         }
@@ -17919,7 +17944,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             route);
     }
     if (expr.name.eq(lit_str("uuid")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 0 || pipe_lhs != nullptr || first_arg_override != nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
@@ -17940,7 +17965,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return out;
     }
     if (expr.name.eq(lit_str("randomBytes")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str("randomBytes expects one unwrapped i32 length");
         if (pipe_lhs != nullptr || first_arg_override != nullptr || expr.args.len != 1 ||
             expr.args[0] == nullptr)
@@ -17957,7 +17982,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 expr.span,
                 lit_str("randomBytes() currently requires a direct route let initializer; "
                         "bind its result before guard let"));
-        auto count = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto count = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         if (!count) return core::make_unexpected(count.error());
         if (integer_bits(count->type) && count->type != HirTypeKind::I32) {
             auto converted = convert_integer(count.value(), HirTypeKind::I32, *route);
@@ -17976,14 +18001,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return out;
     }
     if (expr.name.eq(lit_str("json")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("json"))) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, lit_str("json"))) {
         if (pipe_lhs != nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("use json(value) directly"));
-        return analyze_json_call(expr, lit_str("encode"), route, mod, locals, local_count, binding);
+        return analyze_json_call(
+            expr, lit_str("encode"), route, mod, locals, checked_local_count, binding);
     }
     if (expr.name.eq(lit_str("env")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("env"))) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, lit_str("env"))) {
         if (pipe_lhs != nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, expr.span, lit_str("use env(name) directly"));
@@ -18025,14 +18051,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return out;
     }
     if (expr.name.eq(lit_str("jwtVerifyRs256")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("jwtVerifyRs256"))) {
+        !user_bound_ident_name(
+            mod, locals, checked_local_count, binding, lit_str("jwtVerifyRs256"))) {
         if (pipe_lhs || expr.args.len != 2)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   lit_str("use jwtVerifyRs256(token, policy) directly"));
-        auto token = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto token = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         if (!token) return token;
-        auto policy = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        auto policy = analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
         if (!policy) return policy;
         if (token->type != HirTypeKind::Str || token->may_nil || token->may_error ||
             policy->type != HirTypeKind::Str || policy->may_nil || policy->may_error)
@@ -18048,19 +18075,21 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                       expr.span,
                                       route);
         if (!operation) return operation;
-        auto normalized = normalize_rs256_policy(operation.value(), route, locals, local_count);
+        auto normalized =
+            normalize_rs256_policy(operation.value(), route, locals, checked_local_count);
         if (!normalized) return core::make_unexpected(normalized.error());
         return operation;
     }
     if (expr.name.eq(lit_str("jwtVerifyEs256")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("jwtVerifyEs256"))) {
+        !user_bound_ident_name(
+            mod, locals, checked_local_count, binding, lit_str("jwtVerifyEs256"))) {
         if (pipe_lhs || expr.args.len != 2)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   lit_str("use jwtVerifyEs256(token, policy) directly"));
-        auto token = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto token = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         if (!token) return token;
-        auto policy = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        auto policy = analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
         if (!policy) return policy;
         if (token->type != HirTypeKind::Str || token->may_nil || token->may_error ||
             policy->type != HirTypeKind::Str || policy->may_nil || policy->may_error)
@@ -18076,12 +18105,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                       expr.span,
                                       route);
         if (!operation) return operation;
-        auto normalized = normalize_es256_policy(operation.value(), route, locals, local_count);
+        auto normalized =
+            normalize_es256_policy(operation.value(), route, locals, checked_local_count);
         if (!normalized) return core::make_unexpected(normalized.error());
         return operation;
     }
     if (expr.name.eq(lit_str("jwtDecode")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("jwtDecode"))) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, lit_str("jwtDecode"))) {
         if (pipe_lhs != nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
@@ -18091,9 +18121,9 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 FrontendError::UnsupportedSyntax,
                 expr.span,
                 lit_str("jwtDecode expects token, secret, and optional algorithm"));
-        auto token = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto token = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         if (!token) return token;
-        auto secret = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        auto secret = analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
         if (!secret) return secret;
         if (token->type != HirTypeKind::Str || token->may_nil || token->may_error ||
             secret->type != HirTypeKind::Str || secret->may_nil || secret->may_error)
@@ -18103,7 +18133,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 lit_str("jwtDecode requires unwrapped str token and secret values"));
         HirExpr algorithm{};
         if (expr.args.len == 3) {
-            auto analyzed = analyze_expr(*expr.args[2], route, mod, locals, local_count, binding);
+            auto analyzed =
+                analyze_expr(*expr.args[2], route, mod, locals, checked_local_count, binding);
             if (!analyzed) return analyzed;
             if (analyzed->type != HirTypeKind::Str || analyzed->may_nil || analyzed->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -18128,7 +18159,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             route);
     }
     if (expr.name.eq(lit_str("jwtIssueHs256")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "jwtIssueHs256 expects subject, issuer, audience, key as unwrapped str values and "
             "ttl as i32");
@@ -18144,7 +18175,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (argument == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             slot.at(guard_begin) = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*argument, route, mod, locals, local_count, binding);
+            auto value = analyze_expr(*argument, route, mod, locals, checked_local_count, binding);
             if (!value) return value;
             slot.at(guard_end) = checked_guard_count(route->guards.len);
             const bool is_ttl = slot == 4;
@@ -18182,7 +18213,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         return out;
     }
     if (expr.name.eq(lit_str("jwtIssueHs256WithId")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "jwtIssueHs256WithId expects subject, issuer, audience, token ID and key as "
             "unwrapped str values and ttl as i32");
@@ -18198,7 +18229,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (argument == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             slot.at(guard_begin) = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*argument, route, mod, locals, local_count, binding);
+            auto value = analyze_expr(*argument, route, mod, locals, checked_local_count, binding);
             if (!value) return value;
             slot.at(guard_end) = checked_guard_count(route->guards.len);
             const bool is_ttl = slot == 5;
@@ -18237,7 +18268,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("jwtIssueHs256WithIdAndScope")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "jwtIssueHs256WithIdAndScope expects subject, issuer, audience, token ID, scope and "
             "key as unwrapped str values and ttl as i32");
@@ -18253,7 +18284,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (argument == nullptr)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             slot.at(guard_begin) = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*argument, route, mod, locals, local_count, binding);
+            auto value = analyze_expr(*argument, route, mod, locals, checked_local_count, binding);
             if (!value) return value;
             slot.at(guard_end) = checked_guard_count(route->guards.len);
             const bool is_ttl = slot == 6;
@@ -18317,7 +18348,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     bool pipe_prebound = false;
     auto analyze_builtin_arg = [&](const AstExpr& arg) -> FrontendResult<HirExpr> {
         if (arg.kind != AstExprKind::Placeholder)
-            return analyze_expr(arg, route, mod, locals, local_count, binding);
+            return analyze_expr(arg, route, mod, locals, checked_local_count, binding);
         if (pipe_lhs == nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, arg.span, lit_str("placeholder outside pipe"));
@@ -18434,7 +18465,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     // Header mutators update its bounded literal field list and `return resp`
     // folds the result into the existing ReturnStatus metadata path.
     if (expr.name.eq({"response", 8}) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, {"response", 8})) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, {"response", 8})) {
         if (pipe_lhs != nullptr || first_arg_override != nullptr || expr.args.len != 1 ||
             expr.args[0] == nullptr || expr.args[0]->kind != AstExprKind::IntLit ||
             expr.args[0]->int_value < 100 || expr.args[0]->int_value > 599)
@@ -18796,7 +18827,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         };
         for (const auto& builtin : kHashes) {
             if (!expr.name.eq(builtin.name) ||
-                user_bound_ident_name(mod, locals, local_count, binding, expr.name))
+                user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name))
                 continue;
             constexpr Str kDetail = lit_str(
                 "hash expects one unwrapped str; HMAC expects key, data as two unwrapped str "
@@ -18829,7 +18860,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
 
     if ((expr.name.eq(lit_str("httpTokenListAllows")) ||
          expr.name.eq(lit_str("httpOriginListAllows"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail =
             lit_str("HTTP list matching expects two unwrapped str values and a bool");
         if (expr.args.len != 3)
@@ -18861,7 +18892,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("hmacSha256Matches")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "hmacSha256Matches expects message, key, signature and optional prefix as unwrapped "
             "str values");
@@ -18902,7 +18933,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("standardWebhookValid")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "standardWebhookValid expects id, timestamp, signature, body and rawKey as unwrapped "
             "str values");
@@ -18933,7 +18964,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("signedRequestHmacSha256Matches")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "signedRequestHmacSha256Matches expects method, target, authorization, date, digest, "
             "body, keyId, and key as unwrapped values");
@@ -18966,7 +18997,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if ((expr.name.eq(lit_str("oauthPkceS256")) || expr.name.eq(lit_str("oauthFormComponent"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         auto value = analyze_builtin_arg(*expr.args[0]);
@@ -18980,7 +19011,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("oauthClientBasicAuthorization")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 2)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[2]{};
@@ -19008,7 +19039,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
          expr.name.eq(lit_str("oauthIntrospectionValid")) ||
          expr.name.eq(lit_str("oauthClientCredentialsRequest")) ||
          expr.name.eq(lit_str("oauthTokenExchangeRequest"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         const bool kScoped = expr.name.eq(lit_str("oauthClientCredentialsRequest"));
         const bool kExchange = expr.name.eq(lit_str("oauthTokenExchangeRequest"));
         const bool kResource = kScoped && expr.args.len == 3;
@@ -19049,7 +19080,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
          expr.name.eq(lit_str("consumerAuthenticateQuery")) ||
          expr.name.eq(lit_str("consumerAuthenticateForm")) ||
          expr.name.eq(lit_str("consumerAuthenticateMtls"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         const bool kMtls = expr.name.eq(lit_str("consumerAuthenticateMtls"));
         if (expr.args.len != (kMtls ? 1u : 3u))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -19079,14 +19110,14 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                       route);
         if (!operation) return operation;
         auto normalized =
-            normalize_consumer_registry(operation.value(), route, locals, local_count);
+            normalize_consumer_registry(operation.value(), route, locals, checked_local_count);
         if (!normalized) return core::make_unexpected(normalized.error());
         return operation;
     }
 
     if ((expr.name.eq(lit_str("jwtHasScope")) || expr.name.eq(lit_str("jwtHasAllScopes")) ||
          expr.name.eq(lit_str("jwtHasAnyScope"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[2]{};
@@ -19112,7 +19143,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("jwtHasGroup")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[2]{};
@@ -19136,7 +19167,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("jwtCertificateBound")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         HirExpr values[2]{};
@@ -19160,7 +19191,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("sha256HexFormatValid")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 1 || expr.args[0] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         auto value = analyze_builtin_arg(*expr.args[0]);
@@ -19178,7 +19209,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("jwtClaimsValid")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 3 || expr.args[0] == nullptr || expr.args[1] == nullptr ||
             expr.args[2] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
@@ -19203,7 +19234,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("jwtClaimsValidWithLifetime")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str(
             "jwtClaimsValidWithLifetime expects Json, issuer, audience, maxAge i64, and "
             "maxLifetime i64 as unwrapped values");
@@ -19238,7 +19269,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("bearerToken")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 1 || expr.args[0] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, expr.name);
         auto source = analyze_builtin_arg(*expr.args[0]);
@@ -19256,7 +19287,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if ((expr.name.eq({"fnv32", 5}) || expr.name.eq({"fnv64", 5})) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str("fnv32/fnv64 expects one unwrapped str");
         if (expr.args.len != 1 || expr.args[0] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -19276,7 +19307,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq({"ipInCidr", 8}) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str("ipInCidr expects an unwrapped IP and an unwrapped str");
         if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -19304,7 +19335,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     HirExpr pipe_value{};
     if ((expr.name.eq({"constantTimeEqual", 17}) || expr.name.eq({"bearerMatches", 13}) ||
          expr.name.eq({"basicMatches", 12})) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str("constantTimeEqual expects two unwrapped str values");
         if (expr.args.len != 2 || expr.args[0] == nullptr || expr.args[1] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -19337,7 +19368,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         const bool is_max = expr.name.eq({"max", 3});
         const bool is_min = expr.name.eq({"min", 3});
         if ((is_max || is_min) &&
-            !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+            !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
             // As a pipe stage the piped value must land in an explicit
             // placeholder — `x | max(1, 2)` would otherwise silently drop x.
             if (pipe_lhs != nullptr) {
@@ -19428,13 +19459,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if ((expr.name.eq(lit_str("formatInt")) || expr.name.eq(lit_str("Bytes"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         const bool kBytes = expr.name.eq(lit_str("Bytes"));
         constexpr auto kDetail = lit_str(
             "formatInt expects one unwrapped integer; Bytes expects one unwrapped str or Bytes");
         if (!route || pipe_lhs || first_arg_override || expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-        auto value = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto value = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         if (!value) return core::make_unexpected(value.error());
         if (!kBytes && value->checked_arithmetic && value->checked_arithmetic_safe &&
             value->tuple_len == 2 && integer_bits(value->tuple_types[0])) {
@@ -19469,7 +19500,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("concatBytes")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto kDetail =
             lit_str("concatBytes expects two unwrapped Bytes and an i32 byte limit");
         if (!route || pipe_lhs || first_arg_override || expr.args.len != 3)
@@ -19481,7 +19512,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (!expr.args[i])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
             guard_begin[i] = checked_guard_count(route->guards.len);
-            auto value = analyze_expr(*expr.args[i], route, mod, locals, local_count, binding);
+            auto value =
+                analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, binding);
             if (!value) return core::make_unexpected(value.error());
             guard_end[i] = checked_guard_count(route->guards.len);
             if (i == 2 && value->type == HirTypeKind::Int) {
@@ -19512,7 +19544,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if (expr.name.eq(lit_str("collectBytes")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto kDetail = lit_str(
             "collectBytes expects Bytes, state, literal limit 1...64, and a synchronous named step "
             "returning (State, Item, bool)?");
@@ -19522,10 +19554,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             expr.args[2]->int_value > 64 || expr.args[3]->kind != AstExprKind::Ident)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         const auto guard_begin = checked_guard_count(route->guards.len);
-        auto input = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        auto input = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
         if (!input) return core::make_unexpected(input.error());
         const auto input_guard_end = checked_guard_count(route->guards.len);
-        auto initial = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        auto initial =
+            analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
         if (!initial) return core::make_unexpected(initial.error());
         const auto initial_guard_end = checked_guard_count(route->guards.len);
         for (i64 i = 0; i < local_count; ++i)
@@ -19735,7 +19768,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
 
     if ((expr.name.eq(lit_str("upper")) || expr.name.eq(lit_str("lower")) ||
          expr.name.eq(lit_str("trim")) || expr.name.eq(lit_str("replace"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len == 0 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         auto text = first_arg_override ? FrontendResult<HirExpr>(*first_arg_override)
@@ -19749,11 +19782,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             if (!method.args.push(expr.args[i]))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
         return analyze_method_call_expr(
-            method, route, mod, locals, local_count, binding, &text.value(), pipe_lhs);
+            method, route, mod, locals, checked_local_count, binding, &text.value(), pipe_lhs);
     }
 
     if (expr.name.eq(lit_str("split")) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 2 || !expr.args[0] || !expr.args[1])
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
@@ -19767,7 +19800,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
 
     if ((expr.name.eq(lit_str("parseInt")) || expr.name.eq(lit_str("parseInt64"))) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail = lit_str("parseInt/parseInt64 expects one unwrapped str or Bytes");
         if (!route || expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
@@ -19930,7 +19963,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
 
     const auto target_integer = integer_type_named(expr.name);
     if (integer_bits(target_integer) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, expr.name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (expr.args.len != 1 || !expr.args[0])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64ArgDetail);
         const auto guard_begin = checked_guard_count(route->guards.len);
@@ -19974,7 +20007,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     const Str callee_name = resolve_alias_target_leaf(mod, expr.name);
     u32 fn_index = find_function_index(mod, callee_name);
     if (fn_index == mod.functions.len && is_crypto_system_export(callee_name) &&
-        !user_bound_ident_name(mod, locals, local_count, binding, callee_name)) {
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, callee_name)) {
         for (u32 i = 0; i < mod.imports.len; ++i) {
             if (!mod.imports[i].is_system_crypto) continue;
             const Str generated =
@@ -20383,7 +20416,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 [&](const AstExpr& arg_expr) -> FrontendResult<HirExpr> {
                 const bool saved_allow_respond_effects = route->allow_respond_effects;
                 route->allow_respond_effects = false;
-                auto result = analyze_expr(arg_expr, route, mod, locals, local_count, binding);
+                auto result =
+                    analyze_expr(arg_expr, route, mod, locals, checked_local_count, binding);
                 route->allow_respond_effects = saved_allow_respond_effects;
                 return result;
             };
@@ -20553,7 +20587,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         } else if (first_arg_override != nullptr && param_index == 0) {
             analyzed_args[param_index] = *first_arg_override;
         } else {
-            auto arg = analyze_expr(arg_expr, route, mod, locals, local_count, binding);
+            auto arg = analyze_expr(arg_expr, route, mod, locals, checked_local_count, binding);
             if (!arg) return core::make_unexpected(arg.error());
             if (arg->may_nil || arg->may_error)
                 return fail_call(expr.args[i]->span, "arg has nil or error", nullptr);
@@ -23004,6 +23038,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
     i64 local_count,
     const MatchPayloadBinding* binding,
     bool allow_loop_exit) {
+    unsigned checked_local_count = 0;
+    if (!range_int(local_count).to(&checked_local_count))
+        return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     if (stmt.kind == AstStmtKind::Block) {
         FixedVec<HirLocal, HirRoute::kMaxLocals> scoped_locals;
         auto seeded_block = seed_scoped_locals(locals, local_count, &scoped_locals, stmt.span);
@@ -23163,7 +23200,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                            route,
                                            mod,
                                            locals,
-                                           local_count,
+                                           checked_local_count,
                                            binding,
                                            /*binds_value=*/true,
                                            /*is_match_guard=*/false);
@@ -23174,7 +23211,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (cond_expr.kind == HirExprKind::HasValue && cond_expr.lhs != nullptr) {
                     bound_value = *cond_expr.lhs;
                 } else {
-                    auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                    auto bound =
+                        analyze_expr(stmt.expr, route, mod, locals, checked_local_count, binding);
                     if (!bound) return core::make_unexpected(bound.error());
                     bound_value = bound.value();
                 }
@@ -23204,23 +23242,25 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 }
             }
         } else {
-            auto cond = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+            auto cond = analyze_expr(stmt.expr, route, mod, locals, checked_local_count, binding);
             if (!cond) return core::make_unexpected(cond.error());
             if (cond->type != HirTypeKind::Bool)
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
             cond_expr = cond.value();
         }
         body->cond = cond_expr;
-        auto then_term = analyze_term(*stmt.then_stmt, mod, route, locals, local_count, binding);
+        auto then_term =
+            analyze_term(*stmt.then_stmt, mod, route, locals, checked_local_count, binding);
         if (!then_term) return core::make_unexpected(then_term.error());
-        auto else_term = analyze_term(*stmt.else_stmt, mod, route, locals, local_count, binding);
+        auto else_term =
+            analyze_term(*stmt.else_stmt, mod, route, locals, checked_local_count, binding);
         if (!else_term) return core::make_unexpected(else_term.error());
         body->then_term = then_term.value();
         body->else_term = else_term.value();
         return {};
     }
     body->body_kind = HirGuardBody::BodyKind::Direct;
-    auto term = analyze_term(stmt, mod, route, locals, local_count, binding);
+    auto term = analyze_term(stmt, mod, route, locals, checked_local_count, binding);
     if (!term) return core::make_unexpected(term.error());
     body->direct_term = term.value();
     return {};
@@ -26499,7 +26539,7 @@ static FrontendResult<void> analyze_wait_any_stmt_control(const AstStatement& st
     for (u32 ai = 0; ai < stmt.match_arms.len; ai++) {
         const auto& arm = stmt.match_arms[ai];
         if (&arm == timer_arm) {
-            auto appended = append_arm(arm, WaitEventKind::Timer, timer_ms);
+            auto appended = append_arm(arm, WaitEventKind::Timer, wait.ms);
             if (!appended) return core::make_unexpected(appended.error());
         } else {
             auto appended = append_arm(arm, WaitEventKind::Recv, 0);
@@ -26923,7 +26963,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       bstmt.expr.span,
                                       lit_str("assignment value type does not match var"));
-            const i64 assign_index = loop.body.assigns.len;
+            const auto assign_index = loop.body.assigns.len;
             HirAssign assign{};
             assign.span = bstmt.span;
             assign.local_ref_index = target->ref_index;
@@ -28693,7 +28733,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                         control.else_term = arm.direct_term;
                     }
                     if (arm.timer_body_index != 0xffffffffu) {
-                        const i64 body_index = loop.body.guards.len;
+                        const auto body_index = loop.body.guards.len;
                         if (!loop.body.guards.push(arm.guards[arm.timer_body_index]))
                             return frontend_error(FrontendError::TooManyItems, arm.span);
                         if (ai == 0)
@@ -35236,7 +35276,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             deco_local.span = ast_deco.span;
             deco_local.name =
                 intern_generated_name(std::string("_deco_") + std::to_string(di) + "_" +
-                                      std::string(ast_deco.name.ptr, ast_deco.name.len.value()));
+                                      std::string(ast_deco.name.ptr, ast_deco.name.len.to_u64()));
             deco_local.ref_index =
                 next_local_ref_index(&route, route.locals.data, route.locals.len);
             deco_local.type = HirTypeKind::I32;

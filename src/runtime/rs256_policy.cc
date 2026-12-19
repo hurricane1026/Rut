@@ -54,10 +54,10 @@ bool Rs256Policy::import_jwks(
         return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
-    __builtin_memcpy(issuer_, issuer_copy, issuer.len.value());
-    __builtin_memcpy(audience_, audience_copy, audience.len.value());
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.to_u64());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.to_u64());
+    __builtin_memcpy(issuer_, issuer_copy, issuer.len.to_u64());
+    __builtin_memcpy(audience_, audience_copy, audience.len.to_u64());
     issuer_len_ = issuer.len.value();
     audience_len_ = audience.len.value();
     return true;
@@ -282,8 +282,8 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
             destroy();
             return false;
         }
-        auto* bytes = ::new (storage) char[configurations[i].len.index()];
-        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.value());
+        auto* bytes = ::new (storage) char[configurations[i].len.to_u64()];
+        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.to_u64());
         configurations_[i] = {bytes, configurations[i].len.value()};
     }
     rows_ =

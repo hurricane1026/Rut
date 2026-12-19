@@ -584,8 +584,12 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if (!step.try_set((step + range_constant<1>()).value())) break;
     }
     if (eligible == 0) return count;  // No fallback can reactivate weight zero.
-    if (spec.policy == LoadBalancePolicy::ConsistentHash)
-        return select_consistent_hash(spec, target.addrs, weights, count, eligible);
+    if (spec.policy == LoadBalancePolicy::ConsistentHash) {
+        range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> chosen;
+        if (!chosen.try_set(select_consistent_hash(spec, target.addrs, weights, count, eligible)))
+            return count;
+        return chosen.to<decltype(count)>();
+    }
     auto& previous = state.weighted_eligible[site_index];
     auto& current = state.weighted_current[site_index];
     if (previous != eligible) {
@@ -656,7 +660,7 @@ using ProbeHostLength = range_int<0, kProbeHostBytes + 1>;
             (separator && !separator_slot.try_set(end.value())) ||
             !written.try_set(separator ? (end + range_constant<1>()).value() : end.value()))
             return false;
-        __builtin_memcpy(out + start.index(), digits.ptr, length.index());
+        __builtin_memcpy(out + start.index(), digits.ptr, length.to_u64());
         if (separator) separator_slot.at(out) = separator;
         return true;
     };
@@ -2825,7 +2829,9 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
         const auto begin_addr = wrap_seq<RingSeqTag>(begin);
         const auto base_addr = wrap_seq<RingSeqTag>(base);
         // Reject even a zero-length view pointing into a buffer we will rewrite.
-        if (begin >= base) return begin_addr.distance_since(base_addr) < buffer.capacity();
+        if (begin >= base)
+            return begin_addr.distance_since(base_addr) <
+                   range_int{buffer.capacity()}.max(range_constant<0>()).to_u64();
         return value.len.to_u64() > base_addr.distance_since(begin_addr);
     };
     for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
@@ -3897,7 +3903,10 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             char mbuf[8192];
             const ShardMetrics kAgg =
                 aggregate_metrics(loop->all_shard_metrics, loop->shard_metrics_count);
-            const u32 kLen = format_prometheus(kAgg, mbuf, sizeof(mbuf));
+            range_int<0, range_constant<sizeof(mbuf)>().value() + 1> prometheus_len;
+            const auto kLen = prometheus_len.try_set(format_prometheus(kAgg, mbuf, sizeof(mbuf)))
+                                  ? prometheus_len.to<unsigned>()
+                                  : 0u;
             if (kLen > 0) {
                 conn.keep_alive = ordinary_local_response_may_persist(
                     loop, conn, /*terminal_baseline=*/conn.keep_alive);
@@ -6940,7 +6949,7 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
         parsed.status_code != policy.status_code ||
         parsed.reason.len.value() != policy.reason.len.value() ||
         (policy.reason.len.value() != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, policy.reason.len.value()) != 0) ||
+         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, policy.reason.len.to_u64()) != 0) ||
         parsed.content_length_count != 1 || parsed.content_length != policy.body.len.value() ||
         parsed.chunked || parsed.headers_truncated)
         return false;
@@ -6956,8 +6965,8 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
             server_count = 1;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
-                     0))
+                 __builtin_memcmp(
+                     header.value.ptr, policy.server.ptr, policy.server.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             if (date_count != 0) return false;
@@ -6971,7 +6980,7 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
                 (policy.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
                                   policy.content_type.ptr,
-                                  policy.content_type.len.value()) != 0))
+                                  policy.content_type.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
@@ -7505,7 +7514,7 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             (timeout.reason.len.value() != 0 &&
              __builtin_memcmp(timeout_response.reason.ptr,
                               timeout.reason.ptr,
-                              timeout.reason.len.value()) != 0) ||
+                              timeout.reason.len.to_u64()) != 0) ||
             timeout_response.content_length_count != 1 ||
             timeout_response.content_length != timeout.body.len.value() ||
             timeout_response.chunked || timeout_response.headers_truncated ||
@@ -8017,8 +8026,10 @@ namespace detail {
     uintptr_t buffer_end = 0, source_end = 0;
     return source.ptr &&
            raw_byte_span_address_end(
-               conn.recv_slice.data(), conn.recv_buf.capacity(), &buffer_end) &&
-           raw_byte_span_address_end(source.ptr, source.len.value(), &source_end) &&
+               conn.recv_slice.data(),
+               range_int{conn.recv_buf.capacity()}.max(range_constant<0>()).to_u64(),
+               &buffer_end) &&
+           raw_byte_span_address_end(source.ptr, source.len.to_u64(), &source_end) &&
            (reinterpret_cast<uintptr_t>(source.ptr) >= buffer_end ||
             source_end <= reinterpret_cast<uintptr_t>(conn.recv_slice.data()));
 }
@@ -10958,7 +10969,9 @@ void h2_proxy_fail(
         h2_emit_status(d, kStreamId, status);
     }
     h2_proxy_teardown_upstream(loop, conn);
-    h2_proxy_flush(loop, conn, scratch, d.resp_len);
+    unsigned resp_len = 0;
+    if (!range_int{d.resp_len}.to(&resp_len)) resp_len = 0;
+    h2_proxy_flush(loop, conn, scratch, resp_len);
 }
 
 template <typename Loop>
@@ -11184,7 +11197,9 @@ void h2_proxy_finish(Loop* loop,
     h2_proxy_teardown_upstream(loop, conn);
     // Success path: the full upstream response already arrived, so the request
     // send long completed and pending_synth (d's buffer) is free to source from.
-    h2_proxy_flush(loop, conn, h2->pending_synth, d.resp_len);
+    unsigned resp_len = 0;
+    if (!range_int{d.resp_len}.to(&resp_len)) resp_len = 0;
+    h2_proxy_flush(loop, conn, h2->pending_synth, resp_len);
 }
 
 // Upstream response recv completion: accumulate in upstream_recv_buf until the
@@ -11309,7 +11324,10 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
     if (resp.has_content_length) {
         if (have_body >= resp.content_length) {
-            body_len = resp.content_length;
+            if (!range_int{resp.content_length}.to(&body_len)) {
+                h2_proxy_fail(loop, conn, 502);
+                return;
+            }
             complete = true;
         } else if (ev.result <= 0) {
             h2_proxy_fail(loop, conn, 502);  // closed/errored before the declared body → truncated
@@ -11524,8 +11542,12 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
                 h2_proxy_fail(loop, conn, 502);
                 return;
             }
-            h2_proxy_finish(
-                loop, conn, response, parser.header_end, response.content_length, false);
+            unsigned content_len = 0;
+            if (!range_int{response.content_length}.to(&content_len)) {
+                h2_proxy_fail(loop, conn, 502);
+                return;
+            }
+            h2_proxy_finish(loop, conn, response, parser.header_end, content_len, false);
             return;
         }
     }
@@ -12458,12 +12480,14 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
             }
             return false;
         }();
+        unsigned inflight_len = 0;
         if (!send_owner_valid || ev.result <= 0 || ev.result != inflight || inflight == 0 ||
+            !range_int{inflight}.to(&inflight_len) ||
             conn.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::BodySend ||
             !response_read_deadline_post_commit_is_stable(conn) ||
             range_int{conn.upstream_send_len}.value() != inflight ||
-            !conn.buffered_response_send_range_is_valid(inflight) || completed < 0 ||
+            !conn.buffered_response_send_range_is_valid(inflight_len) || completed < 0 ||
             declared < 0 || !try_add_to(&next_completed, inflight) || next_completed > declared) {
             loop->close_conn(conn);
             return;
@@ -14878,9 +14902,9 @@ bool handle_configured_strict_local_response_in_scope(
         ordinary_local_response_may_persist(loop, conn, /*terminal_baseline=*/conn.keep_alive);
 
     u8 scratch[SlicePool::kSliceSize];
-    constexpr i64 kScratchCapacity = range_constant<sizeof(scratch)>().value();
-    const u32 cap =
-        conn.send_buf.capacity() < kScratchCapacity ? conn.send_buf.capacity() : kScratchCapacity;
+    unsigned cap = 0;
+    if (!range_int{conn.send_buf.capacity()}.min(range_constant<sizeof(scratch)>()).to(&cap))
+        return fail_closed();
     u32 response_len = 0;
     if (!build_strict_local_response(conn, policy, is_head, scratch, cap, &response_len))
         return fail_closed();
@@ -14977,7 +15001,7 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
         parsed.status_code != kStatusBadGateway || parsed.status_code != policy.status_code ||
         parsed.reason.len.value() != policy.reason.len.value() ||
         (parsed.reason.len.value() != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, parsed.reason.len.value()) != 0) ||
+         __builtin_memcmp(parsed.reason.ptr, policy.reason.ptr, parsed.reason.len.to_u64()) != 0) ||
         parsed.content_length_count != 1 || parsed.content_length != policy.body.len.value() ||
         parsed.chunked || parsed.headers_truncated)
         return false;
@@ -14994,8 +15018,8 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
             server_count = 1;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
-                     0))
+                 __builtin_memcmp(
+                     header.value.ptr, policy.server.ptr, policy.server.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             if (date_count != 0) return false;
@@ -15012,7 +15036,7 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
                 (policy.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
                                   policy.content_type.ptr,
-                                  policy.content_type.len.value()) != 0))
+                                  policy.content_type.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
@@ -17512,7 +17536,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             output_response.reason.len.value() != resp.reason.len.value() ||
             (resp.reason.len.value() != 0 &&
              __builtin_memcmp(
-                 output_response.reason.ptr, resp.reason.ptr, resp.reason.len.value()) != 0) ||
+                 output_response.reason.ptr, resp.reason.ptr, resp.reason.len.to_u64()) != 0) ||
             output_response.content_length_count != 1 ||
             output_response.content_length != resp.content_length || output_response.chunked ||
             output_parser.header_end != output_len) {
@@ -17579,6 +17603,17 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
 
+        unsigned prebuilt_body_len = 0;
+        if ((strict_positive_head || strict_no_body_metadata_304) &&
+            !range_int{resp.content_length}.to(&prebuilt_body_len)) {
+            if (try_configured_head_failure(
+                    ConfiguredForwardFailureDomain::CompleteUnsupportedResponse))
+                return;
+            record_reused_response_health();
+            disarm_explicit_deadline();
+            loop->close_conn(conn);
+            return;
+        }
         conn.http1_prebuilt_response_layout =
             strict_positive_head          ? Http1PrebuiltResponseLayout::HeaderOnlyHead
             : strict_no_body_metadata_304 ? Http1PrebuiltResponseLayout::HeaderOnlyNoBodyStatus
@@ -17597,8 +17632,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         conn.http1_prebuilt_deadline_upload = explicit_upload;
         conn.http1_prebuilt_header_end = output_parser.header_end;
         conn.http1_prebuilt_total_len = output_len;
-        conn.http1_prebuilt_body_len =
-            strict_positive_head || strict_no_body_metadata_304 ? resp.content_length : 0;
+        conn.http1_prebuilt_body_len = prebuilt_body_len;
         conn.http1_prebuilt_status = resp.status_code;
         record_reused_response_health();
         conn.resp_body_mode = BodyMode::None;
@@ -18125,8 +18159,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
 
     if constexpr (requires { loop->study_note_response_size(conn, resp.content_length); }) {
-        if (conn.resp_body_mode == BodyMode::ContentLength)
-            loop->study_note_response_size(conn, resp.content_length);
+        unsigned payload_len = 0;
+        if (conn.resp_body_mode == BodyMode::ContentLength &&
+            range_int{resp.content_length}.to(&payload_len))
+            loop->study_note_response_size(conn, payload_len);
     }
 
     const auto total_send = range_int{kHeaderLen} + bounded_body;

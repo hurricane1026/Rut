@@ -611,7 +611,8 @@ PipelineTransitionResult pipeline_advance(Connection& conn) {
 
 PipelineTransitionResult pipeline_shift(Connection& conn) {
     const i64 kLeftover = pipeline_leftover(conn);
-    if (kLeftover == 0) return PipelineTransitionResult::NoSuccessor;
+    range_int<1> leftover;
+    if (!leftover.try_set(kLeftover)) return PipelineTransitionResult::NoSuccessor;
     const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
     if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
     const PipelineTransitionResult kTransition = pipeline_advance(conn);
@@ -622,8 +623,8 @@ PipelineTransitionResult pipeline_shift(Connection& conn) {
     const u8* src = conn.recv_buf.data() + start.index();
     conn.reset_request_receive_buffer();
     u8* dst = conn.recv_buf.write_ptr();
-    __builtin_memmove(dst, src, kLeftover);
-    conn.recv_buf.commit(kLeftover);
+    __builtin_memmove(dst, src, leftover.to_u64());
+    conn.recv_buf.commit(leftover.value());
     return PipelineTransitionResult::Advanced;
 }
 
@@ -965,43 +966,44 @@ static void write_response_headers(Connection& conn,
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("\r\n"), 2);
     // Content-Length: decimal digits, always emitted (even for 0).
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("Content-Length: "), 16);
-    if (body_len >= 1000000000) {
-        char d = last_decimal_digit(body_len / 1000000000u);
+    const auto body = range_int{body_len}.max(range_constant<0>());
+    if (body.value() >= 1000000000) {
+        char d = last_decimal_digit(body.divided_by<1000000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100000000) {
-        char d = last_decimal_digit(body_len / 100000000u);
+    if (body.value() >= 100000000) {
+        char d = last_decimal_digit(body.divided_by<100000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10000000) {
-        char d = last_decimal_digit(body_len / 10000000u);
+    if (body.value() >= 10000000) {
+        char d = last_decimal_digit(body.divided_by<10000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 1000000) {
-        char d = last_decimal_digit(body_len / 1000000u);
+    if (body.value() >= 1000000) {
+        char d = last_decimal_digit(body.divided_by<1000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100000) {
-        char d = last_decimal_digit(body_len / 100000u);
+    if (body.value() >= 100000) {
+        char d = last_decimal_digit(body.divided_by<100000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10000) {
-        char d = last_decimal_digit(body_len / 10000u);
+    if (body.value() >= 10000) {
+        char d = last_decimal_digit(body.divided_by<10000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 1000) {
-        char d = last_decimal_digit(body_len / 1000u);
+    if (body.value() >= 1000) {
+        char d = last_decimal_digit(body.divided_by<1000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100) {
-        char d = last_decimal_digit(body_len / 100u);
+    if (body.value() >= 100) {
+        char d = last_decimal_digit(body.divided_by<100>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10) {
-        char d = last_decimal_digit(body_len / 10u);
+    if (body.value() >= 10) {
+        char d = last_decimal_digit(body.divided_by<10>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    char d = last_decimal_digit(body_len);
+    char d = last_decimal_digit(body.to_u64());
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("\r\n"), 2);
     if (content_type_len > 0) {

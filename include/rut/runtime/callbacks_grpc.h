@@ -297,7 +297,7 @@ inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = fa
                              ? AccessLogTargetState::OverLimit
                              : AccessLogTargetState::Complete;
     if (entry.target_state == AccessLogTargetState::Complete)
-        __builtin_memcpy(entry.path, path.ptr, path.len.value());
+        __builtin_memcpy(entry.path, path.ptr, path.len.to_u64());
 }
 
 // Record exactly once when the exchange retires. Completion means the final
@@ -1034,7 +1034,7 @@ void grpc_response_data(
         grpc_detach_upstream_exchange(dispatch->loop, h, *x);
         return;
     }
-    if (len) __builtin_memcpy(x->download + previous.index(), data, len);
+    if (len) __builtin_memcpy(x->download + previous.index(), data, length.to_u64());
     x->download_len = kBuffered.value();
     if (x->ws && x->ws_accepted) {
         Connection* up = grpc_resolve_conn(dispatch->loop, x->upstream);
@@ -1266,8 +1266,13 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
         n = (preface + settings_len).to<decltype(n)>();
         g.preface_sent = true;
     } else if (g.control_len) {
-        n = g.control_len;
-        __builtin_memcpy(out, g.control, n);
+        range_int<0, range_constant<sizeof(g.control)>().value() + 1> control_len;
+        if (!control_len.try_set(g.control_len)) {
+            loop->close_conn(conn);
+            return;
+        }
+        n = control_len.value();
+        __builtin_memcpy(out, g.control, control_len.to_u64());
         g.control_len = 0;
     } else {
         range_int<0, GrpcProxyState::kStreamSlots + 1> opened;
@@ -1306,8 +1311,13 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                     x->response_end = true;
                     continue;  // no Extended CONNECT bytes sent without the peer's opt-in
                 }
-                n = x->request_headers_len;
-                __builtin_memcpy(out, x->request_headers, n);
+                range_int<0, range_constant<sizeof(x->request_headers)>().value() + 1> headers_len;
+                if (!headers_len.try_set(x->request_headers_len)) {
+                    x->failure = 13;
+                    continue;
+                }
+                n = headers_len.value();
+                __builtin_memcpy(out, x->request_headers, headers_len.to_u64());
                 x->request_headers_sent = true;
             } else if ((!x->websocket || x->ws_accepted) && output_len && stream->send_window > 0 &&
                        h.conn_send_window > 0) {
@@ -1349,7 +1359,7 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                        x->request_end && !x->request_end_sent) {
                 if (x->request_trailers_len) {
                     n = x->request_trailers_len;
-                    __builtin_memcpy(out, x->request_trailers, n);
+                    __builtin_memcpy(out, x->request_trailers, x->request_trailers_len);
                 } else if (!range_int{http2_write_data(out,
                                                        conn.send_buf.write_avail(),
                                                        x->upstream_stream,
@@ -2020,9 +2030,11 @@ template <typename Loop>
                 n = write_error();
                 done = n != 0;
             } else if (!x->response_headers_sent && x->response_headers_len) {
-                if (x->response_headers_len > cap) continue;
-                n = x->response_headers_len;
-                __builtin_memcpy(out, x->response_headers, n);
+                range_int<0, range_constant<sizeof(x->response_headers)>().value() + 1> headers_len;
+                if (!headers_len.try_set(x->response_headers_len) || headers_len.value() > cap)
+                    continue;
+                n = headers_len.value();
+                __builtin_memcpy(out, x->response_headers, headers_len.to_u64());
                 x->response_headers_sent = true;
                 done = x->response_end && !x->download_len && !x->response_trailers_len &&
                        (!x->websocket || (x->response_headers[4] & http2_flag::kEndStream));
@@ -2071,7 +2083,7 @@ template <typename Loop>
             } else if (x->response_headers_sent && !x->download_len && x->response_trailers_len) {
                 if (range_int{x->response_trailers_len}.value() > cap) continue;
                 n = x->response_trailers_len;
-                __builtin_memcpy(out, x->response_trailers, n);
+                __builtin_memcpy(out, x->response_trailers, x->response_trailers_len);
                 done = true;
             }
             const ConnHandle up_handle = x->upstream;
@@ -2145,7 +2157,7 @@ void grpc_request_data(
         grpc_detach_upstream_exchange(loop, *up_h2, x);
         return;
     }
-    if (len) __builtin_memcpy(x.upload + previous.index(), data, len);
+    if (len) __builtin_memcpy(x.upload + previous.index(), data, length.to_u64());
     x.upload_len = kBuffered.value();
     if (x.ws) {
         if (!ws_h2_process(x, true, down_h2)) x.failure = 13;

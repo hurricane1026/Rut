@@ -49,7 +49,7 @@ enum class ExactPathNormalizationResult : u8 {
 
     const uintptr_t raw_begin = reinterpret_cast<uintptr_t>(raw.ptr);
     uintptr_t raw_end = 0;
-    if (!raw_byte_span_address_end(raw.ptr, raw.len.value(), &raw_end))
+    if (!raw_byte_span_address_end(raw.ptr, raw.len.to_u64(), &raw_end))
         return ExactPathNormalizationResult::InvalidInput;
 
     if (raw.ptr[0] != '/') return ExactPathNormalizationResult::InvalidInput;

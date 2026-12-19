@@ -68,13 +68,22 @@ using ResponseTimerResult = decltype(IoEvent::result);
         field = original;
         return rejected;
     };
-    return rejects_field(buf_id, 1) && rejects_field(has_buf, 1) && rejects_field(more, 1) &&
-           rejects_field(aux, 1) && rejects_field(episode, 1) &&
+    auto rejects_int = [&](auto& field, auto value) {
+        auto original = field;
+        field = value.template to<decltype(original)>();
+        const bool rejected = !valid_response_read_timer_transport_event(event);
+        field = original;
+        return rejected;
+    };
+    return rejects_int(buf_id, range_constant<1>()) && rejects_int(has_buf, range_constant<1>()) &&
+           rejects_int(more, range_constant<1>()) && rejects_int(aux, range_constant<1>()) &&
+           rejects_int(episode, range_constant<1>()) &&
            rejects_field(witness, IoEventCopyWitness::Full) &&
            rejects_field(witness, IoEventCopyWitness::Invalid) &&
-           rejects_field(deadline_generation, 1) && rejects_field(profile, 1) &&
-           rejects_field(method, 0) && rejects_field(begin, 1) && rejects_field(end, 1) &&
-           rejects_field(ring_empty, 1);
+           rejects_int(deadline_generation, range_constant<1>()) &&
+           rejects_int(profile, range_constant<1>()) && rejects_int(method, range_constant<0>()) &&
+           rejects_int(begin, range_constant<1>()) && rejects_int(end, range_constant<1>()) &&
+           rejects_int(ring_empty, range_constant<1>());
 }
 
 static_assert(timer_result_domain_matches(), "Response timer result domain mismatch");

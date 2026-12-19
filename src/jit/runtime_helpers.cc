@@ -375,8 +375,10 @@ void rut_helper_req_body(const u8* req_data,
     if (!req.has_content_length) return;
     if (req.content_length == 0 || kAvailable.value() < req.content_length) return;
 
+    JitStringLength body_len = 0;
+    if (!range_int(req.content_length).to(&body_len)) return;
     *out_ptr = reinterpret_cast<const char*>(req_data + pc.header_end);
-    *out_len = req.content_length;
+    *out_len = body_len;
 }
 
 void rut_helper_req_http_version(const u8* req_data,
@@ -593,7 +595,7 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
     auto* snapshot = static_cast<u8*>(arena.alloc(length));
     if (!snapshot) return nullptr;
     __builtin_memset(frame, 0, size);
-    __builtin_memcpy(snapshot, request, length);
+    __builtin_memcpy(snapshot, request, request_bytes.to_u64());
     frame->set_request(snapshot);
     frame->length = request_bytes.to<decltype(frame->length)>();
     const uintptr_t kRequestStart = reinterpret_cast<uintptr_t>(request);
@@ -735,7 +737,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
         if (frame) frame->http_call_active = 0;
         return 0;
     }
-    auto* storage = ::new (raw_storage) char[result_size.index()];
+    auto* storage = ::new (raw_storage) char[result_size.to_u64()];
     __builtin_memcpy(storage, result.ptr, result_size.to_u64());
     if (frame) frame->http_call_active = 0;
     *has = 1;
@@ -880,7 +882,7 @@ static void copy_http_reply_to_arena(ConnectionBase* connection,
     }
     void* raw_storage = arena.alloc(result_size);
     if (!raw_storage) return;
-    auto* storage = ::new (raw_storage) char[result_size.index()];
+    auto* storage = ::new (raw_storage) char[result_size.to_u64()];
     __builtin_memcpy(storage, result.ptr, result_size.to_u64());
     *has = 1;
     *out = storage;
@@ -1990,8 +1992,10 @@ void rut_helper_time_unlatch() {
 
 [[nodiscard]] u64 rut_helper_req_content_length(const u8* req_data, JitRequestLength req_len) {
     const ParseCache& pc = parse_cached(req_data, req_len);
-    if (!pc.ok) return 0;
-    return pc.req.has_content_length ? pc.req.content_length : 0;
+    if (!pc.ok || !pc.req.has_content_length) return 0;
+    range_int<0> content_length;
+    if (!content_length.try_set(pc.req.content_length)) return 0;
+    return content_length.to_u64();
 }
 
 // ── Cache state ────────────────────────────────────────────────────
@@ -2404,7 +2408,7 @@ extern "C" void rut_helper_hash_publish(void* conn,
         return;
     auto* result = static_cast<char*>(storage->alloc(length));
     if (!result) return;
-    __builtin_memcpy(result, text, length);
+    __builtin_memcpy(result, text, checked_length.to_u64());
     *out_ptr = result;
     *out_len = length;
     *has_value = 1;
@@ -2752,20 +2756,20 @@ extern "C" void rut_helper_random_bytes(
     }
 #endif
     if (!ok) {
-        rut_crypto_clear_v1(raw, length.to_u64());
+        rut_crypto_clear_v1(raw, length.to<rut_crypto_size_v1>());
         return;
     }
     if (storage->current == nullptr && !storage->init(storage->backend.pool)) {
-        rut_crypto_clear_v1(raw, length.to_u64());
+        rut_crypto_clear_v1(raw, length.to<rut_crypto_size_v1>());
         return;
     }
     auto* result = reinterpret_cast<char*>(storage->alloc(length));
     if (result == nullptr) {
-        rut_crypto_clear_v1(raw, length.to_u64());
+        rut_crypto_clear_v1(raw, length.to<rut_crypto_size_v1>());
         return;
     }
     __builtin_memcpy(result, raw, length.to_u64());
-    rut_crypto_clear_v1(raw, length.to_u64());
+    rut_crypto_clear_v1(raw, length.to<rut_crypto_size_v1>());
     *out_ptr = result;
     *out_len = length.value();
     *has_value = 1;
@@ -2960,7 +2964,7 @@ extern "C" void rut_helper_random_bytes(
     return rut_crypto_equal_bounded_v1(reinterpret_cast<const u8*>(a),
                                        a_size.to<u32>(),
                                        reinterpret_cast<const u8*>(b),
-                                       b_size.to<u32>());
+                                       b_size.to<rut_crypto_size_v1>()) != 0;
 }
 
 [[nodiscard]] u8 rut_helper_str_eq(const char* a, i64 a_len, const char* b, i64 b_len) {
@@ -3641,7 +3645,7 @@ bool rut_helper_regex_serialize(void* db, char** bytes, u64* length) {
         }
         *bytes = static_cast<char*>(region);
         __builtin_memcpy(*bytes, kCaptureRegexMarker, kCaptureRegexMarkerLength);
-        __builtin_memcpy(*bytes + kCaptureRegexMarkerLength, pattern.ptr, pattern.len.value());
+        __builtin_memcpy(*bytes + kCaptureRegexMarkerLength, pattern.ptr, pattern.len.to_u64());
         return true;
     }
     if (hs_serialize_database(handle->db, bytes, &n) != HS_SUCCESS) return false;
@@ -3762,7 +3766,7 @@ void rut_helper_regex_free(void* db) {
         return 0;
     void* raw_storage = storage->alloc(size);
     if (!raw_storage) return 0;
-    auto* result = ::new (raw_storage) char[size.index()];
+    auto* result = ::new (raw_storage) char[size.to_u64()];
     // The admitted sum bounds each copy and cursor step within the new array.
     auto* cursor = result;
     for (auto slot : slots) {
@@ -4422,7 +4426,7 @@ void oauth_string_result(json::Op op,
         return;
     void* raw_storage = storage->alloc(output_size.to<u32>());
     if (!raw_storage) return;
-    auto* bytes = ::new (raw_storage) char[output_size.index()];
+    auto* bytes = ::new (raw_storage) char[output_size.to_u64()];
     __builtin_memcpy(bytes, output.data, output_size.to_u64());
     *has_value = 1;
     *out_ptr = bytes;
@@ -4803,9 +4807,10 @@ extern "C" [[nodiscard]] rut::i32 rut_helper_bytes_find(const char* data,
     range_int<0, INT32_MAX> source_slot;
     if (!extent.try_set(length) || !source_slot.try_set(start)) return -1;
     const auto remaining = (extent - source_slot).max(range_constant<0>());
-    if (delimiter_length > remaining.value()) return -1;
+    range_int<0, __int128_t{INT32_MAX} + 1> delim_size;
+    if (!delim_size.try_set(delimiter_length) || delim_size.value() > remaining.value()) return -1;
     const auto* found = reinterpret_cast<const char*>(
-        memmem(data + source_slot.index(), remaining.to_u64(), delimiter, delimiter_length));
+        memmem(data + source_slot.index(), remaining.to_u64(), delimiter, delim_size.to_u64()));
     if (!found) return -1;
     range_int<0, INT32_MAX> result;
     if (!result.try_set(found - data)) return -1;
