@@ -20,7 +20,7 @@ struct DrainConfig {
 [[nodiscard]] inline u64 monotonic_secs() {
     timespec ts{};
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return range_int(i64{ts.tv_sec}).max(range_int<0, 1>{}).to_u64();
+    return range_int{ts.tv_sec}.max(range_constant<0>()).to_u64();
 }
 
 // Drain probability: returns true if this connection should be closed.

@@ -1200,6 +1200,7 @@ jobs:
       - name: Audit macOS casts, comparisons, and arithmetic
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_BEFORE: ${{ github.event.before }}
           ARITHMETIC_PROOF_MIGRATION_BASE: 213e3a766d8029e3baf2ff4ae2f6dd00dbeec4f5
         run: |
           set -euo pipefail
@@ -1209,7 +1210,21 @@ jobs:
             -std=c++17 -fPIC -bundle -Wl,-undefined,dynamic_lookup \
             scripts/clang/check_u64_to_i64.cc \
             -o build/check_u64_to_i64.so
-          DIFF_BASE="${BASE_SHA:-$ARITHMETIC_PROOF_MIGRATION_BASE}"
+          if [[ -n "$BASE_SHA" ]]; then
+            DIFF_BASE=$(git merge-base HEAD "$BASE_SHA")
+          elif [[ -n "$EVENT_BEFORE" && ! "$EVENT_BEFORE" =~ ^0+$ ]] &&
+               git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            DIFF_BASE=$(git merge-base HEAD "$EVENT_BEFORE")
+          elif git rev-parse --verify -q HEAD^ >/dev/null; then
+            DIFF_BASE="HEAD^"
+          else
+            DIFF_BASE="HEAD"
+          fi
+          ARITHMETIC_PROOF_BASE="$DIFF_BASE"
+          if git merge-base --is-ancestor "$DIFF_BASE" "$ARITHMETIC_PROOF_MIGRATION_BASE" 2>/dev/null &&
+             git merge-base --is-ancestor "$ARITHMETIC_PROOF_MIGRATION_BASE" HEAD 2>/dev/null; then
+            ARITHMETIC_PROOF_BASE="$ARITHMETIC_PROOF_MIGRATION_BASE"
+          fi
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
             --clang "$RUT_LLVM_PREFIX/bin/clang" \
             --jobs "$(sysctl -n hw.ncpu)" \
@@ -1218,7 +1233,7 @@ jobs:
             --strict-prod-c-and-functional-casts \
             --strict-mixed-sign-compare \
             --require-arithmetic-proofs \
-            --arithmetic-proof-base "$DIFF_BASE" \
+            --arithmetic-proof-base "$ARITHMETIC_PROOF_BASE" \
             --arithmetic-narrowing-base "$DIFF_BASE" \
             --overflow-base "$DIFF_BASE" \
             --cast-base "$DIFF_BASE" \
