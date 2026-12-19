@@ -523,7 +523,7 @@ inline IoEvent make_connect_event(const Connection& conn,
                                   IoUpstreamEpisode episode,
                                   u8 aux) {
     IoEvent event{conn.id, result, 0, 0, IoEventType::UpstreamConnect, 0, aux, episode};
-    event.connect_generation = conn.connect_flight.generation();
+    event.upstream_generation = conn.connect_flight.generation();
     return event;
 }
 
@@ -534,6 +534,26 @@ inline void consume_staged_connect(Connection& conn) {
     if (!FlightLedger::consume_completion(conn, flight.claim()))
         RUT_TRAP("invalid staged connect completion");
     conn.upstream_connect_armed = false;
+}
+
+inline IoEvent make_upstream_send_event(const Connection& conn,
+                                        i64 result,
+                                        IoUpstreamEpisode episode,
+                                        u8 aux) {
+    IoEvent event{conn.id, 0, 0, 0, IoEventType::UpstreamSend, 0, aux, episode};
+    if (!range_int{result}.to(&event.result)) RUT_TRAP("invalid upstream send test result");
+    event.upstream_generation = conn.send_flight.generation();
+    event.upstream_send_ticket = event.upstream_generation != 0;
+    return event;
+}
+
+// Fixtures that rewind the SQ or enter a callback directly must also
+// consume the corresponding Send receipt, as production dispatch does.
+inline void consume_staged_upstream_send(Connection& conn) {
+    CompletionDispatch flight(make_upstream_send_event(conn, 0, conn.upstream_episode, 0));
+    if (!FlightLedger::consume_completion(conn, flight.claim()))
+        RUT_TRAP("invalid staged upstream_send completion");
+    conn.upstream_send_armed = false;
 }
 
 inline IoEvent make_recv_close_cancel_event(const Connection& conn, i64 result) {

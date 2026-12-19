@@ -270,7 +270,8 @@ once. Recording verifies the slot, upstream episode and descriptor, then
 arms the corresponding direction and increments the pending count. A
 deferred receive creates no receipt until a new SQE is queued.
 
-For io_uring Connect, the high word of `user_data` holds a format marker,
+For io_uring Connect and upstream Send, the high word of `user_data`
+holds a format marker,
 two cancellation bits and a 29-bit per-slot submission sequence. Target,
 close cancellation and retirement cancellation share the sequence and
 have separate ownership bits. The backend recovers the submitted episode
@@ -278,11 +279,17 @@ from the slot after checking the sequence and operation kind. Dispatch
 and the ledger recheck both values so a harvested event cannot consume
 a retry in the same episode. Outstanding owners block reuse. Exhaustion
 rejects submission without wrapping. The compile-failure suite checks that
-callers cannot invoke `ConnectFlight::retire` directly.
+callers cannot invoke `UpstreamFlight::retire` or `advance_send` directly.
+
+Each partial upstream write consumes its SQE sequence before applying the
+byte count. A continuation takes a fresh sequence while keeping the same
+pending count. Only the final write reports the total. A cancellation
+targets the latest SQE and blocks further continuations. Tests replay
+both raw CQEs and harvested events across continuations and later sends.
 
 Standalone backend connections using the episode-only format have no
-submission sequence. Upstream sends and receives still use the episode
-and their existing direction and cancellation checks.
+submission sequence. Upstream receives still use the episode and their
+existing direction and cancellation checks.
 
 Relay polls and kernel timeouts for handler waits and throttling return a
 linear `WaitSubmission`. Recording checks the slot, descriptor and relay

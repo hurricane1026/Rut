@@ -266,18 +266,25 @@ inline constexpr u8 kDownstreamCloseCancelAux = 5;
 // contract remains one event per fully drained buffer.
 inline constexpr u8 kEpollSendProgressAux = 6;
 
-// io_uring connect requests use a persistent per-slot sequence. The top
+// io_uring connect and send requests use a persistent per-slot sequence. The top
 // bit distinguishes the tagged wire format from ordinary episode tokens.
-using ConnectGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring connect user_data high word.
-class ConnectFlight {
-    static constexpr ConnectGeneration kTarget = 0x80000000u;
-    static constexpr ConnectGeneration kClose = 0x40000000u;
-    static constexpr ConnectGeneration kRetire = 0x20000000u;
-    ConnectGeneration state = 0;
+using UpstreamGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring upstream user_data high word.
+class UpstreamFlight {
+    static constexpr UpstreamGeneration kTarget = 0x80000000u;
+    static constexpr UpstreamGeneration kClose = 0x40000000u;
+    static constexpr UpstreamGeneration kRetire = 0x20000000u;
+    UpstreamGeneration state = 0;
     friend struct FlightLedger;
+    friend struct IoUringBackend;
+    // A partial write replaces the target without changing pending_ops.
+    [[nodiscard]] constexpr bool advance_send(UpstreamGeneration current) {
+        if (state != (current | kTarget) || current == kMax) return false;
+        state = kTarget | (current + 1u);
+        return true;
+    }
     constexpr void retire(u8 aux) { state &= ~owner(aux); }
 
-    [[nodiscard]] static constexpr ConnectGeneration owner(u8 aux) {
+    [[nodiscard]] static constexpr UpstreamGeneration owner(u8 aux) {
         if (aux == 0) return kTarget;
         if (aux == kUpstreamCloseCancelAux) return kClose;
         if (aux == kUpstreamRetirementCancelAux) return kRetire;
@@ -285,16 +292,16 @@ class ConnectFlight {
     }
 
 public:
-    static constexpr ConnectGeneration kMax = 0x1fffffffu;
-    [[nodiscard]] constexpr ConnectGeneration generation() const { return state & kMax; }
+    static constexpr UpstreamGeneration kMax = 0x1fffffffu;
+    [[nodiscard]] constexpr UpstreamGeneration generation() const { return state & kMax; }
     [[nodiscard]] constexpr bool pending() const { return (state & ~kMax) != 0; }
-    [[nodiscard]] constexpr ConnectGeneration next() const {
+    [[nodiscard]] constexpr UpstreamGeneration next() const {
         auto sequence = generation();
-        ConnectGeneration result = 0;
+        UpstreamGeneration result = 0;
         if (pending() || !allocate_io_generation(sequence, result, kMax)) return 0;
         return result;
     }
-    [[nodiscard]] constexpr bool record(ConnectGeneration sequence, u8 aux) {
+    [[nodiscard]] constexpr bool record(UpstreamGeneration sequence, u8 aux) {
         if (sequence == 0 || !owner(aux)) return false;
         if (aux == 0) {
             if (sequence != next()) return false;
@@ -305,16 +312,16 @@ public:
         }
         return true;
     }
-    [[nodiscard]] constexpr bool owns(ConnectGeneration sequence, u8 aux) const {
+    [[nodiscard]] constexpr bool owns(UpstreamGeneration sequence, u8 aux) const {
         return sequence == generation() && (state & owner(aux)) != 0;
     }
-    [[nodiscard]] static constexpr ConnectGeneration tag(ConnectGeneration sequence, u8 aux) {
+    [[nodiscard]] static constexpr UpstreamGeneration tag(UpstreamGeneration sequence, u8 aux) {
         return sequence | kTarget | owner(aux);
     }
-    [[nodiscard]] static constexpr bool tagged(ConnectGeneration word) {
+    [[nodiscard]] static constexpr bool tagged(UpstreamGeneration word) {
         return (word & kTarget) != 0;
     }
-    [[nodiscard]] static constexpr bool decode(ConnectGeneration word, u8* aux) {
+    [[nodiscard]] static constexpr bool decode(UpstreamGeneration word, u8* aux) {
         if (!aux || !tagged(word) || !(word & kMax) ||
             (word & (kClose | kRetire)) == (kClose | kRetire))
             return false;
@@ -355,7 +362,9 @@ struct IoEvent {
     u32 copy_deadline_generation = 0;
     u8 copy_deadline_profile = 0;
     u8 copy_deadline_method = 0xffu;
-    ConnectGeneration connect_generation = 0;
+    // Retain the submitted direction independently of the dispatch type.
+    bool upstream_send_ticket = false;
+    UpstreamGeneration upstream_generation = 0;
     i64 copy_begin = 0;
     i64 copy_end = 0;
     // io_uring only: an UpstreamRecv or downstream Recv failed with -ENOBUFS
@@ -388,7 +397,8 @@ inline constexpr bool valid_response_read_timer_transport_event(const IoEvent& e
            event.copy_witness == IoEventCopyWitness::None && event.copy_deadline_generation == 0 &&
            event.copy_deadline_profile == 0 && event.copy_deadline_method == 0xffu &&
            event.copy_begin == 0 && event.copy_end == 0 && event.provided_ring_empty == 0 &&
-           event.pause_generation == 0 && event.connect_generation == 0;
+           event.pause_generation == 0 && event.upstream_generation == 0 &&
+           !event.upstream_send_ticket;
 }
 
 inline constexpr bool io_event_is_tagged_stale(const IoEvent& event, u32 current_episode) {
