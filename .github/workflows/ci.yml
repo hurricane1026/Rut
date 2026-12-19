@@ -90,7 +90,7 @@ jobs:
   acceptance:
     # Preserve the stable check name even when the native matrix is omitted.
     name: CI scope and policy checks
-    needs: [plan, test, runtime-state-model, sanitizer]
+    needs: [plan, test, runtime-state-model, sanitizer, macos]
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
     steps:
@@ -103,6 +103,7 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           MODEL_RESULT: ${{ needs.runtime-state-model.result }}
           SANITIZER_RESULT: ${{ needs.sanitizer.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           [[ "$PLAN" == success ]]
           check_result() {
@@ -114,6 +115,7 @@ jobs:
           check_result "$NATIVE" "$TEST_RESULT" "Native matrix"
           check_result "$MODELS" "$MODEL_RESULT" "Runtime model"
           check_result "$SANITIZER" "$SANITIZER_RESULT" "Sanitizer"
+          check_result "$NATIVE" "$MACOS_RESULT" "macOS kqueue"
 
   format:
     name: clang-format
@@ -1163,3 +1165,69 @@ jobs:
             build/integer-parser/summary.md
             build/integer-parser/test-*.log
           if-no-files-found: error
+
+  macos:
+    name: Build & Test (macOS, kqueue)
+    needs: plan
+    if: needs.plan.outputs.native == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install tools
+        run: |
+          brew install cmake ninja llvm@20
+          LLVM_PREFIX="$(brew --prefix llvm@20)"
+          echo "RUT_LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DRUT_ENABLE_JIT=OFF \
+            -DCMAKE_C_COMPILER="$RUT_LLVM_PREFIX/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$RUT_LLVM_PREFIX/bin/clang++"
+
+      - name: Build macOS runtime, CLI, and kqueue tests
+        run: ninja -C build rut rut-password rut-consumers rut_compiler test_kqueue
+
+      - name: Audit macOS casts, comparisons, and arithmetic
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ARITHMETIC_PROOF_MIGRATION_BASE: 213e3a766d8029e3baf2ff4ae2f6dd00dbeec4f5
+        run: |
+          set -euo pipefail
+          "$RUT_LLVM_PREFIX/bin/clang++" \
+            $("$RUT_LLVM_PREFIX/bin/llvm-config" --cxxflags) \
+            -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
+            -L"$RUT_LLVM_PREFIX/lib" -Wl,-rpath,"$RUT_LLVM_PREFIX/lib" \
+            -lclang-cpp $("$RUT_LLVM_PREFIX/bin/llvm-config" --ldflags --libs --system-libs) \
+            -o build/check_u64_to_i64.dylib
+          DIFF_BASE="${BASE_SHA:-$ARITHMETIC_PROOF_MIGRATION_BASE}"
+          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.dylib \
+            --clang "$RUT_LLVM_PREFIX/bin/clang" \
+            --jobs "$(sysctl -n hw.ncpu)" \
+            --skip-self-tests \
+            --strict-prod-integer-static-casts \
+            --strict-prod-c-and-functional-casts \
+            --strict-mixed-sign-compare \
+            --require-arithmetic-proofs \
+            --arithmetic-proof-base "$DIFF_BASE" \
+            --arithmetic-narrowing-base "$DIFF_BASE" \
+            --overflow-base "$DIFF_BASE" \
+            --cast-base "$DIFF_BASE" \
+            --functional-cast-base "$DIFF_BASE" \
+            --nodiscard-base "$DIFF_BASE" \
+            --signed-buffer-base "$DIFF_BASE" \
+            --32bit-field-base "$DIFF_BASE" \
+            --u32-parameter-base "$DIFF_BASE" \
+            --arithmetic-inventory build/macos-integer-arithmetic.txt
+
+      - name: Test kqueue
+        run: ctest --test-dir build --output-on-failure --no-tests=error -L macos --timeout 120
