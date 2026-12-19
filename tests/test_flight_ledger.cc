@@ -20,7 +20,7 @@ struct FlightLedgerFixture {
     [[nodiscard]] static IoUringBackend::EventCount harvest(IoUringEventLoop& loop,
                                                             IoEvent* events,
                                                             IoUringBackend::EventCount capacity) {
-        return loop.backend.wait_owned(IoUringBackend::BatchAccess{},
+        return loop.backend.wait_owned(IoUringBackend::BatchAccess{loop.backend},
                                        events,
                                        capacity,
                                        loop.conns,
@@ -602,18 +602,40 @@ TEST(flight_ledger, completion_reader_excludes_aliases_until_scope_exit) {
     auto& loop = *mapped;
     {
         IoUringEventLoop::CompletionBatch batch(loop);
-        const pid_t child = fork();
-        if (child == 0) {
-            const rlimit no_core{};
-            if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
-            open_batch_reader(loop);
-            _exit(0);
+        using Action = void (*)(IoUringEventLoop&);
+        const Action conflicts[] = {
+            open_batch_reader,
+            [](IoUringEventLoop& owner) { owner.shutdown(); },
+            [](IoUringEventLoop& owner) { owner.backend.shutdown(); },
+            [](IoUringEventLoop& owner) { owner.destroy_slot_storage(); },
+            [](IoUringEventLoop& owner) { owner.backend.destroy_send_state_storage(); },
+            [](IoUringEventLoop& owner) { owner.~IoUringEventLoop(); },
+            [](IoUringEventLoop& owner) { owner.backend.~IoUringBackend(); },
+            [](IoUringEventLoop& owner) { [[maybe_unused]] auto result = owner.init(0, -1); },
+            [](IoUringEventLoop& owner) {
+                [[maybe_unused]] auto result = owner.backend.init(0, -1);
+            },
+            [](IoUringEventLoop& owner) {
+                [[maybe_unused]] auto result = owner.init_slot_storage(32);
+            },
+            [](IoUringEventLoop& owner) {
+                [[maybe_unused]] auto result = owner.backend.init_send_state_storage(32);
+            },
+        };
+        for (auto conflict : conflicts) {
+            const pid_t child = fork();
+            if (child == 0) {
+                const rlimit no_core{};
+                if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
+                conflict(loop);
+                _exit(0);
+            }
+            REQUIRE(child > 0);
+            int status = 0;
+            REQUIRE_EQ(waitpid(child, &status, 0), child);
+            REQUIRE(WIFSIGNALED(status));
+            CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
         }
-        REQUIRE(child > 0);
-        int status = 0;
-        REQUIRE_EQ(waitpid(child, &status, 0), child);
-        REQUIRE(WIFSIGNALED(status));
-        CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
     }
     open_batch_reader(loop);
 }

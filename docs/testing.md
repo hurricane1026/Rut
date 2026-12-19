@@ -266,6 +266,13 @@ shard-local flag checks aliases across call boundaries without a mutex.
 Separate loops can have simultaneous readers. Only the loop and the
 synthetic completion fixture can construct the access key for `wait_owned`.
 
+End the batch scope before reinitializing, shutting down or destroying the
+loop or backend, including releasing or replacing slot and send storage.
+Clang checks direct calls. The backend also checks the access key's lifetime
+before cleanup begins, including through aliases. This guard is shard-local.
+Stop and join the loop before tearing it down from another thread. Closing
+individual connections during dispatch remains supported.
+
 The event array and count are private. After each wait, dispatch
 the batch once, including an empty successful batch. Only a sticky backend
 error permits `discard_failed()`. Clang checks that a batch cannot be

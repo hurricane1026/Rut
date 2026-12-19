@@ -282,6 +282,8 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_yield_types[(range_int{std::to_underlying(IoEventType::Count)} + range_constant<1>())
                               .value()]{};
     IoUringBackend backend;
+
+    ~IoUringEventLoop() RUT_UNBORROWED(backend) { backend.require_no_reader(); }
     TimerWheel timer;
     u32 shard_id = 0;
     // Set for the duration of the synthetic dispatch_event() call that
@@ -332,11 +334,6 @@ private:
     // Each initialized slot can own one retry for each of connect, send, and recv.
     using UpstreamRetirementRetryCount = range_int<0, __int128_t{3} * kMaxConnectionCapacity + 1>;
 
-    static void record_submitted_op(Connection& c) { c.record_submitted_op(); }
-
-    struct RUT_EXCLUSIVE_OWNER BatchOwner {
-        bool active = false;
-    } batch_owner;
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
@@ -605,7 +602,10 @@ public:
     static constexpr u32 kCaptureSliceSize = 8192;
     MappedArray<CaptureSlice> capture_region_;
 
-    core::Expected<void, Error> init_slot_storage(u32 capacity) {
+    using SlotCount = IoUringBackend::TokenSlot;
+    [[nodiscard]] core::Expected<void, Error> init_slot_storage(SlotCount capacity)
+        RUT_UNBORROWED(backend) {
+        backend.require_no_reader();
         if (!validate_connection_capacity(capacity))
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         if (connection_capacity != 0)
@@ -682,7 +682,8 @@ public:
         return {};
     }
 
-    void destroy_slot_storage() {
+    void destroy_slot_storage() RUT_UNBORROWED(backend) {
+        backend.require_no_reader();
         connection_capacity = 0;
         slots_initialized = 0;
         pending_free_count = 0;
@@ -714,10 +715,12 @@ public:
     ShardEpoch* epoch = nullptr;
     OpaqueJitCode** jit_code_ptr = nullptr;
 
-    core::Expected<void, Error> init(u32 id,
-                                     i32 lfd,
-                                     u32 pool_prealloc = 0,
-                                     u32 capacity = kDefaultConnectionCapacity) {
+    [[nodiscard]] core::Expected<void, Error> init(IoUringBackend::ShardId id,
+                                                   IoUringBackend::ListenerFd lfd,
+                                                   i64 pool_prealloc = 0,
+                                                   SlotCount capacity = kDefaultConnectionCapacity)
+        RUT_UNBORROWED(backend) {
+        backend.require_no_reader();
         if (connection_capacity != 0)
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         auto slots = init_slot_storage(capacity);
@@ -789,6 +792,7 @@ public:
     // wait_owned can populate the array. Reuse it across turns without copying.
     class RUT_EXCLUSIVE_GUARD RUT_CONSUMABLE(consumed) CompletionBatch {
         IoUringEventLoop& loop;
+        IoUringBackend::BatchAccess access;
         IoEvent events[kMaxEventsPerWait];
         IoUringBackend::EventCount count = 0;
         bool ready = false;
@@ -796,24 +800,20 @@ public:
     public:
         RUT_RETURN_TYPESTATE(consumed)
         explicit CompletionBatch(IoUringEventLoop& owner RUT_LIFETIMEBOUND)
-            RUT_EXCLUSIVE_BEGIN(owner.batch_owner)
-            : loop(owner) {
-            if (loop.batch_owner.active) RUT_TRAP("duplicate io_uring completion reader");
-            loop.batch_owner.active = true;
-        }
+            RUT_EXCLUSIVE_BEGIN(owner.backend)
+            : loop(owner), access(owner.backend) {}
         CompletionBatch(const CompletionBatch&) = delete;
         [[nodiscard]] CompletionBatch& operator=(const CompletionBatch&) = delete;
         RUT_CALLABLE_WHEN(consumed)
         ~CompletionBatch() RUT_EXCLUSIVE_END {
             if (ready) RUT_TRAP("undispatched io_uring batch");
-            loop.batch_owner.active = false;
         }
 
         RUT_CALLABLE_WHEN(consumed)
         RUT_SET_TYPESTATE(unconsumed)
         [[nodiscard]] IoUringBackend::EventCount wait(bool can_block, u64 deadline_ns) {
             if (ready) RUT_TRAP("overwriting io_uring batch");
-            count = loop.backend.wait_owned(IoUringBackend::BatchAccess{},
+            count = loop.backend.wait_owned(access,
                                             events,
                                             kMaxEventsPerWait,
                                             loop.conns,
@@ -1028,7 +1028,8 @@ public:
         }
     }
 
-    void shutdown() {
+    void shutdown() RUT_UNBORROWED(backend) {
+        backend.require_no_reader();
         this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
         for (u32 i = 0; i < slots_initialized; ++i) {

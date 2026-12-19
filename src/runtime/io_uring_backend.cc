@@ -317,7 +317,9 @@ void IoUringBackend::commit_sqe() {
 
 // --- Init ---
 
-core::Expected<void, Error> IoUringBackend::init_send_state_storage(u32 capacity) {
+[[nodiscard]] core::Expected<void, Error> IoUringBackend::init_send_state_storage(
+    TokenSlot capacity) {
+    require_no_reader();
     if (!validate_connection_capacity(capacity))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
     auto downstream = send_state.init(capacity);
@@ -336,12 +338,16 @@ core::Expected<void, Error> IoUringBackend::init_send_state_storage(u32 capacity
 }
 
 void IoUringBackend::destroy_send_state_storage() {
+    require_no_reader();
     connection_capacity = 0;
     upstream_send_state.destroy();
     send_state.destroy();
 }
 
-core::Expected<void, Error> IoUringBackend::init(u32 /*shard_id*/, i32 lfd, u32 capacity) {
+[[nodiscard]] core::Expected<void, Error> IoUringBackend::init(ShardId /*shard_id*/,
+                                                               ListenerFd lfd,
+                                                               TokenSlot capacity) {
+    require_no_reader();
     last_init_failure_detail = IoUringInitFailureDetail::None;
     if ((connection_capacity != 0 && connection_capacity != capacity) || ring_fd >= 0 ||
         timer_fd >= 0) {
@@ -3349,6 +3355,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
 // --- Shutdown ---
 
 void IoUringBackend::shutdown() {
+    require_no_reader();
     if (background_timer_wake_fd >= 0) close(background_timer_wake_fd);
     background_timer_wake_fd = -1;
     background_timer_poll_armed = false;

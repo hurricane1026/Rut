@@ -82,12 +82,24 @@ using Connection = ConnectionBase;  // alias (matches connection.h)
 // workload where DEFER_TASKRUN is measured to win, and re-measure first. One
 // shard = one ring = one submitting thread already holds by construction.
 //
-struct IoUringBackend {
+struct RUT_EXCLUSIVE_OWNER IoUringBackend {
+private:
+    // The loop and the ring share one shard-local lifetime boundary.
+    bool reader_active = false;
+
+public:
+    void require_no_reader() const {
+        if (reader_active) RUT_TRAP("io_uring resources still have a completion reader");
+    }
+    ~IoUringBackend() RUT_UNBORROWED(this) { require_no_reader(); }
+
     using CompletionUserData = decltype(io_uring_cqe::user_data);
     using SqeLength = decltype(io_uring_sqe::len);              // RUT_32BIT: ABI SQE length.
     using CancelCount = decltype(io_uring_params::sq_entries);  // RUT_32BIT: ABI SQ entry count.
     using YieldTimerGeneration =
         decltype(IoEvent::non_upstream_generation);  // RUT_32BIT: PROTOCOL timer token.
+    using ShardId = u32;  // RUT_32BIT: PROTOCOL runtime shard routing identifier.
+    using ListenerFd = decltype(io_uring_sqe::fd);  // RUT_32BIT: ABI accept SQE descriptor.
     using TokenSlot = decltype(IoEvent::conn_id);  // RUT_32BIT: PROTOCOL user_data slot bits 8..31.
 
     IoUringInitFailureDetail last_init_failure_detail = IoUringInitFailureDetail::None;
@@ -178,8 +190,9 @@ struct IoUringBackend {
     MappedArray<SendState> upstream_send_state;
     u32 connection_capacity = 0;
 
-    core::Expected<void, Error> init_send_state_storage(u32 capacity);
-    void destroy_send_state_storage();
+    [[nodiscard]] core::Expected<void, Error> init_send_state_storage(TokenSlot capacity)
+        RUT_UNBORROWED(this);
+    void destroy_send_state_storage() RUT_UNBORROWED(this);
 
     // Pending SQE count (for submission)
     u32 pending = 0;
@@ -256,9 +269,10 @@ struct IoUringBackend {
     // --- Interface methods ---
 
     // Initialize the io_uring instance for this shard.
-    core::Expected<void, Error> init(u32 shard_id,
-                                     i32 listen_fd,
-                                     u32 capacity = kDefaultConnectionCapacity);
+    [[nodiscard]] core::Expected<void, Error> init(ShardId shard_id,
+                                                   ListenerFd listen_fd,
+                                                   TokenSlot capacity = kDefaultConnectionCapacity)
+        RUT_UNBORROWED(this);
     IoUringInitFailureDetail init_failure_detail() const { return last_init_failure_detail; }
 
     // Submit a multishot accept on the listen socket. Returns false if it could
@@ -595,16 +609,28 @@ struct IoUringBackend {
     class BatchAccess {
         friend struct IoUringEventLoop;
         friend struct FlightLedgerFixture;
-        explicit BatchAccess() = default;
+        friend struct IoUringBackend;
+        IoUringBackend& backend;
+
+        explicit BatchAccess(IoUringBackend& owner RUT_LIFETIMEBOUND) : backend(owner) {
+            backend.require_no_reader();
+            backend.reader_active = true;
+        }
+
+    public:
+        BatchAccess(const BatchAccess&) = delete;
+        [[nodiscard]] BatchAccess& operator=(const BatchAccess&) = delete;
+        ~BatchAccess() { backend.reader_active = false; }
     };
 
-    [[nodiscard]] EventCount wait_owned(BatchAccess,
+    [[nodiscard]] EventCount wait_owned(const BatchAccess& access,
                                         IoEvent* events,
                                         EventCount max_events,
                                         Connection* conns,
                                         TokenSlot max_conns,
                                         bool wait_for_event = true,
                                         u64 deadline_ns = 0) {
+        if (&access.backend != this) RUT_TRAP("completion reader belongs to another backend");
         return harvest(
             events, max_events, conns, max_conns, wait_for_event, deadline_ns, HarvestMode::Owned);
     }
@@ -624,7 +650,7 @@ struct IoUringBackend {
     }
 
     // Shutdown and unmap all resources.
-    void shutdown();
+    void shutdown() RUT_UNBORROWED(this);
 
     // Return a provided buffer back to the ring after processing.
     void return_buffer(u16 buf_id);

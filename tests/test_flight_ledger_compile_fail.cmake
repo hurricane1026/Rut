@@ -35,14 +35,28 @@ static_assert(!UnrestrictedWait<rut::IoUringBackend>);
 void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& second) {
     rut::IoUringEventLoop::CompletionBatch a(first);
     { rut::IoUringEventLoop::CompletionBatch b(second); }
-    rut::IoUringEventLoop::CompletionBatch next(second);
+    { rut::IoUringEventLoop::CompletionBatch next(second); }
+    second.shutdown();
+    second.backend.shutdown();
 }
 void check_batch(rut::IoUringEventLoop& loop, const rut::IoEvent& ev) {
     rut::IoUringEventLoop::CompletionBatch batch(loop);
-#if defined(BAD_BATCH_OVERLAP)
+#if defined(BAD_BATCH_LOOP_TEARDOWN)
+    auto init = loop.init(0, -1);
+    auto slots = loop.init_slot_storage(32);
+    loop.destroy_slot_storage();
+    loop.shutdown();
+    loop.~IoUringEventLoop();
+#elif defined(BAD_BATCH_BACKEND_TEARDOWN)
+    auto init = loop.backend.init(0, -1);
+    auto sends = loop.backend.init_send_state_storage(32);
+    loop.backend.destroy_send_state_storage();
+    loop.backend.shutdown();
+    loop.backend.~IoUringBackend();
+#elif defined(BAD_BATCH_OVERLAP)
     rut::IoUringEventLoop::CompletionBatch second(loop);
 #elif defined(BAD_BATCH_ACCESS)
-    rut::IoUringBackend::BatchAccess forged{};
+    rut::IoUringBackend::BatchAccess forged{loop.backend};
 #elif defined(BAD_BATCH_RAW)
     loop.dispatch(ev);
     loop.dispatch_batch(&ev, 1);
@@ -365,7 +379,8 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_BATCH_OVERLAP BAD_BATCH_ACCESS
+    list(APPEND negative_cases BAD_BATCH_LOOP_TEARDOWN BAD_BATCH_BACKEND_TEARDOWN
+         BAD_BATCH_OVERLAP BAD_BATCH_ACCESS
          BAD_BATCH_RAW BAD_BATCH_COPY BAD_BATCH_EMPTY BAD_BATCH_OVERWRITE
          BAD_BATCH_DROP BAD_BATCH_REPLAY BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
          BAD_LEAK_WAIT_BRANCH BAD_DOUBLE_WAIT BAD_DROP_WAIT_RELAY
@@ -396,7 +411,18 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro STREQUAL "BAD_BATCH_OVERLAP")
+    if(case_macro MATCHES "^BAD_BATCH_.*_TEARDOWN$")
+        if(case_macro STREQUAL "BAD_BATCH_LOOP_TEARDOWN")
+            set(blocked_methods init_slot_storage destroy_slot_storage ~IoUringEventLoop)
+        else()
+            set(blocked_methods init_send_state_storage destroy_send_state_storage ~IoUringBackend)
+        endif()
+        foreach(method IN ITEMS init shutdown ${blocked_methods})
+            if(NOT case_err MATCHES "cannot call function '${method}' while exclusive owner")
+                message(FATAL_ERROR "Missing reader exclusion for ${method}: ${case_err}")
+            endif()
+        endforeach()
+    elseif(case_macro STREQUAL "BAD_BATCH_OVERLAP")
         if(NOT case_err MATCHES "already held" OR NOT case_err MATCHES "-Wthread-safety")
             message(FATAL_ERROR "Expected duplicate completion reader diagnostic: ${case_err}")
         endif()
