@@ -45,9 +45,24 @@ void bypass_storage_lifetime(rut::IoUringEventLoop& loop) {
     loop.destroy_slot_storage();
     auto sends = loop.backend.init_send_state_storage(32);
     loop.backend.destroy_send_state_storage();
+    (void)loop.backend.drain_for_shutdown();
+    (void)&rut::IoUringBackend::release_drained_storage;
     loop.release_deferred_epoch(loop.conns[0]);
     auto indirect = rut::IoUringBackend::StorageAccess::init(loop.backend, 32);
     rut::IoUringBackend::StorageAccess::destroy(loop.backend);
+}
+#endif
+#if defined(BAD_BATCH_DRAIN_DROP) || defined(BAD_BATCH_DRAIN_REPLAY)
+namespace rut {
+struct IoUringStorageFixture {
+    static void misuse(IoUringBackend& backend) {
+        IoUringBackend::ShutdownDrain proof(backend);
+#ifdef BAD_BATCH_DRAIN_REPLAY
+        proof.consume(backend);
+        proof.consume(backend);
+#endif
+    }
+};
 }
 #endif
 // Check reader exclusion even for privileged storage calls.
@@ -416,7 +431,8 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_BATCH_STORAGE BAD_BATCH_LOOP_TEARDOWN BAD_BATCH_BACKEND_TEARDOWN
+    list(APPEND negative_cases BAD_BATCH_DRAIN_DROP BAD_BATCH_DRAIN_REPLAY
+         BAD_BATCH_STORAGE BAD_BATCH_LOOP_TEARDOWN BAD_BATCH_BACKEND_TEARDOWN
          BAD_BATCH_OVERLAP BAD_BATCH_ACCESS
          BAD_BATCH_RAW BAD_BATCH_COPY BAD_BATCH_EMPTY BAD_BATCH_OVERWRITE
          BAD_BATCH_DROP BAD_BATCH_REPLAY BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
@@ -461,7 +477,8 @@ foreach(case_macro IN LISTS negative_cases)
         endforeach()
     elseif(case_macro STREQUAL "BAD_BATCH_STORAGE")
         foreach(method IN ITEMS init_slot_storage destroy_slot_storage init_send_state_storage
-                                destroy_send_state_storage release_deferred_epoch init destroy)
+                                destroy_send_state_storage release_deferred_epoch init destroy
+                                drain_for_shutdown release_drained_storage)
             if(NOT case_err MATCHES "'${method}' is a private member")
                 message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
             endif()

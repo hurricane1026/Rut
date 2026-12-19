@@ -284,6 +284,17 @@ through ring teardown, including initialization rollback. It also checks both
 destructors before member storage can be released. Deferred configuration
 epochs are released internally on proven slot reclamation or after shutdown.
 
+After runtime submissions, shutdown withdraws unsent SQEs on the single-issuer
+ring (no SQPOLL), requests cancellation of all operations, and waits for a
+successful NOP with `IOSQE_IO_DRAIN`. Only this completion permits teardown.
+The shutdown reader closes unclaimed accepted sockets and never runs connection
+callbacks. It also runs after a sticky backend error. A ring with no runtime
+submissions, including partial initialization, needs no kernel barrier.
+A backend-bound `ShutdownDrain` is consumed once before releasing storage.
+Missing or invalid drain evidence stops the process before unmapping buffers.
+The wait uses a ten-second monotonic deadline. Synthetic tests must keep
+injected completion cursors separate from kernel submissions.
+
 The event array and count are private. After each wait, dispatch
 the batch once, including an empty successful batch. Only a sticky backend
 error permits `discard_failed()`. Clang checks that a batch cannot be

@@ -644,6 +644,47 @@ TEST(flight_ledger, live_ring_owns_storage_between_completion_readers) {
     IoUringStorageFixture::destroy_slots(loop);
 }
 
+TEST(flight_ledger, shutdown_drains_kernel_work_and_withdraws_queued_send_after_error) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    auto& backend = loop.backend;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    using SocketFd = decltype(io_uring_sqe::fd);  // RUT_32BIT: ABI socketpair descriptors.
+    SocketFd peers[2]{};
+    REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, peers), 0);
+    conn->fd = peers[0];
+    auto recv = backend.submit_recv(*conn, false, 0);
+    if (!recv) {
+        FAIL("failed to arm multishot receive");
+        return;
+    }
+    recv.record(*conn);
+    REQUIRE(loop.arm_throttle_timer(*conn, 60'000'000'000ull));
+    REQUIRE(backend.flush_pending_nonblocking());
+    REQUIRE_EQ(backend.pending, 0u);
+    REQUIRE(loop.submit_send_raw(*conn, conn->send_buf.data(), 1));
+    REQUIRE_EQ(backend.pending, 1u);
+
+    // Keep a second descriptor open so closing the original cannot cancel
+    // the receive on our behalf. Teardown must work even after a sticky error.
+    const auto duplicate = dup(backend.ring_fd);
+    REQUIRE(duplicate >= 0);
+    backend.fatal_error.store(EPROTO, std::memory_order_release);
+    loop.shutdown();
+    CHECK_EQ(backend.pending, 0u);
+    CHECK_EQ(backend.ring_fd, -1);
+    char byte = 'x';
+    CHECK_EQ(::recv(peers[1], &byte, 1, MSG_DONTWAIT), -1);
+    CHECK_EQ(errno, EAGAIN);
+    CHECK_EQ(::send(peers[1], &byte, 1, MSG_NOSIGNAL), 1);
+    CHECK_EQ(::recv(peers[0], &byte, 1, MSG_DONTWAIT), 1);
+    close(duplicate);
+    close(peers[0]);
+    close(peers[1]);
+}
+
 TEST(flight_ledger, completion_reader_excludes_aliases_until_scope_exit) {
     // Reader exclusion does not require kernel io_uring support.
     auto mapped = make_mapped<IoUringEventLoop>();
@@ -1200,13 +1241,13 @@ TEST(flight_ledger, connect_retry_same_episode_rejects_replayed_cqe_and_harveste
     REQUIRE(conn != nullptr);
     conn->upstream_fd = 43;
     conn->upstream_episode = 17;
-    const auto pending = backend.pending;
+    // Synthetic completions must not submit the initial timer read.
     const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
     auto queue = [&]() -> decltype(io_uring_sqe::user_data) {
         if (!loop->submit_connect_impl(*conn, conn->send_buf.data(), 16)) return 0;
         const auto token = backend.sq_entries[first.slot(*backend.sq_ring_mask)].user_data;
         __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
-        backend.pending = pending;
+        backend.pending = 0;
         return token;
     };
     auto inject = [&](decltype(io_uring_cqe::user_data) token) {

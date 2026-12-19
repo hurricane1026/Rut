@@ -47388,6 +47388,23 @@ struct RawDownstreamRecvBatch {
     Connection* conns[2] = {nullptr, nullptr};
     u16 next_buf_id = 101;
 
+    // Dispatch can submit a real close cancellation. Never publish synthetic
+    // cursors or entries into the kernel CQ needed by the shutdown drain.
+    MappedArray<io_uring_cqe> synthetic_entries;
+    IoUringPosition synthetic_head{};
+    IoUringPosition synthetic_tail{};
+    decltype(IoUringBackend::cq_head) kernel_head = nullptr;
+    decltype(IoUringBackend::cq_tail) kernel_tail = nullptr;
+    decltype(IoUringBackend::cq_entries) kernel_entries = nullptr;
+
+    ~RawDownstreamRecvBatch() {
+        if (!kernel_entries) return;
+        auto& backend = guard.loop->backend;
+        backend.cq_head = kernel_head;
+        backend.cq_tail = kernel_tail;
+        backend.cq_entries = kernel_entries;
+    }
+
     bool init(u32 count = 1, u32 connection_capacity = kDefaultConnectionCapacity) {
         if (count == 0 || count > 2 || count > connection_capacity ||
             !guard.init(connection_capacity))
@@ -47399,6 +47416,16 @@ struct RawDownstreamRecvBatch {
             conns[i]->recv_armed = true;
             conns[i]->pending_ops = 1;
         }
+        auto& backend = guard.loop->backend;
+        if (!synthetic_entries.init_lazy(backend.cq_ring_entries)) return false;
+        kernel_head = backend.cq_head;
+        kernel_tail = backend.cq_tail;
+        kernel_entries = backend.cq_entries;
+        synthetic_head.value = __atomic_load_n(kernel_head, __ATOMIC_ACQUIRE);
+        synthetic_tail = synthetic_head;
+        backend.cq_head = &synthetic_head.value;
+        backend.cq_tail = &synthetic_tail.value;
+        backend.cq_entries = synthetic_entries.data();
         // Synthetic CQEs below are already visible.  Keep the init-time timer
         // SQE out of these exact raw-CQ ownership tests.
         guard.loop->backend.pending = 0;
@@ -47973,6 +48000,10 @@ TEST(iouring_downstream_recv_barrier, pipeline_overflow_closes_live_and_terminal
             loop->metrics = &metrics;
             loop->epoch = &epoch;
             Connection& conn = *fixture.conns[0];
+            // The close path owns this descriptor. A synthetic number can
+            // alias the live ring in a long-running test process.
+            conn.fd = ::dup(STDERR_FILENO);
+            REQUIRE(conn.fd >= 0);
             const u32 id = conn.id;
             REQUIRE_EQ(conn.recv_buf.write(kFirst, sizeof(kFirst) - 1u), sizeof(kFirst) - 1u);
             conn.req_initial_send_len = sizeof(kFirst) - 1u;
@@ -76511,8 +76542,10 @@ TEST(response_read_deadline_get_positive_cl,
                                        timeout_first ? response : coarse_timeout};
             loop->timer.remove(&conn);
             loop->timer.add(&conn, 0);
+            const auto ring_entries = loop->backend.sq_ring_entries;
             if (sq_failure) loop->backend.sq_ring_entries = 0;
             loop->dispatch_batch(events, 2);
+            loop->backend.sq_ring_entries = ring_entries;
             if (sq_failure) {
                 CHECK_EQ(conn.fd, -1);
                 release_closed_response_read_fixture(fixture);

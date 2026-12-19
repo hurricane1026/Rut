@@ -89,6 +89,7 @@ private:
     // A synthetic queue can have a fake fd, and a failed syscall can invalidate
     // a live ring's fd. Track ownership from successful setup through shutdown.
     bool ring_attached = false;
+    bool needs_drain = false;
     friend struct IoUringStorageFixture;
 
 public:
@@ -928,6 +929,38 @@ private:
         u64 data, u32& conn_id, IoEventType& type, u32& aux, u32& upstream_episode);
 
 private:
+    using EnterFlags = decltype(io_uring_params::flags);  // RUT_32BIT: ABI io_uring_enter flags.
+    using EnterResult = decltype(io_uring_cqe::res);      // RUT_32BIT: ABI io_uring_enter result.
+    [[nodiscard]] EnterResult enter_pending(EventCount minimum,
+                                            EnterFlags flags,
+                                            u64 deadline_ns = 0);
+    [[nodiscard]] bool drain_for_shutdown() RUT_UNBORROWED(this);
+
+    class RUT_CONSUMABLE(unconsumed) ShutdownDrain {
+        IoUringBackend& owner;
+        bool consumed = false;
+
+    public:
+        explicit ShutdownDrain(IoUringBackend& backend RUT_LIFETIMEBOUND) RUT_UNBORROWED(backend)
+            : owner(backend) {
+            if (!owner.drain_for_shutdown()) RUT_TRAP("io_uring shutdown drain failed");
+        }
+        ShutdownDrain(const ShutdownDrain&) = delete;
+        [[nodiscard]] ShutdownDrain& operator=(const ShutdownDrain&) = delete;
+        RUT_CALLABLE_WHEN(consumed)
+        ~ShutdownDrain() {
+            if (!consumed) RUT_TRAP("unused io_uring shutdown drain");
+        }
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void consume(IoUringBackend& backend) {
+            if (consumed || &owner != &backend || backend.needs_drain)
+                RUT_TRAP("invalid io_uring shutdown drain");
+            consumed = true;
+        }
+    };
+    void release_drained_storage(RUT_CONSUME_PARAM ShutdownDrain&& proof) RUT_UNBORROWED(this);
+
     enum class HarvestMode : u8 { Owned, Standalone };
     [[nodiscard]] EventCount harvest(IoEvent* events,
                                      EventCount max_events,

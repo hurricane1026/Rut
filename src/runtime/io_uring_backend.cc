@@ -283,7 +283,7 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
     if (disable_full_sq_flush) return nullptr;
     if (ring_fd >= 0 && pending > 0) {
         for (;;) {
-            const auto flushed = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+            const auto flushed = enter_pending(0, IORING_ENTER_SQ_WAKEUP);
             if (flushed) {
                 if (!consume_submissions(&pending, flushed.value())) {
                     record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
@@ -1609,12 +1609,19 @@ void IoUringBackend::probe_nop_inject_result() {
     return true;
 }
 
+// The initialization probe uses only a NOP and never references user storage.
+// Every submission of runtime SQEs goes through this boundary, including retries.
+IoUringBackend::EnterResult IoUringBackend::enter_pending(EventCount minimum,
+                                                          EnterFlags flags,
+                                                          u64 deadline_ns) {
+    if (pending && ring_fd >= 0) needs_drain = true;
+    return deadline_ns ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
+                       : io_uring_enter(ring_fd, pending, minimum, flags);
+}
+
 bool IoUringBackend::flush_pending_nonblocking() {
     return flush_pending_nonblocking_impl(
-        [](IoUringEnterFd fd,
-           IoUringEnterCount to_submit,
-           IoUringEnterCount min_complete,
-           IoUringEnterFlags flags) { return io_uring_enter(fd, to_submit, min_complete, flags); });
+        [this](auto, auto, auto minimum, auto flags) { return enter_pending(minimum, flags); });
 }
 
 [[nodiscard]] bool IoUringBackend::add_send_upstream(decltype(io_uring_sqe::fd) fd,
@@ -1816,7 +1823,7 @@ void IoUringBackend::cancel_accept() {
     // closes the fd. Without this, the cancel SQE sits in the SQ until
     // the next wait(), by which time the fd may already be closed/reused.
     if (pending > 0) {
-        const auto ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        const auto ret = enter_pending(0, IORING_ENTER_SQ_WAKEUP);
         if (ret && ret.value() > 0) {
             if (!consume_submissions(&pending, ret.value()))
                 record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
@@ -1993,7 +2000,7 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     // Submit immediately so cancels take effect before close_conn_impl()
     // closes the fd. Retry on EINTR; subtract actually submitted count.
     for (;;) {
-        const auto ret = io_uring_enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        const auto ret = enter_pending(0, IORING_ENTER_SQ_WAKEUP);
         if (ret) {
             if (!consume_submissions(&pending, ret.value()))
                 record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
@@ -2034,9 +2041,8 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
     constexpr u32 flags = IORING_ENTER_GETEVENTS;
     const bool timed_wait = wait_for_event && !ready && deadline_ns != 0;
     while (pending != 0 || (wait_for_event && !ready) || kernel_work) {
-        const auto ret = timed_wait
-                             ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
-                             : io_uring_enter(ring_fd, pending, wait_for_event ? 1u : 0u, flags);
+        const auto ret =
+            enter_pending(wait_for_event ? 1u : 0u, flags, timed_wait ? deadline_ns : 0);
         if (ret) {
             if (!consume_submissions(&pending, ret.value())) {
                 record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
@@ -3355,8 +3361,80 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
 
 // --- Shutdown ---
 
-void IoUringBackend::shutdown() {
+[[nodiscard]] bool IoUringBackend::drain_for_shutdown() {
     require_no_reader();
+    // No SQPOLL and no other issuer. Discard the unpublished suffix instead
+    // of submitting queued operations against already closed descriptors.
+    pending = 0;
+    if (!ring_attached || !needs_drain) return true;
+    if (ring_fd < 0) RUT_TRAP("lost io_uring descriptor before shutdown drain");
+    const auto submitted = __atomic_load_n(sq_head, __ATOMIC_ACQUIRE);
+    __atomic_store_n(sq_tail, submitted, __ATOMIC_RELEASE);
+
+    // Normal tokens always have an IoEventType in the low byte.
+    constexpr CompletionUserData cancel_tag = UINT64_MAX;
+    constexpr CompletionUserData drain_tag = UINT64_MAX - 1;
+    auto* cancel = get_sqe();
+    if (!cancel) RUT_TRAP("no SQ entry for shutdown cancellation");
+    *cancel = {};
+    cancel->opcode = IORING_OP_ASYNC_CANCEL;
+    cancel->fd = -1;
+    cancel->cancel_flags = IORING_ASYNC_CANCEL_ANY;
+    cancel->user_data = cancel_tag;
+    sqe_advance_tail(sq_tail);
+    auto* drain = get_sqe();
+    if (!drain) RUT_TRAP("no SQ entry for shutdown drain");
+    *drain = {};
+    drain->opcode = IORING_OP_NOP;
+    drain->flags = IOSQE_IO_DRAIN;
+    drain->user_data = drain_tag;
+    sqe_advance_tail(sq_tail);
+
+    // Cancellation alone does not establish completion. Wait for the drain
+    // CQE, making room for overflow and running cooperative kernel task work.
+    IoUringEnterCount remaining = 2;
+    u64 deadline = 0;
+    constexpr u64 timeout_ns = 10'000'000'000ULL;
+    if (add_overflow(monotonic_ns(), timeout_ns, &deadline)) return false;
+    for (;;) {
+        if (monotonic_ns() >= deadline) RUT_TRAP("io_uring shutdown drain timed out");
+        const auto rc = remaining
+                            ? io_uring_enter(ring_fd, remaining, 0, IORING_ENTER_GETEVENTS)
+                            : io_uring_enter_until(ring_fd, 0, IORING_ENTER_GETEVENTS, deadline);
+        if (rc >= 0) {
+            if (!consume_submissions(&remaining, rc)) RUT_TRAP("invalid shutdown submission count");
+        } else if (rc != -EINTR && rc != -EBUSY && rc != -ETIME) {
+            RUT_TRAP("io_uring shutdown enter failed: %d", rc);
+        }
+        IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_RELAXED)};
+        const auto tail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
+        if (head.distance_to(tail) > cq_ring_entries) RUT_TRAP("invalid shutdown CQ span");
+        bool drained = false;
+        while (head.value != tail) {
+            const auto& cqe = cq_entries[head.slot(*cq_ring_mask)];
+            if (cqe.user_data == drain_tag) {
+                if (remaining || cqe.res != 0 || cqe.flags != 0)
+                    RUT_TRAP("invalid io_uring shutdown drain completion");
+                drained = true;
+            } else if (cqe.user_data == encode_user_data(0, IoEventType::Accept) && cqe.res >= 0) {
+                close(cqe.res);
+            }
+            ++head;
+        }
+        __atomic_store_n(cq_head, head.value, __ATOMIC_RELEASE);
+        if (drained) {
+            needs_drain = false;
+            return true;
+        }
+    }
+}
+
+void IoUringBackend::shutdown() {
+    release_drained_storage(ShutdownDrain{*this});
+}
+
+void IoUringBackend::release_drained_storage(RUT_CONSUME_PARAM ShutdownDrain&& proof) {
+    proof.consume(*this);
     if (background_timer_wake_fd >= 0) close(background_timer_wake_fd);
     background_timer_wake_fd = -1;
     background_timer_poll_armed = false;
