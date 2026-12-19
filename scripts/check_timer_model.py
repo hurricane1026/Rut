@@ -39,8 +39,10 @@ def check_manifest() -> None:
             "!cancel && c.yield_timeout_armed && generation == c.yield_timer_gen",
         ),
         "include/rut/runtime/flight_ledger.h": (
-            "conn.yield_timer_owners.owns(conn.yield_timer_gen, id.generation, timer_cancel)",
-            "conn.yield_timer_owners.retire(conn.yield_timer_gen, id.generation, timer_cancel)",
+            "if (!value.owned_by(conn)) value.slot = -1;",
+            "if (!id.owned_by(conn))",
+            "conn.yield_timer_owners.owns(conn.yield_timer_gen, generation, owner == Owner::TimerClose)",
+            "conn.yield_timer_owners.retire(conn.yield_timer_gen, id.generation, id.owner == Owner::TimerClose)",
         ),
         "src/runtime/io_uring_backend.cc": (
             "conn.yield_timer_owners.record_target()",
@@ -59,6 +61,9 @@ def check_manifest() -> None:
     }
     for file, names in anchors.items():
         content = (ROOT / file).read_text()
+        if file == "include/rut/runtime/flight_ledger.h":
+            # Long timer calls may wrap immediately after the opening parenthesis.
+            content = re.sub(r"\(\s+", "(", content)
         for name in names:
             if name not in content:
                 raise RuntimeError(f"timer mapping missing: {file}: {name}")

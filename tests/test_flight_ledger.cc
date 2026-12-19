@@ -218,7 +218,7 @@ TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_unde
     Connection conn{};
     const auto complete = [&conn]() {
         CompletionDispatchFixture flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Recv});
-        return FlightLedger::consume_completion(conn, flight.claim());
+        return FlightLedger::consume_completion(conn, flight.claim(conn));
     };
     FlightLedgerFixture::record_submission(conn, 0);
     CHECK_EQ(conn.pending_ops, 0u);
@@ -239,8 +239,8 @@ TEST(flight_ledger, same_dispatch_cannot_retire_two_operations) {
     Connection conn{};
     FlightLedgerFixture::record_submission(conn, 2);
     CompletionDispatchFixture flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Send});
-    CHECK(FlightLedger::consume_completion(conn, flight.claim()));
-    CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+    CHECK(FlightLedger::consume_completion(conn, flight.claim(conn)));
+    CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim(conn)));
     CHECK_EQ(conn.pending_ops, 1u);
     CHECK(conn.flight_accounting_quarantined);
 }
@@ -265,7 +265,7 @@ TEST(flight_ledger, invalid_completion_preserves_count) {
         conn.recv_pause_cancel_pending = true;
         FlightLedgerFixture::record_submission(conn);
         CompletionDispatchFixture flight(event);
-        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim(conn)));
         CHECK_EQ(conn.pending_ops, 1u);
         CHECK(conn.flight_accounting_quarantined);
     }
@@ -289,12 +289,33 @@ TEST(flight_ledger, recv_and_pause_claims_cannot_replay_across_dispatches) {
         }
         CompletionDispatchFixture first(event);
         CompletionDispatchFixture replay(event);
-        auto proof = first.claim();
+        auto proof = first.claim(conn);
         CHECK(FlightLedger::consume_completion(conn, proof.transfer()));
-        CHECK_FALSE(FlightLedger::consume_completion(conn, replay.claim()));
+        CHECK_FALSE(FlightLedger::consume_completion(conn, replay.claim(conn)));
         CHECK_EQ(conn.pending_ops, 1u);
         CHECK_EQ(conn.recv_armed, pause);
         CHECK_EQ(conn.recv_pause_cancel_pending, !pause);
+        CHECK(conn.flight_accounting_quarantined);
+    }
+}
+
+TEST(flight_ledger, later_submission_cannot_validate_an_unowned_claim) {
+    constexpr bool cases[] = {false, true};
+    for (const bool pending : cases) {
+        Connection conn{};
+        if (pending) FlightLedgerFixture::record_submission(conn);
+        IoEvent event{.conn_id = conn.id, .type = IoEventType::Recv};
+        if (pending) event.non_upstream_generation = 1;
+        CompletionDispatchFixture flight(event);
+        auto proof = flight.claim(conn);
+
+        // Either the counter or the matching generation only becomes live now.
+        if (!pending) FlightLedgerFixture::record_submission(conn);
+        conn.recv_generation = event.non_upstream_generation;
+        conn.recv_armed = true;
+        CHECK_FALSE(FlightLedger::consume_completion(conn, proof.transfer()));
+        CHECK_EQ(conn.pending_ops, 1u);
+        CHECK(conn.recv_armed);
         CHECK(conn.flight_accounting_quarantined);
     }
 }
@@ -316,7 +337,7 @@ TEST(flight_ledger, recv_proof_preserves_identity_until_consumption) {
             event.non_upstream_generation = conn.recv_generation;
         }
         CompletionDispatchFixture flight(event);
-        auto proof = flight.claim();
+        auto proof = flight.claim(conn);
         conn.recv_generation = 2;
         conn.recv_pause_generation = 2;
         CHECK_FALSE(FlightLedger::consume_completion(conn, proof.transfer()));
@@ -637,7 +658,7 @@ TEST(flight_ledger, recv_close_cancel_proof_requires_current_owner) {
         IoEvent cancel{conn.id, 1, 0, 0, IoEventType::Recv, 0, kDownstreamCloseCancelAux};
         cancel.non_upstream_generation = stale ? 1 : 2;
         CompletionDispatchFixture flight(cancel);
-        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim(conn)));
         CHECK_EQ(conn.pending_ops, 1u);
         CHECK(conn.recv_armed);
         CHECK_EQ(conn.recv_close_cancel_owned, stale);
@@ -1002,7 +1023,7 @@ TEST(flight_ledger, connect_proof_rechecks_generation_and_cancel_kind) {
                       9};
         event.upstream_generation = stale ? 2 : 1;
         CompletionDispatchFixture flight(event);
-        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim()));
+        CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim(conn)));
         CHECK_EQ(conn.pending_ops, 2u);
         CHECK(conn.connect_flight.owns(1, 0));
         CHECK(conn.connect_flight.owns(1, kUpstreamCloseCancelAux));
@@ -1254,7 +1275,7 @@ TEST(flight_ledger, upstream_recv_cancels_match_target_and_drain_in_either_order
             CHECK_EQ(event.upstream_episode, 19u);
             CHECK_EQ(event.upstream_generation, 1u);
             CompletionDispatchFixture proof(event);
-            REQUIRE(FlightLedger::consume_completion(*conn, proof.claim()));
+            REQUIRE(FlightLedger::consume_completion(*conn, proof.claim(*conn)));
             CHECK_EQ(conn->recv_flight.pending(), conn->pending_ops != 0);
         }
         CHECK_EQ(conn->pending_ops, 0u);
@@ -1379,7 +1400,7 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
             CHECK_EQ(event.upstream_episode, 17u);
             CHECK_EQ(event.upstream_generation, 2u);
             CompletionDispatchFixture proof(event);
-            CHECK(FlightLedger::consume_completion(*conn, proof.claim()));
+            CHECK(FlightLedger::consume_completion(*conn, proof.claim(*conn)));
         }
         CHECK_EQ(conn->pending_ops, 0u);
         CHECK_FALSE(conn->send_flight.pending());
@@ -1434,13 +1455,13 @@ TEST(flight_ledger, upstream_receipts_account_each_direction_once) {
     sent.upstream_generation = 1;
     sent.upstream_send_ticket = true;
     CompletionDispatchFixture proof(sent);
-    REQUIRE(FlightLedger::consume_completion(*conn, proof.claim()));
+    REQUIRE(FlightLedger::consume_completion(*conn, proof.claim(*conn)));
     conn->upstream_send_armed = false;
     IoEvent recv_done{id, 0, 0, 0, IoEventType::UpstreamRecv, 0, 0, 9};
     recv_done.upstream_generation = 1;
     recv_done.upstream_recv_ticket = true;
     CompletionDispatchFixture recv_proof(recv_done);
-    REQUIRE(FlightLedger::consume_completion(*conn, recv_proof.claim()));
+    REQUIRE(FlightLedger::consume_completion(*conn, recv_proof.claim(*conn)));
     conn->upstream_recv_armed = false;
     conn->upstream_recv_direct_armed = false;
     loop->free_conn(*conn);

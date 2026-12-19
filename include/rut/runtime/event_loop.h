@@ -2313,7 +2313,7 @@ public:
                         if (!ev.more) {
                             CompletionDispatch flight(ev);
                             if (conn.pending_ops > 0 &&
-                                !FlightLedger::consume_completion(conn, flight.claim()))
+                                !FlightLedger::consume_completion(conn, flight.claim(conn)))
                                 break;
                             // Multishot recv ended — clear the armed flag using
                             // event type (not state) to distinguish client vs upstream.

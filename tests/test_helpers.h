@@ -532,7 +532,7 @@ inline IoEvent make_connect_event(const Connection& conn,
 // consume the corresponding Connect receipt, as production dispatch does.
 inline void consume_staged_connect(Connection& conn) {
     CompletionDispatchFixture flight(make_connect_event(conn, 0, conn.upstream_episode, 0));
-    if (!FlightLedger::consume_completion(conn, flight.claim()))
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
         RUT_TRAP("invalid staged connect completion");
     conn.upstream_connect_armed = false;
 }
@@ -549,7 +549,7 @@ inline IoEvent make_upstream_recv_event(
 
 inline void consume_staged_upstream_recv(Connection& conn) {
     CompletionDispatchFixture flight(make_upstream_recv_event(conn, 0, conn.upstream_episode, 0));
-    if (!FlightLedger::consume_completion(conn, flight.claim()))
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
         RUT_TRAP("invalid staged upstream receive completion");
     conn.upstream_recv_armed = false;
 }
@@ -569,7 +569,7 @@ inline IoEvent make_upstream_send_event(const Connection& conn,
 // consume the corresponding Send receipt, as production dispatch does.
 inline void consume_staged_upstream_send(Connection& conn) {
     CompletionDispatchFixture flight(make_upstream_send_event(conn, 0, conn.upstream_episode, 0));
-    if (!FlightLedger::consume_completion(conn, flight.claim()))
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
         RUT_TRAP("invalid staged upstream_send completion");
     conn.upstream_send_armed = false;
 }

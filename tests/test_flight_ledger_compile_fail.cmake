@@ -204,9 +204,11 @@ struct CountedSlot {
 
 #if defined(BAD_FORGE_DISPATCH)
 void forge(const IoEvent& ev) { CompletionDispatch forged(ev); }
+#elif defined(BAD_MISSING_OWNER)
+void claim_without_owner(CompletionDispatch& dispatch) { (void)dispatch.claim(); }
 #elif defined(BAD_DIRECT_CLAIM)
 void claim(CountedSlot& conn, CompletionDispatch& dispatch) {
-    (void)FlightLedger::consume_completion(conn, dispatch.claim());
+    (void)FlightLedger::consume_completion(conn, dispatch.claim(conn));
 }
 #elif defined(BAD_COPY_DISPATCH)
 void copy(const CompletionDispatch& dispatch) { auto duplicate = dispatch; }
@@ -226,10 +228,10 @@ void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
 #elif defined(BAD_DIRECT_CONNECT_RETIRE)
     conn.connect_flight.retire(0);
 #elif defined(BAD_DROP_COMPLETION)
-    (void)flight.claim();
+    (void)flight.claim(conn);
     return;
 #else
-    auto proof = flight.claim();
+    auto proof = flight.claim(conn);
 #if defined(BAD_LEAK_COMPLETION_BRANCH)
     if (branch) return;
 #endif
@@ -323,7 +325,7 @@ if(NOT baseline_rc EQUAL 0)
 endif()
 
 set(negative_cases
-    BAD_DIRECT_RECORD BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_FORGE_DISPATCH BAD_DIRECT_CLAIM
+    BAD_DIRECT_RECORD BAD_MISSING_OWNER BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_FORGE_DISPATCH BAD_DIRECT_CLAIM
     BAD_DIRECT_CONNECT_RETIRE BAD_DIRECT_SEND_ADVANCE
     BAD_FORGE_COMPLETION BAD_DROP_COMPLETION BAD_LEAK_COMPLETION_BRANCH BAD_DOUBLE_COMPLETION
     BAD_FORGE_QUIESCENT_PROOF
@@ -369,6 +371,10 @@ foreach(case_macro IN LISTS negative_cases)
         if(NOT case_err MATCHES "'record_submission' is a private member" OR
            NOT case_err MATCHES "'record' is a private member")
             message(FATAL_ERROR "Expected both private recording diagnostics: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_MISSING_OWNER")
+        if(NOT case_err MATCHES "no matching member function for call to 'claim'")
+            message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
     elseif(case_macro STREQUAL "BAD_MISSING_PROOF")
         if(NOT case_err MATCHES "no matching function for call to 'consume_completion'")

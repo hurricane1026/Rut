@@ -217,9 +217,12 @@ preserved across reset, and check `FlightLedger::consume_completion` for
 a terminal event whose ownership has been established. In production,
 only `EventLoop<Backend>` and `IoUringEventLoop` can construct a
 `CompletionDispatch` or claim a `CompletionProof` from it. They share one
-dispatch across the handlers of each event and must check ownership
-before claiming. The compile-failure suite rejects direct construction,
-copying and claims by ordinary callers. Synthetic events in tests use
+dispatch across the handlers of each event. Both `claim(conn)` and
+consumption check the slot, outstanding count and available operation
+identity. A failed claim stays invalid even if a later submission matches.
+Untagged operations still require handler-specific validation. The
+compile-failure suite rejects claims without a connection, direct
+construction, copying and claims by ordinary callers. Synthetic events in tests use
 `CompletionDispatchFixture` to exercise the same checks. Clang checks for
 dropped or reused proofs within a function. A second claim on the same
 dispatch, an ineligible event or a slot mismatch quarantines the

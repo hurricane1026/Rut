@@ -11,8 +11,11 @@ class CompletionDispatchFixture {
 public:
     explicit CompletionDispatchFixture(const IoEvent& event) : dispatch(event) {}
 
+    template <typename Conn>
     RUT_RETURN_TYPESTATE(unconsumed)
-    [[nodiscard]] CompletionProof claim() { return dispatch.claim(); }
+    [[nodiscard]] CompletionProof claim(const Conn& conn) {
+        return dispatch.claim(conn);
+    }
 };
 
 }  // namespace rut

@@ -2430,7 +2430,7 @@ public:
         // HeaderSend target. Retire that one count before close; never let the
         // generic branch consume a recv or retirement owner. F_MORE above is
         // non-terminal and remains armed for close-ledger cancellation.
-        if (!FlightLedger::consume_completion(c, flight.claim())) {
+        if (!FlightLedger::consume_completion(c, flight.claim(c))) {
             c.upstream_episode = kInvalidUpstreamEventEpisode;
             c.upstream_episode_quarantined = true;
             backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2455,7 +2455,7 @@ public:
                                        : &c.response_read_deadline_send_close_target_owned;
             if (*owned && !ev.more) {
                 *owned = false;
-                if (!FlightLedger::consume_completion(c, flight.claim())) {
+                if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                     c.upstream_episode = kInvalidUpstreamEventEpisode;
                     c.upstream_episode_quarantined = true;
                     backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2519,7 +2519,7 @@ public:
         // This authenticated, terminal raw CQE owns exactly one real kernel
         // target whether it succeeded or failed. The TLS drain must never let
         // generic dispatch decrement it a second time.
-        if (!retire_completion(c, flight.claim())) return true;
+        if (!retire_completion(c, flight.claim(c))) return true;
         c.send_armed = false;
         // These are generic terminal Send-dispatch side effects. Apply them
         // before either the TLS continuation or fail-closed error handling.
@@ -2724,7 +2724,7 @@ public:
         // pending count.  Forged generations and duplicates above consume no
         // accounting; F_MORE leaves the live target for close cancellation.
         if (c.send_armed) {
-            if (!retire_completion(c, flight.claim())) return true;
+            if (!retire_completion(c, flight.claim(c))) return true;
             c.send_armed = false;
             backend.send_state[c.id] = {};
         }
@@ -2920,7 +2920,7 @@ public:
             // Ownership is counted when the target was armed or after the
             // cancel SQE was queued. A zero aggregate here is corrupt state;
             // fail the shard explicitly without inventing a decrement.
-            if (!FlightLedger::consume_completion(c, flight.claim())) {
+            if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -3001,7 +3001,7 @@ public:
                 if (owned && !ev.more) c.upstream_close_pause_cancel_owned = false;
             }
             if (!owned || ev.more) return true;
-            if (!FlightLedger::consume_completion(c, flight.claim())) {
+            if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -7821,7 +7821,7 @@ public:
                     if (!owner.valid || ev.result != 0 || ev.more || ev.aux != 0 ||
                         ev.copy_witness != IoEventCopyWitness::None ||
                         ev.upstream_episode != owner.upstream_episode || !c.upstream_recv_armed ||
-                        !retire_completion(c, flight.claim())) {
+                        !retire_completion(c, flight.claim(c))) {
                         owner.valid = false;
                     } else {
                         c.upstream_recv_armed = false;
@@ -8063,7 +8063,7 @@ public:
         if (ev.type == IoEventType::UpstreamConnect) armed = &c.upstream_connect_armed;
         if (ev.type == IoEventType::UpstreamSend) armed = &c.upstream_send_armed;
         if (ev.type == IoEventType::UpstreamRecv) armed = &c.upstream_recv_armed;
-        if (!armed || !*armed || !retire_completion(c, flight.claim())) return true;
+        if (!armed || !*armed || !retire_completion(c, flight.claim(c))) return true;
         *armed = false;
         if (ev.type == IoEventType::UpstreamRecv) c.upstream_recv_direct_armed = false;
         this->dispatch_event(c, ev);
@@ -8912,7 +8912,7 @@ public:
                     if (!range_int{ev.result}.to(&generation) ||
                         !c.yield_timer_owners.owns(c.yield_timer_gen, generation, cancel))
                         break;
-                    if (!retire_completion(c, flight.claim())) break;
+                    if (!retire_completion(c, flight.claim(c))) break;
                     // Disarmed targets and close cancels only retire their own count.
                     const bool matching_generation =
                         !cancel && c.yield_timeout_armed && generation == c.yield_timer_gen;
@@ -9072,7 +9072,7 @@ public:
                     // Retire one target across all terminal paths. A closed
                     // slot no longer has live pause/rearm callback state.
                     if (tagged_recv && !ev.more) {
-                        if (!retire_completion(conn, flight.claim())) break;
+                        if (!retire_completion(conn, flight.claim(conn))) break;
                         if (conn.fd < 0) {
                             if (conn.pending_ops == 0) reclaim_slot(conn.id);
                             break;
@@ -9118,7 +9118,7 @@ public:
                         // not touch current callbacks, armed flags, timers, or
                         // handler state.
                         if (!ev.more && conn.pending_ops > 0 &&
-                            !retire_completion(conn, flight.claim()))
+                            !retire_completion(conn, flight.claim(conn)))
                             break;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
@@ -9131,7 +9131,7 @@ public:
                         if (ev.non_upstream_generation != conn.recv_generation ||
                             !conn.recv_close_cancel_owned)
                             break;
-                        if (!retire_completion(conn, flight.claim())) break;
+                        if (!retire_completion(conn, flight.claim(conn))) break;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }
@@ -9144,7 +9144,7 @@ public:
                     if (ev.type == IoEventType::Recv && ev.aux == kPauseCancelAux) {
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
-                        if (!retire_completion(conn, flight.claim())) break;
+                        if (!retire_completion(conn, flight.claim(conn))) break;
                         if (conn.recv_pause_target_inflight) conn.recv_pause_rearm_pending = true;
                         if (conn.fd < 0) {
                             if (conn.pending_ops == 0) reclaim_slot(conn.id);
@@ -9165,7 +9165,7 @@ public:
                         // F_MORE means the multishot recv is still live.
                         if (ev.more) break;
                         if (!tagged_recv && conn.pending_ops > 0 &&
-                            !retire_completion(conn, flight.claim()))
+                            !retire_completion(conn, flight.claim(conn)))
                             break;
                         conn.recv_armed = false;
                         if (conn.recv_pause_target_inflight) {
@@ -9193,7 +9193,7 @@ public:
                          conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None)) {
                         if (!ev.more) {
                             if (!tagged_recv && conn.pending_ops > 0 &&
-                                !retire_completion(conn, flight.claim()))
+                                !retire_completion(conn, flight.claim(conn)))
                                 break;
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight)
@@ -9246,7 +9246,7 @@ public:
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
                             if (!tagged_recv && conn.pending_ops > 0 &&
-                                !retire_completion(conn, flight.claim()))
+                                !retire_completion(conn, flight.claim(conn)))
                                 break;
                         }
                         conn.recv_pause_rearm_pending = true;
@@ -9268,7 +9268,8 @@ public:
                     // armed recv on this conn_id can no longer be matched by it — re-arm
                     // now if the recv side has also drained. Carries no data.
                     if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
-                        if (ev.more || !FlightLedger::consume_completion(conn, flight.claim())) {
+                        if (ev.more ||
+                            !FlightLedger::consume_completion(conn, flight.claim(conn))) {
                             conn.flight_accounting_quarantined = true;
                             backend.fatal_error.store(EPROTO, std::memory_order_release);
                             running_.store(false, std::memory_order_release);
@@ -9333,7 +9334,8 @@ public:
                             conn.h2_proxy_recv_draining = false;
                             conn.upstream_recv_buf.reset();
                         }
-                        if (conn.pending_ops > 0 && !retire_completion(conn, flight.claim())) break;
+                        if (conn.pending_ops > 0 && !retire_completion(conn, flight.claim(conn)))
+                            break;
                         if (!conn.response_read_deadline_post_commit_terminal_pending &&
                             (conn.response_read_deadline_state ==
                                  ResponseReadDeadlineState::Armed ||
@@ -9426,7 +9428,7 @@ public:
                                 conn.upstream_recv_cancel_inflight = false;
                                 conn.upstream_recv_terminal_stale = false;
                                 if (conn.pending_ops > 0 &&
-                                    !retire_completion(conn, flight.claim()))
+                                    !retire_completion(conn, flight.claim(conn)))
                                     break;
                             }
                             this->close_conn(conn);
@@ -9436,7 +9438,8 @@ public:
                             conn.upstream_recv_armed = false;
                             conn.upstream_recv_cancel_inflight = false;
                             conn.upstream_recv_terminal_stale = false;
-                            if (conn.pending_ops > 0 && !retire_completion(conn, flight.claim()))
+                            if (conn.pending_ops > 0 &&
+                                !retire_completion(conn, flight.claim(conn)))
                                 break;
                             if (conn.fd < 0) {
                                 // A deferred close pools idle_return_fd + performs its
@@ -9478,7 +9481,7 @@ public:
                         const bool tagged_send =
                             ev.type == IoEventType::Send && ev.non_upstream_generation != 0;
                         if (!tagged_recv && (tagged_send || conn.pending_ops > 0) &&
-                            !retire_completion(conn, flight.claim()))
+                            !retire_completion(conn, flight.claim(conn)))
                             break;
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
@@ -9748,7 +9751,7 @@ public:
                          (cancel ? relay.write_cancel_owned : relay.write_armed));
                     if (!owned || ev.upstream_episode != relay.upstream_episode)
                         break;  // stale/duplicate: no ownership mutation
-                    if (!retire_completion(conn, flight.claim())) {
+                    if (!retire_completion(conn, flight.claim(conn))) {
                         conn.upstream_episode = kInvalidUpstreamEventEpisode;
                         conn.upstream_episode_quarantined = true;
                         break;

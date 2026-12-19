@@ -448,6 +448,42 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
         Owner owner = Owner::Other;
         u8 aux = 0;
         IoUpstreamEpisode episode = 0;
+
+        [[nodiscard]] bool matches_upstream(const UpstreamFlight& flight,
+                                            IoUpstreamEpisode current) const {
+            // Untagged backends never allocate a sequence.
+            if (generation == 0) return flight.generation() == 0;
+            return episode == current && flight.owns(generation, aux);
+        }
+
+        template <typename Conn>
+        [[nodiscard]] bool owned_by(const Conn& conn) const {
+            if (slot < 0 || slot != range_int{conn.id}.value() || conn.pending_ops == 0)
+                return false;
+            switch (owner) {
+                case Owner::Connect:
+                    return matches_upstream(conn.connect_flight, conn.connect_flight_episode);
+                case Owner::UpstreamRecv:
+                    return matches_upstream(conn.recv_flight, conn.recv_flight_episode);
+                case Owner::UpstreamSend:
+                    return matches_upstream(conn.send_flight, conn.send_flight_episode);
+                case Owner::TimerTarget:
+                case Owner::TimerClose:
+                    return conn.yield_timer_owners.owns(
+                        conn.yield_timer_gen, generation, owner == Owner::TimerClose);
+                case Owner::RecvTarget:
+                    return generation == conn.recv_generation &&
+                           (generation == 0 || conn.recv_armed);
+                case Owner::RecvPause:
+                    return generation == conn.recv_pause_generation &&
+                           conn.recv_pause_cancel_pending;
+                case Owner::RecvClose:
+                    return generation == conn.recv_generation && conn.recv_close_cancel_owned;
+                case Owner::Other:
+                    return true;
+            }
+            return false;
+        }
     };
     Identity identity;
 
@@ -544,10 +580,13 @@ public:
     [[nodiscard]] CompletionDispatch& operator=(const CompletionDispatch&) = delete;
 
 private:
+    template <typename Conn>
     RUT_RETURN_TYPESTATE(unconsumed)
-    [[nodiscard]] CompletionProof claim() {
-        const auto value = identity;
+    [[nodiscard]] CompletionProof claim(const Conn& conn) {
+        auto value = identity;
         identity.slot = -1;
+        // A later submission must never turn a rejected claim into a valid proof.
+        if (!value.owned_by(conn)) value.slot = -1;
         return CompletionProof{value};
     }
 };
@@ -574,46 +613,24 @@ public:
     [[nodiscard]] static bool consume_completion(Conn& conn,
                                                  RUT_CONSUME_PARAM CompletionProof&& proof) {
         const auto id = proof.consume();
-        const bool connect = id.owner == CompletionProof::Owner::Connect &&
-                             (id.generation != 0 || conn.connect_flight.generation() != 0);
-        const bool recv = id.owner == CompletionProof::Owner::UpstreamRecv &&
-                          (id.generation != 0 || conn.recv_flight.generation() != 0);
-        const bool send = id.owner == CompletionProof::Owner::UpstreamSend &&
-                          (id.generation != 0 || conn.send_flight.generation() != 0);
-        const bool timer_cancel = id.owner == CompletionProof::Owner::TimerClose;
-        const bool timer = timer_cancel || id.owner == CompletionProof::Owner::TimerTarget;
-        const bool target = id.owner == CompletionProof::Owner::RecvTarget;
-        const bool pause = id.owner == CompletionProof::Owner::RecvPause;
-        const bool close_cancel = id.owner == CompletionProof::Owner::RecvClose;
-        // Recheck at consumption, even if a different dispatch already
-        // harvested this CQE. Generation zero denotes an untagged target.
-        if (id.slot < 0 || id.slot != range_int{conn.id}.value() ||
-            (recv && (id.episode != conn.recv_flight_episode ||
-                      !conn.recv_flight.owns(id.generation, id.aux))) ||
-            (send && (id.episode != conn.send_flight_episode ||
-                      !conn.send_flight.owns(id.generation, id.aux))) ||
-            (connect && (id.episode != conn.connect_flight_episode ||
-                         !conn.connect_flight.owns(id.generation, id.aux))) ||
-            (timer &&
-             !conn.yield_timer_owners.owns(conn.yield_timer_gen, id.generation, timer_cancel)) ||
-            (target &&
-             (id.generation != conn.recv_generation || (id.generation != 0 && !conn.recv_armed))) ||
-            (close_cancel &&
-             (id.generation != conn.recv_generation || !conn.recv_close_cancel_owned)) ||
-            (pause &&
-             (id.generation != conn.recv_pause_generation || !conn.recv_pause_cancel_pending))) {
+        // Ownership can also expire after claim and before consumption.
+        if (!id.owned_by(conn)) {
             conn.flight_accounting_quarantined = true;
             return false;
         }
         if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
-        if (recv) conn.recv_flight.retire(id.aux);
-        if (send) conn.send_flight.retire(id.aux);
-        if (connect) conn.connect_flight.retire(id.aux);
-        if (timer)
-            conn.yield_timer_owners.retire(conn.yield_timer_gen, id.generation, timer_cancel);
-        if (target && id.generation != 0) conn.recv_armed = false;
-        if (pause) conn.recv_pause_cancel_pending = false;
-        if (close_cancel) conn.recv_close_cancel_owned = false;
+        using Owner = CompletionProof::Owner;
+        if (id.generation != 0) {
+            if (id.owner == Owner::UpstreamRecv) conn.recv_flight.retire(id.aux);
+            if (id.owner == Owner::UpstreamSend) conn.send_flight.retire(id.aux);
+            if (id.owner == Owner::Connect) conn.connect_flight.retire(id.aux);
+            if (id.owner == Owner::RecvTarget) conn.recv_armed = false;
+        }
+        if (id.owner == Owner::TimerTarget || id.owner == Owner::TimerClose)
+            conn.yield_timer_owners.retire(
+                conn.yield_timer_gen, id.generation, id.owner == Owner::TimerClose);
+        if (id.owner == Owner::RecvPause) conn.recv_pause_cancel_pending = false;
+        if (id.owner == Owner::RecvClose) conn.recv_close_cancel_owned = false;
         return true;
     }
 
