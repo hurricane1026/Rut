@@ -26,9 +26,24 @@ file(WRITE "${src_file}" [=[
 #include "rut/runtime/io_uring_backend.h"
 #ifdef CHECK_BATCH
 #include "rut/runtime/iouring_event_loop.h"
+template <typename Backend>
+concept UnrestrictedWait = requires(Backend& backend, rut::IoEvent* events) {
+    backend.wait_owned(events, 1, nullptr, 0, false, 0);
+};
+static_assert(!UnrestrictedWait<rut::IoUringBackend>);
+
+void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& second) {
+    rut::IoUringEventLoop::CompletionBatch a(first);
+    { rut::IoUringEventLoop::CompletionBatch b(second); }
+    rut::IoUringEventLoop::CompletionBatch next(second);
+}
 void check_batch(rut::IoUringEventLoop& loop, const rut::IoEvent& ev) {
     rut::IoUringEventLoop::CompletionBatch batch(loop);
-#if defined(BAD_BATCH_RAW)
+#if defined(BAD_BATCH_OVERLAP)
+    rut::IoUringEventLoop::CompletionBatch second(loop);
+#elif defined(BAD_BATCH_ACCESS)
+    rut::IoUringBackend::BatchAccess forged{};
+#elif defined(BAD_BATCH_RAW)
     loop.dispatch(ev);
     loop.dispatch_batch(&ev, 1);
 #elif defined(BAD_BATCH_COPY)
@@ -319,6 +334,7 @@ set(common_flags
     -fno-rtti
     -Wconsumed
     -Werror=consumed
+    -Werror=thread-safety
     "-I${INCLUDE_DIR}"
     "-I${INCLUDE_DIR}/../libs/safecpp/include"
     -fsyntax-only
@@ -349,7 +365,8 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_BATCH_RAW BAD_BATCH_COPY BAD_BATCH_EMPTY BAD_BATCH_OVERWRITE
+    list(APPEND negative_cases BAD_BATCH_OVERLAP BAD_BATCH_ACCESS
+         BAD_BATCH_RAW BAD_BATCH_COPY BAD_BATCH_EMPTY BAD_BATCH_OVERWRITE
          BAD_BATCH_DROP BAD_BATCH_REPLAY BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
          BAD_LEAK_WAIT_BRANCH BAD_DOUBLE_WAIT BAD_DROP_WAIT_RELAY
          BAD_FORGE_CANCEL BAD_DROP_CANCEL BAD_UNCHECKED_CANCEL
@@ -379,7 +396,15 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro STREQUAL "BAD_BATCH_RAW")
+    if(case_macro STREQUAL "BAD_BATCH_OVERLAP")
+        if(NOT case_err MATCHES "already held" OR NOT case_err MATCHES "-Wthread-safety")
+            message(FATAL_ERROR "Expected duplicate completion reader diagnostic: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_BATCH_ACCESS")
+        if(NOT case_err MATCHES "private constructor")
+            message(FATAL_ERROR "Expected private batch access constructor: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_BATCH_RAW")
         foreach(method IN ITEMS dispatch dispatch_batch)
             if(NOT case_err MATCHES "'${method}' is a private member")
                 message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")

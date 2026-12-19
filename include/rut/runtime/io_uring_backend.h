@@ -591,7 +591,15 @@ struct IoUringBackend {
     // conns: connection table — recv completions using provided buffers are
     // copied into conns[conn_id].recv_buf. max_conns: table size for bounds checking.
     using EventCount = decltype(io_uring_params::cq_entries);  // RUT_32BIT: ABI CQ entry count.
-    [[nodiscard]] EventCount wait_owned(IoEvent* events,
+    // Only the loop and the synthetic CQ fixture may start an owned harvest.
+    class BatchAccess {
+        friend struct IoUringEventLoop;
+        friend struct FlightLedgerFixture;
+        explicit BatchAccess() = default;
+    };
+
+    [[nodiscard]] EventCount wait_owned(BatchAccess,
+                                        IoEvent* events,
                                         EventCount max_events,
                                         Connection* conns,
                                         TokenSlot max_conns,

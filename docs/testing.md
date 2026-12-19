@@ -258,7 +258,15 @@ targets and other operation types still rely on
 their own dispatch checks for operation identity.
 
 The production io_uring loop reuses a noncopyable `CompletionBatch` bound
-to that loop. Its event array and count are private. After each wait, dispatch
+to that loop. A batch reserves the loop's completion queue from construction
+through destruction, including callbacks and gaps between waits. Reuse that
+object or end its scope before constructing another. Clang's thread safety
+analysis rejects overlapping readers of the same loop in one scope. A
+shard-local flag checks aliases across call boundaries without a mutex.
+Separate loops can have simultaneous readers. Only the loop and the
+synthetic completion fixture can construct the access key for `wait_owned`.
+
+The event array and count are private. After each wait, dispatch
 the batch once, including an empty successful batch. Only a sticky backend
 error permits `discard_failed()`. Clang checks that a batch cannot be
 overwritten, dropped or dispatched twice. Direct calls to `dispatch` and

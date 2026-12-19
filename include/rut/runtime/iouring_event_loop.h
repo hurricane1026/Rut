@@ -334,6 +334,9 @@ private:
 
     static void record_submitted_op(Connection& c) { c.record_submitted_op(); }
 
+    struct RUT_EXCLUSIVE_OWNER BatchOwner {
+        bool active = false;
+    } batch_owner;
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
@@ -784,7 +787,7 @@ public:
 
     // Keep the storage, count and destination together across one wait. Only
     // wait_owned can populate the array. Reuse it across turns without copying.
-    class RUT_CONSUMABLE(consumed) CompletionBatch {
+    class RUT_EXCLUSIVE_GUARD RUT_CONSUMABLE(consumed) CompletionBatch {
         IoUringEventLoop& loop;
         IoEvent events[kMaxEventsPerWait];
         IoUringBackend::EventCount count = 0;
@@ -792,19 +795,26 @@ public:
 
     public:
         RUT_RETURN_TYPESTATE(consumed)
-        explicit CompletionBatch(IoUringEventLoop& owner RUT_LIFETIMEBOUND) : loop(owner) {}
+        explicit CompletionBatch(IoUringEventLoop& owner RUT_LIFETIMEBOUND)
+            RUT_EXCLUSIVE_BEGIN(owner.batch_owner)
+            : loop(owner) {
+            if (loop.batch_owner.active) RUT_TRAP("duplicate io_uring completion reader");
+            loop.batch_owner.active = true;
+        }
         CompletionBatch(const CompletionBatch&) = delete;
         [[nodiscard]] CompletionBatch& operator=(const CompletionBatch&) = delete;
         RUT_CALLABLE_WHEN(consumed)
-        ~CompletionBatch() {
+        ~CompletionBatch() RUT_EXCLUSIVE_END {
             if (ready) RUT_TRAP("undispatched io_uring batch");
+            loop.batch_owner.active = false;
         }
 
         RUT_CALLABLE_WHEN(consumed)
         RUT_SET_TYPESTATE(unconsumed)
         [[nodiscard]] IoUringBackend::EventCount wait(bool can_block, u64 deadline_ns) {
             if (ready) RUT_TRAP("overwriting io_uring batch");
-            count = loop.backend.wait_owned(events,
+            count = loop.backend.wait_owned(IoUringBackend::BatchAccess{},
+                                            events,
                                             kMaxEventsPerWait,
                                             loop.conns,
                                             loop.slots_initialized,
