@@ -116,6 +116,26 @@ class CIShardingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(list(self.build.glob('*.ran')))
 
+    def test_heavy_tests_are_spread_across_shards_and_jobs_flag_runs(self):
+        heavy = [
+            'test_integration.shard_0_of_2',
+            'test_jit',
+            'test_integration.shard_1_of_2',
+            'test_frontend.shard_0_of_4',
+        ]
+        names = heavy + [f'light_{i}' for i in range(8)]
+        lines = []
+        for name in names:
+            marker = self.build / f'{name}.ran'
+            code = f"open({str(marker)!r}, 'w').close()"
+            lines.append(f'add_test({name} "{sys.executable}" "-c" "{code}")')
+        (self.build / 'CTestTestfile.cmake').write_text('\n'.join(lines) + '\n')
+        result = self.run_shard(1, '--jobs', '2')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads((self.build / 'ci-shard-inventory.json').read_text())
+        for part in report['shards']:
+            self.assertEqual(sum(1 for name in part if name in heavy), 1, report['shards'])
+
 
 if __name__ == '__main__':
     unittest.main()
