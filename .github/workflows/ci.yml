@@ -1081,26 +1081,14 @@ jobs:
           if [[ "$FULL_RUN" == "true" ]]; then
             ninja -C build
           else
-            mapfile -t targets < <(python3 - <<'PY'
-          import json, pathlib, subprocess
-          build_dir = pathlib.Path("build").resolve()
-          ninja_out = subprocess.check_output(["ninja", "-C", "build", "-t", "targets", "all"], text=True)
-          valid = {line.split(":", 1)[0] for line in ninja_out.splitlines() if ":" in line}
-          ctest_out = subprocess.check_output(
-              ["ctest", "--test-dir", "build", "--show-only=json-v1",
-               "-L", "^(unit|runtime|network|io_uring|tls)$", "-E", "^test_frontend\\."],
-              text=True,
-          )
-          selected = {"rut", "rut-password", "rut-consumers", "test_tls_fixtures"}
-          for test in json.loads(ctest_out)["tests"]:
-              for arg in test.get("command", []):
-                  p = pathlib.Path(arg)
-                  if str(p).startswith(str(build_dir)):
-                      selected.add(p.name)
-          for target in sorted(selected & valid):
-              print(target)
-          PY
-            )
+            target_output=$(python3 scripts/run_ci_shard.py --build-dir build --list-targets \
+              --label '^(unit|runtime|network|io_uring|tls)$' --exclude '^test_frontend\.' \
+              --required rut rut-password rut-consumers test_tls_fixtures)
+            mapfile -t targets <<< "$target_output"
+            if [[ -z "$target_output" || ${#targets[@]} -eq 0 ]]; then
+              echo "::error::No Ninja targets resolved for sanitizer build" >&2
+              exit 1
+            fi
             ninja -C build "${targets[@]}"
           fi
           ccache --show-stats
