@@ -9,6 +9,7 @@
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/response_read_timer.h"
 #include "rut/runtime/route_table.h"
+#include <utility>
 
 #include <netinet/in.h>
 
@@ -26,7 +27,7 @@ inline bool bounded_get_upstream_reuse_is_admitted(const Connection& c) {
     return c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
            c.response_read_deadline_profile ==
                ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-           c.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+           c.req_method == std::to_underlying(LogHttpMethod::Get) &&
            c.response_read_deadline_method == c.req_method &&
            c.response_read_deadline_route_method == kRouteMethodGet &&
            c.protocol == ConnProtocol::Http11 && !c.tls_active && c.h2.empty() &&
@@ -228,7 +229,8 @@ classify_complete_content_length_response(const ParsedResponse& response) {
         classification.last >= classification.total)
         return {};
     u64 range_length = 0;
-    u64 expected_length = static_cast<u64>(response.content_length);
+    u64 expected_length = 0;
+    if (!range_int{response.content_length}.try_to_unsigned(&expected_length)) return {};
     if (sub_overflow(classification.last, classification.first, &range_length) ||
         sub_overflow(expected_length, u64{1}, &expected_length) || range_length != expected_length)
         return {};
@@ -318,8 +320,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
             if (!server_count.try_set((server_count + range_constant<1>()).value())) return false;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
-                     0))
+                 __builtin_memcmp(
+                     header.value.ptr, policy.server.ptr, policy.server.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
@@ -397,7 +399,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         raw.status_code != pinned.status_code ||
         raw.reason.len.value() != pinned.reason.len.value() ||
         (raw.reason.len.value() != 0 &&
-         __builtin_memcmp(raw.reason.ptr, pinned.reason.ptr, raw.reason.len.value()) != 0))
+         __builtin_memcmp(raw.reason.ptr, pinned.reason.ptr, raw.reason.len.to_u64()) != 0))
         return false;
     const CompleteContentLengthResponseClassification raw_classification =
         classify_complete_content_length_response(raw);
@@ -424,7 +426,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
                    (raw_content_type.value.len.value() == pinned_content_type.value.len.value() &&
                     __builtin_memcmp(raw_content_type.value.ptr,
                                      pinned_content_type.value.ptr,
-                                     raw_content_type.value.len.value()) == 0));
+                                     raw_content_type.value.len.to_u64()) == 0));
     if (!content_type_matches) return false;
     if (out_classification != nullptr) *out_classification = raw_classification;
     return true;
@@ -462,7 +464,7 @@ inline bool response_read_deadline_upload_proof_equal(const ResponseReadDeadline
 inline bool request_connection_restates_default_persistence(const Connection& c) {
     return c.req_client_connection_count == 0 ||
            (c.req_client_connection_count == 1 && c.req_client_connection_keep_alive_exact &&
-            c.req_http_version == static_cast<u8>(HttpVersion::Http11));
+            c.req_http_version == std::to_underlying(HttpVersion::Http11));
 }
 
 // Raw re-parse counterpart: accumulates one Connection field of a request that
@@ -511,12 +513,12 @@ inline bool header_only_head_explicit_close_is_stable(
     return proof.downstream_close &&
            c.response_read_deadline_profile == ResponseReadDeadlineProfile::HeaderOnlyHead &&
            c.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
-           c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Head) &&
+           c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Head) &&
            c.req_method == c.response_read_deadline_method && c.req_keep_alive &&
            !c.req_client_keep_alive && c.req_client_connection_close &&
            c.req_client_connection_close_exact && c.req_client_connection_count == 1 &&
            c.pipeline_depth == 0 && c.http1_pipeline_request_generation == 0 &&
-           c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+           c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
            proof.request_policy_id == c.request_policy_id;
 }
 
@@ -537,7 +539,7 @@ inline bool header_only_head_explicit_close_arm_is_stable(
          c.response_read_deadline_state != ResponseReadDeadlineState::Validated) ||
         c.response_read_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
         c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
-        c.response_read_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+        c.response_read_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
         expected_upstream_recv == nullptr || c.req_method != c.response_read_deadline_method ||
         !response_read_deadline_route_method_matches(c.response_read_deadline_method,
                                                      c.response_read_deadline_route_method) ||
@@ -555,13 +557,14 @@ inline bool header_only_head_explicit_close_arm_is_stable(
         range_int{proof.rewritten_total_length}.value() != c.req_initial_send_len ||
         proof.expected_upload_length != proof.rewritten_total_length ||
         c.protocol != ConnProtocol::Http11 || c.tls_active || !c.h2.empty() ||
-        c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
-        c.req_path_canon.ptr == nullptr || c.req_client_content_length_count != 0 ||
-        c.req_client_has_content_length || c.req_client_has_transfer_encoding ||
-        c.req_client_has_te || c.req_client_has_expect || c.req_client_has_upgrade_header ||
-        c.req_malformed || c.req_wants_upgrade || c.req_body_mode != BodyMode::None ||
-        c.req_body_remaining != 0 || c.request_body_fully_buffered || c.req_body_streamed ||
-        c.pipeline_depth != 0 || c.pipeline_stash_len != 0 || c.retry_req_send_len != 0 ||
+        c.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+        !c.req_strict_h1_complete || c.req_path_canon.ptr == nullptr ||
+        c.req_client_content_length_count != 0 || c.req_client_has_content_length ||
+        c.req_client_has_transfer_encoding || c.req_client_has_te || c.req_client_has_expect ||
+        c.req_client_has_upgrade_header || c.req_malformed || c.req_wants_upgrade ||
+        c.req_body_mode != BodyMode::None || c.req_body_remaining != 0 ||
+        c.request_body_fully_buffered || c.req_body_streamed || c.pipeline_depth != 0 ||
+        c.pipeline_stash_len != 0 || c.retry_req_send_len != 0 ||
         c.response_mutations_snapshotted || c.target_transform_recorded || c.req_path_overridden ||
         c.req_header_override_count != 0 || c.req_header_override_overflow ||
         c.resp_header_mutation_count != 0 || c.resp_header_mutation_pending_count != 0 ||
@@ -654,11 +657,11 @@ inline bool response_read_timeout_header_only_head_explicit_close_is_stable(
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
         c.http1_prebuilt_deadline_generation == 0 ||
         c.http1_prebuilt_deadline_generation != c.response_read_deadline_generation ||
-        c.http1_prebuilt_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+        c.http1_prebuilt_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
         c.req_method != c.http1_prebuilt_deadline_method ||
         !response_read_deadline_route_method_matches(c.http1_prebuilt_deadline_method,
                                                      c.http1_prebuilt_deadline_route_method) ||
-        c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+        c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
         c.http1_prebuilt_deadline_upload.request_policy_id != c.request_policy_id ||
         !c.http1_prebuilt_deadline_upload.downstream_close)
         return false;
@@ -696,11 +699,11 @@ inline bool response_read_timeout_header_only_head_is_stable(const Connection& c
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
         c.http1_prebuilt_deadline_generation == 0 ||
         c.http1_prebuilt_deadline_generation != c.response_read_deadline_generation ||
-        c.http1_prebuilt_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+        c.http1_prebuilt_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
         c.req_method != c.http1_prebuilt_deadline_method ||
         !response_read_deadline_route_method_matches(c.http1_prebuilt_deadline_method,
                                                      c.http1_prebuilt_deadline_route_method) ||
-        c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+        c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
         c.http1_prebuilt_deadline_upload.request_policy_id != c.request_policy_id ||
         c.http1_prebuilt_deadline_upload.downstream_close ||
         !response_read_deadline_default_persistence_is_stable(c))
@@ -736,7 +739,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
     if (config == nullptr || config != c.request_config.config_ptr() ||
         !config->policy_bundle_id_is_valid(bundle_id) ||
         c.http1_prebuilt_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
-        c.http1_prebuilt_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+        c.http1_prebuilt_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
         c.req_method != c.http1_prebuilt_deadline_method ||
         !response_read_deadline_route_method_matches(c.req_method,
                                                      c.http1_prebuilt_deadline_route_method) ||
@@ -744,25 +747,26 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         c.http1_prebuilt_deadline_generation == 0 || c.pipeline_depth != 0 ||
         c.http1_pipeline_request_generation != 0 || c.protocol != ConnProtocol::Http11 ||
         c.tls_active || !c.h2.empty() ||
-        c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
-        c.req_path_canon.ptr == nullptr || c.req_client_content_length_count != 0 ||
-        c.req_client_has_content_length || c.req_client_has_transfer_encoding ||
-        c.req_client_has_te || c.req_client_has_expect || c.req_client_has_upgrade_header ||
-        c.req_malformed || c.req_wants_upgrade || c.req_upgrade_is_websocket ||
-        c.resp_upgrade_is_websocket || c.req_body_mode != BodyMode::None ||
-        c.req_body_remaining != 0 || c.request_body_fully_buffered || c.req_body_streamed ||
-        c.pipeline_stash_len != 0 || c.retry_req_send_len != 0 ||
-        c.response_mutations_snapshotted || c.target_transform_recorded || c.req_path_overridden ||
-        c.req_header_override_count != 0 || c.req_header_override_overflow ||
-        c.resp_header_mutation_count != 0 || c.resp_header_mutation_pending_count != 0 ||
-        c.resp_header_mutation_pending_overflow || c.resp_header_mutation_overflow ||
-        !c.request_upload_complete || c.upstream_request_incomplete || c.upstream_reused ||
-        c.upstream_attempts != 1 || !c.req_keep_alive ||
-        c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+        c.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+        !c.req_strict_h1_complete || c.req_path_canon.ptr == nullptr ||
+        c.req_client_content_length_count != 0 || c.req_client_has_content_length ||
+        c.req_client_has_transfer_encoding || c.req_client_has_te || c.req_client_has_expect ||
+        c.req_client_has_upgrade_header || c.req_malformed || c.req_wants_upgrade ||
+        c.req_upgrade_is_websocket || c.resp_upgrade_is_websocket ||
+        c.req_body_mode != BodyMode::None || c.req_body_remaining != 0 ||
+        c.request_body_fully_buffered || c.req_body_streamed || c.pipeline_stash_len != 0 ||
+        c.retry_req_send_len != 0 || c.response_mutations_snapshotted ||
+        c.target_transform_recorded || c.req_path_overridden || c.req_header_override_count != 0 ||
+        c.req_header_override_overflow || c.resp_header_mutation_count != 0 ||
+        c.resp_header_mutation_pending_count != 0 || c.resp_header_mutation_pending_overflow ||
+        c.resp_header_mutation_overflow || !c.request_upload_complete ||
+        c.upstream_request_incomplete || c.upstream_reused || c.upstream_attempts != 1 ||
+        !c.req_keep_alive ||
+        c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
         c.http1_prebuilt_response_purpose != Http1PrebuiltResponsePurpose::ResponseReadTimeout ||
         c.http1_prebuilt_response_layout != Http1PrebuiltResponseLayout::HeaderOnlyHead ||
         c.http1_prebuilt_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
-        c.http1_prebuilt_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+        c.http1_prebuilt_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
         !response_read_deadline_route_method_matches(c.http1_prebuilt_deadline_method,
                                                      c.http1_prebuilt_deadline_route_method) ||
         c.http1_prebuilt_deadline_bundle_id != bundle_id ||
@@ -808,9 +812,9 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         const u8 cancel = c.upstream_retirement_cancel_owned;
         const u8 retry = c.upstream_retirement_cancel_retry;
         const u8 recv = kUpstreamOpRecv;
-        const bool ledger_active = c.upstream_retirement_active &&
-                                   (target | cancel | retry) == range_int{recv}.value() &&
-                                   (retry & static_cast<u8>(~target)) == 0 && (cancel & retry) == 0;
+        const bool ledger_active =
+            c.upstream_retirement_active && (target | cancel | retry) == range_int{recv}.value() &&
+            (retry & (~ModularBits{target}).bits()) == 0 && (cancel & retry) == 0;
         const bool ledger_drained =
             !c.upstream_retirement_active && c.upstream_retirement_target_owned == 0 &&
             c.upstream_retirement_cancel_owned == 0 && c.upstream_retirement_cancel_retry == 0;
@@ -860,7 +864,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         parser.header_end != c.http1_prebuilt_header_end || parsed.version != HttpVersion::Http11 ||
         parsed.status_code != 504 || parsed.reason.len.value() != timeout.reason.len.value() ||
         (timeout.reason.len.value() != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) !=
+         __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.to_u64()) !=
              0) ||
         parsed.content_length_count != 1 ||
         parsed.content_length != range_int{c.http1_prebuilt_body_len}.value() || parsed.chunked ||
@@ -880,7 +884,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
             if (header.value.len.value() != timeout.server.len.value() ||
                 (timeout.server.len.value() != 0 &&
                  __builtin_memcmp(
-                     header.value.ptr, timeout.server.ptr, timeout.server.len.value()) != 0))
+                     header.value.ptr, timeout.server.ptr, timeout.server.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             if (!date_count.try_set((date_count + range_constant<1>()).value())) return false;
@@ -893,7 +897,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
                 (timeout.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
                                   timeout.content_type.ptr,
-                                  timeout.content_type.len.value()) != 0))
+                                  timeout.content_type.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
@@ -925,7 +929,8 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
            copied_proof.rewritten_header_end == c.req_header_end &&
            range_int{copied_proof.rewritten_total_length}.value() == c.req_initial_send_len &&
            copied_proof.expected_upload_length == copied_proof.rewritten_total_length &&
-           copied_proof.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+           copied_proof.request_policy_id ==
+               std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
            (explicit_close || default_keep_alive) && route.action == RouteAction::JitHandler &&
            route.fn == copied_proof.route_fn &&
            route.method == c.http1_prebuilt_deadline_route_method && !route.needs_req_body &&
@@ -949,8 +954,8 @@ inline bool header_only_head_keep_alive_precise_candidate(const Connection& c) {
     const auto& proof = c.response_read_deadline_upload;
     return c.response_read_deadline_profile == ResponseReadDeadlineProfile::HeaderOnlyHead &&
            !proof.downstream_close && response_read_deadline_default_persistence_is_stable(c) &&
-           (c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
-            proof.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip));
+           (c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
+            proof.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip));
 }
 inline bool header_only_head_keep_alive_arm_is_stable(const Connection& c,
                                                       const ResponseReadDeadlineUploadProof& proof,
@@ -1035,15 +1040,15 @@ inline bool response_read_deadline_exact_get_layout_is_stable(const Connection& 
                ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
            forward_response_buffering_uses_content_length_machinery(
                c.response_read_deadline_buffering) &&
-           c.req_method == static_cast<u8>(LogHttpMethod::Get) &&
-           c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+           c.req_method == std::to_underlying(LogHttpMethod::Get) &&
+           c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
            c.response_read_deadline_route_method == kRouteMethodGet;
 }
 
 inline bool response_read_deadline_exact_get_id1_legacy_proof_is_neutral(
     const Connection& c, const ResponseReadDeadlineUploadProof& proof) {
     if (!response_read_deadline_exact_get_layout_is_stable(c) ||
-        c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip))
+        c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip))
         return false;
     ResponseReadDeadlineUploadProof neutral_probe = proof;
     neutral_probe.request_policy_id = 0;
@@ -1058,7 +1063,7 @@ inline bool complete_content_length_request_policy_owner_is_stable(
             c.response_read_deadline_profile ==
                     ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead
                 ? fixed_upload_head_request_policy_is_admitted(c.request_policy_id)
-                : c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip);
+                : c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip);
         return admitted && proof.request_policy_id == c.request_policy_id;
     }
     if (!forward_response_buffering_uses_content_length_machinery(
@@ -1066,11 +1071,11 @@ inline bool complete_content_length_request_policy_owner_is_stable(
         return true;
     if (c.response_read_deadline_profile ==
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-        c.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+        c.req_method == std::to_underlying(LogHttpMethod::Get) &&
         c.response_read_deadline_route_method == kRouteMethodGet)
         return (complete_content_length_request_policy_is_admitted(c.request_policy_id) ||
                 c.request_policy_id ==
-                    static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab)) &&
+                    std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab)) &&
                proof.request_policy_id == c.request_policy_id;
     return complete_content_length_request_policy_is_admitted(c.request_policy_id) &&
            proof.request_policy_id == c.request_policy_id;
@@ -1096,7 +1101,7 @@ inline bool response_read_deadline_fixed_upload_materialization_is_stable(
         proof.route_index >= cfg->route_count || proof.upstream_id >= cfg->upstream_count ||
         (profile == ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead
              ? !fixed_upload_head_request_policy_is_admitted(c.request_policy_id)
-             : c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip)) ||
+             : c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip)) ||
         proof.request_policy_id != c.request_policy_id || proof.route_fn == nullptr ||
         proof.raw_header_end == 0 || proof.raw_content_length == 0 ||
         proof.raw_total_length <= proof.raw_header_end ||
@@ -1174,24 +1179,24 @@ inline bool fixed_upload_head_success_proof_is_stable(
         !config->policy_bundle_id_is_valid(bundle_id) ||
         profile != ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead ||
         buffering != ForwardResponseBufferingMode::None ||
-        method != static_cast<u8>(LogHttpMethod::Head) || method != c.req_method ||
+        method != std::to_underlying(LogHttpMethod::Head) || method != c.req_method ||
         !response_read_deadline_route_method_matches(method, route_method) ||
         c.pipeline_depth != 0 || c.http1_pipeline_request_generation != 0 ||
         c.protocol != ConnProtocol::Http11 || c.tls_active || !c.h2.empty() ||
-        c.req_http_version != static_cast<u8>(HttpVersion::Http11) || !c.req_strict_h1_complete ||
-        c.req_path_canon.ptr == nullptr || c.req_client_content_length_count != 1 ||
-        !c.req_client_has_content_length || c.req_client_has_transfer_encoding ||
-        c.req_client_has_te || c.req_client_has_expect || c.req_client_has_upgrade_header ||
-        c.req_malformed || c.req_wants_upgrade || c.req_upgrade_is_websocket ||
-        c.resp_upgrade_is_websocket || !response_read_deadline_default_persistence_is_stable(c) ||
-        proof.downstream_close || !c.response_policy_suppress_body ||
-        !c.failure_policy_suppress_body || c.response_mutations_snapshotted ||
-        c.target_transform_recorded || c.req_path_overridden || c.req_header_override_count != 0 ||
-        c.req_header_override_overflow || c.resp_header_mutation_count != 0 ||
-        c.resp_header_mutation_pending_count != 0 || c.resp_header_mutation_pending_overflow ||
-        c.resp_header_mutation_overflow || c.upstream_reused || c.upstream_attempts != 1 ||
-        !c.request_upload_complete || c.upstream_request_incomplete || c.retry_req_send_len != 0 ||
-        c.pipeline_stash_len != 0 ||
+        c.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+        !c.req_strict_h1_complete || c.req_path_canon.ptr == nullptr ||
+        c.req_client_content_length_count != 1 || !c.req_client_has_content_length ||
+        c.req_client_has_transfer_encoding || c.req_client_has_te || c.req_client_has_expect ||
+        c.req_client_has_upgrade_header || c.req_malformed || c.req_wants_upgrade ||
+        c.req_upgrade_is_websocket || c.resp_upgrade_is_websocket ||
+        !response_read_deadline_default_persistence_is_stable(c) || proof.downstream_close ||
+        !c.response_policy_suppress_body || !c.failure_policy_suppress_body ||
+        c.response_mutations_snapshotted || c.target_transform_recorded || c.req_path_overridden ||
+        c.req_header_override_count != 0 || c.req_header_override_overflow ||
+        c.resp_header_mutation_count != 0 || c.resp_header_mutation_pending_count != 0 ||
+        c.resp_header_mutation_pending_overflow || c.resp_header_mutation_overflow ||
+        c.upstream_reused || c.upstream_attempts != 1 || !c.request_upload_complete ||
+        c.upstream_request_incomplete || c.retry_req_send_len != 0 || c.pipeline_stash_len != 0 ||
         !response_read_deadline_fixed_upload_materialization_is_stable(
             c, proof, profile, true, bundle_id, route_method, buffering, allow_retired_episode))
         return false;
@@ -1272,7 +1277,7 @@ inline bool complete_content_length_fixed_upload_materialization_is_stable(
     bool retired_episode = false) {
     if (profile != ResponseReadDeadlineProfile::FixedContentLengthUploadNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(buffering) ||
-        c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+        c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
         proof.request_policy_id != c.request_policy_id ||
         !complete_content_length_route_method_is_admitted(route_method) ||
         !response_read_deadline_route_method_matches(c.req_method, route_method) ||
@@ -1367,8 +1372,8 @@ inline bool response_read_deadline_coalesced_get_phase1_proof_is_stable(
     if (cfg == nullptr ||
         identity_profile != ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(identity_buffering) ||
-        c.req_method != static_cast<u8>(LogHttpMethod::Get) ||
-        identity_method != static_cast<u8>(LogHttpMethod::Get) ||
+        c.req_method != std::to_underlying(LogHttpMethod::Get) ||
+        identity_method != std::to_underlying(LogHttpMethod::Get) ||
         identity_route_method != kRouteMethodGet ||
         !bodyless_get_complete_content_length_request_policy_is_admitted(c.request_policy_id) ||
         proof.request_policy_id != c.request_policy_id || proof.handler_generation == 0 ||
@@ -1515,7 +1520,7 @@ inline bool response_read_deadline_tls_complete_get_profile_is_stable(const Conn
                ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
            forward_response_buffering_uses_content_length_machinery(
                c.response_read_deadline_buffering) &&
-           c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+           c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
            c.response_read_deadline_route_method == kRouteMethodGet &&
            response_read_deadline_tls_get_layout_is_stable(c, /*allow_retired_episode=*/true) &&
            bodyless_get_complete_content_length_request_policy_is_admitted(c.request_policy_id) &&
@@ -1531,10 +1536,10 @@ inline bool http1_pipeline_successor_semantic_shape_is_stable(
     u8 route_method) {
     return profile == ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
            forward_response_buffering_uses_content_length_machinery(buffering) &&
-           method == static_cast<u8>(LogHttpMethod::Get) && route_method == kRouteMethodGet &&
+           method == std::to_underlying(LogHttpMethod::Get) && route_method == kRouteMethodGet &&
            c.protocol == ConnProtocol::Http11 && !c.tls_active && c.h2.empty() &&
-           c.req_http_version == static_cast<u8>(HttpVersion::Http11) && c.req_strict_h1_complete &&
-           c.req_method == method && c.req_path_canon.ptr != nullptr &&
+           c.req_http_version == std::to_underlying(HttpVersion::Http11) &&
+           c.req_strict_h1_complete && c.req_method == method && c.req_path_canon.ptr != nullptr &&
            response_read_deadline_route_method_matches(c.req_method, route_method) &&
            (proof.downstream_close ? complete_content_length_explicit_close_request_is_stable(
                                          c, proof, buffering, profile)
@@ -1634,9 +1639,9 @@ inline bool http1_pipeline_successor_materialization_is_stable(const Connection&
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(
             c.response_read_deadline_buffering) ||
-        c.response_read_deadline_method != static_cast<u8>(LogHttpMethod::Get) ||
+        c.response_read_deadline_method != std::to_underlying(LogHttpMethod::Get) ||
         c.response_read_deadline_route_method != kRouteMethodGet ||
-        c.req_method != static_cast<u8>(LogHttpMethod::Get) ||
+        c.req_method != std::to_underlying(LogHttpMethod::Get) ||
         c.response_read_deadline_owner_generation == 0 ||
         c.response_read_deadline_owner_generation != c.response_read_deadline_generation ||
         c.response_read_deadline_bundle_id == 0 || !c.request_config.pinned() ||
@@ -1808,7 +1813,7 @@ inline bool http1_pipeline_request_generation_prebuilt_is_stable(
                                                            copied_route_method) ||
         copied_profile != ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(copied_buffering) ||
-        copied_method != static_cast<u8>(LogHttpMethod::Get) ||
+        copied_method != std::to_underlying(LogHttpMethod::Get) ||
         copied_route_method != kRouteMethodGet ||
         copied_layout != Http1PrebuiltResponseLayout::FullContentLengthNonHead ||
         (copied_purpose != Http1PrebuiltResponsePurpose::StrictNonHeadCl0Success &&
@@ -1909,7 +1914,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
         return false;
     const bool exact_get = response_read_deadline_exact_get_layout_is_stable(c);
     const bool id3 =
-        c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
+        c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
     const bool current_successor = http1_pipeline_request_is_current_successor(c);
     const bool depth0_id3 = id3 && !current_successor && exact_get;
     // A coalesced request 1 keeps ID3 once its successor moved to the stash;
@@ -1919,7 +1924,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
                                    c, c.response_read_deadline_upload);
     if (id3 && !depth0_id3 && !coalesced_id3 && !current_successor) return false;
     const bool id1_materialized =
-        exact_get && c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+        exact_get && c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
         !response_read_deadline_exact_get_id1_legacy_proof_is_neutral(
             c, c.response_read_deadline_upload);
     if ((depth0_id3 || id1_materialized) &&
@@ -1968,7 +1973,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
         forward_response_buffering_uses_content_length_machinery(
             c.response_read_deadline_buffering) &&
-        c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+        c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
         response_read_deadline_tls_get_layout_is_stable(c, /*allow_retired_episode=*/false) &&
         response_read_deadline_tls_http11_engine_is_stable(c) &&
         (c.response_read_deadline_post_commit_phase == ResponseReadDeadlinePostCommitPhase::None ||
@@ -1997,7 +2002,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
     if (fixed_upload && suppresses_head) {
         if (c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead ||
-            complete_buffering || c.req_method != static_cast<u8>(LogHttpMethod::Head) ||
+            complete_buffering || c.req_method != std::to_underlying(LogHttpMethod::Head) ||
             !c.req_client_has_content_length || c.req_body_mode != BodyMode::ContentLength ||
             c.req_body_remaining != 0 || !c.request_body_fully_buffered || c.req_body_streamed ||
             !c.response_policy_suppress_body || !c.failure_policy_suppress_body ||
@@ -2009,7 +2014,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
                                                                  c.response_read_deadline_upload))
             return false;
     } else if (suppresses_head) {
-        if (c.req_method != static_cast<u8>(LogHttpMethod::Head) ||
+        if (c.req_method != std::to_underlying(LogHttpMethod::Head) ||
             c.req_client_has_content_length || c.req_body_mode != BodyMode::None ||
             c.req_body_remaining != 0 || c.request_body_fully_buffered || c.req_body_streamed ||
             !c.response_policy_suppress_body || !c.failure_policy_suppress_body ||
@@ -2060,7 +2065,7 @@ inline bool response_read_deadline_owner_is_stable(const Connection& c,
           complete_content_length_route_method_is_admitted(
               c.response_read_deadline_route_method)) ||
          (!complete_buffering &&
-          c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get))) &&
+          c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get))) &&
         response_read_deadline_route_method_matches(c.response_read_deadline_method,
                                                     c.response_read_deadline_route_method) &&
         c.response_read_deadline_post_commit_declared_body > 0 &&
@@ -2163,12 +2168,12 @@ inline bool header_only_head_keep_alive_arm_is_stable(const Connection& c,
     if (config == nullptr || config != c.request_config.config_ptr() ||
         c.response_read_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
         c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
-        c.response_read_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+        c.response_read_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
         c.req_method != c.response_read_deadline_method || proof.downstream_close ||
         !response_read_deadline_default_persistence_is_stable(c) || c.pipeline_depth != 0 ||
         c.http1_pipeline_request_generation != 0 || c.response_mutations_snapshotted ||
         c.retry_req_send_len != 0 ||
-        c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+        c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
         proof.request_policy_id != c.request_policy_id || proof.handler_generation == 0 ||
         proof.handler_generation != c.handler_gen || proof.route_index >= config->route_count ||
         proof.route_fn == nullptr || proof.upstream_id >= config->upstream_count ||
@@ -2220,7 +2225,7 @@ inline bool bodyless_get_keep_alive_precise_arm_is_stable(
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
         !forward_response_buffering_uses_content_length_machinery(
             c.response_read_deadline_buffering) ||
-        c.response_read_deadline_method != static_cast<u8>(LogHttpMethod::Get) ||
+        c.response_read_deadline_method != std::to_underlying(LogHttpMethod::Get) ||
         c.response_read_deadline_route_method != kRouteMethodGet ||
         c.req_method != c.response_read_deadline_method ||
         (proof.downstream_close && !explicit_close) ||
@@ -2282,7 +2287,7 @@ inline bool fixed_upload_head_after_host_precise_arm_is_stable(
         c.response_read_deadline_progress_bytes != 0 ||
         c.response_read_deadline_post_commit_phase != ResponseReadDeadlinePostCommitPhase::None ||
         c.request_policy_id !=
-            static_cast<u16>(RequestPolicyId::Http11FixedStripContentLengthAfterHost) ||
+            std::to_underlying(RequestPolicyId::Http11FixedStripContentLengthAfterHost) ||
         proof.request_policy_id != c.request_policy_id ||
         c.response_read_deadline_route_method != kRouteMethodHead ||
         !fixed_upload_head_success_proof_is_stable(c,
@@ -2327,7 +2332,7 @@ inline bool fixed_upload_head_after_host_precise_progress_is_stable(
         retained_buffer_length > c.upstream_recv_buf.len() ||
         c.response_read_deadline_post_commit_phase != ResponseReadDeadlinePostCommitPhase::None ||
         c.request_policy_id !=
-            static_cast<u16>(RequestPolicyId::Http11FixedStripContentLengthAfterHost) ||
+            std::to_underlying(RequestPolicyId::Http11FixedStripContentLengthAfterHost) ||
         proof.request_policy_id != c.request_policy_id ||
         c.response_read_deadline_route_method != kRouteMethodHead ||
         !fixed_upload_head_success_proof_is_stable(c,
@@ -2466,7 +2471,7 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
                              c.response_read_deadline_method) &&
                              complete_content_length_route_method_is_admitted(
                                  c.response_read_deadline_route_method)
-                       : c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get));
+                       : c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get));
     if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id) ||
         c.response_read_deadline_post_commit_phase == ResponseReadDeadlinePostCommitPhase::None ||
         c.response_read_deadline_post_commit_generation == 0 ||
@@ -2507,7 +2512,7 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
         return false;
     const bool exact_get = response_read_deadline_exact_get_layout_is_stable(c);
     const bool id3 =
-        c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
+        c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
     const bool current_successor = http1_pipeline_request_is_current_successor(c);
     const bool depth0_id3 = id3 && !current_successor && exact_get;
     const bool coalesced_id3 = id3 && !current_successor && c.pipeline_stash_len != 0 &&
@@ -2520,7 +2525,7 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
     if (!complete_content_length_request_policy_owner_is_stable(c, c.response_read_deadline_upload))
         return false;
     const bool id1_materialized =
-        exact_get && c.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+        exact_get && c.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
         !response_read_deadline_exact_get_id1_legacy_proof_is_neutral(
             c, c.response_read_deadline_upload);
     if ((depth0_id3 || id1_materialized) &&
@@ -2586,9 +2591,9 @@ inline bool response_read_deadline_post_commit_is_stable(const Connection& c) {
             (!c.response_read_deadline_post_commit_close_after_drain ||
              c.response_read_deadline_profile !=
                  ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
-             c.response_read_deadline_method != static_cast<u8>(LogHttpMethod::Get) ||
+             c.response_read_deadline_method != std::to_underlying(LogHttpMethod::Get) ||
              c.response_read_deadline_route_method != kRouteMethodGet ||
-             c.req_method != static_cast<u8>(LogHttpMethod::Get) || c.pipeline_depth != 0 ||
+             c.req_method != std::to_underlying(LogHttpMethod::Get) || c.pipeline_depth != 0 ||
              c.http1_pipeline_request_generation != 0 || c.pipeline_stash_len != 0 ||
              (c.response_read_deadline_upload.downstream_close && !explicit_close) ||
              !bodyless_get_complete_content_length_request_policy_is_admitted(
@@ -2700,9 +2705,9 @@ inline bool bodyless_get_complete_content_length_precise_buffering_is_stable(con
                ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
            forward_response_buffering_uses_content_length_machinery(
                c.response_read_deadline_buffering) &&
-           c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+           c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
            c.response_read_deadline_route_method == kRouteMethodGet &&
-           c.req_method == static_cast<u8>(LogHttpMethod::Get) && c.pipeline_depth == 0 &&
+           c.req_method == std::to_underlying(LogHttpMethod::Get) && c.pipeline_depth == 0 &&
            c.http1_pipeline_request_generation == 0 && c.pipeline_stash_len == 0 &&
            bodyless_get_complete_content_length_request_policy_is_admitted(c.request_policy_id) &&
            c.response_read_deadline_upload.request_policy_id == c.request_policy_id &&

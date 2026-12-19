@@ -69,7 +69,8 @@ struct Secret {
     return remaining.value() == 0;
 }
 bool message(const char* text) {
-    return write_all(STDERR_FILENO, text, static_cast<u32>(strlen(text)));
+    StrLength length;
+    return length.try_set(strlen(text)) && write_all(STDERR_FILENO, text, length.value());
 }
 int failure(const char* text) {
     // Diagnostic output must still be attempted after cancellation.
@@ -81,10 +82,12 @@ struct Terminal {
     struct termios saved{};
     bool active = false;
     bool init() {
+        tcflag_t hidden_flags = 0;
+        if (!range_constant<ECHO | ECHONL | ICANON>().try_to_unsigned(&hidden_flags)) return false;
         if (tcgetattr(STDIN_FILENO, &saved) != 0) return false;
         active = true;
         auto hidden = saved;
-        hidden.c_lflag &= ~(ECHO | ECHONL | ICANON);
+        hidden.c_lflag &= ~hidden_flags;
         hidden.c_cc[VMIN] = 1;
         hidden.c_cc[VTIME] = 0;
         return tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden) == 0;
@@ -150,7 +153,7 @@ bool read_password(Secret& password) {
                     continue;
                 }
                 if (terminal_control_key(terminal, VKILL, kByte)) {
-                    rut_crypto_clear_v1(password.data, entered.to_u64());
+                    rut_crypto_clear_v1(password.data, entered.to<rut_crypto_size_v1>());
                     entered = {};
                     continue;
                 }

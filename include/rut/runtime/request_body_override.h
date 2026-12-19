@@ -98,18 +98,19 @@ using ParserSize = range_int<0, __int128_t{UINT32_MAX} + 1>;
     const auto kTailDestination = kNewHeaderEnd + body_len;
     if (kShiftedLen < 0) return false;
     if (kHeaderDelta != 0)
-        __builtin_memmove(
-            data + (start + kNewLineLen).value(), data + kAfterLine.value(), kShiftedLen.value());
+        __builtin_memmove(data + (start + kNewLineLen).value(),
+                          data + kAfterLine.value(),
+                          kShiftedLen.max(range_constant<0>()).to_u64());
     __builtin_memcpy(data + start.value(), "Content-Length: ", 16);
     __builtin_memcpy(
-        data + (start + range_constant<16>()).value(), formatted.ptr, digit_count.value());
+        data + (start + range_constant<16>()).value(), formatted.ptr, digit_count.to_u64());
     data[(start + range_constant<16>() + digit_count).index()] = '\r';
     data[(start + range_constant<17>() + digit_count).index()] = '\n';
     if (kTailLen != 0)
         __builtin_memmove(data + kTailDestination.value(),
                           data + (kNewHeaderEnd + old_body_len).value(),
-                          kTailLen.value());
-    if (body_len != 0) __builtin_memcpy(data + kNewHeaderEnd.value(), body.ptr, body_len.value());
+                          kTailLen.max(range_constant<0>()).to_u64());
+    if (body_len != 0) __builtin_memcpy(data + kNewHeaderEnd.value(), body.ptr, body_len.to_u64());
     *total = kNewTotal.value();
     *header_end = kNewHeaderEnd.value();
     return true;

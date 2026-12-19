@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_types.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 
 #include <stdint.h>
 
@@ -17,10 +18,24 @@ namespace rut {
 struct WideIntegerBits {
     uint64_t low;
     uint64_t high;
+    [[nodiscard]] static constexpr bool try_set_bits(__int128 value,
+                                                     uint64_t* out_low,
+                                                     uint64_t* out_high) {
+        __uint128_t bits = 0;
+        if (value < 0) {
+            __uint128_t magnitude = 0;
+            if (sub_overflow(__int128{0}, value, &magnitude)) return false;
+            if (add_overflow(~magnitude, __uint128_t{1}, &bits)) return false;
+        } else if (add_overflow(__int128{0}, value, &bits)) {
+            return false;
+        }
+        if (add_overflow(bits & UINT64_MAX, __uint128_t{0}, out_low)) return false;
+        return !add_overflow(bits >> 64, __uint128_t{0}, out_high);
+    }
     constexpr void set(__int128 value) {
-        const __uint128_t bits = value;
-        low = bits & UINT64_MAX;
-        high = bits >> 64;
+        if (!try_set_bits(value, &low, &high)) {
+            RUT_TRAP("wide integer bits conversion overflow");
+        }
     }
     [[nodiscard]] constexpr __int128 value() const {
         const __int128 kLo = low;

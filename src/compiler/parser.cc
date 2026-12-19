@@ -13,6 +13,7 @@
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/timer_wheel.h"
+#include <utility>
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"
 #endif
@@ -1292,25 +1293,25 @@ struct Parser {
             expr.kind = AstExprKind::LitMethod;
             switch (tok.type) {
                 case TokenType::KwGet:
-                    expr.int_value = static_cast<i32>(HttpMethod::GET);
+                    expr.int_value = std::to_underlying(HttpMethod::GET);
                     break;
                 case TokenType::KwPost:
-                    expr.int_value = static_cast<i32>(HttpMethod::POST);
+                    expr.int_value = std::to_underlying(HttpMethod::POST);
                     break;
                 case TokenType::KwPut:
-                    expr.int_value = static_cast<i32>(HttpMethod::PUT);
+                    expr.int_value = std::to_underlying(HttpMethod::PUT);
                     break;
                 case TokenType::KwDelete:
-                    expr.int_value = static_cast<i32>(HttpMethod::DELETE);
+                    expr.int_value = std::to_underlying(HttpMethod::DELETE);
                     break;
                 case TokenType::KwPatch:
-                    expr.int_value = static_cast<i32>(HttpMethod::PATCH);
+                    expr.int_value = std::to_underlying(HttpMethod::PATCH);
                     break;
                 case TokenType::KwHead:
-                    expr.int_value = static_cast<i32>(HttpMethod::HEAD);
+                    expr.int_value = std::to_underlying(HttpMethod::HEAD);
                     break;
                 case TokenType::KwOptions:
-                    expr.int_value = static_cast<i32>(HttpMethod::OPTIONS);
+                    expr.int_value = std::to_underlying(HttpMethod::OPTIONS);
                     break;
                 default:
                     return frontend_error(FrontendError::UnsupportedSyntax, span_from(tok));
@@ -2301,7 +2302,10 @@ struct Parser {
             if (!status) return core::make_unexpected(status.error());
             auto parsed = parse_status_i32(*status.value());
             if (!parsed) return core::make_unexpected(parsed.error());
-            stmt.status_code = parsed.value();
+            if (!range_int(parsed.value()).to(&stmt.status_code))
+                return frontend_error(FrontendError::InvalidStatusCode,
+                                      span_from(*status.value()),
+                                      status.value()->text);
             stmt.span = Span{start.start, status.value()->end, start.line, start.col};
             if (take(TokenType::Comma)) {
                 if (cur().type == TokenType::Ident && cur().text.eq({"b", 1}) &&
@@ -2824,7 +2828,7 @@ struct Parser {
                                                   span_from(*rbrace.value()),
                                                   kw_text);
                         }
-                        stmt.forward_request_policy_id = static_cast<u16>(
+                        stmt.forward_request_policy_id = std::to_underlying(
                             host_preserve && connection_forwarded_proto
                                 ? RequestPolicyId::Http11PreserveHostConnectionProto
                             : host_preserve ? RequestPolicyId::Http11PreserveHostLowercase
@@ -3616,7 +3620,10 @@ struct Parser {
                 if (!status) return core::make_unexpected(status.error());
                 auto parsed = parse_status_i32(*status.value());
                 if (!parsed) return core::make_unexpected(parsed.error());
-                stmt.status_code = parsed.value();
+                if (!range_int(parsed.value()).to(&stmt.status_code))
+                    return frontend_error(FrontendError::InvalidStatusCode,
+                                          span_from(*status.value()),
+                                          status.value()->text);
                 // Optional kwargs: `body: "<StringLit>"` and/or
                 // `headers: { "K": "V", ... }`. Any order, each at
                 // most once. An explicit empty dict (`headers: {}`) is
@@ -3748,7 +3755,10 @@ struct Parser {
             if (!status) return core::make_unexpected(status.error());
             auto parsed = parse_status_i32(*status.value());
             if (!parsed) return core::make_unexpected(parsed.error());
-            stmt.status_code = parsed.value();
+            if (!range_int(parsed.value()).to(&stmt.status_code))
+                return frontend_error(FrontendError::InvalidStatusCode,
+                                      span_from(*status.value()),
+                                      status.value()->text);
             stmt.span = Span{start.start, status.value()->end, start.line, start.col};
             return stmt;
         }
@@ -4046,7 +4056,8 @@ struct Parser {
             if (!parsed) return core::make_unexpected(parsed.error());
             const u32 kStatus = parsed.value().to<u32>();
             range_int<200, 600> status;
-            if (!status.try_set(kStatus) || PassiveHealthPolicy::contains(statuses, kStatus))
+            if (!status.try_set(kStatus) ||
+                PassiveHealthPolicy::contains(statuses, status.to<u16>()))
                 return frontend_error(
                     FrontendError::InvalidInteger, span_from(*literal.value()), name);
             const auto ordinal = status - range_constant<200>();
@@ -4745,12 +4756,12 @@ struct Parser {
                             auto lit = expect(TokenType::IntLit);
                             if (!lit) return core::make_unexpected(lit.error());
                             auto value =
-                                parse_integer_literal(*lit.value(), ActiveHealthThresholds::kMax);
+                                parse_integer_literal<ActiveHealthThresholds::kMax>(*lit.value());
                             if (!value) return core::make_unexpected(value.error());
                             auto& thresholds = item.upstream.hc_thresholds;
                             (kTcp ? thresholds.tcp_failures
                                   : (kTimeout ? thresholds.timeouts : thresholds.http_failures)) =
-                                static_cast<u8>(value.value());
+                                value.value().to<u8>();
                             thresholds.failures = 0;
                             seen = true;
                         } else if (hc_key.eq({"failure_threshold", 17}) ||
@@ -6610,7 +6621,7 @@ struct Parser {
         item.route.span = item.span;
         item.route.body_span = Span{
             lbrace.value()->start, rbrace.value()->end, lbrace.value()->line, lbrace.value()->col};
-        if (method != nullptr) item.route.method = static_cast<u8>(method->type);
+        if (method != nullptr) item.route.method = std::to_underlying(method->type);
         item.route.path = path.value()->text;
         return item;
     }
@@ -6815,7 +6826,7 @@ struct Parser {
         if (item.unmatched.method_is_any) {
             item.unmatched.method_slot = kRouteMethodAny;
         } else if (is_method_keyword(cur().type)) {
-            item.unmatched.method = static_cast<u8>(cur().type);
+            item.unmatched.method = std::to_underlying(cur().type);
             switch (cur().type) {
                 case TokenType::KwGet:
                     item.unmatched.method_slot = kRouteMethodGet;
@@ -6846,7 +6857,7 @@ struct Parser {
         } else if (cur().type == TokenType::Ident &&
                    (cur().text.eq({"CONNECT", 7}) || cur().text.eq({"connect", 7}) ||
                     cur().text.eq({"TRACE", 5}) || cur().text.eq({"trace", 5}))) {
-            item.unmatched.method = static_cast<u8>(TokenType::Ident);
+            item.unmatched.method = std::to_underlying(TokenType::Ident);
             item.unmatched.method_slot =
                 cur().text.len.value() == 7 ? kRouteMethodConnect : kRouteMethodTrace;
             advance();
@@ -6887,7 +6898,7 @@ struct Parser {
         item.kind = AstItemKind::PreRoute;
         u32 slot = kRouteMethodSlotInvalid;
         if (is_method_keyword(cur().type)) {
-            item.pre_route.method = static_cast<u8>(cur().type);
+            item.pre_route.method = std::to_underlying(cur().type);
             switch (cur().type) {
                 case TokenType::KwGet:
                     slot = kRouteMethodGet;
@@ -6918,7 +6929,7 @@ struct Parser {
         } else if (cur().type == TokenType::Ident &&
                    (cur().text.eq({"CONNECT", 7}) || cur().text.eq({"connect", 7}) ||
                     cur().text.eq({"TRACE", 5}) || cur().text.eq({"trace", 5}))) {
-            item.pre_route.method = static_cast<u8>(TokenType::Ident);
+            item.pre_route.method = std::to_underlying(TokenType::Ident);
             slot = cur().text.len.value() == 7 ? kRouteMethodConnect : kRouteMethodTrace;
             advance();
         } else {
@@ -6966,7 +6977,7 @@ struct Parser {
                                       span_from(cur()),
                                       lit_str("omit the method for exact ANY"));
             if (is_method_keyword(cur().type)) {
-                item.exact_strict_local_response.method = static_cast<u8>(cur().type);
+                item.exact_strict_local_response.method = std::to_underlying(cur().type);
                 switch (cur().type) {
                     case TokenType::KwGet:
                         method_slot = kRouteMethodGet;
@@ -6997,7 +7008,7 @@ struct Parser {
             } else if (cur().type == TokenType::Ident &&
                        (cur().text.eq({"CONNECT", 7}) || cur().text.eq({"connect", 7}) ||
                         cur().text.eq({"TRACE", 5}) || cur().text.eq({"trace", 5}))) {
-                item.exact_strict_local_response.method = static_cast<u8>(TokenType::Ident);
+                item.exact_strict_local_response.method = std::to_underlying(TokenType::Ident);
                 method_slot = cur().text.len.value() == 7 ? kRouteMethodConnect : kRouteMethodTrace;
                 advance();
             } else {

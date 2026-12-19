@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include <utility>
 
 namespace rut {
 
@@ -77,22 +78,22 @@ enum class RequestPolicyId : u16 {
 };
 
 inline bool request_policy_is_supported(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
-           id == static_cast<u16>(RequestPolicyId::Http11FixedStripContentLengthAfterHost) ||
-           id == static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) ||
-           id == static_cast<u16>(RequestPolicyId::Http11PreserveHostLowercase) ||
-           id == static_cast<u16>(RequestPolicyId::Http11PreserveHostConnectionProto);
+    return id == std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
+           id == std::to_underlying(RequestPolicyId::Http11FixedStripContentLengthAfterHost) ||
+           id == std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) ||
+           id == std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase) ||
+           id == std::to_underlying(RequestPolicyId::Http11PreserveHostConnectionProto);
 }
 
 inline bool request_policy_trims_sp_preserves_htab(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
+    return id == std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
 }
 
 // Preserve-host policies retain the client's Host header instead of writing the
 // upstream endpoint authority. Every other supported policy writes Host.
 inline bool request_policy_preserves_host(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::Http11PreserveHostLowercase) ||
-           id == static_cast<u16>(RequestPolicyId::Http11PreserveHostConnectionProto);
+    return id == std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase) ||
+           id == std::to_underlying(RequestPolicyId::Http11PreserveHostConnectionProto);
 }
 
 // ID3 is intentionally admitted only by the closed bodyless GET + complete-
@@ -101,34 +102,34 @@ inline bool request_policy_preserves_host(u16 id) {
 // complete-buffering predicate below remains unchanged so adding this policy
 // cannot widen other routes.
 inline bool bodyless_get_complete_content_length_request_policy_is_admitted(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
-           id == static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
+    return id == std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
+           id == std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
 }
 
 inline bool request_policy_places_content_length_after_host(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::Http11FixedStripContentLengthAfterHost);
+    return id == std::to_underlying(RequestPolicyId::Http11FixedStripContentLengthAfterHost);
 }
 
 // Closed admission set for every response-read-deadline profile. New request
 // policies remain ordinary-forward-only until their timing custody is proven.
 inline bool response_read_deadline_request_policy_is_admitted(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::None) ||
-           id == static_cast<u16>(RequestPolicyId::Http11FixedStrip);
+    return id == std::to_underlying(RequestPolicyId::None) ||
+           id == std::to_underlying(RequestPolicyId::Http11FixedStrip);
 }
 
 // Closed request-policy set for the positive fixed-upload HEAD deadline
 // profile.  ID2 is not admitted by the general deadline predicate above.
 inline bool fixed_upload_head_request_policy_is_admitted(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
-           id == static_cast<u16>(RequestPolicyId::Http11FixedStripContentLengthAfterHost);
+    return id == std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
+           id == std::to_underlying(RequestPolicyId::Http11FixedStripContentLengthAfterHost);
 }
 
 // Closed admission set for the bounded complete-content-length response
 // buffering profile. Keep this separate from request_policy_is_supported():
 // adding a future request policy must not silently widen this profile.
 inline bool complete_content_length_request_policy_is_admitted(u16 id) {
-    return id == static_cast<u16>(RequestPolicyId::None) ||
-           id == static_cast<u16>(RequestPolicyId::Http11FixedStrip);
+    return id == std::to_underlying(RequestPolicyId::None) ||
+           id == std::to_underlying(RequestPolicyId::Http11FixedStrip);
 }
 
 inline const char* request_policy_version(u16 id) {

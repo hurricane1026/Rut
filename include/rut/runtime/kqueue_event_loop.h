@@ -242,7 +242,7 @@ public:
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
             conns[i].id = i;
-            conns[i].shard_id = static_cast<u8>(id);
+            conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
             // The resident Connection retains its handler generation across reset().
             publish_reclaimed_connection_slot(free_stack,
                                               &free_top,
@@ -368,8 +368,8 @@ public:
         if (cfg && config_ptr) {
             const RouteConfig* prev = config_ptr->config_ptr();
             if (prev && prev != cfg) prev->cancel_jwks(shard_id);
-            (void)cfg->activate_rs256(shard_id);
-            (void)cfg->activate_es256(shard_id);
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
             config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
@@ -500,8 +500,11 @@ public:
         i32 fd = -1;
         if (!detach_upstream_for_pool(c, fd)) return false;
         if (fd >= 0 &&
-            !upstream->put_idle(
-                fd, upstream_id, backend_idx, monotonic_secs(), c.upstream_completed_requests))
+            !upstream->put_idle(fd,
+                                upstream_id,
+                                backend_idx,
+                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                                c.upstream_completed_requests))
             ::close(fd);
         return true;
     }
@@ -518,7 +521,7 @@ public:
     void discard_upstream_send(Connection& c) {
         if (c.id < KqueueBackend::kMaxFdMap)
             backend.upstream_send_state[c.id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+                {}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
     }
 
     // Remove the upstream read filter after EOF, preserving any pending write.
@@ -590,7 +593,7 @@ public:
         }
         conns[id].reset();
         conns[id].id = id;
-        conns[id].shard_id = static_cast<u8>(shard_id);
+        conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
@@ -679,7 +682,7 @@ public:
     void free_health_probe(Connection& c) {
         if (c.h1_tls_upstream) h1_tls_detach(this, c);
         release_health_probe_guard(c);
-        (void)backend.detach_upstream(c);
+        backend.detach_upstream(c);
         if (c.id < KqueueBackend::kMaxFdMap) {
             backend.downstream_fd_map[c.id] = -1;
         }
@@ -726,7 +729,7 @@ public:
             c.tls_active = false;
             c.tls_handshake_complete = false;
         }
-        (void)backend.detach_upstream(c);
+        backend.detach_upstream(c);
         // Clear downstream fd map to prevent stale fd matching after reuse.
         if (c.id < KqueueBackend::kMaxFdMap) backend.downstream_fd_map[c.id] = -1;
         // Drop any in-flight partial-send bookkeeping so a reused conn_id+fd
@@ -901,10 +904,11 @@ public:
                 break;
             case IoEventType::Timeout: {
                 i32 ticks = ev.result > 0 ? ev.result : 1;
-                const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
+                const decltype(ticks) max_ticks =
+                    range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;
                 const bool catchup_reaches_probe_timeout =
-                    ticks > 1 && ticks >= static_cast<i32>(upstream_timeout);
+                    ticks > 1 && range_int{ticks}.value() >= range_int{upstream_timeout}.value();
                 // A Timeout makes due health checks eligible, but the sweep must run
                 // only after every event from this backend.wait() batch has drained.
                 // Earlier I/O completions in the same batch can free a probe slot
@@ -980,7 +984,9 @@ public:
                 // (1s-granular) — bounds dead-socket accumulation for endpoints that
                 // never get another request to trigger take_idle's probe.
                 if (upstream)
-                    upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
+                    upstream->sweep(
+                        bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                        keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);

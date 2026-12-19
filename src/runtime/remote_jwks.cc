@@ -467,14 +467,14 @@ bool JwksValidator::bind(Str entity_tag, Str selected_address) {
     if (!strong_etag_valid(entity_tag) || !selected_address.ptr || !selected_address.len.value() ||
         selected_address.len.value() >= range_constant<sizeof(address)>().value())
         return false;
-    __builtin_memcpy(address, selected_address.ptr, selected_address.len.value());
+    __builtin_memcpy(address, selected_address.ptr, selected_address.len.to_u64());
     sockaddr_storage parsed{};
     if (ctext(address).len.value() != selected_address.len.value() ||
         !platform::ip_socket_address(address, 0, parsed)) {
         clear();
         return false;
     }
-    __builtin_memcpy(tag, entity_tag.ptr, entity_tag.len.value());
+    __builtin_memcpy(tag, entity_tag.ptr, entity_tag.len.to_u64());
     return true;
 }
 Str JwksValidator::matching(Str selected_address) const {

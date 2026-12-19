@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -434,7 +435,8 @@ struct Shard {
             // If CPU not in allowed set or getaffinity failed, spawn unpinned
         }
 #else
-        (void)pin_cpu;  // macOS development shards run without CPU affinity.
+        [[maybe_unused]] const auto kUnusedPinCpu =
+            pin_cpu;  // macOS development shards run without CPU affinity.
 #endif
 
         const RouteConfig* const active = active_config.config_ptr();
@@ -674,7 +676,8 @@ private:
 // Detect CPU count (online cores).
 inline u32 detect_cpu_count() {
     long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return (n > 0) ? static_cast<u32>(n) : 1;
+    range_int<1, __int128_t{UINT32_MAX} + 1> cpus;
+    return cpus.try_set(n) ? cpus.to<unsigned>() : 1;
 }
 
 }  // namespace rut

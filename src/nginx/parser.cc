@@ -197,7 +197,7 @@ static_assert(kMaxProxyLocationPathLen <= kMaxForwardTargetTransformPrefixLen);
 static_assert(kMaxExactLocalReturnPathLen == kMaxExactStrictLocalResponsePathLen);
 
 constexpr bool clean_path_segment_byte_is_unreserved(char value) {
-    const u8 byte = static_cast<u8>(value);
+    const u8 byte = byte_value(value);
     return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
            (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~';
 }
@@ -1028,7 +1028,7 @@ private:
             !(source_col + path_offset).to(&path_span.col))
             return invalid(target.span, lit_str("redirect span overflow"));
         return AbsoluteRedirect{
-            static_cast<u16>(is_301 ? 301 : 302),
+            is_301 ? u16{301} : u16{302},
             status.text,
             status.span,
             target.text,

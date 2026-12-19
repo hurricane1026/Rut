@@ -34,6 +34,7 @@
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // WsMessageHandlerFn (terminate-mode routes)
 #include <new>  // Existing std::nothrow allocations during configuration staging.
+#include <utility>
 
 #include <netinet/in.h>
 #include <string.h>
@@ -355,14 +356,14 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         hash = rate_limit_id_mix_u64_le(hash, window_u64);
         hash = rate_limit_id_mix_u64_le(hash, burst_u64);
     }
-    const u8 scope = static_cast<u8>(rule.scope);
+    const u8 scope = std::to_underlying(rule.scope);
     hash = rate_limit_id_mix(hash, &scope, sizeof(scope));
     hash = rate_limit_id_mix(hash, &rule.emit_interval_us, sizeof(rule.emit_interval_us));
     hash = rate_limit_id_mix(hash, &rule.tau_us, sizeof(rule.tau_us));
     hash = rate_limit_id_mix(hash, &rule.key.count, sizeof(rule.key.count));
     for (i64 i = 0; i < range_int{rule.key.count}.value(); i++) {
         const auto& component = rule.key.comps[i];
-        const u8 kind = static_cast<u8>(component.kind);
+        const u8 kind = std::to_underlying(component.kind);
         hash = rate_limit_id_mix(hash, &kind, sizeof(kind));
         hash = rate_limit_id_mix(hash, &component.name_len, sizeof(component.name_len));
         if (component.kind == RateLimitKeyKind::Header) {
@@ -610,8 +611,10 @@ struct RouteConfig {
     i32 first_out_of_range_timer_shard(u32 shard_count) const {
         const u32 n = timer_count < kMaxTimers ? timer_count : kMaxTimers;
         for (u32 i = 0; i < n; i++) {
-            if (timers[i].shard >= 0 && static_cast<u32>(timers[i].shard) >= shard_count)
-                return static_cast<i32>(i);
+            if (timers[i].shard >= 0 && range_int{timers[i].shard} >= shard_count) {
+                range_int<0, kMaxTimers> index;
+                return index.try_set(i) ? index.to<int>() : -1;
+            }
         }
         return -1;
     }
@@ -1193,15 +1196,15 @@ private:
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return invalid;
         uintptr_t raw_end, normalized_end;
-        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len.value(), &raw_end) ||
+        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len.to_u64(), &raw_end) ||
             !raw_byte_span_address_end(
-                slash_normalized_path.ptr, slash_normalized_path.len.value(), &normalized_end))
+                slash_normalized_path.ptr, slash_normalized_path.len.to_u64(), &normalized_end))
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
         for (i64 i = 0; i < slash_normalized_path.len.value(); i++) {
             const char byte = slash_normalized_path.ptr[i];
-            const u8 unsigned_byte = static_cast<u8>(byte);
+            const u8 unsigned_byte = byte_value(byte);
             if (byte == '?' || byte == '#' || unsigned_byte < 0x20 || unsigned_byte == 0x7f ||
                 (byte == '/' && previous_slash))
                 return invalid;
@@ -1958,7 +1961,7 @@ private:
         const auto tail = (bounded_count - next).max(range_constant<0>());
         if (tail.value() != 0) {
             const auto bytes = tail * range_constant<sizeof(T)>();
-            __builtin_memmove(rules + position.index(), rules + next.index(), bytes.index());
+            __builtin_memmove(rules + position.index(), rules + next.index(), bytes.to_u64());
         }
         const auto last = bounded_count - range_constant<1>();
         last.at(rules) = {};

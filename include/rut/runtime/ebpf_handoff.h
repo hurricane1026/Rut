@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <linux/bpf.h>
 #include <linux/sockios.h>
 #include <netinet/in.h>
@@ -44,7 +45,12 @@ struct EbpfHandoffKernel {
     EbpfHandoffKernel& operator=(const EbpfHandoffKernel&) = delete;
     ~EbpfHandoffKernel() { destroy(); }
     static int call(int command, union bpf_attr& attr) {
-        return static_cast<int>(syscall(SYS_bpf, command, &attr, sizeof(attr)));
+        range_int<INT_MIN, __int128_t{INT_MAX} + 1> result;
+        if (!result.try_set(syscall(SYS_bpf, command, &attr, sizeof(attr)))) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return result.to<int>();
     }
     void destroy() {
         if (consumer != nullptr) munmap(consumer, page_size);
@@ -90,16 +96,26 @@ struct EbpfHandoffKernel {
         return false;
     }
     static bool update(int map, const void* key, const void* value, u64 flags = BPF_ANY) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> fd;
+        if (!fd.try_set(map)) {
+            errno = EBADF;
+            return false;
+        }
         union bpf_attr attr{};
-        attr.map_fd = static_cast<u32>(map);
+        attr.map_fd = fd.to<decltype(attr.map_fd)>();
         attr.key = reinterpret_cast<uintptr_t>(key);
         attr.value = reinterpret_cast<uintptr_t>(value);
         attr.flags = flags;
         return call(BPF_MAP_UPDATE_ELEM, attr) == 0;
     }
     static bool remove(int map, const void* key) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> fd;
+        if (!fd.try_set(map)) {
+            errno = EBADF;
+            return false;
+        }
         union bpf_attr attr{};
-        attr.map_fd = static_cast<u32>(map);
+        attr.map_fd = fd.to<decltype(attr.map_fd)>();
         attr.key = reinterpret_cast<uintptr_t>(key);
         return call(BPF_MAP_DELETE_ELEM, attr) == 0;
     }
@@ -161,9 +177,14 @@ struct EbpfHandoffKernel {
         return call(BPF_PROG_LOAD, attr);
     }
     [[nodiscard]] bool attach(int program, AttachType type) {
+        range_int<0, __int128_t{UINT32_MAX} + 1> target_fd, program_fd;
+        if (!target_fd.try_set(fds[Source]) || !program_fd.try_set(program)) {
+            errno = EBADF;
+            return false;
+        }
         union bpf_attr attr{};
-        attr.target_fd = static_cast<u32>(fds[Source]);
-        attr.attach_bpf_fd = static_cast<u32>(program);
+        attr.target_fd = target_fd.to<decltype(attr.target_fd)>();
+        attr.attach_bpf_fd = program_fd.to<decltype(attr.attach_bpf_fd)>();
         attr.attach_type = type;
         return call(BPF_PROG_ATTACH, attr) == 0;
     }
@@ -277,7 +298,13 @@ struct EbpfHandoffKernel {
         }
         if (!cookie(source, *source_cookie) || !cookie(target, *target_cookie)) return false;
         state.target_cookie = *target_cookie;
-        const u32 kTarget = static_cast<u32>(target), kSource = static_cast<u32>(source);
+        range_int<0, __int128_t{UINT32_MAX} + 1> target_fd, source_fd;
+        if (!target_fd.try_set(target) || !source_fd.try_set(source)) {
+            errno = EBADF;
+            return false;
+        }
+        const SocketMapValue kTarget = target_fd.to<SocketMapValue>();
+        const SocketMapValue kSource = source_fd.to<SocketMapValue>();
         if (!update(fds[Target], target_cookie, &kTarget, BPF_NOEXIST)) return false;
         if (!update(fds[State], source_cookie, &state, BPF_NOEXIST)) {
             remove(fds[Target], target_cookie);
@@ -291,8 +318,13 @@ struct EbpfHandoffKernel {
         return true;
     }
     bool inspect(u64 source_cookie, ebpf::HandoffState& out) const {
+        range_int<0, __int128_t{UINT32_MAX} + 1> state_fd;
+        if (!state_fd.try_set(fds[State])) {
+            errno = EBADF;
+            return false;
+        }
         union bpf_attr attr{};
-        attr.map_fd = static_cast<u32>(fds[State]);
+        attr.map_fd = state_fd.to<decltype(attr.map_fd)>();
         attr.key = reinterpret_cast<uintptr_t>(&source_cookie);
         attr.value = reinterpret_cast<uintptr_t>(&out);
         return call(BPF_MAP_LOOKUP_ELEM, attr) == 0;
@@ -326,8 +358,10 @@ struct EbpfHandoffKernel {
         // The packet is a test-run carrier only; the control program reads the
         // shard-private command map and changes state through one atomic CAS.
         const u8 kPacket[64]{};
+        range_int<0, __int128_t{UINT32_MAX} + 1> commit_fd;
+        if (!commit_fd.try_set(fds[Commit])) return Result::Error;
         union bpf_attr attr{};
-        attr.test.prog_fd = static_cast<u32>(fds[Commit]);
+        attr.test.prog_fd = commit_fd.to<decltype(attr.test.prog_fd)>();
         attr.test.data_size_in = sizeof(kPacket);
         attr.test.data_in = reinterpret_cast<uintptr_t>(kPacket);
         attr.test.repeat = 1;

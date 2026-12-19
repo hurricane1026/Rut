@@ -7,6 +7,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/password.h"
+#include <utility>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -67,7 +68,7 @@ void PasswordWorker::stop() {
     close_notifications();
     for (auto& slot : slots) {
         wipe(slot);
-        __atomic_store_n(&slot.state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+        __atomic_store_n(&slot.state, std::to_underlying(Empty), __ATOMIC_RELEASE);
     }
 }
 
@@ -121,7 +122,7 @@ PasswordTask PasswordWorker::submit(Str password, Str record) {
         slot.password_len = password_length.to<u32>();
         slot.generation = next_generation;
         next_generation = wrap_seq<GenerationSeqTag>(next_generation).next().raw();
-        __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
+        __atomic_store_n(&slot.state, std::to_underlying(Queued), __ATOMIC_RELEASE);
         return {this, slot.generation, i};
     }
     return {};
@@ -146,7 +147,7 @@ PasswordTaskStatus PasswordWorker::poll(PasswordTask task) {
             const auto kStatus =
                 slot->matched ? PasswordTaskStatus::Matched : PasswordTaskStatus::Rejected;
             slot->matched = false;
-            __atomic_store_n(&slot->state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+            __atomic_store_n(&slot->state, std::to_underlying(Empty), __ATOMIC_RELEASE);
             return kStatus;
         }
         default:
@@ -167,7 +168,7 @@ bool PasswordWorker::cancel(PasswordTask task) {
         else if (state == Done) {
             // Done is stable until the single producer consumes it.
             slot->matched = false;
-            __atomic_store_n(&slot->state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+            __atomic_store_n(&slot->state, std::to_underlying(Empty), __ATOMIC_RELEASE);
             return true;
         } else
             return false;
@@ -191,7 +192,7 @@ void PasswordWorker::run() {
             u32 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
             if (state == CancelQueued) {
                 wipe(slot);
-                __atomic_store_n(&slot.state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+                __atomic_store_n(&slot.state, std::to_underlying(Empty), __ATOMIC_RELEASE);
                 notify_completion();
                 worked = true;
                 continue;
@@ -199,7 +200,7 @@ void PasswordWorker::run() {
             state = Queued;
             if (!__atomic_compare_exchange_n(&slot.state,
                                              &state,
-                                             static_cast<u32>(Running),
+                                             std::to_underlying(Running),
                                              false,
                                              __ATOMIC_ACQ_REL,
                                              __ATOMIC_ACQUIRE))
@@ -211,12 +212,12 @@ void PasswordWorker::run() {
             state = Running;
             if (!__atomic_compare_exchange_n(&slot.state,
                                              &state,
-                                             static_cast<u32>(Done),
+                                             std::to_underlying(Done),
                                              false,
                                              __ATOMIC_RELEASE,
                                              __ATOMIC_RELAXED)) {
                 slot.matched = false;
-                __atomic_store_n(&slot.state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+                __atomic_store_n(&slot.state, std::to_underlying(Empty), __ATOMIC_RELEASE);
             }
             notify_completion();
             worked = true;

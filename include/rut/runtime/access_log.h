@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include <pthread.h>
 #include <sys/socket.h>
@@ -37,7 +38,7 @@ inline constexpr u32 kAccessLogLegacyTargetWidth = 64;
 inline constexpr u32 kAccessLogObservedStrictH1TargetMax = 16367;
 inline constexpr i64 kAccessLogTextLineCapacity = 512;
 inline constexpr u32 kAccessLogDownstreamRequestBytesLineCapacity = 11;
-static_assert(kAccessLogObservedStrictH1TargetMax <= static_cast<u32>(~u16{0}));
+static_assert(kAccessLogObservedStrictH1TargetMax <= UINT16_MAX);
 static_assert(kAccessLogDownstreamRequestBytesLineCapacity == sizeof("4294967295\n") - 1u);
 
 // Use only after validating the complete target. Preserve the encoded path.
@@ -56,11 +57,11 @@ enum class AccessLogTargetState : u8 {
 };
 
 static_assert(std::is_same_v<std::underlying_type_t<AccessLogTargetState>, u8>);
-static_assert(static_cast<u8>(AccessLogTargetState::LegacyNullTerminated) == 0);
-static_assert(static_cast<u8>(AccessLogTargetState::Complete) == 1);
-static_assert(static_cast<u8>(AccessLogTargetState::OverLimit) == 2);
-static_assert(static_cast<u8>(AccessLogTargetState::Unavailable) == 3);
-static_assert(static_cast<u8>(AccessLogTargetState::Invalid) == 4);
+static_assert(std::to_underlying(AccessLogTargetState::LegacyNullTerminated) == 0);
+static_assert(std::to_underlying(AccessLogTargetState::Complete) == 1);
+static_assert(std::to_underlying(AccessLogTargetState::OverLimit) == 2);
+static_assert(std::to_underlying(AccessLogTargetState::Unavailable) == 3);
+static_assert(std::to_underlying(AccessLogTargetState::Invalid) == 4);
 
 // Per-request owned copy captured while the checked strict-H1 target still
 // refers to the live receive slice.  The episode makes a stale snapshot fail

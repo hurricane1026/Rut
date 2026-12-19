@@ -64,8 +64,8 @@ namespace rut::simd {
     const __m256i vdel = _mm256_set1_epi8(0x7F);
     // Unsigned comparison via xor-0x80 trick: (x ^ 0x80) <s (0x20 ^ 0x80)
     // This correctly handles obs-text bytes 0x80-0xFF as valid.
-    const __m256i v80 = _mm256_set1_epi8(static_cast<char>(0x80));
-    const __m256i v20_biased = _mm256_set1_epi8(static_cast<char>(0x20 ^ 0x80));
+    const __m256i v80 = _mm256_set1_epi8('\x80');
+    const __m256i v20_biased = _mm256_set1_epi8('\xa0');
 
     while (pos + range_constant<32>() <= end) {
         __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(buf + pos.index()));

@@ -11,6 +11,20 @@
 namespace rut {
 namespace rir {
 
+namespace {
+
+[[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
+    const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
+    return (u64{1} << 63) | offset.to_u64();
+}
+
+[[nodiscard]] constexpr unsigned low32_bits(i64 value) {
+    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+}
+
+}  // namespace
+
 // ── PrintBuf implementation ─────────────────────────────────────────
 
 void PrintBuf::flush() {
@@ -735,7 +749,8 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
                 break;
             default:
                 if (c >= 0x20 && c <= 0x7e) {
-                    buf.put(static_cast<char>(c));
+                    range_int<0x20, 0x7f> printable;
+                    if (printable.try_set(c)) buf.put(printable.to<char>());
                 } else {
                     const char hex[] = "0123456789ABCDEF";
                     buf.put('\\');
@@ -772,7 +787,8 @@ static void print_redirect_body(PrintBuf& buf, Str body) {
             default: {
                 const char hex[] = "0123456789ABCDEF";
                 if (c >= 0x20 && c <= 0x7e) {
-                    buf.put(static_cast<char>(c));
+                    range_int<0x20, 0x7f> printable;
+                    if (printable.try_set(c)) buf.put(printable.to<char>());
                 } else {
                     buf.put_cstr("\\x");
                     buf.put(hex[(c >> 4) & 0x0F]);
@@ -1144,7 +1160,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 print_value_ref(buf, inst.operand(i));
             }
             buf.put_cstr(", mode=");
-            buf.put_u32(static_cast<u32>(inst.imm.i32_val));
+            buf.put_u32(low32_bits(inst.imm.i32_val));
             break;
         case Opcode::StrInterpolate:
             buf.put_cstr(" [");
@@ -1264,14 +1280,14 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 // Literal form packs (status | body_idx<<16 |
                 // headers_idx<<32) into i64_val; decode all three so
                 // human-facing output stays truthful.
-                i64 packed = inst.imm.i64_val;
-                buf.put_i32(static_cast<i32>(packed & 0xffffu));
-                u32 body_idx = static_cast<u32>((packed >> 16) & 0xffffu);
+                const u64 packed = unsigned_bits(inst.imm.i64_val);
+                buf.put_i32(bounded_remainder<0x10000u>(packed).to<int>());
+                const auto body_idx = bounded_remainder<0x10000u>(packed >> 16).to<unsigned>();
                 if (body_idx != 0) {
                     buf.put_cstr(", body#");
                     buf.put_u32(body_idx);
                 }
-                u32 headers_idx = static_cast<u32>((packed >> 32) & 0xffffu);
+                const auto headers_idx = bounded_remainder<0x10000u>(packed >> 32).to<unsigned>();
                 if (headers_idx != 0) {
                     buf.put_cstr(", headers#");
                     buf.put_u32(headers_idx);
@@ -1283,7 +1299,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put(' ');
             print_value_ref(buf, inst.operands[0]);
             if (inst.imm.i32_val != 0) {
-                const u32 encoded = static_cast<u32>(inst.imm.i32_val);
+                const auto encoded = low32_bits(inst.imm.i32_val);
                 buf.put_cstr((encoded & 255) == 1 ? ", load_balance: .roundRobin, site#"
                                                   : ", load_balance: .leastRequests, site#");
                 buf.put_u32(encoded >> 8);
@@ -1316,11 +1332,11 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             if (inst.operand_count > 0) print_value_ref(buf, inst.operands[0]);
             break;
         case Opcode::YieldTimer: {
-            const i64 packed = inst.imm.i64_val;
+            const u64 packed = unsigned_bits(inst.imm.i64_val);
             buf.put(' ');
-            buf.put_u32(static_cast<u32>(packed & 0xffffffffu));
+            buf.put_u32(low32_bits(inst.imm.i64_val));
             buf.put_cstr(", state ");
-            buf.put_u32(static_cast<u32>((packed >> 32) & 0xffffu));
+            buf.put_u32(bounded_remainder<0x10000u>(packed >> 32).to<unsigned>());
             break;
         }
         case Opcode::YieldHttpRace: {

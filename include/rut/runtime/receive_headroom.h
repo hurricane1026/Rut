@@ -17,7 +17,10 @@ template <typename Pool>
     if (minimum > kCapacity || used > kCapacity - minimum) return false;
     SliceLease storage = pool.alloc_bulk_lease();
     if (!storage) return false;
-    if (used) __builtin_memcpy(storage.data(), conn.recv_buf.data(), used);
+    if (used)
+        __builtin_memcpy(storage.data(),
+                         conn.recv_buf.data(),
+                         range_int{used}.max(range_constant<0>()).to_u64());
     conn.recv_slice.release(pool);
     conn.bind_request_receive_buffer(storage.release_ownership(), SlicePool::kBulkSliceSize);
     conn.recv_buf.commit(used);

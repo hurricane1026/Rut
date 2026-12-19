@@ -270,7 +270,7 @@ NetReply NetClientWorker::call(u32 owner,
     s.timeout_ms = timeout_ms;
     s.amount = requested;
     s.pending_length = pending_length;
-    if (bytes.len.value()) __builtin_memcpy(s.pending, bytes.ptr, bytes.len.value());
+    if (bytes.len.value()) __builtin_memcpy(s.pending, bytes.ptr, bytes.len.to_u64());
     s.reply = {};
     __atomic_store_n(&s.phase, u32{Queued}, __ATOMIC_RELEASE);
     reply.status = NetReply::kPending;

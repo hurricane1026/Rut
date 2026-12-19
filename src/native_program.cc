@@ -207,10 +207,12 @@ int create_artifact_memfd() {
 #ifdef MFD_EXEC
     static_assert(MFD_EXEC == kMfdExec);
 #endif
-    int fd = static_cast<int>(syscall(SYS_memfd_create, "rut-program", flags | kMfdExec));
-    if (fd >= 0) return fd;
+    int fd = -1;
+    if (range_int{syscall(SYS_memfd_create, "rut-program", flags | kMfdExec)}.to(&fd) && fd >= 0)
+        return fd;
     if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return -1;
-    return static_cast<int>(syscall(SYS_memfd_create, "rut-program", flags));
+    if (!range_int{syscall(SYS_memfd_create, "rut-program", flags)}.to(&fd)) return -1;
+    return fd;
 }
 #endif
 

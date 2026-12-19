@@ -30,10 +30,10 @@ bool Es256Policy::import_jwks(
     if (!key_set.load(jwks, approved_ids, count)) return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
-    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len.value());
-    __builtin_memcpy(audience_bytes, audience_copy, audience.len.value());
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.to_u64());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.to_u64());
+    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len.to_u64());
+    __builtin_memcpy(audience_bytes, audience_copy, audience.len.to_u64());
     issuer_len = issuer.len.value();
     audience_len = audience.len.value();
     return true;
@@ -106,7 +106,7 @@ bool Es256Policy::load(Str configuration) {
     if (required != 15 || jwks == json::kNone || kids == json::kNone) return false;
     if (remote_configuration.discovery_path[0] &&
         !issuer().eq({remote_configuration.discovery_issuer,
-                      static_cast<u32>(__builtin_strlen(remote_configuration.discovery_issuer))}))
+                      __builtin_strlen(remote_configuration.discovery_issuer)}))
         return false;
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     Str approved[Es256KeySet::kMaxKeys];
@@ -183,8 +183,7 @@ Es256Policy::Refresh Es256Policy::prepare_refresh(Str jwks, Es256KeySet& output)
         if (member == json::kNone) return false;
         json::Writer value{document.other};
         if (!document.string(member, value)) return false;
-        return Str{document.other, value.len}.eq(
-            {expected, static_cast<u32>(__builtin_strlen(expected))});
+        return Str{document.other, value.len}.eq({expected, __builtin_strlen(expected)});
     };
     for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
         range_int<0, Es256KeySet::kMaxKeys> slot;
@@ -259,8 +258,8 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
             destroy();
             return false;
         }
-        auto* bytes = ::new (storage) char[configuration_values[i].len.index()];
-        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.value());
+        auto* bytes = ::new (storage) char[configuration_values[i].len.to_u64()];
+        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.to_u64());
         configurations[i] = {bytes, configuration_values[i].len.value()};
     }
     rows =

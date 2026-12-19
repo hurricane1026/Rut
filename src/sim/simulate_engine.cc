@@ -23,6 +23,7 @@
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/traffic_replay.h"
 #include <memory>
+#include <utility>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -117,27 +118,27 @@ static u8 http_route_method_key(HttpMethod method) {
 static u8 log_method(HttpMethod method) {
     switch (method) {
         case HttpMethod::GET:
-            return static_cast<u8>(LogHttpMethod::Get);
+            return std::to_underlying(LogHttpMethod::Get);
         case HttpMethod::POST:
-            return static_cast<u8>(LogHttpMethod::Post);
+            return std::to_underlying(LogHttpMethod::Post);
         case HttpMethod::PUT:
-            return static_cast<u8>(LogHttpMethod::Put);
+            return std::to_underlying(LogHttpMethod::Put);
         case HttpMethod::DELETE:
-            return static_cast<u8>(LogHttpMethod::Delete);
+            return std::to_underlying(LogHttpMethod::Delete);
         case HttpMethod::PATCH:
-            return static_cast<u8>(LogHttpMethod::Patch);
+            return std::to_underlying(LogHttpMethod::Patch);
         case HttpMethod::HEAD:
-            return static_cast<u8>(LogHttpMethod::Head);
+            return std::to_underlying(LogHttpMethod::Head);
         case HttpMethod::OPTIONS:
-            return static_cast<u8>(LogHttpMethod::Options);
+            return std::to_underlying(LogHttpMethod::Options);
         case HttpMethod::CONNECT:
-            return static_cast<u8>(LogHttpMethod::Connect);
+            return std::to_underlying(LogHttpMethod::Connect);
         case HttpMethod::TRACE:
-            return static_cast<u8>(LogHttpMethod::Trace);
+            return std::to_underlying(LogHttpMethod::Trace);
         case HttpMethod::Unknown:
-            return static_cast<u8>(LogHttpMethod::Other);
+            return std::to_underlying(LogHttpMethod::Other);
     }
-    return static_cast<u8>(LogHttpMethod::Other);
+    return std::to_underlying(LogHttpMethod::Other);
 }
 
 static const ManifestUpstream* find_upstream(const Engine& engine, u16 id) {
@@ -658,17 +659,17 @@ bool load_manifest(const char* path, Manifest& out) {
 
         if (tokens[0].len == 8 && __builtin_memcmp(tokens[0].ptr, "upstream", 8) == 0) {
             if (tok_count != 3 || parsed.upstream_count >= Manifest::kMaxUpstreams) {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             u32 id = 0;
             if (!parse_u32_token(tokens[1].ptr, tokens[1].len, &id) || id > 65535) {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             auto& up = parsed.upstreams[parsed.upstream_count];
             if (tokens[2].len >= sizeof(up.name)) {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             if (!(range_int{parsed.upstream_count} + range_constant<1>())
@@ -676,7 +677,7 @@ bool load_manifest(const char* path, Manifest& out) {
                 munmap(map, map_size.to_u64());
                 return false;
             }
-            up.id = static_cast<u16>(id);
+            up.id = bounded_remainder<65536>(id).to<u16>();
             const i64 copy_len = tokens[2].len;
             for (i64 i = 0; i < copy_len; i++) up.name[i] = tokens[2].ptr[i];
             up.name[copy_len] = '\0';
@@ -685,13 +686,13 @@ bool load_manifest(const char* path, Manifest& out) {
 
         if (tokens[0].len == 5 && __builtin_memcmp(tokens[0].ptr, "route", 5) == 0) {
             if (tok_count != 5 || parsed.route_count >= Manifest::kMaxRoutes) {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             bool method_ok = false;
             const u8 kMethod = parse_method_token(tokens[1].ptr, tokens[1].len, &method_ok);
             if (!method_ok) {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             const auto route_slot = range_int{parsed.route_count};
@@ -702,7 +703,7 @@ bool load_manifest(const char* path, Manifest& out) {
             auto& route = parsed.routes[route_slot.index()];
             route.method = kMethod;
             if (tokens[2].len >= sizeof(route.pattern)) {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             const i64 kPatternLen = tokens[2].len;
@@ -712,33 +713,33 @@ bool load_manifest(const char* path, Manifest& out) {
             if (tokens[3].len == 6 && __builtin_memcmp(tokens[3].ptr, "status", 6) == 0) {
                 u32 code = 0;
                 if (!parse_u32_token(tokens[4].ptr, tokens[4].len, &code) || code > 65535) {
-                    munmap(map, static_cast<u64>(st.st_size));
+                    munmap(map, map_size.to_u64());
                     return false;
                 }
                 route.action = ManifestAction::ReturnStatus;
-                route.status_code = static_cast<u16>(code);
+                route.status_code = bounded_remainder<65536>(code).to<u16>();
             } else if ((tokens[3].len == 7 && __builtin_memcmp(tokens[3].ptr, "forward", 7) == 0) ||
                        (tokens[3].len == 5 && __builtin_memcmp(tokens[3].ptr, "proxy", 5) == 0)) {
                 u32 id = 0;
                 if (!parse_u32_token(tokens[4].ptr, tokens[4].len, &id) || id > 65535) {
-                    munmap(map, static_cast<u64>(st.st_size));
+                    munmap(map, map_size.to_u64());
                     return false;
                 }
                 route.action = ManifestAction::Forward;
-                route.upstream_id = static_cast<u16>(id);
+                route.upstream_id = bounded_remainder<65536>(id).to<u16>();
             } else {
-                munmap(map, static_cast<u64>(st.st_size));
+                munmap(map, map_size.to_u64());
                 return false;
             }
             continue;
         }
 
-        munmap(map, static_cast<u64>(st.st_size));
+        munmap(map, map_size.to_u64());
         return false;
     }
 
     const bool kOk = validate_manifest(parsed);
-    munmap(map, static_cast<u64>(st.st_size));
+    munmap(map, map_size.to_u64());
     if (kOk) out = parsed;
     return kOk;
 }
@@ -766,7 +767,7 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
         const auto name_length_wide = range_constant<6>() + number_length;
         range_int<0, sizeof(name_buf)> name_length;
         if (!name_length.try_set(name_length_wide.value())) return kFail();
-        __builtin_memcpy(name_buf + 6, route_number.ptr, number_length.index());
+        __builtin_memcpy(name_buf + 6, route_number.ptr, number_length.to_u64());
         name_buf[name_length.index()] = '\0';
 
         Str name;

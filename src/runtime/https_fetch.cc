@@ -183,12 +183,13 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
         headers_ = true;
         chunked_ = transfer_count != 0;
         sized_ = response.has_content_length;
-        expected_ = response.content_length;
         if ((callout_ && (status_ == 204 || status_ == 205 || status_ == 304)) ||
             (conditional_jwks_ && status_ == 304)) {
-            if (chunked_ || (status_ != 304 && expected_ != 0)) return Result::Error;
+            if (chunked_ || (status_ != 304 && response.content_length != 0)) return Result::Error;
             sized_ = true;
             expected_ = 0;
+        } else if (!range_int{response.content_length}.to(&expected_)) {
+            return Result::Error;
         }
         offset_ = parser.header_end;
         chunks_.reset();
@@ -405,7 +406,7 @@ bool HttpsFetch::set_dns_query(Str query) {
     RequestLength length;
     if (!header.try_set(kHeaderLength) || !length.try_set((header + query_length).value()))
         return false;
-    __builtin_memcpy(request_ + header.index(), query.ptr, query_length.index());
+    __builtin_memcpy(request_ + header.index(), query.ptr, query_length.to_u64());
     request_len_ = length.to<u32>();
     return true;
 }

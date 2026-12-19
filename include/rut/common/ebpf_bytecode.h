@@ -13,9 +13,13 @@ struct Instruction {
 static_assert(sizeof(Instruction) == 8);
 constexpr Instruction instruction(u8 code, u8 dst, u8 src, i16 offset, i32 value) {
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    const u8 kRegisters = static_cast<u8>((dst << 4u) | src);
+    const auto kShifted = bounded_remainder<16>(dst).scaled_by<16>();
+    const u8 kRegisters =
+        bounded_remainder<256>(kShifted.to_u64() | range_int{src}.to_u64()).to<u8>();
 #else
-    const u8 kRegisters = static_cast<u8>(dst | (src << 4u));
+    const auto kShifted = bounded_remainder<16>(src).scaled_by<16>();
+    const u8 kRegisters =
+        bounded_remainder<256>(range_int{dst}.to_u64() | kShifted.to_u64()).to<u8>();
 #endif
     return {code, kRegisters, offset, value};
 }

@@ -54,10 +54,10 @@ bool Rs256Policy::import_jwks(
         return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
-    __builtin_memcpy(issuer_, issuer_copy, issuer.len.value());
-    __builtin_memcpy(audience_, audience_copy, audience.len.value());
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.to_u64());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.to_u64());
+    __builtin_memcpy(issuer_, issuer_copy, issuer.len.to_u64());
+    __builtin_memcpy(audience_, audience_copy, audience.len.to_u64());
     issuer_len_ = issuer.len.value();
     audience_len_ = audience.len.value();
     return true;
@@ -129,8 +129,7 @@ bool Rs256Policy::load(Str configuration) {
     }
     if (required != 15 || jwks == json::kNone || kids == json::kNone) return false;
     if (remote_.discovery_path[0] &&
-        !issuer().eq({remote_.discovery_issuer,
-                      static_cast<u32>(__builtin_strlen(remote_.discovery_issuer))}))
+        !issuer().eq({remote_.discovery_issuer, __builtin_strlen(remote_.discovery_issuer)}))
         return false;
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     Str approved[Rs256KeySet::kMaxKeys];
@@ -208,8 +207,7 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
         if (member == json::kNone) return false;
         json::Writer value{document.other};
         if (!document.string(member, value)) return false;
-        return Str{document.other, value.len}.eq(
-            {expected, static_cast<u32>(__builtin_strlen(expected))});
+        return Str{document.other, value.len}.eq({expected, __builtin_strlen(expected)});
     };
     for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
         range_int<0, Rs256KeySet::kMaxKeys> slot;
@@ -284,8 +282,8 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
             destroy();
             return false;
         }
-        auto* bytes = ::new (storage) char[configurations[i].len.index()];
-        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.value());
+        auto* bytes = ::new (storage) char[configurations[i].len.to_u64()];
+        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.to_u64());
         configurations_[i] = {bytes, configurations[i].len.value()};
     }
     rows_ =

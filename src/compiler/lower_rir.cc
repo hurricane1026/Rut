@@ -9,6 +9,7 @@
 #include "rut/compiler/rir_builder.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/route_method.h"
+#include <utility>
 
 namespace rut {
 
@@ -25,7 +26,7 @@ static bool response_read_deadline_request_policy_is_admitted_for_term(const Mir
         return true;
     if (route_method == kRouteMethodGet &&
         term.forward_request_policy_id ==
-            static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
+            std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
         forward_response_buffering_uses_content_length_machinery(term.forward_response_buffering) &&
         response_read_timeout_seconds_valid(term.forward_response_read_timeout_seconds))
         return true;
@@ -49,7 +50,7 @@ static bool complete_content_length_request_policy_is_admitted_for_term(u8 route
     return complete_content_length_request_policy_is_admitted(term.forward_request_policy_id) ||
            (route_method == kRouteMethodGet &&
             term.forward_request_policy_id ==
-                static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab));
+                std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab));
 }
 
 #pragma GCC diagnostic push
@@ -57,22 +58,44 @@ static bool complete_content_length_request_policy_is_admitted_for_term(u8 route
 static u8 yield_kind_abi(WaitEventKind kind) {
     switch (kind) {
         case WaitEventKind::Timer:
-            return static_cast<u8>(jit::YieldKind::Timer);
+            return std::to_underlying(jit::YieldKind::Timer);
         case WaitEventKind::Any:
-            return static_cast<u8>(jit::YieldKind::Any);
+            return std::to_underlying(jit::YieldKind::Any);
         case WaitEventKind::Recv:
-            return static_cast<u8>(jit::YieldKind::Recv);
+            return std::to_underlying(jit::YieldKind::Recv);
         case WaitEventKind::Send:
-            return static_cast<u8>(jit::YieldKind::Send);
+            return std::to_underlying(jit::YieldKind::Send);
         case WaitEventKind::UpstreamConnect:
-            return static_cast<u8>(jit::YieldKind::UpstreamConnect);
+            return std::to_underlying(jit::YieldKind::UpstreamConnect);
         case WaitEventKind::UpstreamRecv:
-            return static_cast<u8>(jit::YieldKind::UpstreamRecv);
+            return std::to_underlying(jit::YieldKind::UpstreamRecv);
         case WaitEventKind::UpstreamSend:
-            return static_cast<u8>(jit::YieldKind::UpstreamSend);
+            return std::to_underlying(jit::YieldKind::UpstreamSend);
     }
-    return static_cast<u8>(jit::YieldKind::Timer);
+    return std::to_underlying(jit::YieldKind::Timer);
 }
+
+namespace {
+
+[[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
+    const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
+    return (u64{1} << 63) | offset.to_u64();
+}
+
+[[nodiscard]] constexpr unsigned low32_bits(i64 value) {
+    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+}
+
+[[nodiscard]] constexpr int low32_signed(i64 value) {
+    const auto bits = bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to_u64();
+    constexpr u64 kSignBit = u64{1} << 31;
+    const auto low = bounded_remainder<kSignBit>(bits);
+    return bits < kSignBit ? low.to<int>()
+                           : (range_int<INT32_MIN, INT32_MIN + 1>{} + low).to<int>();
+}
+
+}  // namespace
 
 #pragma GCC diagnostic pop
 
@@ -725,7 +748,7 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
         (prefix_length.value() != 0 && !prefix.ptr))
         return false;
     char buf[64];
-    if (prefix_length.value() != 0) __builtin_memcpy(buf, prefix.ptr, prefix_length.index());
+    if (prefix_length.value() != 0) __builtin_memcpy(buf, prefix.ptr, prefix_length.to_u64());
     range_int<0, 65> pos = prefix_length;
     char tmp[10];
     range_int<0, 11> digits_used;
@@ -1197,7 +1220,7 @@ static FrontendResult<rir::ValueId> emit_eq_for_shape(MirTypeKind type,
             if (!c.has_payload) continue;
             const auto payload_shape = resolved_shape(mir, c);
             const auto payload_kind = payload_shape.type;
-            auto case_tag = b.emit_const_i32(static_cast<i32>(i), {span.line, span.col});
+            auto case_tag = b.emit_const_i32(low32_signed(i), {span.line, span.col});
             if (!case_tag) return frontend_error(FrontendError::OutOfMemory, span);
             auto case_match = b.emit_cmp(
                 rir::Opcode::CmpEq, lhs_tag.value(), case_tag.value(), {span.line, span.col});
@@ -1675,7 +1698,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!array_type || array_type.value()->kind != rir::TypeKind::Array)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto allocated =
-            b.emit_array_new(array_type.value()->inner, slots.size().value(), location);
+            b.emit_array_new(array_type.value()->inner, slots.size().to<unsigned>(), location);
         if (!allocated) return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto fail = b.create_block(b.cur_func, lit("collect.fail"));
         auto success = b.create_block(b.cur_func, lit("collect.success"));
@@ -1850,7 +1873,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                      ? b.emit_integer(integer_kind<rir::TypeKind>(value.type),
                                       value.wide_value.value(),
                                       {span.line, span.col})
-                     : b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
+                     : b.emit_const_i32(low32_signed(value.int_value), {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
         return v.value();
     }
@@ -1892,9 +1915,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!rhs) return core::make_unexpected(rhs.error());
         rir::ValueId parts[] = {lhs.value(), rhs.value()};
         auto result =
-            kPredicate
-                ? b.emit_str_predicate(
-                      parts[0], parts[1], static_cast<u32>(value.int_value), {span.line, span.col})
+            kPredicate ? b.emit_str_predicate(
+                             parts[0], parts[1], low32_bits(value.int_value), {span.line, span.col})
             : kTrim ? (value.int_value == 2 ? b.emit_str_trim_ascii(parts[0], {span.line, span.col})
                        : value.int_value == 0
                            ? b.emit_str_trim_prefix(parts[0], parts[1], {span.line, span.col})
@@ -1995,7 +2017,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         auto v = value.kind == MirValueKind::RegexCapture
                      ? b.emit_str_regex_capture(lhs.value(),
                                                 value.str_value,
-                                                static_cast<u32>(value.int_value),
+                                                low32_bits(value.int_value),
                                                 {span.line, span.col})
                      : b.emit_str_regex_match(lhs.value(), value.str_value, {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2050,8 +2072,11 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 field_shape.type = shape.tuple_types[0];
                 field_shape.has_int_range = shape.tuple_has_int_range[0];
                 field_shape.int_range = shape.tuple_int_ranges[0];
-                field_shape.variant_index = shape.tuple_variant_indices[0].value();
-                field_shape.struct_index = shape.tuple_struct_indices[0].value();
+                field_shape.variant_index = shape.tuple_variant_indices[0]
+                                                .range()
+                                                .to<decltype(field_shape.variant_index)>();
+                field_shape.struct_index =
+                    shape.tuple_struct_indices[0].range().to<decltype(field_shape.struct_index)>();
                 auto field_type = rir_type_for_flat_shape(field_shape,
                                                           variant_infos,
                                                           tuple_infos,
@@ -2149,8 +2174,12 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                     field_shape.type = tuple_shape.tuple_types[slot];
                     field_shape.has_int_range = tuple_shape.tuple_has_int_range[slot];
                     field_shape.int_range = tuple_shape.tuple_int_ranges[slot];
-                    field_shape.variant_index = tuple_shape.tuple_variant_indices[slot].value();
-                    field_shape.struct_index = tuple_shape.tuple_struct_indices[slot].value();
+                    field_shape.variant_index = tuple_shape.tuple_variant_indices[slot]
+                                                    .range()
+                                                    .to<decltype(field_shape.variant_index)>();
+                    field_shape.struct_index = tuple_shape.tuple_struct_indices[slot]
+                                                   .range()
+                                                   .to<decltype(field_shape.struct_index)>();
                     auto field_type = rir_type_for_flat_shape(field_shape,
                                                               variant_infos,
                                                               tuple_infos,
@@ -2363,11 +2392,11 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             }
         }
         if (!has_any_payload && variant_infos[variant_index].struct_type == nullptr) {
-            auto v = b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
+            auto v = b.emit_const_i32(low32_signed(value.int_value), {span.line, span.col});
             if (!v) return frontend_error(FrontendError::OutOfMemory, span);
             return v.value();
         }
-        auto tag = b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
+        auto tag = b.emit_const_i32(low32_signed(value.int_value), {span.line, span.col});
         if (!tag) return frontend_error(FrontendError::OutOfMemory, span);
         rir::ValueId payload_bool{};
         rir::ValueId payload_i32{};
@@ -2469,7 +2498,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                          race_ctx);
         if (!subject) return core::make_unexpected(subject.error());
         Str field_name{};
-        if (!build_tuple_field_name(*b.mod->arena, static_cast<u32>(value.int_value), &field_name))
+        if (!build_tuple_field_name(*b.mod->arena, low32_bits(value.int_value), &field_name))
             return frontend_error(FrontendError::OutOfMemory, span);
         const auto slot_shape = resolved_shape(mir, value);
         auto field_type = rir_type_for_flat_shape(
@@ -2513,7 +2542,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                           : b.emit_str_transform(parts[0],
                                                  parts[1],
                                                  parts[2],
-                                                 static_cast<u32>(value.int_value),
+                                                 low32_bits(value.int_value),
                                                  {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         return result.value();
@@ -2628,7 +2657,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (value.int_value < 0 || value.int_value > 2)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto v = b.emit_req_routing_property(value.kind == MirValueKind::ReqRoutingString,
-                                             static_cast<i32>(value.int_value),
+                                             low32_signed(value.int_value),
                                              {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
         return v.value();
@@ -2678,8 +2707,10 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         auto lhs = materialize(*value.lhs);
         if (!lhs) return core::make_unexpected(lhs.error());
         if (kForward) {
-            auto result = b.emit_ws_forward(
-                lhs.value(), static_cast<u8>(value.int_value), {span.line, span.col});
+            auto result =
+                b.emit_ws_forward(lhs.value(),
+                                  bounded_remainder<256>(unsigned_bits(value.int_value)).to<u8>(),
+                                  {span.line, span.col});
             if (!result) return frontend_error(FrontendError::OutOfMemory, span);
             return result.value();
         }
@@ -2801,7 +2832,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         }
         if (value.kind == MirValueKind::HashDigest) {
             auto result = b.emit_hash_digest(
-                static_cast<u32>(value.int_value), args, value.args.len, {span.line, span.col});
+                low32_bits(value.int_value), args, value.args.len, {span.line, span.col});
             if (!result) return frontend_error(FrontendError::OutOfMemory, span);
             return result.value();
         }
@@ -2813,7 +2844,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             : value.type == MirTypeKind::I32                            ? rir::TypeKind::I32
             : value.type == MirTypeKind::Int                            ? rir::TypeKind::Int
                                                                         : rir::TypeKind::Str;
-        auto result = b.emit_json(static_cast<u32>(value.int_value),
+        auto result = b.emit_json(low32_bits(value.int_value),
                                   type,
                                   value.may_nil,
                                   args,
@@ -2941,7 +2972,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         return v.value();
     }
     if (value.kind == MirValueKind::ConstMethod) {
-        auto v = b.emit_const_method(static_cast<u8>(value.int_value), {span.line, span.col});
+        auto v = b.emit_const_method(
+            bounded_remainder<256>(unsigned_bits(value.int_value)).to<u8>(), {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
         return v.value();
     }
@@ -3012,10 +3044,10 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 wait_kind_slot(wait_index).to<decltype(value.wait_index)>(), {span.line, span.col});
             if (!event_kind) return frontend_error(FrontendError::OutOfMemory, span);
             auto recv_kind =
-                b.emit_const_i32(static_cast<i32>(jit::YieldKind::Recv), {span.line, span.col});
+                b.emit_const_i32(std::to_underlying(jit::YieldKind::Recv), {span.line, span.col});
             if (!recv_kind) return frontend_error(FrontendError::OutOfMemory, span);
             auto upstream_recv_kind = b.emit_const_i32(
-                static_cast<i32>(jit::YieldKind::UpstreamRecv), {span.line, span.col});
+                std::to_underlying(jit::YieldKind::UpstreamRecv), {span.line, span.col});
             if (!upstream_recv_kind) return frontend_error(FrontendError::OutOfMemory, span);
             auto recv_like = b.emit_cmp(
                 rir::Opcode::CmpEq, event_kind.value(), recv_kind.value(), {span.line, span.col});
@@ -3044,22 +3076,23 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         }
         u32 wanted = 0xffffffffu;
         if (value.str_value.eq({"timer", 5}))
-            wanted = static_cast<u32>(jit::YieldKind::Timer);
+            wanted = std::to_underlying(jit::YieldKind::Timer);
         else if (value.str_value.eq({"recv", 4}))
-            wanted = static_cast<u32>(jit::YieldKind::Recv);
+            wanted = std::to_underlying(jit::YieldKind::Recv);
         else if (value.str_value.eq({"send", 4}))
-            wanted = static_cast<u32>(jit::YieldKind::Send);
+            wanted = std::to_underlying(jit::YieldKind::Send);
         else if (value.str_value.eq({"upstream_connect", 16}))
-            wanted = static_cast<u32>(jit::YieldKind::UpstreamConnect);
+            wanted = std::to_underlying(jit::YieldKind::UpstreamConnect);
         else if (value.str_value.eq({"upstream_recv", 13}))
-            wanted = static_cast<u32>(jit::YieldKind::UpstreamRecv);
+            wanted = std::to_underlying(jit::YieldKind::UpstreamRecv);
         else if (value.str_value.eq({"upstream_send", 13}))
-            wanted = static_cast<u32>(jit::YieldKind::UpstreamSend);
+            wanted = std::to_underlying(jit::YieldKind::UpstreamSend);
         if (wanted != 0xffffffffu) {
             auto event_kind = b.emit_ctx_load_slot_i32(
                 wait_kind_slot(wait_index).to<decltype(value.wait_index)>(), {span.line, span.col});
             if (!event_kind) return frontend_error(FrontendError::OutOfMemory, span);
-            auto kind_const = b.emit_const_i32(static_cast<i32>(wanted), {span.line, span.col});
+            auto kind_const =
+                b.emit_const_i32(bounded_remainder<256>(wanted).to<int>(), {span.line, span.col});
             if (!kind_const) return frontend_error(FrontendError::OutOfMemory, span);
             auto cmp = b.emit_cmp(
                 rir::Opcode::CmpEq, event_kind.value(), kind_const.value(), {span.line, span.col});
@@ -3095,7 +3128,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                            race_ctx);
             if (!field) return core::make_unexpected(field.error());
         }
-        auto v = b.emit_const_i32(static_cast<i32>(value.int_value), {span.line, span.col});
+        auto v = b.emit_const_i32(low32_signed(value.int_value), {span.line, span.col});
         if (!v) return frontend_error(FrontendError::OutOfMemory, span);
         return v.value();
     }
@@ -3409,9 +3442,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             if (!err_info) return frontend_error(FrontendError::UnsupportedSyntax, span);
             if (branch.may_error) {
                 if (branch.kind != MirValueKind::Error) return branch_id;
-                const i32 kTagValue = branch.error_variant_index != 0xffffffffu
-                                          ? static_cast<i32>(branch.error_case_index)
-                                          : static_cast<i32>(branch.int_value);
+                const auto kTagValue = branch.error_variant_index != 0xffffffffu
+                                           ? low32_signed(branch.error_case_index)
+                                           : low32_signed(branch.int_value);
                 auto code = b.emit_const_i32(kTagValue, {span.line, span.col});
                 if (!code) return frontend_error(FrontendError::OutOfMemory, span);
                 auto msg = b.emit_const_str(branch.msg, {span.line, span.col});
@@ -3420,7 +3453,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 if (!file) return frontend_error(FrontendError::OutOfMemory, span);
                 auto func = b.emit_const_str(Str{}, {span.line, span.col});
                 if (!func) return frontend_error(FrontendError::OutOfMemory, span);
-                auto line = b.emit_const_i32(static_cast<i32>(span.line), {span.line, span.col});
+                auto line = b.emit_const_i32(low32_signed(span.line), {span.line, span.col});
                 if (!line) return frontend_error(FrontendError::OutOfMemory, span);
                 rir::ValueId error_fields[] = {
                     code.value(), msg.value(), file.value(), func.value(), line.value()};
@@ -4494,9 +4527,9 @@ static FrontendResult<rir::ValueId> materialize_local_init(
         rir::ValueId err{};
         rir::ValueId payload{};
         if (local.init.kind == MirValueKind::Error) {
-            const i32 tag_value = local.init.error_variant_index != 0xffffffffu
-                                      ? static_cast<i32>(local.init.error_case_index)
-                                      : static_cast<i32>(local.init.int_value);
+            const auto tag_value = local.init.error_variant_index != 0xffffffffu
+                                       ? low32_signed(local.init.error_case_index)
+                                       : low32_signed(local.init.int_value);
             auto code = b.emit_const_i32(tag_value, {local.span.line, local.span.col});
             if (!code) return frontend_error(FrontendError::OutOfMemory, local.span);
             auto msg = b.emit_const_str(local.init.msg, {local.span.line, local.span.col});
@@ -4505,8 +4538,8 @@ static FrontendResult<rir::ValueId> materialize_local_init(
             if (!file) return frontend_error(FrontendError::OutOfMemory, local.span);
             auto func = b.emit_const_str(func_name, {local.span.line, local.span.col});
             if (!func) return frontend_error(FrontendError::OutOfMemory, local.span);
-            auto line = b.emit_const_i32(static_cast<i32>(local.span.line),
-                                         {local.span.line, local.span.col});
+            auto line =
+                b.emit_const_i32(low32_signed(local.span.line), {local.span.line, local.span.col});
             if (!line) return frontend_error(FrontendError::OutOfMemory, local.span);
             rir::ValueId error_fields[] = {
                 code.value(), msg.value(), file.value(), func.value(), line.value()};
@@ -5462,7 +5495,7 @@ static bool mir_forward_preflight_lowering_shape_valid(const MirModule& module,
                    term.upstream_index < module.upstreams.len && !term.has_forward_path() &&
                    term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
                    term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
-                   term.forward_request_policy_id == static_cast<u16>(policy) &&
+                   term.forward_request_policy_id == std::to_underlying(policy) &&
                    response_read_timeout_seconds_valid(
                        term.forward_response_read_timeout_seconds) &&
                    (buffering == ForwardResponseBufferingMode::None
@@ -6428,8 +6461,9 @@ template <typename Predicate>
 
         // Effect results remain available to later dominated blocks, unlike the
         // temporary expression-only binding scopes used by LetIn.
-        constexpr i32 kMaxEffectBindings =
-            static_cast<i32>(MirFunction::kMaxBlocks * MirBlock::kMaxEffects);
+        constexpr auto kMaxEffectBindings =
+            (range_constant<MirFunction::kMaxBlocks>() * range_constant<MirBlock::kMaxEffects>())
+                .to<int>();
         rir::Builder::ValueBinding effect_bindings[kMaxEffectBindings]{};
         range_int<0, kMaxEffectBindings + 1> effect_binding_count;
         b.value_bindings = nullptr;
@@ -7520,7 +7554,8 @@ template <typename Predicate>
             for (const auto state : resume_slots) {
                 b.set_insert_point(fn.value(), state.at(frame_gate));
                 auto count = b.emit_ctx_slot_count(location);
-                auto required = b.emit_const_i32(static_cast<i32>(kMaxJitHandlerSlots), location);
+                auto required =
+                    b.emit_const_i32(range_constant<kMaxJitHandlerSlots>().to<int>(), location);
                 if (!count || !required)
                     return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
                 auto enough =
@@ -7962,8 +7997,11 @@ template <typename Predicate>
             const auto& local = mir.functions[i].locals[li];
             if (!persistent_frame_locals || frame_slots[li] == 0) return {};
             const rir::SourceLoc location{local.span.line, local.span.col};
+            range_int<0, kMaxJitHandlerSlots> slot;
+            if (!slot.try_set(frame_slots[li]))
+                return frontend_error(FrontendError::OutOfMemory, local.span);
             if (!is_checked_frame_local(local)) {
-                if (!b.emit_ctx_store_scalar(frame_slots[li], value, location))
+                if (!b.emit_ctx_store_scalar(slot.to<unsigned>(), value, location))
                     return frontend_error(FrontendError::OutOfMemory, local.span);
                 return {};
             }
@@ -7975,8 +8013,10 @@ template <typename Predicate>
             auto payload = b.emit_struct_field(value, fields[0].name, fields[0].type, location);
             auto flag = b.emit_struct_field(value, fields[1].name, fields[1].type, location);
             if (!payload || !flag) return frontend_error(FrontendError::OutOfMemory, local.span);
-            if (!b.emit_ctx_store_scalar(frame_slots[li], payload.value(), location) ||
-                !b.emit_ctx_store_scalar(frame_overflow_slots[li], flag.value(), location))
+            range_int<0, kMaxJitHandlerSlots> overflow_slot;
+            if (!overflow_slot.try_set(frame_overflow_slots[li]) ||
+                !b.emit_ctx_store_scalar(slot.to<unsigned>(), payload.value(), location) ||
+                !b.emit_ctx_store_scalar(overflow_slot.to<unsigned>(), flag.value(), location))
                 return frontend_error(FrontendError::OutOfMemory, local.span);
             return {};
         };
@@ -8060,8 +8100,11 @@ template <typename Predicate>
                     if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
                     local_vals[local.ref_index] = restored.value();
                     if (checked_result) {
+                        range_int<0, kMaxJitHandlerSlots> overflow_slot;
+                        if (!overflow_slot.try_set(frame_overflow_slots[li]))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
                         auto flag = b.emit_ctx_load_scalar(
-                            frame_overflow_slots[li], rir::TypeKind::Bool, location);
+                            overflow_slot.to<unsigned>(), rir::TypeKind::Bool, location);
                         if (!flag) return frontend_error(FrontendError::OutOfMemory, local.span);
                         rir::ValueId fields[] = {restored.value(), flag.value()};
                         auto record =

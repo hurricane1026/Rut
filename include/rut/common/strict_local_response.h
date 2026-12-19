@@ -49,7 +49,7 @@ inline bool exact_strict_local_response_binding_is_neutral(
 }
 
 inline bool exact_strict_local_response_path_byte_valid(char value) {
-    const u8 byte = static_cast<u8>(value);
+    const u8 byte = byte_value(value);
     return byte >= 0x21 && byte != 0x7f && value != '?' && value != '#' && value != ':' &&
            value != '*' && value != '$' && value != '{' && value != '}' && value != '\\';
 }
@@ -93,8 +93,8 @@ inline bool exact_strict_local_response_binding_shape_valid(
     if (count.try_set(binding_count)) {
         static constexpr ExactStrictLocalResponseBinding
             kNeutral[kMaxExactStrictLocalResponseBindings]{};
-        return __builtin_memcmp(bindings, kNeutral, count.scaled_by<sizeof(*bindings)>().index()) ==
-               0;
+        return __builtin_memcmp(
+                   bindings, kNeutral, count.scaled_by<sizeof(*bindings)>().to_u64()) == 0;
     }
     for (i64 i = 0; i < binding_count; i++)
         if (!exact_strict_local_response_binding_is_neutral(bindings[i])) return false;

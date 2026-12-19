@@ -244,13 +244,19 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
 
     u8 digest[32]{};
     const auto kNibble = [](char value) -> u8 {
-        return static_cast<u8>(value <= '9' ? value - '0' : value - 'a' + 10);
+        const auto kRaw =
+            value <= '9'
+                ? (range_int{value} - range_constant<'0'>()).max(range_constant<0>()).to_u64()
+                : (range_int{value} - range_constant<'a' - 10>()).max(range_constant<0>()).to_u64();
+        return bounded_remainder<16>(kRaw).to<u8>();
     };
     const char* hex = certificate_sha256.ptr;
     for (i64 i = 0; i < 32; ++i) {
         const u8 kHigh = kNibble(*hex++);
         const u8 kLow = kNibble(*hex++);
-        digest[i] = static_cast<u8>((kHigh << 4) | kLow);
+        digest[i] =
+            bounded_remainder<256>((range_int{kHigh}.to_u64() << 4) | range_int{kLow}.to_u64())
+                .to<u8>();
     }
     u8 encoded[45]{};
     u32 length = 0;

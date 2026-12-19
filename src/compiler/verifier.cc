@@ -15,8 +15,23 @@
 #include "rut/compiler/password_profile.h"
 #include "rut/compiler/rir.h"
 #include "rut/runtime/route_method.h"
+#include <utility>
 
 namespace rut::rir {
+
+namespace {
+
+[[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
+    const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
+    return (u64{1} << 63) | offset.to_u64();
+}
+
+[[nodiscard]] constexpr unsigned low32_bits(i64 value) {
+    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+}
+
+}  // namespace
 
 [[nodiscard]] static bool valid_http_race_result(const Function& fn, const Instruction& inst) {
     if (inst.result == kNoValue || inst.result.id >= fn.value_count || !fn.values) return false;
@@ -481,7 +496,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                         summary, VerifyIssueCode::InvalidWsOutput, function_index, bi, ii);
             }
             if (inst.op == Opcode::WsMessageField) {
-                const u32 kField = static_cast<u32>(inst.imm.i32_val);
+                const auto kField = low32_bits(inst.imm.i32_val);
                 const auto kFieldId = static_cast<WsMessageFieldId>(kField);
                 const bool kBool = ws_message_field_is_bool(kFieldId);
                 const TypeKind kExpected = ws_message_field_is_string(kFieldId) ? TypeKind::Str
@@ -603,7 +618,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    function_index,
                                    bi,
                                    last_index,
-                                   static_cast<u32>(policy_id));
+                                   low32_bits(policy_id));
             }
         } else if (term.is_yield()) {
             if (term.op != Opcode::YieldTimer && term.op != Opcode::YieldHttpRace) {
@@ -612,7 +627,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                    function_index,
                                    bi,
                                    last_index,
-                                   static_cast<u32>(term.op));
+                                   std::to_underlying(term.op));
             }
             if (term.op == Opcode::YieldHttpRace) {
                 if (!options.allow_unlowered_http_race || !valid_http_race_instruction(*fn, term))
@@ -706,7 +721,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        next_state);
                 }
                 const auto yi = state_range - range_constant<1>();
-                const u32 payload = static_cast<u32>(static_cast<u64>(term.imm.i64_val));
+                const auto payload = low32_bits(term.imm.i64_val);
                 const VerifyRuntimeProtocolCheck runtime_check =
                     VerifyRuntimeProtocolModel::check_yield(kind, payload);
                 if (!runtime_check.ok) {
@@ -1181,19 +1196,24 @@ VerifyResult verify_module_impl(const Module& mod,
                      instruction.try_set((instruction + range_constant<1>()).value())) {
                 const auto ii = instruction.to<decltype(Value::def_inst)>();
                 const Instruction& inst = block.insts[instruction.index()];
+                range_int<0, Module::kMaxCacheInstances> cache_id;
                 if (inst.op == Opcode::CacheNotify &&
-                    (static_cast<u32>(inst.imm.i32_val) >= mod.cache_instance_count ||
-                     static_cast<u32>(inst.imm.i32_val) >= Module::kMaxCacheInstances))
+                    (!cache_id.try_set(inst.imm.i32_val) || cache_id >= mod.cache_instance_count))
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidCacheNotification, fi, bi, ii);
                 if (inst.op == Opcode::RetForward || inst.op == Opcode::RetForwardBundle) {
-                    const u32 encoded = static_cast<u32>(inst.imm.i32_val);
-                    const ForwardLoadBalance lb{static_cast<u16>(encoded >> 8),
-                                                static_cast<LoadBalancePolicy>(encoded & 255)};
-                    if ((encoded >> 8) > kMaxForwardSites || !forward_load_balance_valid(lb))
+                    range_int<0, (__int128_t{kMaxForwardSites} + 1) * 256> encoded_range;
+                    if (!encoded_range.try_set(inst.imm.i32_val))
                         return verify_fail(
                             summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
-                    if ((encoded & 255) == static_cast<u32>(LoadBalancePolicy::ConsistentHash)) {
+                    const auto encoded = encoded_range.to_u64();
+                    const ForwardLoadBalance lb{
+                        encoded_range.divided_by<256>().to<u16>(),
+                        LoadBalancePolicy{bounded_remainder<256>(encoded).to<u8>()}};
+                    if (!forward_load_balance_valid(lb))
+                        return verify_fail(
+                            summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
+                    if (lb.policy == LoadBalancePolicy::ConsistentHash) {
                         i32 ch_upstream = -1;
                         range_int<0, __int128_t{UINT32_MAX} + 1> hashes;
                         bool more_before = true;
@@ -1207,7 +1227,8 @@ VerifyResult verify_module_impl(const Module& mod,
                         }
                         if (hashes != 1 || inst.operand_count == 0 ||
                             !const_i32(inst.operand(0), &ch_upstream) || ch_upstream < 0 ||
-                            static_cast<u32>(ch_upstream) >= mod.upstream_count)
+                            range_int{ch_upstream}.max(range_constant<0>()).to_u64() >=
+                                mod.upstream_count)
                             return verify_fail(
                                 summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
                         const auto& up = mod.upstreams[ch_upstream];
@@ -1241,11 +1262,16 @@ VerifyResult verify_module_impl(const Module& mod,
                     const_i32(inst.operand(0), &upstream) &&
                     const_i32(inst.operand(1), &request_policy) &&
                     const_i32(inst.operand(2), &bundle_id) && upstream >= 0 &&
-                    static_cast<u64>(upstream) < mod.upstream_count && request_policy >= 0 &&
-                    request_policy <= 0xffff &&
+                    range_int{upstream}.max(range_constant<0>()).to_u64() < mod.upstream_count &&
+                    request_policy >= 0 && request_policy <= 0xffff &&
                     (request_policy == 0 ||
-                     request_policy_is_supported(static_cast<u16>(request_policy))) &&
-                    bundle_id > 0 && static_cast<u64>(bundle_id) <= mod.policy_bundle_count;
+                     request_policy_is_supported(
+                         bounded_remainder<0x10000u>(
+                             range_int{request_policy}.max(range_constant<0>()).to_u64())
+                             .to<u16>())) &&
+                    bundle_id > 0 &&
+                    range_int{bundle_id}.max(range_constant<0>()).to_u64() <=
+                        mod.policy_bundle_count;
                 if (!static_operands) {
                     if (has_preflight || module_has_response_read_timeout)
                         return verify_fail(
@@ -1261,11 +1287,14 @@ VerifyResult verify_module_impl(const Module& mod,
                     mod.policy_bundles[bundle_slot.index()].response_read_timeout_seconds);
                 if (!duration) continue;
                 const auto& policy_bundle = mod.policy_bundles[bundle_slot.index()];
+                const auto request_policy_id =
+                    bounded_remainder<0x10000u>(
+                        range_int{request_policy}.max(range_constant<0>()).to_u64())
+                        .to<u16>();
                 const bool fixed_upload_head_policy =
                     policy_bundle.response_buffering == ForwardResponseBufferingMode::None &&
                     fixed_upload_head_route_method_is_admitted(fn.http_method) &&
-                    fixed_upload_head_request_policy_is_admitted(
-                        static_cast<u16>(request_policy)) &&
+                    fixed_upload_head_request_policy_is_admitted(request_policy_id) &&
                     policy_bundle.response_policy_id != 0 &&
                     policy_bundle.response_policy_id <= mod.response_policy_count &&
                     policy_bundle.failure_policy_id != 0 &&
@@ -1276,23 +1305,21 @@ VerifyResult verify_module_impl(const Module& mod,
                         mod.response_policies[policy_bundle.response_policy_id - 1],
                         mod.failure_policies[policy_bundle.failure_policy_id - 1],
                         mod.failure_policies[policy_bundle.timeout_failure_policy_id - 1]);
-                if (!response_read_deadline_request_policy_is_admitted(
-                        static_cast<u16>(request_policy)) &&
+                if (!response_read_deadline_request_policy_is_admitted(request_policy_id) &&
                     !fixed_upload_head_policy &&
                     !(forward_response_buffering_uses_content_length_machinery(
                           policy_bundle.response_buffering) &&
                       fn.http_method == kRouteMethodGet &&
-                      static_cast<u16>(request_policy) ==
-                          static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab)))
+                      request_policy_id ==
+                          std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab)))
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
                 const auto buffering = policy_bundle.response_buffering;
                 const bool complete_policy =
-                    complete_content_length_request_policy_is_admitted(
-                        static_cast<u16>(request_policy)) ||
+                    complete_content_length_request_policy_is_admitted(request_policy_id) ||
                     (fn.http_method == kRouteMethodGet &&
-                     static_cast<u16>(request_policy) ==
-                         static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab));
+                     request_policy_id ==
+                         std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab));
                 if (buffering != ForwardResponseBufferingMode::None &&
                     (!forward_response_buffering_uses_content_length_machinery(buffering) ||
                      !complete_content_length_route_method_is_admitted(fn.http_method) ||
@@ -1306,7 +1333,7 @@ VerifyResult verify_module_impl(const Module& mod,
                                        fi,
                                        bi,
                                        ii,
-                                       static_cast<u32>(bundle_id));
+                                       bundle.to<unsigned>());
                 sole_timeout_ret = &inst;
                 sole_timeout_block = bi;
                 timeout_ret_count =
@@ -1389,10 +1416,12 @@ VerifyResult verify_module_impl(const Module& mod,
                 return upstream.op == Opcode::ConstI32 && upstream.operand_count == 0 &&
                        exact_primitive_result(upstream, block.id.id, 0, TypeKind::I32) &&
                        upstream.imm.i32_val >= 0 &&
-                       static_cast<u64>(upstream.imm.i32_val) < mod.upstream_count &&
+                       range_int{upstream.imm.i32_val}.max(range_constant<0>()).to_u64() <
+                           mod.upstream_count &&
                        request_policy.op == Opcode::ConstI32 && request_policy.operand_count == 0 &&
                        exact_primitive_result(request_policy, block.id.id, 1, TypeKind::I32) &&
-                       request_policy.imm.i32_val == static_cast<i32>(expected_policy) &&
+                       request_policy.imm.i32_val ==
+                           range_int{std::to_underlying(expected_policy)}.value() &&
                        bundle.op == Opcode::ConstI32 && bundle.operand_count == 0 &&
                        exact_primitive_result(bundle, block.id.id, 2, TypeKind::I32) &&
                        bundle.imm.i32_val == range_int{preflight_id}.value() &&
@@ -1505,15 +1534,20 @@ VerifyResult verify_module_impl(const Module& mod,
             const bool forward_shape =
                 upstream.op == Opcode::ConstI32 && upstream.operand_count == 0 &&
                 exact_result(upstream, 2, 0) && upstream.imm.i32_val >= 0 &&
-                static_cast<u64>(upstream.imm.i32_val) < mod.upstream_count &&
+                range_int{upstream.imm.i32_val}.max(range_constant<0>()).to_u64() <
+                    mod.upstream_count &&
                 request_policy.op == Opcode::ConstI32 && request_policy.operand_count == 0 &&
                 exact_result(request_policy, 2, 1) && request_policy.imm.i32_val >= 0 &&
                 request_policy.imm.i32_val <= 0xffff &&
                 (complete_content_length_request_policy_is_admitted(
-                     static_cast<u16>(request_policy.imm.i32_val)) ||
+                     bounded_remainder<0x10000u>(
+                         range_int{request_policy.imm.i32_val}.max(range_constant<0>()).to_u64())
+                         .to<u16>()) ||
                  (fn.http_method == kRouteMethodGet &&
-                  static_cast<u16>(request_policy.imm.i32_val) ==
-                      static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
+                  bounded_remainder<0x10000u>(
+                      range_int{request_policy.imm.i32_val}.max(range_constant<0>()).to_u64())
+                          .to<u16>() ==
+                      std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
                 bundle.op == Opcode::ConstI32 && bundle.operand_count == 0 &&
                 exact_result(bundle, 2, 2) &&
                 bundle.imm.i32_val == range_int{preflight_id}.value() &&
@@ -1549,7 +1583,7 @@ VerifyResult verify_module_impl(const Module& mod,
                                        fi,
                                        bi,
                                        last.to<decltype(VerifyIssue::inst_index)>(),
-                                       static_cast<u32>(id));
+                                       low32_bits(id));
             }
         }
         VerifyResult result = verify_function(&mod.functions[fi], fi, options);

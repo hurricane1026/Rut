@@ -15,7 +15,7 @@ namespace rut::integer_detail {
 #if defined(RUT_INTEGER_ARCH_SSE2) || defined(RUT_INTEGER_ARCH_AVX2) || \
     defined(RUT_INTEGER_ARCH_AVX512)
 inline u32 low_group(__m128i groups) {
-    return static_cast<u32>(_mm_cvtsi128_si32(groups));
+    return range_int{_mm_cvtsi128_si32(groups)}.max(range_constant<0>()).to<unsigned>();
 }
 inline u64 combine16(__m128i groups) {
     // Validated four-digit groups are <=9999; read8 is <=99,999,999 and read16 is
@@ -31,7 +31,9 @@ inline u64 combine16(__m128i groups) {
 #if defined(RUT_INTEGER_ARCH_SSE2) || defined(RUT_INTEGER_ARCH_AVX2)
 inline bool valid_digits(__m128i digits, u32 mask) {
     const auto excess = _mm_subs_epu8(digits, _mm_set1_epi8(9));
-    return (static_cast<u32>(_mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128()))) &
+    return (range_int{_mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128()))}
+                .max(range_constant<0>())
+                .to<unsigned>() &
             mask) == mask;
 }
 inline __m128i four_digit_groups(__m128i digits) {

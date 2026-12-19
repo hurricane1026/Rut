@@ -79,7 +79,7 @@ struct CollectedValues {
             if (text.len.value()) {
                 void* storage = arena->alloc(length);
                 if (!storage) return false;
-                auto* owned = ::new (storage) char[length.index()];
+                auto* owned = ::new (storage) char[length.to_u64()];
                 __builtin_memcpy(owned, text.ptr, length.to_u64());
                 text.ptr = owned;
             } else {

@@ -26,6 +26,7 @@
 
 #include <memory>
 #include <new>
+#include <utility>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -84,21 +85,22 @@ bool map_source(const char* path, LoadedProgram& out) {
         ::close(kFd);
         return false;
     }
-    if (st.st_size < 0 || static_cast<u64>(st.st_size) > static_cast<u64>(0xffffffffu)) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> source_size;
+    if (!source_size.try_set(st.st_size)) {
         ::close(kFd);
         return false;
     }
-    if (st.st_size == 0) {
+    if (source_size.value() == 0) {
         ::close(kFd);
         return true;  // src_map stays null; lex() sees an empty Str
     }
 
-    void* m = mmap(nullptr, static_cast<u64>(st.st_size), PROT_READ, MAP_PRIVATE, kFd, 0);
+    void* m = mmap(nullptr, source_size.to_u64(), PROT_READ, MAP_PRIVATE, kFd, 0);
     ::close(kFd);
     if (m == MAP_FAILED) return false;
 
     out.src_map = m;
-    out.src_map_len = static_cast<u64>(st.st_size);
+    out.src_map_len = source_size.to_u64();
     return true;
 }
 
@@ -211,7 +213,7 @@ bool load_rut_program(const char* path,
     // forms its EOF token at source.ptr + source.len, so hand it a
     // non-null base even when len == 0 to avoid null-pointer arithmetic.
     const char* src_base = out.src_map ? static_cast<const char*>(out.src_map) : "";
-    const Str kSource{src_base, static_cast<u32>(out.src_map_len)};
+    const Str kSource{src_base, out.src_map_len};
     SourceBudget source_budget{max_source_bytes, out.src_map_len, false};
     if (source_budget.used_bytes > source_budget.max_bytes) {
         err.source_limit_exceeded = true;
@@ -424,10 +426,10 @@ bool load_rut_program(const char* path,
             static_assert(HirWsHandler::kMaxLenGuards == jit::WsLenGuardSpec::kMaxGuards);
             jit::WsLenGuardSpec guards[HirWsHandler::kMaxConditionNodes];
             for (u32 g = 0; g < h.len_guards.len; g++) {
-                guards[g].accessor = static_cast<u8>(h.len_guards[g].accessor);
-                guards[g].cmp = static_cast<u8>(h.len_guards[g].cmp);
+                guards[g].accessor = std::to_underlying(h.len_guards[g].accessor);
+                guards[g].cmp = std::to_underlying(h.len_guards[g].cmp);
                 guards[g].bound = h.len_guards[g].bound;
-                guards[g].verdict = static_cast<u8>(h.len_guards[g].verdict);
+                guards[g].verdict = std::to_underlying(h.len_guards[g].verdict);
                 guards[g].pattern = h.len_guards[g].pattern.ptr;
                 if (!h.len_guards[g].pattern.len.to(&guards[g].pattern_len)) {
                     jit::dispose_module(cg.mod, cg.ctx);
@@ -449,8 +451,8 @@ bool load_rut_program(const char* path,
             if (!jit::emit_ws_handler(cg.mod,
                                       cg.ctx,
                                       h.has_forward_payload
-                                          ? static_cast<u8>(WsFrameAction::ForwardText)
-                                          : static_cast<u8>(h.default_verdict),
+                                          ? std::to_underlying(WsFrameAction::ForwardText)
+                                          : std::to_underlying(h.default_verdict),
                                       guards,
                                       h.len_guards.len,
                                       ws_n.to<decltype(ir.hir->routes.len)>())) {
@@ -547,6 +549,8 @@ bool load_rut_program(const char* path,
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
             if (!ws_valid_message_capacity(max_msg)) return false;
+            range_int<0> max_message_size;
+            if (!max_message_size.try_set(max_msg)) return false;
             auto copy_terminated = [&](Str value, Str& result) {
                 range_int<0, UINT32_MAX> length;
                 if (!length.try_set(value.len.value())) return false;
@@ -582,7 +586,7 @@ bool load_rut_program(const char* path,
                         return source.prefix_expr == 0xffffffffu &&
                                source.suffix_expr == 0xffffffffu && !source.source_path.ptr &&
                                !source.source_path.len.value() &&
-                               ws_valid_text_rewrite(result, max_msg);
+                               ws_valid_text_rewrite(result, max_message_size.to_u64());
                     case HirWsTextSource::Literal:
                         result.source = WsTextSource::Literal;
                         if (source.source_path.ptr || source.source_path.len.value() != 0)
@@ -628,17 +632,17 @@ bool load_rut_program(const char* path,
                 const bool kBinary = source.source == HirWsTextSource::LiteralBinary;
                 return retain_forward_text(source.prefix_expr, result.prefix, kBinary) &&
                        retain_forward_text(source.suffix_expr, result.suffix, kBinary) &&
-                       ws_valid_text_rewrite(result, max_msg);
+                       ws_valid_text_rewrite(result, max_message_size.to_u64());
             };
             WsTextRewrite forward_text{};
             if (route.ws_handler.has_forward_payload &&
                 !retain_rewrite(route.ws_handler.forward_payload, forward_text))
                 return false;
             static_assert(HirWsHandler::kMaxLenGuards == kWsMaxForwardTexts);
-            static_assert(static_cast<u8>(WsVerdict::ForwardTextPolicy0) ==
-                          static_cast<u8>(WsFrameAction::ForwardTextPolicy0));
-            static_assert(static_cast<u8>(WsVerdict::ForwardTextPolicy3) ==
-                          static_cast<u8>(WsFrameAction::ForwardTextPolicy3));
+            static_assert(std::to_underlying(WsVerdict::ForwardTextPolicy0) ==
+                          std::to_underlying(WsFrameAction::ForwardTextPolicy0));
+            static_assert(std::to_underlying(WsVerdict::ForwardTextPolicy3) ==
+                          std::to_underlying(WsFrameAction::ForwardTextPolicy3));
             WsTextRewrite forward_texts[kWsMaxForwardTexts]{};
             const u32 forward_text_count = route.ws_handler.forward_payloads.len;
             for (u32 i = 0; i < forward_text_count; i++)
@@ -665,10 +669,10 @@ bool load_rut_program(const char* path,
             if (!retain_close_reason(route.ws_handler.close_reason_expr, close_reason))
                 return false;
             static_assert(HirWsHandler::kMaxLenGuards == kWsMaxClosePolicies);
-            static_assert(static_cast<u8>(WsVerdict::ClosePolicy0) ==
-                          static_cast<u8>(WsFrameAction::ClosePolicy0));
-            static_assert(static_cast<u8>(WsVerdict::ClosePolicy3) ==
-                          static_cast<u8>(WsFrameAction::ClosePolicy3));
+            static_assert(std::to_underlying(WsVerdict::ClosePolicy0) ==
+                          std::to_underlying(WsFrameAction::ClosePolicy0));
+            static_assert(std::to_underlying(WsVerdict::ClosePolicy3) ==
+                          std::to_underlying(WsFrameAction::ClosePolicy3));
             WsClosePolicy close_policies[kWsMaxClosePolicies]{};
             const u32 policy_count = route.ws_handler.close_policies.len;
             for (u32 i = 0; i < policy_count; i++) {
@@ -677,11 +681,13 @@ bool load_rut_program(const char* path,
                                          close_policies[i].reason))
                     return false;
             }
+            range_int<0, 65536> upstream_index;
+            if (!upstream_index.try_set(route.ws_handler.upstream_index)) return false;
             if (!out.config.attach_ws_terminate_to_jit(
                     config_route_slot.to<decltype(out.config.route_count)>(),
                     path,
                     route.method,
-                    static_cast<u16>(route.ws_handler.upstream_index),
+                    upstream_index.to<u16>(),
                     handler,
                     max_msg,
                     route.ws_handler.close_code,

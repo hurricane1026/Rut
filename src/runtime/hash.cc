@@ -3,18 +3,19 @@
 #include "crypto_hash_internal.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/runtime/crypto_c.h"
+#include <utility>
 
 namespace rut {
 [[nodiscard]] static bool try_legacy_len(i64 length, u32* out) {
     range_int<0, __int128_t{UINT32_MAX} + 1> checked;
     return checked.try_set(length) && checked.to(out);
 }
-static_assert(static_cast<u32>(HashAlgorithm::Md5) == RUT_CRYPTO_MD5_V1);
-static_assert(static_cast<u32>(HashAlgorithm::Sha1) == RUT_CRYPTO_SHA1_V1);
-static_assert(static_cast<u32>(HashAlgorithm::Sha224) == RUT_CRYPTO_SHA224_V1);
-static_assert(static_cast<u32>(HashAlgorithm::Sha256) == RUT_CRYPTO_SHA256_V1);
-static_assert(static_cast<u32>(HashAlgorithm::Sha384) == RUT_CRYPTO_SHA384_V1);
-static_assert(static_cast<u32>(HashAlgorithm::Sha512) == RUT_CRYPTO_SHA512_V1);
+static_assert(std::to_underlying(HashAlgorithm::Md5) == RUT_CRYPTO_MD5_V1);
+static_assert(std::to_underlying(HashAlgorithm::Sha1) == RUT_CRYPTO_SHA1_V1);
+static_assert(std::to_underlying(HashAlgorithm::Sha224) == RUT_CRYPTO_SHA224_V1);
+static_assert(std::to_underlying(HashAlgorithm::Sha256) == RUT_CRYPTO_SHA256_V1);
+static_assert(std::to_underlying(HashAlgorithm::Sha384) == RUT_CRYPTO_SHA384_V1);
+static_assert(std::to_underlying(HashAlgorithm::Sha512) == RUT_CRYPTO_SHA512_V1);
 bool hash_digest(HashAlgorithm algorithm,
                  Str data,
                  Str key,
@@ -44,7 +45,7 @@ bool hash_digest_parts(HashAlgorithm algorithm,
     }
     u32 key_len = 0;
     if (!try_legacy_len(key.len.value(), &key_len)) return false;
-    return rut_crypto_digest_unbounded_internal(static_cast<u32>(algorithm),
+    return rut_crypto_digest_unbounded_internal(std::to_underlying(algorithm),
                                                 spans,
                                                 count,
                                                 reinterpret_cast<const u8*>(key.ptr),
@@ -65,7 +66,7 @@ bool hash_hex(HashAlgorithm algorithm,
     u32 key_len = 0;
     if (!try_legacy_len(data.len.value(), &data_len) || !try_legacy_len(key.len.value(), &key_len))
         return false;
-    return rut_crypto_digest_hex_v1(static_cast<u32>(algorithm),
+    return rut_crypto_digest_hex_v1(std::to_underlying(algorithm),
                                     reinterpret_cast<const u8*>(data.ptr),
                                     data_len,
                                     keyed ? reinterpret_cast<const u8*>(key.ptr) : nullptr,

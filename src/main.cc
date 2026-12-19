@@ -38,6 +38,8 @@
 #ifdef __linux__
 #include <linux/io_uring.h>
 #endif
+#include <utility>
+
 #include <netinet/in.h>
 #include <signal.h>
 #include <string.h>
@@ -182,13 +184,17 @@ static void write_u64(u64 val) {
     range_int<1, kFormatIntegerBufferSize + 1> length;
     if (!length.try_set(formatted.len.value())) return;
     char buf[kFormatIntegerBufferSize + 1];
-    __builtin_memcpy(buf, formatted.ptr, length.index());
+    __builtin_memcpy(buf, formatted.ptr, length.to_u64());
     buf[length.index()] = '\0';
     write_str(buf);
 }
 
 static void write_u32(u32 val) {
     write_u64(val);
+}
+
+static void write_i32_bits(int val) {
+    write_u64(((range_int{val} + range_constant<0x100000000LL>()).to_u64()) & 0xffffffffULL);
 }
 
 static bool str_eq(const char* a, const char* b) {
@@ -235,9 +241,10 @@ static bool parse_cli_port(const char* s, u16& out) {
 static bool detect_io_uring() {
     struct io_uring_params params;
     memset(&params, 0, sizeof(params));
-    i32 fd = static_cast<i32>(syscall(__NR_io_uring_setup, 1, &params));
-    if (fd >= 0) {
-        close(fd);
+    const long kSetup = syscall(__NR_io_uring_setup, 1, &params);
+    if (kSetup >= 0) {
+        int fd = -1;
+        if (range_int{kSetup}.to(&fd)) close(fd);
         return true;
     }
     return false;
@@ -250,9 +257,9 @@ static bool detect_io_uring() {
 static void write_error(const char* prefix, const rut::Error& err) {
     write_str(prefix);
     write_str(" (errno=");
-    write_u32(static_cast<u32>(err.code));
+    write_i32_bits(err.code);
     write_str(", source=");
-    write_u32(static_cast<u32>(err.source));
+    write_u32(std::to_underlying(err.source));
     write_str(")\n");
 }
 
@@ -365,7 +372,8 @@ static void report_io_uring_enomem(u32 failed_shard,
     // The kernel charges whole host pages (16 KiB / 64 KiB on some arm64 and
     // ppc64 kernels), so the estimate must use the runtime page size.
     const long sys_page = sysconf(_SC_PAGESIZE);
-    const u64 page_bytes = sys_page > 0 ? static_cast<u64>(sys_page) : 4096;
+    const u64 page_bytes =
+        sys_page > 0 ? range_int{sys_page}.max(range_constant<0>()).to_u64() : 4096;
     const IoUringRingSizes sizes = io_uring_ring_sizes(connection_capacity);
     // The primary provided-buffer ring is required to start a shard; the large
     // ring is optional. Earlier shards can retain that optional ring while later
@@ -510,7 +518,7 @@ static void report_source_live_fatal(const SourceLiveAccessLogFatal& fatal) {
     else
         write_u32(fatal.ring_index);
     write_str(", errno=");
-    write_u32(static_cast<u32>(fatal.system_error));
+    write_i32_bits(fatal.system_error);
     write_str(")\n");
 }
 
@@ -523,7 +531,7 @@ static void report_source_live_start_error(const SourceLiveAccessLogStartError& 
     else
         write_u32(error.ring_index);
     write_str(", errno=");
-    write_u32(static_cast<u32>(error.system_error));
+    write_i32_bits(error.system_error);
     write_str(")\n");
 }
 
@@ -808,7 +816,7 @@ template <typename EventLoopType>
                 write_str("Failed to release SourceLive access log ring for shard ");
                 write_u64(i.to_u64());
                 write_str(" (reason=");
-                write_u32(static_cast<u32>(released.error()));
+                write_u32(std::to_underlying(released.error()));
                 write_str(")\n");
                 success = false;
             }
@@ -831,7 +839,7 @@ template <typename EventLoopType>
                 write_str("Failed to init SourceLive access log ring for shard ");
                 write_u64(i.to_u64());
                 write_str(" (reason=");
-                write_u32(static_cast<u32>(ring.error()));
+                write_u32(std::to_underlying(ring.error()));
                 write_str(")\n");
                 return fail_source_live_startup();
             }
@@ -843,7 +851,7 @@ template <typename EventLoopType>
                     write_str("Failed to init SourceLive Host sidecar for shard ");
                     write_u64(i.to_u64());
                     write_str(" (reason=");
-                    write_u32(static_cast<u32>(host_ring.error()));
+                    write_u32(std::to_underlying(host_ring.error()));
                     write_str(")\n");
                     return fail_source_live_startup();
                 }
@@ -888,7 +896,7 @@ template <typename EventLoopType>
                 write_str("Failed to attach SourceLive access log producer for shard ");
                 write_u32(shard_id);
                 write_str(" (reason=");
-                write_u32(static_cast<u32>(attached.error()));
+                write_u32(std::to_underlying(attached.error()));
                 write_str(")\n");
                 const SourceLiveAccessLogFinishResult finished = source_live_session.finish();
                 source_live_started = false;
@@ -927,7 +935,9 @@ template <typename EventLoopType>
             log_flusher.stop();
             if (log_flusher.syslog_send_failures() != 0) {
                 write_str("Access log syslog send failures: ");
-                write_u64(static_cast<u64>(log_flusher.syslog_send_failures()));
+                write_u64(range_int{log_flusher.syslog_send_failures()}
+                              .max(range_constant<0>())
+                              .to_u64());
                 write_str("\n");
             }
             if (close(access_log_fd) != 0) {
@@ -1164,7 +1174,7 @@ template <typename EventLoopType>
         write_str("Fatal I/O backend failure on shard ");
         write_u32(failed_shard);
         write_str(" (errno=");
-        write_u32(static_cast<u32>(backend_error));
+        write_i32_bits(backend_error);
         write_str(")\n");
     };
     auto report_runtime_failures = [&]() {
@@ -1592,7 +1602,7 @@ int main(int argc, char** argv) {
                 }
 #ifndef __linux__
                 // The macOS kqueue development backend has fixed connection storage.
-                if (parsed.value() != kDefaultConnectionCapacity) {
+                if (parsed.value() != range_int{kDefaultConnectionCapacity}.value()) {
                     write_str("--max-connections-per-shard capacity other than ");
                     write_u32(kDefaultConnectionCapacity);
                     write_str(" requires a Linux backend\n");
@@ -1912,7 +1922,7 @@ int main(int argc, char** argv) {
                                  program,
                                  msg,
                                  sizeof(msg),
-                                 static_cast<u8>(opt_level),
+                                 bounded_remainder<256>(opt_level).to<u8>(),
                                  ebpf_plan_requested,
                                  upstream_dns_server,
                                  upstream_dns_port)) {
@@ -2084,12 +2094,12 @@ int main(int argc, char** argv) {
                     break;
                 case SourceAccessLogOpenErrorKind::OpenFailed:
                     write_str(" (open failed, errno=");
-                    write_u32(static_cast<u32>(source_fd.error().system_error));
+                    write_i32_bits(source_fd.error().system_error);
                     write_str(")");
                     break;
                 case SourceAccessLogOpenErrorKind::StatFailed:
                     write_str(" (fstat failed, errno=");
-                    write_u32(static_cast<u32>(source_fd.error().system_error));
+                    write_i32_bits(source_fd.error().system_error);
                     write_str(")");
                     break;
                 case SourceAccessLogOpenErrorKind::NotRegularFile:
@@ -2159,7 +2169,7 @@ int main(int argc, char** argv) {
             write_str("Timer '");
             write_str(route_config->timers[bad].name);
             write_str("' pins shard ");
-            write_u32(static_cast<u32>(route_config->timers[bad].shard));
+            write_i32_bits(route_config->timers[bad].shard);
             write_str(" but only ");
             write_u32(shard_count);
             write_str(" shard(s) are configured\n");

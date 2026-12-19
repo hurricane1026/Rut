@@ -4,12 +4,14 @@
 #include "rut/runtime/forward_auth.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/password.h"
+#include <utility>
 
 namespace rut::rir {
 inline bool is_password_prefix(const Instruction& inst) {
     return inst.op == Opcode::JsonOp &&
-           (inst.imm.i32_val == static_cast<i32>(json::Op::PasswordVerifyHeader) ||
-            inst.imm.i32_val == static_cast<i32>(json::Op::ForwardAuthHeader));
+           (inst.imm.i32_val ==
+                range_int{std::to_underlying(json::Op::PasswordVerifyHeader)}.value() ||
+            inst.imm.i32_val == range_int{std::to_underlying(json::Op::ForwardAuthHeader)}.value());
 }
 inline bool function_uses_password(const Function& fn) {
     if (!fn.blocks) return false;
@@ -62,14 +64,15 @@ inline bool password_prefix_valid(const Function& fn) {
                     args[a]->op != (a == 2 ? Opcode::ConstI32 : Opcode::ConstStr))
                     return false;
             }
+            const auto kLimit =
+                range_int{args[2]->imm.i32_val}.max(range_constant<0>()).to<unsigned>();
             if (args[2]->imm.i32_val < 1 ||
-                !(inst.imm.i32_val == static_cast<i32>(json::Op::ForwardAuthHeader)
-                      ? forward_auth_policy_valid(args[0]->imm.str_val,
-                                                  args[1]->imm.str_val,
-                                                  static_cast<u32>(args[2]->imm.i32_val))
-                      : password_header_policy_valid(args[0]->imm.str_val,
-                                                     args[1]->imm.str_val,
-                                                     static_cast<u32>(args[2]->imm.i32_val))))
+                !(inst.imm.i32_val ==
+                          range_int{std::to_underlying(json::Op::ForwardAuthHeader)}.value()
+                      ? forward_auth_policy_valid(
+                            args[0]->imm.str_val, args[1]->imm.str_val, kLimit)
+                      : password_header_policy_valid(
+                            args[0]->imm.str_val, args[1]->imm.str_val, kLimit)))
                 return false;
         }
     }

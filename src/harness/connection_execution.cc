@@ -42,7 +42,7 @@ void ConnectionExecution::reset(u32 peer_addr, u16 peer_port, u32 shard_id) {
     connection.send_buf.bind(send_storage, sizeof(send_storage));
     connection.peer_addr = peer_addr;
     connection.peer_port = peer_port;
-    connection.shard_id = shard_id;
+    connection.shard_id = bounded_remainder<256>(shard_id).to<u8>();
 }
 
 u64 ConnectionExecution::invariant_violations() const {

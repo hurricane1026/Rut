@@ -7,6 +7,7 @@
 #include "rut/runtime/rate_limit_enforce.h"
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/route_method.h"
+#include <utility>
 
 namespace rut::harness {
 namespace {
@@ -310,7 +311,7 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     connection.connection.req_method =
         routing_method >= kRouteMethodGet && routing_method <= kRouteMethodTrace
             ? routing_method - 1
-            : static_cast<u8>(LogHttpMethod::Other);
+            : std::to_underlying(LogHttpMethod::Other);
     connection.connection.downstream_req_size = scenario.request_len;
     connection.connection.req_size = scenario.request_len;
     connection.connection.keep_alive = scenario.request_len == 0 || parsed_request.keep_alive;

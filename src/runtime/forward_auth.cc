@@ -10,6 +10,7 @@
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/json.h"
 #include <new>
+#include <utility>
 
 #include <errno.h>
 #include <openssl/crypto.h>
@@ -90,7 +91,9 @@ bool ForwardAuthPolicy::load(Str configuration) {
             if ((seen & 32) || document.nodes[n].kind != json::Kind::Number ||
                 !json::integer(document.raw(n), port) || port < 1 || port > 65535)
                 return false;
-            endpoint.port = static_cast<u16>(port);
+            range_int<1, 65536> checked_port;
+            if (!checked_port.try_set(port)) return false;
+            endpoint.port = checked_port.to<u16>();
             seen |= 32;
             continue;
         } else
@@ -117,12 +120,12 @@ bool ForwardAuthPolicy::valid() const {
 
 bool forward_auth_policy_valid(Str header, Str configuration, u32 timeout_ms) {
     ForwardAuthPolicy policy;
+    StrLength identity_len;
     return safe_field(header) && timeout_ms >= 1 && timeout_ms <= 60000 &&
            policy.load(configuration) &&
-           !http_header_name_eq_ci(header.ptr,
-                                   header.len.value(),
-                                   policy.identity_header,
-                                   static_cast<u32>(__builtin_strlen(policy.identity_header)));
+           identity_len.try_set(__builtin_strlen(policy.identity_header)) &&
+           !http_header_name_eq_ci(
+               header.ptr, header.len.value(), policy.identity_header, identity_len.value());
 }
 core::Expected<void, Error> ForwardAuthWorker::start() {
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
@@ -153,7 +156,7 @@ void ForwardAuthWorker::cancel(u32 connection, u64 generation) {
         while (state != Empty && state != Cancelled &&
                !__atomic_compare_exchange_n(&slot.state,
                                             &state,
-                                            static_cast<u32>(Cancelled),
+                                            std::to_underlying(Cancelled),
                                             false,
                                             __ATOMIC_ACQ_REL,
                                             __ATOMIC_ACQUIRE)) {
@@ -183,7 +186,7 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
     if (found) {
         const bool elapsed_invalid = now < found->started_ms ||
                                      sub_overflow(now, found->started_ms, &elapsed) ||
-                                     elapsed >= static_cast<u64>(found->timeout_ms);
+                                     elapsed >= range_int{found->timeout_ms}.to_u64();
         if (elapsed_invalid) {
             cancel(connection, generation);
             ForwardAuthReply reply;
@@ -193,15 +196,15 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
         if (__atomic_load_n(&found->state, __ATOMIC_ACQUIRE) == Done) {
             const auto kReply = found->reply;
             OPENSSL_cleanse(&found->reply, sizeof(found->reply));
-            __atomic_store_n(&found->state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+            __atomic_store_n(&found->state, std::to_underlying(Empty), __ATOMIC_RELEASE);
             return kReply;
         }
     } else {
+        StrLength identity_len;
         if (!policy.valid() || !safe_field(header) ||
-            http_header_name_eq_ci(header.ptr,
-                                   header.len.value(),
-                                   policy.identity_header,
-                                   static_cast<u32>(__builtin_strlen(policy.identity_header))) ||
+            !identity_len.try_set(__builtin_strlen(policy.identity_header)) ||
+            http_header_name_eq_ci(
+                header.ptr, header.len.value(), policy.identity_header, identity_len.value()) ||
             !wire_value(method, 16) || !wire_value(target, 2048) || target.ptr[0] != '/' ||
             !credential.ptr || credential.len.value() <= 0 || credential.len.value() > 2048 ||
             validate_response_header(header.ptr, header.len, credential.ptr, credential.len) !=
@@ -233,28 +236,33 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                          method.ptr,
                          target_length,
                          target.ptr);
-            if (kLength <= 0 || static_cast<u32>(kLength) >= sizeof(slot.request)) {
+            range_int<1, sizeof(slot.request)> request_length;
+            if (!request_length.try_set(kLength)) {
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));
                 return {};
             }
-            slot.request_length = static_cast<u32>(kLength);
+            slot.request_length = request_length.to<decltype(slot.request_length)>();
             slot.policy = policy;
             slot.connection = connection;
             slot.generation = generation;
             slot.started_ms = now;
             slot.timeout_ms = timeout;
             slot.reply = {};
-            __atomic_store_n(&slot.state, static_cast<u32>(Queued), __ATOMIC_RELEASE);
+            __atomic_store_n(&slot.state, std::to_underlying(Queued), __ATOMIC_RELEASE);
             found = &slot;
             break;
         }
     }
     if (!found) return {};
     ForwardAuthReply reply;
-    reply.status = static_cast<i32>(0x80000000u);
+    reply.status = INT32_MIN;
     // Any existing slot with elapsed >= timeout returned above.
-    const auto kRemaining = range_int(found->timeout_ms) - range_int(static_cast<u32>(elapsed));
-    reply.retry_ms = kRemaining.min(range_int<10, 11>{}).max(range_int<0, 1>{}).to<u32>();
+    range_int<0, kI64ExclusiveEnd> elapsed_ms;
+    if (!elapsed_ms.try_set(elapsed)) elapsed_ms = {};
+    const auto kRemaining =
+        (range_int(found->timeout_ms) - elapsed_ms.min(range_int(found->timeout_ms)));
+    reply.retry_ms =
+        kRemaining.min(range_int<10, 11>{}).max(range_int<0, 1>{}).to<decltype(reply.retry_ms)>();
     return reply;
 }
 void* ForwardAuthWorker::entry(void* self) {
@@ -275,14 +283,14 @@ void ForwardAuthWorker::run() {
                 ::new (&fetch) HttpsFetch();
                 OPENSSL_cleanse(slot.request, sizeof(slot.request));
                 OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
-                __atomic_store_n(&slot.state, static_cast<u32>(Empty), __ATOMIC_RELEASE);
+                __atomic_store_n(&slot.state, std::to_underlying(Empty), __ATOMIC_RELEASE);
                 continue;
             }
             if (state == Queued) {
                 u32 expected = Queued;
                 if (!__atomic_compare_exchange_n(&slot.state,
                                                  &expected,
-                                                 static_cast<u32>(Running),
+                                                 std::to_underlying(Running),
                                                  false,
                                                  __ATOMIC_ACQ_REL,
                                                  __ATOMIC_ACQUIRE))
@@ -299,7 +307,7 @@ void ForwardAuthWorker::run() {
                     expected = Running;
                     __atomic_compare_exchange_n(&slot.state,
                                                 &expected,
-                                                static_cast<u32>(Done),
+                                                std::to_underlying(Done),
                                                 false,
                                                 __ATOMIC_RELEASE,
                                                 __ATOMIC_RELAXED);
@@ -315,9 +323,8 @@ void ForwardAuthWorker::run() {
                 else if (fetch.status() == 403)
                     slot.reply.status = -3;
                 else if (fetch.status() == 200) {
-                    const Str kName{
-                        slot.policy.identity_header,
-                        static_cast<u32>(__builtin_strlen(slot.policy.identity_header))};
+                    const Str kName{slot.policy.identity_header,
+                                    __builtin_strlen(slot.policy.identity_header)};
                     const auto kIdentity = fetch.unique_header(kName);
                     if (kIdentity.ptr && kIdentity.len.value() &&
                         kIdentity.len.value() <=
@@ -341,7 +348,7 @@ void ForwardAuthWorker::run() {
             u32 expected = Running;
             __atomic_compare_exchange_n(&slot.state,
                                         &expected,
-                                        static_cast<u32>(Done),
+                                        std::to_underlying(Done),
                                         false,
                                         __ATOMIC_RELEASE,
                                         __ATOMIC_RELAXED);

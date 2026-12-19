@@ -19,6 +19,7 @@
 #endif
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/traffic_capture.h"
+#include <utility>
 
 #include <arpa/inet.h>
 
@@ -64,75 +65,75 @@ bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* con
 [[nodiscard]] u8 map_log_method(HttpMethod method) {
     switch (method) {
         case HttpMethod::GET:
-            return static_cast<u8>(LogHttpMethod::Get);
+            return std::to_underlying(LogHttpMethod::Get);
         case HttpMethod::POST:
-            return static_cast<u8>(LogHttpMethod::Post);
+            return std::to_underlying(LogHttpMethod::Post);
         case HttpMethod::PUT:
-            return static_cast<u8>(LogHttpMethod::Put);
+            return std::to_underlying(LogHttpMethod::Put);
         case HttpMethod::DELETE:
-            return static_cast<u8>(LogHttpMethod::Delete);
+            return std::to_underlying(LogHttpMethod::Delete);
         case HttpMethod::PATCH:
-            return static_cast<u8>(LogHttpMethod::Patch);
+            return std::to_underlying(LogHttpMethod::Patch);
         case HttpMethod::HEAD:
-            return static_cast<u8>(LogHttpMethod::Head);
+            return std::to_underlying(LogHttpMethod::Head);
         case HttpMethod::OPTIONS:
-            return static_cast<u8>(LogHttpMethod::Options);
+            return std::to_underlying(LogHttpMethod::Options);
         case HttpMethod::CONNECT:
-            return static_cast<u8>(LogHttpMethod::Connect);
+            return std::to_underlying(LogHttpMethod::Connect);
         case HttpMethod::TRACE:
-            return static_cast<u8>(LogHttpMethod::Trace);
+            return std::to_underlying(LogHttpMethod::Trace);
         case HttpMethod::Unknown:
-            return static_cast<u8>(LogHttpMethod::Other);
+            return std::to_underlying(LogHttpMethod::Other);
     }
-    return static_cast<u8>(LogHttpMethod::Other);
+    return std::to_underlying(LogHttpMethod::Other);
 }
 
 [[nodiscard]] u8 parse_log_method_fallback(const u8* data, i64 len, LogMethodLength* method_len) {
     *method_len = range_constant<0>();
     if (len >= 4 && data[0] == 'G' && data[1] == 'E' && data[2] == 'T' && data[3] == ' ') {
         *method_len = range_constant<3>();
-        return static_cast<u8>(LogHttpMethod::Get);
+        return std::to_underlying(LogHttpMethod::Get);
     }
     if (len >= 5 && data[0] == 'P' && data[1] == 'O' && data[2] == 'S' && data[3] == 'T' &&
         data[4] == ' ') {
         *method_len = range_constant<4>();
-        return static_cast<u8>(LogHttpMethod::Post);
+        return std::to_underlying(LogHttpMethod::Post);
     }
     if (len >= 4 && data[0] == 'P' && data[1] == 'U' && data[2] == 'T' && data[3] == ' ') {
         *method_len = range_constant<3>();
-        return static_cast<u8>(LogHttpMethod::Put);
+        return std::to_underlying(LogHttpMethod::Put);
     }
     if (len >= 7 && data[0] == 'D' && data[1] == 'E' && data[2] == 'L' && data[3] == 'E' &&
         data[4] == 'T' && data[5] == 'E' && data[6] == ' ') {
         *method_len = range_constant<6>();
-        return static_cast<u8>(LogHttpMethod::Delete);
+        return std::to_underlying(LogHttpMethod::Delete);
     }
     if (len >= 6 && data[0] == 'P' && data[1] == 'A' && data[2] == 'T' && data[3] == 'C' &&
         data[4] == 'H' && data[5] == ' ') {
         *method_len = range_constant<5>();
-        return static_cast<u8>(LogHttpMethod::Patch);
+        return std::to_underlying(LogHttpMethod::Patch);
     }
     if (len >= 5 && data[0] == 'H' && data[1] == 'E' && data[2] == 'A' && data[3] == 'D' &&
         data[4] == ' ') {
         *method_len = range_constant<4>();
-        return static_cast<u8>(LogHttpMethod::Head);
+        return std::to_underlying(LogHttpMethod::Head);
     }
     if (len >= 8 && data[0] == 'O' && data[1] == 'P' && data[2] == 'T' && data[3] == 'I' &&
         data[4] == 'O' && data[5] == 'N' && data[6] == 'S' && data[7] == ' ') {
         *method_len = range_constant<7>();
-        return static_cast<u8>(LogHttpMethod::Options);
+        return std::to_underlying(LogHttpMethod::Options);
     }
     if (len >= 8 && data[0] == 'C' && data[1] == 'O' && data[2] == 'N' && data[3] == 'N' &&
         data[4] == 'E' && data[5] == 'C' && data[6] == 'T' && data[7] == ' ') {
         *method_len = range_constant<7>();
-        return static_cast<u8>(LogHttpMethod::Connect);
+        return std::to_underlying(LogHttpMethod::Connect);
     }
     if (len >= 6 && data[0] == 'T' && data[1] == 'R' && data[2] == 'A' && data[3] == 'C' &&
         data[4] == 'E' && data[5] == ' ') {
         *method_len = range_constant<5>();
-        return static_cast<u8>(LogHttpMethod::Trace);
+        return std::to_underlying(LogHttpMethod::Trace);
     }
-    return static_cast<u8>(LogHttpMethod::Other);
+    return std::to_underlying(LogHttpMethod::Other);
 }
 
 using RequestMetadataIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
@@ -254,7 +255,7 @@ void capture_request_metadata(Connection& conn) {
     conn.req_target_has_fragment = false;
     conn.req_target_form_unsupported = false;
     conn.req_target_form_reject_before_pre_route = false;
-    conn.req_method = static_cast<u8>(LogHttpMethod::Other);
+    conn.req_method = std::to_underlying(LogHttpMethod::Other);
     conn.downstream_req_size = conn.recv_buf.len();
     conn.req_size = conn.downstream_req_size;
     conn.req_path[0] = '/';
@@ -370,7 +371,7 @@ void capture_request_metadata(Connection& conn) {
             raw_target_length = path_len;
         }
         conn.req_header_end = parser.header_end;
-        conn.req_http_version = static_cast<u8>(req.version);
+        conn.req_http_version = std::to_underlying(req.version);
         // Require BOTH Connection: upgrade and an Upgrade header — Connection is
         // hop-by-hop, so the token alone is not a valid client upgrade request.
         conn.req_wants_upgrade = req.upgrade && req.has_upgrade_header;
@@ -610,7 +611,8 @@ PipelineTransitionResult pipeline_advance(Connection& conn) {
 
 PipelineTransitionResult pipeline_shift(Connection& conn) {
     const i64 kLeftover = pipeline_leftover(conn);
-    if (kLeftover == 0) return PipelineTransitionResult::NoSuccessor;
+    range_int<1> leftover;
+    if (!leftover.try_set(kLeftover)) return PipelineTransitionResult::NoSuccessor;
     const PipelineTransitionResult kStatus = pipeline_transition_status(conn);
     if (kStatus != PipelineTransitionResult::Advanced) return kStatus;
     const PipelineTransitionResult kTransition = pipeline_advance(conn);
@@ -621,8 +623,8 @@ PipelineTransitionResult pipeline_shift(Connection& conn) {
     const u8* src = conn.recv_buf.data() + start.index();
     conn.reset_request_receive_buffer();
     u8* dst = conn.recv_buf.write_ptr();
-    __builtin_memmove(dst, src, kLeftover);
-    conn.recv_buf.commit(kLeftover);
+    __builtin_memmove(dst, src, leftover.to_u64());
+    conn.recv_buf.commit(leftover.value());
     return PipelineTransitionResult::Advanced;
 }
 
@@ -719,10 +721,10 @@ void capture_stage_headers(Connection& conn) {
     u32 len = conn.req_header_end;
     if (len == 0) len = conn.recv_buf.len();
     if (len == 0) return;
-    u32 copy_len = len;
-    if (copy_len > CaptureEntry::kMaxHeaderLen) copy_len = CaptureEntry::kMaxHeaderLen;
-    __builtin_memcpy(conn.capture_buf->data, data, copy_len);
-    conn.capture_header_len = static_cast<u16>(copy_len);
+    range_int<0, __int128_t{CaptureEntry::kMaxHeaderLen} + 1> copy_len;
+    if (!copy_len.try_set(len)) copy_len = range_constant<CaptureEntry::kMaxHeaderLen>();
+    __builtin_memcpy(conn.capture_buf->data, data, copy_len.to_u64());
+    conn.capture_header_len = copy_len.to<u16>();
 }
 
 namespace {
@@ -964,43 +966,44 @@ static void write_response_headers(Connection& conn,
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("\r\n"), 2);
     // Content-Length: decimal digits, always emitted (even for 0).
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("Content-Length: "), 16);
-    if (body_len >= 1000000000) {
-        char d = last_decimal_digit(body_len / 1000000000u);
+    const auto body = range_int{body_len}.max(range_constant<0>());
+    if (body.value() >= 1000000000) {
+        char d = last_decimal_digit(body.divided_by<1000000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100000000) {
-        char d = last_decimal_digit(body_len / 100000000u);
+    if (body.value() >= 100000000) {
+        char d = last_decimal_digit(body.divided_by<100000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10000000) {
-        char d = last_decimal_digit(body_len / 10000000u);
+    if (body.value() >= 10000000) {
+        char d = last_decimal_digit(body.divided_by<10000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 1000000) {
-        char d = last_decimal_digit(body_len / 1000000u);
+    if (body.value() >= 1000000) {
+        char d = last_decimal_digit(body.divided_by<1000000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100000) {
-        char d = last_decimal_digit(body_len / 100000u);
+    if (body.value() >= 100000) {
+        char d = last_decimal_digit(body.divided_by<100000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10000) {
-        char d = last_decimal_digit(body_len / 10000u);
+    if (body.value() >= 10000) {
+        char d = last_decimal_digit(body.divided_by<10000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 1000) {
-        char d = last_decimal_digit(body_len / 1000u);
+    if (body.value() >= 1000) {
+        char d = last_decimal_digit(body.divided_by<1000>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 100) {
-        char d = last_decimal_digit(body_len / 100u);
+    if (body.value() >= 100) {
+        char d = last_decimal_digit(body.divided_by<100>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    if (body_len >= 10) {
-        char d = last_decimal_digit(body_len / 10u);
+    if (body.value() >= 10) {
+        char d = last_decimal_digit(body.divided_by<10>().to_u64());
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
-    char d = last_decimal_digit(body_len);
+    char d = last_decimal_digit(body.to_u64());
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("\r\n"), 2);
     if (content_type_len > 0) {

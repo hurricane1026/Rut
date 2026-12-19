@@ -38,8 +38,9 @@ FIELD_MESSAGE = '32-bit integer field requires a named ABI or protocol type'
 FIELD_ORIGIN_MESSAGE = 'type source introduces an unmarked 32-bit integer field'
 FIELD_MESSAGES = (FIELD_MESSAGE, FIELD_ORIGIN_MESSAGE)
 FUNCTIONAL_CAST_MESSAGES = (FUNCTIONAL_CAST_MESSAGE, WIDENING_FUNCTIONAL_CAST_MESSAGE)
-CAST_MESSAGES = ('static_cast is prohibited', 'C-style casts are prohibited',
-                 *FUNCTIONAL_CAST_MESSAGES)
+INTEGER_STATIC_CAST_MESSAGE = 'integer static_cast is prohibited'
+CAST_MESSAGES = ('static_cast is prohibited', INTEGER_STATIC_CAST_MESSAGE,
+                 'C-style casts are prohibited', *FUNCTIONAL_CAST_MESSAGES)
 TU_EXTENSIONS = {'.cc', '.cpp', '.cxx', '.c++', '.c'}
 SOURCE_EXTENSIONS = TU_EXTENSIONS | {'.h', '.hh', '.hpp', '.hxx', '.inc'}
 CAST_FOLDERS = ('src', 'include', 'tests', 'testing', 'bench', 'helpers')
@@ -744,6 +745,8 @@ def main():
                         help='scan all tracked benchmark sources and reject every cast in bench/')
     parser.add_argument('--strict-prod-c-and-functional-casts', action='store_true',
                         help='reject all C-style casts and prohibited functional casts in include/ and src/')
+    parser.add_argument('--strict-prod-integer-static-casts', action='store_true',
+                        help='reject all integer-target static_cast expressions in include/ and src/')
     parser.add_argument('--cast-inventory', type=Path, help='write all static_cast and C-style cast sites')
     parser.add_argument('--diagnostic-inventory', type=Path,
                         help='write every diagnostic emitted by the audit')
@@ -937,6 +940,9 @@ def main():
     verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',
                     '-std=c++23', ROOT / 'scripts/clang/explicit_cast_style_cases.cc'], check=True)
+    if args.strict_prod_integer_static_casts:
+        cast_check = [*cast_check, '-Xclang', '-plugin-arg-rut-explicit-cast-style',
+                      '-Xclang', 'integer-static-cast']
     cast_changed = changed_source_lines(args.cast_base, path_filter=in_cast_scope) if args.cast_base else {}
     functional_cast_changed = (changed_source_lines(args.functional_cast_base, path_filter=in_cast_scope)
                                if args.functional_cast_base else cast_changed)
@@ -1019,6 +1025,10 @@ def main():
         for variant, *profile in profiles:
             path = ROOT / 'src/runtime/simd' / f'{variant}.cc'
             commands.add((ROOT, path, (*common, *profile, str(path)), True))
+        for header in ('include/rut/common/ebpf_bytecode.h', 'include/rut/runtime/parse_integer.h'):
+            path = ROOT / header
+            commands.add((ROOT, path, (*common, '--target=aarch64_be-linux-gnu', '-x', 'c++-header',
+                                       str(path)), True))
     if args.scan_ebpf_plan and not any(
         path == ROOT / 'src/compiler/ebpf_plan.cc' for _, path, _, _ in commands
     ):
@@ -1047,6 +1057,11 @@ def main():
         compiler = [args.clang, *flags, '-Wno-error', '-Werror=format',
                     '-Wno-error=format-security', '-fno-color-diagnostics', '-fno-caret-diagnostics',
                     '-fdiagnostics-print-source-range-info']
+        if production and '-ffreestanding' in flags:
+            compiler += ['-Wconversion', '-Wsign-conversion', '-Wno-float-conversion',
+                         '-Wno-implicit-int-float-conversion', '-Werror=shorten-64-to-32',
+                         '-Werror=implicit-int-conversion', '-Werror=sign-conversion',
+                         '-Werror=constant-conversion', '-Werror=bitfield-constant-conversion']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check,
                          *mixed_sign_compare_check, *uaf_pointer_check, *uaf_allocator_check,
@@ -1395,7 +1410,12 @@ def main():
             or (
                 args.strict_prod_c_and_functional_casts
                 and prod
-                and site[-1] != 'static_cast is prohibited'
+                and site[-1] not in ('static_cast is prohibited', INTEGER_STATIC_CAST_MESSAGE)
+            )
+            or (
+                args.strict_prod_integer_static_casts
+                and prod
+                and site[-1] == INTEGER_STATIC_CAST_MESSAGE
             )
         )
         if strict or any(interval and interval.start <= last and first < interval.stop
