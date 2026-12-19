@@ -14,9 +14,7 @@ template <typename Pool>
     if (range_int{conn.recv_buf.write_avail()}.value() >= minimum) return true;
     // A send may borrow an interior address even after its callback has
     // detached. Refuse relocation before allocating or touching either slice.
-    if (conn.request_slice_sends.pending() ||
-        (conn.tls_send_src.valid() && conn.request_slice_contains(conn.tls_send_src.data())))
-        return false;
+    if (conn.slice_sends.request_pending() || conn.tls_borrows_slice(conn.recv_slice)) return false;
     const i64 used = conn.recv_buf.len();
     constexpr i64 kCapacity = SlicePool::kBulkSliceSize;
     if (minimum > kCapacity || used > kCapacity - minimum) return false;

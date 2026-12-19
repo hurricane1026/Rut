@@ -50,8 +50,8 @@ static_assert(ReadOnlySend<decltype(rut::IoUringBackend::send_state)>);
 static_assert(ReadOnlySend<decltype(rut::IoUringBackend::upstream_send_state)>);
 
 template <typename Conn>
-concept ReplaceRequestPins = requires(Conn& c) { c.request_slice_sends = {}; };
-static_assert(!ReplaceRequestPins<rut::Connection>);
+concept ReplaceSendPins = requires(Conn& c) { c.slice_sends = {}; };
+static_assert(!ReplaceSendPins<rut::Connection>);
 
 void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& second) {
     rut::IoUringEventLoop::CompletionBatch a(first);
@@ -62,8 +62,8 @@ void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& se
 }
 #if defined(BAD_BATCH_STORAGE)
 void bypass_storage_lifetime(rut::IoUringEventLoop& loop) {
-    loop.conns[0].request_slice_sends.upstream = false;
-    loop.conns[0].request_slice_sends.downstream = false;
+    loop.conns[0].slice_sends.upstream = {};
+    loop.conns[0].slice_sends.downstream = {};
     loop.backend.send_state.entries.destroy();
     rut::IoUringBackend::SendAccess::clear_send(loop.backend.send_state, 0);
     rut::IoUringBackend::SendAccess::initialize_sends(loop.backend, 0);

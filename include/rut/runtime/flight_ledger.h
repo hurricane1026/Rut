@@ -31,7 +31,7 @@ struct FlightQuiescenceInput {
     bool recv_close_cancel_owned = false;
     bool handler_timer_owned = false;
     bool upstream_flight_owned = false;
-    bool request_slice_borrowed = false;
+    bool send_slice_borrowed = false;
     bool upstream_retirement_active = false;
     bool upstream_retirement_has_owned = false;
     bool upstream_close_has_owned = false;
@@ -44,7 +44,7 @@ struct FlightQuiescenceInput {
     [[nodiscard]] constexpr bool is_quiescent() const {
         return pending_ops == 0 && !batch_reuse_pinned && !recv_pause_cancel_pending &&
                !recv_target_owned && !recv_close_cancel_owned && !handler_timer_owned &&
-               !upstream_flight_owned && !request_slice_borrowed && !upstream_retirement_active &&
+               !upstream_flight_owned && !send_slice_borrowed && !upstream_retirement_active &&
                !upstream_retirement_has_owned && !upstream_close_has_owned &&
                !chain_direct_recv_active && !relay_has_owned && response_read_timer_neutral &&
                !deadline_send_close_has_owned && !flight_accounting_quarantined;
@@ -684,9 +684,9 @@ public:
             if (id.owner == Owner::UpstreamRecv) conn.recv_flight.retire(id.aux);
             if (id.owner == Owner::UpstreamSend) {
                 conn.send_flight.retire(id.aux);
-                if (!id.aux) conn.request_slice_sends.upstream = false;
+                if (!id.aux) conn.slice_sends.upstream = {};
             }
-            if (id.owner == Owner::Send) conn.request_slice_sends.downstream = false;
+            if (id.owner == Owner::Send) conn.slice_sends.downstream = {};
             if (id.owner == Owner::Connect) conn.connect_flight.retire(id.aux);
             if (id.owner == Owner::RecvTarget) conn.recv_armed = false;
         }

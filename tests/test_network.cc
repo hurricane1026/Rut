@@ -46224,16 +46224,23 @@ IoEvent ordinary_send_event(const Connection& conn,
 
 IoEvent relay_send_event(Connection& conn, i64 len) {
     // These fixtures invoke the callback directly, after dispatch would have retired the target.
-    conn.send_armed = false;
-    conn.pending_ops--;
-    return ordinary_send_event(conn, len);
+    const auto event = ordinary_send_event(conn, len);
+    CompletionDispatchFixture flight(event);
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
+        RUT_TRAP("invalid staged relay send completion");
+    return event;
+}
+
+void complete_relay_recv(Connection& conn) {
+    // The real backend releases the direct target before dispatch.
+    conn.upstream_recv_direct_armed = false;
+    consume_staged_upstream_recv(conn);
 }
 
 // Unwind fixture-visible kernel ownership before cleanup closes the slot.
 void settle_relay_ops(Connection& conn) {
-    conn.send_armed = false;
-    conn.upstream_recv_armed = false;
-    conn.pending_ops = 0;
+    if (conn.send_armed) relay_send_event(conn, -ECANCELED);
+    if (conn.upstream_recv_armed) complete_relay_recv(conn);
 }
 
 }  // namespace
@@ -46279,7 +46286,7 @@ TEST(iouring_upstream_relay, sends_one_slice_while_next_recv_fills_the_other) {
              loop->backend.large_buf_ring != nullptr ? kLargeBufGroupId : kBufGroupId);
 
     // The next chunk lands while the send is in flight: it stays buffered.
-    consume_staged_upstream_recv(conn);
+    complete_relay_recv(conn);
     constexpr u32 kNext = 100;
     for (u32 i = 0; i < kNext; i++) conn.upstream_recv_buf.write_ptr()[i] = 0xA5;
     conn.upstream_recv_buf.commit(kNext);
@@ -46348,7 +46355,7 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
 
     // A bulk-sized chunk lands while the first send is in flight; once that send
     // drains, the chunk is relayed and the freed first slice is traded too.
-    consume_staged_upstream_recv(conn);
+    complete_relay_recv(conn);
     for (u32 i = 0; i < kBulk; i++) conn.upstream_recv_buf.write_ptr()[i] = static_cast<u8>(i);
     conn.upstream_recv_buf.commit(kBulk);
     on_response_body_recvd<IoUringEventLoop>(loop, conn, relay_upstream_event(conn, kBulk));
@@ -46368,9 +46375,8 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
 
     // Response boundary: the relay buffer and the bulk recv buffer go back to
     // the bulk set; the connection keeps one ordinary slice.
-    settle_relay_ops(conn);
+    relay_send_event(conn, kBulk);
     conn.upstream_relay_send_len = 0;
-    conn.upstream_recv_armed = false;
     conn.upstream_recv_buf.reset();
     // A direct recv still physically targets bulk_b (upstream_recv_slice) in
     // the kernel: release_upstream_relay_slice may free the now-idle relay
@@ -46387,7 +46393,7 @@ TEST(iouring_upstream_relay, large_body_relays_through_bulk_buffers_and_returns_
     // The bulk recv's terminal CQE (which real wait() processing would have
     // consumed already) must be observed before the buffer can be traded
     // back — this is what unpins it.
-    conn.upstream_recv_direct_armed = false;
+    complete_relay_recv(conn);
     loop->release_upstream_relay_slice(conn);
     CHECK_EQ(conn.upstream_relay_slice.data(), nullptr);
     REQUIRE(conn.upstream_recv_slice.data() != nullptr);

@@ -300,24 +300,33 @@ struct RelayOwner {
     bool active() const { return phase != RelayPhase::Idle; }
 };
 
-// Both directions can send from the same request allocation. These pins
-// survive ConnectionBase::reset() during deferred close. A cancellation
-// completion owns a separate operation and cannot release the send source.
-class RequestSliceSends {
+// Each send direction can hold multiple allocations through sendmsg.
+// Pins survive deferred close and retire only with the matching target.
+class SliceSends {
     friend struct IoUringBackend;
     friend struct FlightLedger;
     friend struct ConnectionBase;
-    bool downstream = false;
-    bool upstream = false;
-    [[nodiscard]] RequestSliceSends& operator=(const RequestSliceSends&) = default;
+    struct Sources {
+        bool request : 1 = false;
+        bool response : 1 = false;
+        bool relay : 1 = false;
+        [[nodiscard]] bool pending() const { return request || response || relay; }
+    };
+    Sources downstream{};
+    Sources upstream{};
+    [[nodiscard]] SliceSends& operator=(const SliceSends&) = default;
 
 public:
-    [[nodiscard]] bool pending() const { return downstream || upstream; }
-    [[nodiscard]] bool downstream_pending() const { return downstream; }
-    void require_unborrowed() const {
-        if (pending()) RUT_TRAP("rebinding a borrowed request slice");
+    [[nodiscard]] bool pending() const { return downstream.pending() || upstream.pending(); }
+    [[nodiscard]] bool downstream_pending() const { return downstream.pending(); }
+    [[nodiscard]] bool request_pending() const { return downstream.request || upstream.request; }
+    [[nodiscard]] bool response_pending() const { return downstream.response || upstream.response; }
+    [[nodiscard]] bool relay_pending() const { return downstream.relay || upstream.relay; }
+    void require_request_unborrowed() const {
+        if (request_pending()) RUT_TRAP("rebinding a borrowed request slice");
     }
 };
+static_assert(sizeof(SliceSends) == 2);
 
 struct ConnectionBase {
     static constexpr u16 kMetricsClientFlag = 1u;
@@ -2014,7 +2023,7 @@ struct ConnectionBase {
     // successor episode binds the marker to this exact live slot generation.
     bool http1_boundary_deferred;
     bool http1_boundary_ready;
-    RequestSliceSends request_slice_sends;
+    SliceSends slice_sends;
     u32 http1_boundary_successor_episode;
     // Internal, policy-agnostic prebuilt-header rendezvous. HeaderSend and
     // UpstreamRetirement are independently owned wait bits; request 2 is
@@ -2299,14 +2308,36 @@ struct ConnectionBase {
         if (!recv_pause_must_survive_send()) recv_paused_for_send = false;
     }
 
-    [[nodiscard]] bool request_slice_contains(const u8* source) const {
+    [[nodiscard]] static bool slice_contains_source(const SliceSlot& slice, const u8* source) {
         i64 offset = 0;
-        return byte_span_offset_within(
-            recv_slice.data(), recv_slice.capacity(), source, 1, &offset);
+        return byte_span_offset_within(slice.data(), slice.capacity(), source, 1, &offset);
+    }
+
+    [[nodiscard]] SliceSends::Sources send_sources(const u8* first,
+                                                   const u8* second = nullptr) const {
+        const auto uses = [&](const SliceSlot& slice) {
+            return slice && (slice_contains_source(slice, first) ||
+                             (second && slice_contains_source(slice, second)));
+        };
+        return {uses(recv_slice), uses(upstream_recv_slice), uses(upstream_relay_slice)};
+    }
+
+    [[nodiscard]] bool tls_borrows_slice(const SliceSlot& slice) const {
+        return tls_send_src.valid() && slice_contains_source(slice, tls_send_src.data());
+    }
+
+    [[nodiscard]] bool upstream_recv_slice_borrowed() const {
+        return upstream_recv_direct_armed || slice_sends.response_pending() ||
+               tls_borrows_slice(upstream_recv_slice);
+    }
+
+    [[nodiscard]] bool upstream_relay_slice_borrowed() const {
+        return upstream_relay_send_len != 0 || slice_sends.relay_pending() ||
+               tls_borrows_slice(upstream_relay_slice);
     }
 
     void bind_request_receive_buffer(RUT_CONSUME_PARAM SliceLease&& storage) {
-        request_slice_sends.require_unborrowed();
+        slice_sends.require_request_unborrowed();
         recv_slice.store_into_empty(storage.transfer());
         range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
         if (!capacity.try_set(recv_slice.capacity())) RUT_TRAP("invalid receive slice capacity");

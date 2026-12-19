@@ -3465,7 +3465,7 @@ private:
         input.handler_timer_owned = !c.yield_timer_owners.empty();
         input.upstream_flight_owned =
             c.connect_flight.pending() || c.send_flight.pending() || c.recv_flight.pending();
-        input.request_slice_borrowed = c.request_slice_sends.pending();
+        input.send_slice_borrowed = c.slice_sends.pending();
         input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
@@ -4089,7 +4089,7 @@ public:
                                        const u8* buf RUT_ASYNC_RETAINED,
                                        IoUringBackend::SqeLength len) {
         // The direct-write paths below can put bytes on the wire before submitting an SQE.
-        if (!send_result_fits(len) || c.send_armed || c.request_slice_sends.downstream_pending() ||
+        if (!send_result_fits(len) || c.send_armed || c.slice_sends.downstream_pending() ||
             c.id >= connection_capacity || c.pending_ops == UINT32_MAX)
             return false;
         const auto phase = c.response_read_deadline_post_commit_phase;
@@ -4389,7 +4389,7 @@ public:
         return !c.h1_tls_upstream && !c.tls_active && c.response_policy_id == 0 &&
                c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
                c.http_cache_mutation_host == 0 && c.resp_body_mode == BodyMode::ContentLength &&
-               c.upstream_relay_send_len == 0 &&
+               !c.upstream_recv_slice_borrowed() && !c.upstream_relay_slice_borrowed() &&
                c.on_upstream_recv == &on_response_body_recvd<Self> && use_one_shot_upstream_recv(c);
     }
 
@@ -4951,6 +4951,7 @@ public:
     // regardless of whether a direct recv is currently armed into the
     // *other* buffer (c.upstream_recv_slice) — they're never the same one.
     [[nodiscard]] SliceLease take_relay_recv_buffer(Connection& c) {
+        if (c.upstream_relay_slice_borrowed()) return SliceLease{};
         SliceLease idle = c.upstream_relay_slice.take();
         if (!idle) return SliceLease{};
         if (pool.is_bulk(idle.data()) ||
@@ -4969,19 +4970,13 @@ public:
     // Serialized body pump (response policies, non-relay owners): trade the
     // upstream recv slice for a bulk relay buffer while a large Content-Length
     // body remains, so the recv accumulates up to 256 KiB between client sends.
-    // Called between sends: nothing reads the slice, so rebinding is normally
-    // safe. The one exception is a *direct* recv (Part A): its destination is
-    // the exact memory address captured at arm time, so the kernel could
-    // still be writing into `cur` even though no callback reads it — pinning
-    // (upstream_recv_direct_armed) must hold until that recv's terminal CQE
-    // is consumed, so skip the upgrade this cycle rather than rebind live
-    // kernel memory; the next opportunity (or release_upstream_relay_slice)
-    // retries it once the recv is no longer armed direct.
+    // A direct receive owns the destination and an unfinished send can
+    // still read the old allocation. Retry after both have drained.
     void upgrade_upstream_recv_to_bulk(Connection& c) {
         u8* cur = c.upstream_recv_slice.data();
         if (cur == nullptr || pool.is_bulk(cur) || c.resp_body_mode != BodyMode::ContentLength ||
             c.resp_body_remaining < range_constant<kBulkRelayMinRemaining>().value() ||
-            c.upstream_recv_direct_armed)
+            c.upstream_recv_slice_borrowed())
             return;
         SliceLease bulk = pool.alloc_bulk_lease();
         if (!bulk) return;
@@ -4996,7 +4991,7 @@ public:
     // and trade a bulk recv buffer back for an ordinary slice so an idle
     // keep-alive connection never pins one.
     void release_upstream_relay_slice(Connection& c) {
-        if (!c.upstream_relay_slice.empty() && c.upstream_relay_send_len == 0) {
+        if (!c.upstream_relay_slice.empty() && !c.upstream_relay_slice_borrowed()) {
             c.upstream_relay_slice.release(pool);
         }
         // A still-armed provided-buffer recv copies into whatever buffer is
@@ -5008,7 +5003,8 @@ public:
         // keep-alive connection that stays pinned this way is a correctness
         // requirement, not just an optimization (see add_recv_upstream_direct).
         u8* bulk = c.upstream_recv_slice.data();
-        if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 || c.upstream_recv_direct_armed)
+        if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 ||
+            c.upstream_recv_slice_borrowed())
             return;
         SliceLease s = pool.alloc_lease();
         if (!s) return;  // keep it; close or the next boundary returns it
@@ -8622,6 +8618,7 @@ public:
     // provided buffers and IoUringBackend::wait() copies into recv_buf on this
     // thread, so the kernel never references the connection's slice.
     [[nodiscard]] bool idle_trim_eligible(const Connection& c) const {
+        if (c.slice_sends.pending()) return false;
         if (c.fd < 0 || c.state != ConnState::ReadingHeader) return false;
         if (c.on_recv != &on_header_received<IoUringEventLoop> || c.on_send != nullptr ||
             c.on_upstream_recv != nullptr || c.on_upstream_send != nullptr)
@@ -8702,7 +8699,7 @@ public:
     [[nodiscard]] static bool idle_trim_upstream_slice_quiet(const Connection& c) {
         if (c.upstream_recv_slice.empty() || !c.upstream_relay_slice.empty() ||
             c.upstream_relay_send_len != 0 || c.upstream_send_len != 0 ||
-            c.upstream_recv_buf.is_released())
+            c.upstream_recv_slice_borrowed() || c.upstream_recv_buf.is_released())
             return false;
         return c.upstream_recv_buf.data() == c.upstream_recv_slice.data() &&
                c.upstream_recv_buf.len() == 0;
