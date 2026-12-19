@@ -47,6 +47,7 @@
 #include <new>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <stdlib.h>
@@ -57,6 +58,25 @@ static u32 g_import_analysis_counter = 0;
 static std::deque<std::string> g_stable_generated_names;
 
 namespace {
+
+[[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
+    const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
+    return (u64{1} << 63) | offset.to_u64();
+}
+
+[[nodiscard]] constexpr unsigned low32_bits(i64 value) {
+    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+}
+
+[[nodiscard]] constexpr int low32_signed(i64 value) {
+    const auto bits = bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to_u64();
+    constexpr u64 kSignBit = u64{1} << 31;
+    const auto low = bounded_remainder<kSignBit>(bits);
+    return bits < kSignBit ? low.to<int>()
+                           : (range_int<INT32_MIN, INT32_MIN + 1>{} + low).to<int>();
+}
+
 // Compact HIR counts keep their storage type. Only publish a valid successor.
 template <i64 Limit, typename T>
 [[nodiscard]] static bool advance_count(T* count) {
@@ -429,7 +449,7 @@ static TextFileReadStatus read_text_file(const std::filesystem::path& path,
     if (!source_budget_end(source_budget, range_int{size}.max(range_constant<0>()).to_u64(), &end))
         return TextFileReadStatus::SourceLimit;
     in.seekg(0, std::ios::beg);
-    out.resize(static_cast<size_t>(size));
+    out.resize(range_int{size}.max(range_constant<0>()).to_u64());
     if (size != 0 && !in.read(out.data(), size)) return TextFileReadStatus::Failed;
     if (source_budget) source_budget->used_bytes = end;
     return TextFileReadStatus::Ok;
@@ -4804,7 +4824,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                                       lit_str("non-tuple source with non-unit placeholder"));
             return *pipe_lhs;
         }
-        if (arg.int_value > static_cast<i32>(pipe_lhs->tuple_len))
+        if (arg.int_value > range_int{pipe_lhs->tuple_len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot exceeds tuple arity"));
@@ -4852,7 +4872,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
         if (!shape) return core::make_unexpected(shape.error());
         slot.shape_index = shape.value();
         slot.span = arg.span;
-        slot.int_value = static_cast<i32>(slot_index);
+        slot.int_value = slot_index;
         if (!route->exprs.push(*pipe_lhs))
             return frontend_error(FrontendError::OutOfMemory, arg.span);
         slot.lhs = &route->exprs.back();
@@ -8171,7 +8191,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             if (!shape) return core::make_unexpected(shape.error());
             out.shape_index = shape.value();
             out.span = arg.span;
-            out.int_value = static_cast<i32>(kSlotIndex);
+            out.int_value = range_int{kSlotIndex}.value();
             out.lhs = source;
             return out;
         };
@@ -8856,7 +8876,7 @@ static const HirExpr* find_error_field_init(const HirExpr& expr, Str field_name)
         HirExpr out{};
         out.kind = HirExprKind::IntLit;
         out.type = HirTypeKind::I32;
-        out.int_value = static_cast<i32>(base.span.line);
+        out.int_value = range_int{base.span.line}.value();
         out.span = span;
         return keep_constructor ? retain_constructor(out) : FrontendResult<HirExpr>(out);
     }
@@ -8975,7 +8995,7 @@ static FrontendResult<HirExpr> analyze_match_pattern(const AstExpr& pattern_expr
         out.span = pattern_expr.span;
         out.variant_index = variant_index;
         out.case_index = case_index;
-        out.int_value = static_cast<i32>(case_index);
+        out.int_value = range_int{case_index}.value();
         out.str_value = pattern_expr.str_value;
         return out;
     }
@@ -9955,7 +9975,7 @@ struct LexicalCallArguments {
         if (!lhs) return core::make_unexpected(lhs.error());
         if (lhs->type != HirTypeKind::Tuple)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-        const u32 slot = static_cast<u32>(expr.int_value);
+        const auto slot = low32_bits(expr.int_value);
         if (slot >= lhs->tuple_len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr &&
@@ -10388,7 +10408,7 @@ static FrontendResult<HirExpr> normalize_expr(const HirExpr& expr,
         if (!lhs) return core::make_unexpected(lhs.error());
         if (lhs->type != HirTypeKind::Tuple)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-        const u32 slot = static_cast<u32>(expr.int_value);
+        const auto slot = low32_bits(expr.int_value);
         if (slot >= lhs->tuple_len)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         if (lhs->args.len == lhs->tuple_len && lhs->args[slot] != nullptr &&
@@ -10662,7 +10682,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             if (!(subject.may_error && subject.error_variant_index != 0xffffffffu) ||
                 pattern->variant_index != subject.error_variant_index)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-            const u32 case_index = static_cast<u32>(pattern->int_value);
+            const auto case_index = low32_bits(pattern->int_value);
             if (case_index >= HirVariant::kMaxCases)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             if (seen_variant_cases[case_index])
@@ -10696,7 +10716,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             HirExpr pattern_code{};
             pattern_code.kind = HirExprKind::IntLit;
             pattern_code.type = HirTypeKind::I32;
-            pattern_code.int_value = static_cast<i32>(case_index);
+            pattern_code.int_value = range_int{case_index}.value();
             pattern_code.span = arm.span;
 
             HirExpr cond{};
@@ -10840,7 +10860,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
         HirExpr value{};
         value.kind = HirExprKind::IntLit;
         value.type = HirTypeKind::I32;
-        value.int_value = static_cast<u8>(WsVerdict::Drop);
+        value.int_value = std::to_underlying(WsVerdict::Drop);
         value.span = stmt.span;
         return value;
     }
@@ -10907,7 +10927,7 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                 if (const_eval_expr(value.value(), locals, local_count, &known, 0)) {
                     if ((!kForward && i == 0 &&
                          (known.int_value < 0 || known.int_value > 65535 ||
-                          !ws_valid_close_code(static_cast<u32>(known.int_value)))) ||
+                          !ws_valid_close_code(low32_bits(known.int_value)))) ||
                         ((!kForward && i == 1) && !ws_valid_close_reason(known.str_value)) ||
                         (kForward && (known.str_value.len.value() > kWsMaxMessageCapacity ||
                                       known.str_value.len.value() >
@@ -10959,11 +10979,11 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
             return verdict;
         }
         if (call.name.eq(lit_str("forward")))
-            verdict.int_value = static_cast<u8>(WsVerdict::Forward);
+            verdict.int_value = std::to_underlying(WsVerdict::Forward);
         else if (call.name.eq(lit_str("drop")))
-            verdict.int_value = static_cast<u8>(WsVerdict::Drop);
+            verdict.int_value = std::to_underlying(WsVerdict::Drop);
         else if (call.name.eq(lit_str("close")))
-            verdict.int_value = static_cast<u8>(WsVerdict::Close);
+            verdict.int_value = std::to_underlying(WsVerdict::Close);
         else
             return frontend_error(FrontendError::UnsupportedSyntax, call.span);
         return verdict;
@@ -11924,7 +11944,10 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                             return frontend_error(FrontendError::InvalidStatusCode, respond.span);
                         guard.fail_term.kind = HirTerminatorKind::ReturnStatus;
                         guard.fail_term.source_kind = HirTerminatorSourceKind::Literal;
-                        guard.fail_term.status_code = static_cast<i32>(respond.status_code);
+                        guard.fail_term.status_code = range_int{respond.status_code}
+                                                          .max(range_constant<100>())
+                                                          .min(range_constant<599>())
+                                                          .to<int>();
                         guard.fail_term.span = respond.span;
                         if (respond.has_response_body) {
                             auto body = intern_owned_response_body(respond.response_body);
@@ -12431,10 +12454,10 @@ static FrontendResult<HirWsClosePolicy> analyze_message_close_policy(const AstEx
         if (code->type != HirTypeKind::I32 || !const_eval_expr(code.value(), nullptr, 0, &cv, 0) ||
             cv.type != HirTypeKind::I32)
             return frontend_error(FrontendError::UnsupportedSyntax, call.args[0]->span);
-        const i32 value = static_cast<i32>(cv.int_value);
-        if (value < 0 || !ws_valid_close_code(static_cast<u32>(value)))
+        range_int<0, 65536> close_code;
+        if (!close_code.try_set(cv.int_value) || !ws_valid_close_code(close_code.to<unsigned>()))
             return frontend_error(FrontendError::UnsupportedSyntax, call.args[0]->span);
-        policy.code = static_cast<u16>(value);
+        policy.code = close_code.to<u16>();
     }
     if (call.args.len == 2) {
         if (!call.args[1] || call.args[1]->kind != AstExprKind::StrLit)
@@ -12814,7 +12837,10 @@ static FrontendResult<WsLenGuard> analyze_message_len_cond(const AstExpr& cond,
     WsLenGuard g{};
     g.accessor = WsLenGuard::Accessor::Len;
     g.cmp = cmp;
-    g.bound = static_cast<u32>(num->int_value);
+    g.bound = range_int{num->int_value}
+                  .max(range_constant<0>())
+                  .min(range_constant<0xffffffffLL>())
+                  .to<unsigned>();
     g.verdict = verdict;
     return g;
 }
@@ -13572,7 +13598,10 @@ static FrontendResult<u32> lower_ws_typed_condition(const HirExpr& expr,
                                                                : false;
             } else {
                 node.accessor = WsLenGuard::Accessor::Len;
-                node.bound = static_cast<u32>(value->int_value);
+                node.bound = range_int{value->int_value}
+                                 .max(range_constant<0>())
+                                 .min(range_constant<0xffffffffLL>())
+                                 .to<unsigned>();
             }
         } else if (expr.kind == HirExprKind::Eq && ((ws_typed_field(*field, lit_str("text")) &&
                                                      value->kind == HirExprKind::StrLit) ||
@@ -14601,7 +14630,7 @@ static FrontendResult<u32> analyze_ws_choice_guard(const AstStatement& stmt,
         return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     conditional_count = next.max_count;
     auto linked = ws_optional_patch(
-        failures, {ws_control_return(static_cast<u8>(verdict)), nullptr}, route, stmt.span);
+        failures, {ws_control_return(std::to_underlying(verdict)), nullptr}, route, stmt.span);
     if (!linked) return core::make_unexpected(linked.error());
     return entry->entry;
 }
@@ -14782,7 +14811,7 @@ static FrontendResult<u32> analyze_ws_tree_branch(const AstStatement& body,
             auto verdict =
                 analyze_message_guard_verdict(last->expr, route, mod, documents, scope, true);
             if (!verdict) return core::make_unexpected(verdict.error());
-            return ws_control_return(static_cast<u8>(verdict.value()));
+            return ws_control_return(std::to_underlying(verdict.value()));
         };
         auto tail = kTail();
         if (!tail) return core::make_unexpected(tail.error());
@@ -15594,7 +15623,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                         tuple_shape->tuple_len != 0
                                     ? tuple_shape->tuple_len
                                     : tuple->tuple_len;
-        const u32 slot_index = static_cast<u32>(expr.int_value);
+        const auto slot_index = low32_bits(expr.int_value);
         if (slot_index >= tuple_slots)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
@@ -15669,7 +15698,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = expr.span;
-        out.int_value = static_cast<i32>(slot_index);
+        out.int_value = range_int{slot_index}.value();
         if (!route->exprs.push(tuple.value()))
             return frontend_error(FrontendError::OutOfMemory, expr.span);
         out.lhs = &route->exprs.back();
@@ -16283,7 +16312,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         out.type = HirTypeKind::Variant;
         out.variant_index = variant_index;
         out.case_index = case_index;
-        out.int_value = static_cast<i32>(case_index);
+        out.int_value = range_int{case_index}.value();
         out.str_value = expr.str_value;
         auto variant_shape = intern_hir_type_shape(
             const_cast<HirModule*>(&mod),
@@ -16635,7 +16664,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, expr.span, expr.lhs->str_value);
                 out.error_case_index = case_index;
-                out.int_value = static_cast<i32>(case_index);
+                out.int_value = range_int{case_index}.value();
             }
             return out;
         }
@@ -16876,7 +16905,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         }
         if (expr.rhs->kind == AstExprKind::MethodCall && expr.rhs->lhs != nullptr &&
             expr.rhs->lhs->kind == AstExprKind::Placeholder && expr.rhs->lhs->int_value != 1) {
-            const i32 slot = static_cast<i32>(expr.rhs->lhs->int_value);
+            const auto slot = expr.rhs->lhs->int_value;
             if (slot <= 0 || slot > 10)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.rhs->lhs->span,
@@ -16885,7 +16914,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.rhs->lhs->span,
                                       lit_str("non-tuple source with non-unit placeholder"));
-            if (slot > static_cast<i32>(lhs->tuple_len))
+            if (slot > range_int{lhs->tuple_len}.value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.rhs->lhs->span,
                                       lit_str("placeholder slot exceeds tuple arity"));
@@ -17729,7 +17758,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         void* compiled = capture_regex_compile(expr.args[1]->str_value);
         if (!compiled) return frontend_error(FrontendError::InvalidRegex, expr.span, detail);
-        const bool valid = static_cast<u32>(group) <= capture_regex_group_count(compiled);
+        const bool valid = range_int{group}.max(range_constant<0>()).to_u64() <=
+                           capture_regex_group_count(compiled);
         capture_regex_destroy(compiled);
         if (!valid) return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         HirExpr out{};
@@ -17865,10 +17895,16 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             !(expr.name.eq(lit_str("forwardAuthHeader"))
                   ? forward_auth_policy_valid(values[0].str_value,
                                               values[1].str_value,
-                                              static_cast<u32>(values[2].int_value))
+                                              range_int{values[2].int_value}
+                                                  .max(range_constant<1>())
+                                                  .min(range_constant<60000>())
+                                                  .to<unsigned>())
                   : password_header_policy_valid(values[0].str_value,
                                                  values[1].str_value,
-                                                 static_cast<u32>(values[2].int_value))))
+                                                 range_int{values[2].int_value}
+                                                     .max(range_constant<1>())
+                                                     .min(range_constant<60000>())
+                                                     .to<unsigned>())))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
         route->has_password_prefix = true;
         return make_json_op(expr.name.eq(lit_str("forwardAuthHeader"))
@@ -18308,7 +18344,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                                       lit_str("non-tuple source with non-unit placeholder"));
             return *source;
         }
-        if (arg.int_value > static_cast<i32>(source->tuple_len))
+        if (arg.int_value > range_int{source->tuple_len}.value())
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   arg.span,
                                   lit_str("placeholder slot exceeds tuple arity"));
@@ -18342,7 +18378,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = arg.span;
-        out.int_value = static_cast<i32>(slot_index);
+        out.int_value = range_int{slot_index}.value();
         out.lhs = source;
         return out;
     };
@@ -18773,7 +18809,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             out.may_nil = true;
             out.span = expr.span;
             out.int_value =
-                static_cast<u32>(builtin.algorithm) | (builtin.keyed ? kHashHmacFlag : 0u);
+                std::to_underlying(builtin.algorithm) | (builtin.keyed ? kHashHmacFlag : 0u);
             for (u32 i = 0; i < expr.args.len; ++i) {
                 if (expr.args[i] == nullptr)
                     return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
@@ -20111,7 +20147,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 return fail_call(span, "non-tuple source with non-unit placeholder", nullptr);
             return source;
         }
-        if (slot > static_cast<i32>(source.tuple_len))
+        if (slot > range_int{source.tuple_len}.value())
             return fail_call(span, "placeholder slot exceeds tuple arity", nullptr);
         range_int<1, kMaxTupleSlots + 1> bounded_slot;
         if (!bounded_slot.try_set(slot))
@@ -20153,7 +20189,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!shape) return core::make_unexpected(shape.error());
         out.shape_index = shape.value();
         out.span = span;
-        out.int_value = static_cast<i32>(slot_index);
+        out.int_value = range_int{slot_index}.value();
         out.lhs = const_cast<HirExpr*>(&source);
         return out;
     };
@@ -20506,8 +20542,12 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
                 placeholder_source = &route->exprs.back();
             }
-            auto slot_expr = placeholder_slot_expr(
-                *placeholder_source, static_cast<i32>(arg_expr.int_value), arg_expr.span);
+            auto slot_expr = placeholder_slot_expr(*placeholder_source,
+                                                   range_int{arg_expr.int_value}
+                                                       .max(range_constant<0>())
+                                                       .min(range_constant<kMaxTupleSlots + 1>())
+                                                       .to<int>(),
+                                                   arg_expr.span);
             if (!slot_expr) return core::make_unexpected(slot_expr.error());
             analyzed_args[param_index] = slot_expr.value();
         } else if (first_arg_override != nullptr && param_index == 0) {
@@ -20743,7 +20783,7 @@ static void patch_named_error_variant(
         for (u32 i = 0; i < cases.len; i++) {
             if (cases[i].name.eq(expr->str_value)) {
                 expr->case_index = i;
-                expr->int_value = static_cast<i32>(i);
+                expr->int_value = range_int{i}.value();
                 break;
             }
         }
@@ -20754,7 +20794,7 @@ static void patch_named_error_variant(
         for (u32 i = 0; i < cases.len; i++) {
             if (cases[i].name.eq(expr->str_value)) {
                 expr->error_case_index = i;
-                expr->int_value = static_cast<i32>(i);
+                expr->int_value = range_int{i}.value();
                 break;
             }
         }
@@ -20809,7 +20849,7 @@ static FrontendResult<HirTerminator> analyze_response_local_term(const AstStatem
     term.kind = HirTerminatorKind::ReturnStatus;
     term.source_kind = HirTerminatorSourceKind::Literal;
     term.span = stmt.span;
-    term.status_code = static_cast<i32>(response->init.int_value);
+    term.status_code = low32_signed(response->init.int_value);
     term.commit_response_mutations = response->init.bool_value;
     for (u32 fi = 0; fi < response->init.field_inits.len; fi++) {
         const auto& field = response->init.field_inits[fi];
@@ -20844,7 +20884,10 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             return frontend_error(FrontendError::InvalidStatusCode, stmt.span);
         term.kind = HirTerminatorKind::ReturnStatus;
         // Validated to the HTTP status range above; fits in HirTerminator::status_code.
-        term.status_code = static_cast<i32>(stmt.status_code);
+        term.status_code = range_int{stmt.status_code}
+                               .max(range_constant<100>())
+                               .min(range_constant<599>())
+                               .to<int>();
         // Carry the body literal if present. Empty body is preserved
         // distinct from "no body" via has_response_body semantics:
         // analyze stores an explicit zero-length non-null Str when the
@@ -21036,7 +21079,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             *response_policy, *failure_policy, *timeout_failure_policy);
     const bool retained_bodyless_buffering_candidate =
         stmt.forward_request_policy_id ==
-            static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
+            std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
         forward_response_buffering_uses_content_length_machinery(stmt.forward_response_buffering);
     if (stmt.has_forward_response_read_timeout &&
         !response_read_deadline_request_policy_is_admitted(stmt.forward_request_policy_id) &&
@@ -21051,7 +21094,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
         return frontend_error(
             FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid response buffering"));
     if (stmt.forward_request_policy_id ==
-            static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
+            std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
         (!stmt.has_forward_response_read_timeout ||
          !forward_response_buffering_uses_content_length_machinery(
              stmt.forward_response_buffering)))
@@ -21065,7 +21108,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
          failure_policy == nullptr || timeout_failure_policy == nullptr ||
          (!complete_content_length_request_policy_is_admitted(stmt.forward_request_policy_id) &&
           stmt.forward_request_policy_id !=
-              static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab)) ||
+              std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab)) ||
          !complete_content_length_buffering_policies_valid(
              *response_policy, *failure_policy, *timeout_failure_policy)))
         return frontend_error(
@@ -21430,7 +21473,7 @@ static FrontendResult<void> analyze_guard_match_arms(
                     pattern.variant_index != subject.error_variant_index)
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             }
-            const u32 case_index = static_cast<u32>(pattern.int_value);
+            const auto case_index = low32_bits(pattern.int_value);
             if (pattern.variant_index != 0xffffffffu && case_index >= HirVariant::kMaxCases)
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
             bool duplicate = false;
@@ -21439,11 +21482,10 @@ static FrontendResult<void> analyze_guard_match_arms(
                 if (!try_guard_match_arm_slot(*guard, range_int{i}, *guard_match_arms, &slot))
                     return frontend_error(FrontendError::TooManyItems, arm.span);
                 const auto& seen = slot.at(guard_match_arms->data);
-                if (!seen.is_wildcard &&
-                    ((pattern.variant_index == 0xffffffffu &&
-                      seen.pattern.str_value.eq(pattern.str_value)) ||
-                     (pattern.variant_index != 0xffffffffu &&
-                      static_cast<u32>(seen.pattern.int_value) == case_index))) {
+                if (!seen.is_wildcard && ((pattern.variant_index == 0xffffffffu &&
+                                           seen.pattern.str_value.eq(pattern.str_value)) ||
+                                          (pattern.variant_index != 0xffffffffu &&
+                                           low32_bits(seen.pattern.int_value) == case_index))) {
                     duplicate = true;
                     break;
                 }
@@ -23855,7 +23897,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                         (!subject_is_error_kind &&
                          outer_pattern->variant_index != subject->variant_index))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                    const u32 case_index = static_cast<u32>(outer_pattern->int_value);
+                    const auto case_index = low32_bits(outer_pattern->int_value);
                     if (case_index >= HirVariant::kMaxCases)
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                     if (seen_unguarded_variant_cases[case_index])
@@ -23934,7 +23976,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                             if (inner_pattern->variant_index != inner_subject->variant_index)
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       inner_arm.span);
-                            const u32 case_index = static_cast<u32>(inner_pattern->int_value);
+                            const auto case_index = low32_bits(inner_pattern->int_value);
                             if (case_index >= HirVariant::kMaxCases)
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       inner_arm.span);
@@ -24104,7 +24146,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                             return frontend_error(FrontendError::TooManyItems, arm.span);
                         continue;
                     }
-                    const u32 case_index = static_cast<u32>(pattern.int_value);
+                    const auto case_index = low32_bits(pattern.int_value);
                     if (case_index >= HirVariant::kMaxCases)
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                     if (seen_unguarded_variant_cases[case_index])
@@ -24319,7 +24361,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             HirExpr finished{};
             finished.kind = HirExprKind::IntLit;
             finished.type = HirTypeKind::I32;
-            finished.int_value = static_cast<u8>(WsVerdict::Drop);
+            finished.int_value = std::to_underlying(WsVerdict::Drop);
             auto sequenced =
                 ws_lifecycle_sequence(*hook.route, value.value(), finished, body->span);
             if (!sequenced) return core::make_unexpected(sequenced.error());
@@ -27036,7 +27078,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                                             slot.int_range);
                     if (!slot_shape) return core::make_unexpected(slot_shape.error());
                     slot.shape_index = slot_shape.value();
-                    slot.int_value = static_cast<i32>(ni);
+                    slot.int_value = range_int{ni}.value();
                     slot.lhs = const_cast<HirExpr*>(tuple_value);
                     slot.span = bstmt.span;
                     HirLocal local{};
@@ -27763,7 +27805,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     if (outer_pattern->kind == HirExprKind::VariantCase) {
                         if (outer_pattern->variant_index != subject->variant_index)
                             return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-                        const u32 case_index = static_cast<u32>(outer_pattern->int_value);
+                        const auto case_index = low32_bits(outer_pattern->int_value);
                         if (case_index >= HirVariant::kMaxCases ||
                             seen_unguarded_variant_cases[case_index])
                             return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
@@ -27847,8 +27889,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 if (inner_pattern->variant_index != inner_subject->variant_index)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           inner_arm.span);
-                                const u32 inner_case_index =
-                                    static_cast<u32>(inner_pattern->int_value);
+                                const auto inner_case_index = low32_bits(inner_pattern->int_value);
                                 if (inner_case_index >= HirVariant::kMaxCases ||
                                     inner_seen_variant_cases[inner_case_index])
                                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -27993,7 +28034,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                     if (pattern->kind == HirExprKind::VariantCase) {
                         if (pattern->variant_index != subject->variant_index)
                             return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
-                        const u32 case_index = static_cast<u32>(pattern->int_value);
+                        const auto case_index = low32_bits(pattern->int_value);
                         if (case_index >= HirVariant::kMaxCases ||
                             seen_unguarded_variant_cases[case_index])
                             return frontend_error(FrontendError::UnsupportedSyntax, ast_arm.span);
@@ -28454,8 +28495,7 @@ static FrontendResult<u32> analyze_for_stmt(const AstStatement& stmt,
                                 if (inner_pattern->variant_index != inner_subject->variant_index)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           inner_ast_arm.span);
-                                const u32 inner_case_index =
-                                    static_cast<u32>(inner_pattern->int_value);
+                                const auto inner_case_index = low32_bits(inner_pattern->int_value);
                                 if (inner_case_index >= HirVariant::kMaxCases ||
                                     inner_seen_variant_cases[inner_case_index])
                                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -29216,7 +29256,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (slot == kRouteMethodAny || slot >= kStrictLocalResponseMethodSlots ||
             pre_route_slots_seen[slot] || item.pre_route.policy_id == 0 ||
             item.pre_route.policy_id != file.pre_route_policy_ids[slot] ||
-            !concrete_ast_method_matches(item.pre_route.method, static_cast<u8>(slot)))
+            !concrete_ast_method_matches(item.pre_route.method,
+                                         bounded_remainder<256>(slot).to<u8>()))
             return frontend_error(FrontendError::UnsupportedSyntax, item.pre_route.span);
         const auto& policy = file.strict_local_response_policies[item.pre_route.policy_id - 1];
         if (slot == kRouteMethodHead &&
@@ -29332,7 +29373,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         mod.has_listener = true;
         mod.listener.span = item.listen.span;
         mod.listener.address = item.listen.address;
-        mod.listener.port = static_cast<u16>(item.listen.port);
+        mod.listener.port = bounded_remainder<65536>(item.listen.port).to<u16>();
         mod.listener.ipv4_host = item.listen.ipv4_host;
     }
 
@@ -29476,7 +29517,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
         HirCacheDecl decl{};
         decl.span = item.state.span;
         decl.name = item.state.name;
-        decl.capacity = static_cast<u32>(init->field_inits[0].value->int_value);
+        decl.capacity = range_int{init->field_inits[0].value->int_value}
+                            .max(range_constant<0>())
+                            .min(range_constant<0xffffffffLL>())
+                            .to<unsigned>();
         if (!mod.caches.push(decl))
             return frontend_error(FrontendError::TooManyItems, item.state.span);
     }
@@ -29508,7 +29552,10 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // directly with RouteConfig::upstreams[] slots — the runtime
         // dispatch does `if (upstream_id < cfg->upstream_count)`
         // without adjustment.
-        up.id = static_cast<u16>(mod.upstreams.len);
+        range_int<0, 65536> upstream_id;
+        if (!upstream_id.try_set(mod.upstreams.len))
+            return frontend_error(FrontendError::TooManyItems, item.upstream.span);
+        up.id = upstream_id.to<u16>();
         // Split on the last colon for both individual addresses and backend lists.
         auto split_host_port = [](Str lit, Str& host, range_int<0, 65536>& port_value) {
             auto first = lit.len;
@@ -29612,7 +29659,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                 if (valid_name) {
                     up.dns_host = host_part;
                     up.has_address = true;
-                    up.port = static_cast<u16>(port_value);
+                    up.port = bounded_remainder<65536>(port_value).to<u16>();
                 } else {
                     // Keep the detail informative when host_part is
                     // empty (`":8080"` in at-form, `{ host: "" }` in dict
@@ -29629,7 +29676,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             } else {
                 up.has_address = true;
                 up.ip = ip;
-                up.port = static_cast<u16>(port_value);
+                up.port = bounded_remainder<65536>(port_value).to<u16>();
             }
         }
         // Active health-check config (parser already validated path/interval
@@ -33104,7 +33151,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             timer_route_view->span = item.timer.span;
             timer_route_view->body_span = item.timer.body_span;
             timer_route_view->path = item.timer.name;  // timer name (not an HTTP path)
-            timer_route_view->method = static_cast<u8>(TokenType::KwGet);
+            timer_route_view->method = std::to_underlying(TokenType::KwGet);
             for (u32 si = 0; si < item.timer.statements.len; si++) {
                 if (!timer_route_view->statements.push(item.timer.statements[si]))
                     return frontend_error(FrontendError::TooManyItems, item.timer.span);
@@ -33123,7 +33170,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
             ::new (static_cast<void*>(&route)) HirRoute{};
             route.span = item.timer.span;
             route.path = item.timer.name;
-            route.method = route_method_key_from_token(static_cast<u8>(TokenType::KwGet));
+            route.method = route_method_key_from_token(std::to_underlying(TokenType::KwGet));
             route.is_timer = true;
             route.timer_interval_ms = item.timer.interval_ms;
             route.timer_one_shot = item.timer.one_shot;
@@ -33263,10 +33310,13 @@ static FrontendResult<HirModule*> analyze_file_internal(
             guard.fail_kind = HirGuard::FailKind::Term;
             guard.fail_term.kind = HirTerminatorKind::ReturnStatus;
             guard.fail_term.source_kind = HirTerminatorSourceKind::Literal;
-            guard.fail_term.status_code = static_cast<i32>(step.else_status);
-            guard.fail_term.span = step.span;
             if (step.else_status < 100 || step.else_status > 999)
                 return frontend_error(FrontendError::InvalidStatusCode, step.span);
+            guard.fail_term.status_code = range_int{step.else_status}
+                                              .max(range_constant<100>())
+                                              .min(range_constant<999>())
+                                              .to<int>();
+            guard.fail_term.span = step.span;
             if (!route.guards.push(guard))
                 return frontend_error(FrontendError::TooManyItems, step.span);
             return {};
@@ -33919,7 +33969,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                                                 slot.int_range);
                         if (!slot_shape) return core::make_unexpected(slot_shape.error());
                         slot.shape_index = slot_shape.value();
-                        slot.int_value = static_cast<i32>(ni);
+                        slot.int_value = range_int{ni}.value();
                         slot.lhs = const_cast<HirExpr*>(carrier_value);
                         slot.span = stmt.span;
                         HirLocal local{};
@@ -34576,7 +34626,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return true;
                 if (route.method == kRouteMethodGet &&
                     term.forward_request_policy_id ==
-                        static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
+                        std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
                     forward_response_buffering_uses_content_length_machinery(
                         term.forward_response_buffering) &&
                     response_read_timeout_seconds_valid(term.forward_response_read_timeout_seconds))
@@ -34615,7 +34665,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                             term.forward_request_policy_id) ||
                         (route.method == kRouteMethodGet &&
                          term.forward_request_policy_id ==
-                             static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab)));
+                             std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab)));
             };
             auto canonical_redirect = [&](const HirTerminator& term) {
                 return term.kind == HirTerminatorKind::Redirect &&
@@ -34655,7 +34705,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                        direct.forward_request_policy_id) ||
                    (route.method == kRouteMethodGet &&
                     direct.forward_request_policy_id ==
-                        static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab)))));
+                        std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab)))));
             const HirExpr& cond = route.control.cond;
             auto expression_is_owned = [&](const HirExpr* expression) {
                 if (expression == nullptr) return false;
@@ -34689,7 +34739,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                        term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
                        term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
                        !term.commit_response_mutations &&
-                       term.forward_request_policy_id == static_cast<u16>(policy) &&
+                       term.forward_request_policy_id == std::to_underlying(policy) &&
                        term.forward_response_read_timeout_seconds != 0 &&
                        response_read_timeout_seconds_valid(
                            term.forward_response_read_timeout_seconds) &&
@@ -34703,7 +34753,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                                   (complete_content_length_request_policy_is_admitted(
                                        term.forward_request_policy_id) ||
                                    term.forward_request_policy_id ==
-                                       static_cast<u16>(
+                                       std::to_underlying(
                                            RequestPolicyId::Http11FixedTrimSpPreserveHtab)) &&
                                   term.forward_response_policy_id != 0 &&
                                   term.forward_response_policy_id <= mod.response_policies.len &&

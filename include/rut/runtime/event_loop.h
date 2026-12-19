@@ -125,7 +125,8 @@ public:
             selected = select_consistent_hash(
                 spec, addresses, weights, snapshot.count, address_count.at(kMask));
         } else if (snapshot.count > 1) {
-            auto& cursor = live_dns_cursor[static_cast<i32>(spec.site) - 1];
+            auto& cursor = live_dns_cursor
+                [(range_int{spec.site} - range_constant<1>()).max(range_constant<0>()).index()];
             const auto chosen = bounded_remainder(cursor, address_count);
             selected = chosen.template to<decltype(selected)>();
             const auto next =
@@ -900,7 +901,7 @@ public:
         if (!cfg || timer_index >= cfg->timer_count || delay_ms == 0 ||
             cancelled_timers[timer_index] ||
             (cfg->timers[timer_index].shard >= 0 &&
-             static_cast<u32>(cfg->timers[timer_index].shard) != self().shard_id))
+             range_int{cfg->timers[timer_index].shard} != self().shard_id))
             return {};
         if constexpr (requires { self().is_draining(); })
             if (self().is_draining()) return {};
@@ -1027,8 +1028,10 @@ public:
             loop.sync_timer_control();
             const auto handle = loop.dynamic_timers.from_token(token, loop.shard_id);
             if (cancel) return loop.cancel_dynamic_timer(handle);
-            if (delay <= 0 || delay > range_constant<UINT32_MAX>().value()) return false;
-            return loop.reschedule_dynamic_timer(handle, static_cast<u32>(delay));
+            range_int<1, __int128_t{UINT32_MAX} + 1> interval;
+            if (!interval.try_set(delay)) return false;
+            return loop.reschedule_dynamic_timer(handle,
+                                                 interval.to<RouteConfig::NativeTimerInterval>());
         };
         return result;
     }
@@ -1055,7 +1058,7 @@ public:
                 continue;
             }
             if (entry.shard >= 0) {
-                const auto target = static_cast<u32>(entry.shard);
+                const auto target = range_int{entry.shard}.max(range_constant<0>()).to<unsigned>();
                 if (timer_dispatch ? target >= timer_dispatch->shard_count
                                    : target != self().shard_id)
                     continue;
@@ -1070,7 +1073,7 @@ public:
                     generation,
                     0,
                     i};
-                if (entry.shard < 0 || static_cast<u32>(entry.shard) == self().shard_id) {
+                if (entry.shard < 0 || range_int{entry.shard} == self().shard_id) {
                     if (local_timer_pending[i]) {
                         record_background_timer(BackgroundTimerEvent::Coalesced);
                     } else if (ready_timers.push(message)) {
@@ -1551,7 +1554,7 @@ public:
         for (u32 i = 0; i < capacity; i++) {
             conns[i].reset();
             conns[i].id = i;
-            conns[i].shard_id = static_cast<u8>(id);
+            conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
             free_stack[i] = checked_connection_slot(i, capacity);
             pending_free[i] = range_constant<0>();
         }
@@ -1979,7 +1982,7 @@ public:
         if constexpr (requires { backend.forget_fd_interest(id); }) backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
-        conns[id].shard_id = static_cast<u8>(shard_id);
+        conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         conns[id].listener_context = this->listener_context;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].json_arena.backend.pool = &pool;
@@ -2255,7 +2258,7 @@ public:
                 // ev.result carries timerfd tick count — may be >1 if loop stalled.
                 // Advance timer wheel once per accumulated tick to avoid skipping expirations.
                 i32 ticks = ev.result > 0 ? ev.result : 1;
-                const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
+                const auto max_ticks = range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;  // clamp to wheel size
                 for (i32 t = 0; t < ticks; t++) {
                     timer.advance([this](Connection* c) {

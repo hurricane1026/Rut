@@ -220,7 +220,7 @@ static_assert(kMaxExactLocalReturnPathLen == kMaxExactPathViewLen);
 static_assert(kMaxAccessLogPathLen == kAccessLogSinkPathMax);
 
 constexpr bool proxy_pass_uri_segment_byte_is_clean(char value) {
-    const u8 byte = static_cast<u8>(value);
+    const u8 byte = byte_value(value);
     return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
            (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~';
 }
@@ -478,14 +478,14 @@ bool proxy_buffering_has_inventory(const ProxyBuffering& buffering) {
                 proxy_hide_header_has_inventory(fresh_server.location.proxy_hide_header))
             return unsupported(buffering.span,
                                lit_str("proxy_buffering off metadata does not match its source"));
-        const u64 fresh_timeout_value_start64 =
-            (range_int{server.span.start} + range_int{fresh_timeout.value_span.start}).to_u64();
-        if (fresh_timeout_value_start64 > UINT32_MAX ||
+        const auto fresh_timeout_value_start =
+            range_int{server.span.start} + range_int{fresh_timeout.value_span.start};
+        decltype(Span::start) fresh_timeout_start = 0;
+        if (!fresh_timeout_value_start.to(&fresh_timeout_start) ||
             (range_int{fresh_timeout.value_span.end} - range_int{fresh_timeout.value_span.start}) !=
                 2u ||
-            trusted_source_at(source_base, static_cast<u32>(fresh_timeout_value_start64))[0] !=
-                '1' ||
-            trusted_source_at(source_base, static_cast<u32>(fresh_timeout_value_start64))[1] != 's')
+            trusted_source_at(source_base, fresh_timeout_start)[0] != '1' ||
+            trusted_source_at(source_base, fresh_timeout_start)[1] != 's')
             return unsupported(
                 fresh_timeout.value_span,
                 lit_str("proxy_buffering off requires literal proxy_read_timeout 1s"));
@@ -1281,7 +1281,7 @@ bool exact_local_return_path_is_clean(Str path);
 }
 
 bool local_return_body_byte_is_safe(char value) {
-    const u8 byte = static_cast<u8>(value);
+    const u8 byte = byte_value(value);
     return byte >= 0x21 && byte <= 0x7e && value != '"' && value != '\\' && value != '$' &&
            value != '#' && value != '{' && value != '}' && value != ';';
 }
@@ -1840,9 +1840,7 @@ public:
 
     [[nodiscard]] bool put_lit(const char* text, i64 len) { return put(Str{text, len}); }
 
-    bool put_cstr(const char* text) {
-        return put_lit(text, static_cast<u32>(__builtin_strlen(text)));
-    }
+    [[nodiscard]] bool put_cstr(const char* text) { return put(Str{text, __builtin_strlen(text)}); }
 
     bool put_u16(u16 value) {
         char digits[5];
@@ -1869,10 +1867,10 @@ public:
 
     bool put_ipv4_host(u32 address) {
         const u8 octets[4] = {
-            static_cast<u8>(address >> 24u),
-            static_cast<u8>(address >> 16u),
-            static_cast<u8>(address >> 8u),
-            static_cast<u8>(address),
+            bounded_remainder<256>(address >> 24u).to<u8>(),
+            bounded_remainder<256>(address >> 16u).to<u8>(),
+            bounded_remainder<256>(address >> 8u).to<u8>(),
+            bounded_remainder<256>(address).to<u8>(),
         };
         return put_ipv4(octets);
     }
@@ -2525,14 +2523,20 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
             auto timeout = validate_proxy_read_timeout(server);
             if (!timeout) return core::make_unexpected(timeout.error());
             timeout_seconds =
-                static_cast<u8>(server.location.proxy_read_timeout.milliseconds / 1000u);
+                bounded_remainder<256>(range_int{server.location.proxy_read_timeout.milliseconds}
+                                           .divided_by<1000>()
+                                           .to_u64())
+                    .to<u8>();
         }
     } else {
         auto timeout = validate_proxy_read_timeout(server);
         if (!timeout) return core::make_unexpected(timeout.error());
         timeout_seconds =
             timeout_present
-                ? static_cast<u8>(server.location.proxy_read_timeout.milliseconds / 1000u)
+                ? bounded_remainder<256>(range_int{server.location.proxy_read_timeout.milliseconds}
+                                             .divided_by<1000>()
+                                             .to_u64())
+                      .to<u8>()
                 : 60u;
         auto listener =
             validate_listener(server, proxy_location.value(), exact_absolute_redirect.value());
@@ -2590,9 +2594,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
             lit_str("proxy_buffering on requires the bounded timeout proxy profile"));
     RutSource output{};
     Writer writer(output);
-    auto put = [&](const char* text) {
-        return writer.put_lit(text, static_cast<u32>(__builtin_strlen(text)));
-    };
+    auto put = [&](const char* text) { return writer.put(Str{text, __builtin_strlen(text)}); };
     auto fail_overflow = [&]() -> FrontendResult<RutSource> {
         return out_of_memory(server.span, lit_str("generated RUT source is too large"));
     };

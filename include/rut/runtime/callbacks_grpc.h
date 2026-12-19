@@ -14,6 +14,7 @@
 #include "rut/runtime/upstream_pool.h"
 #include "rut/runtime/ws_h2.h"
 #include "rut/runtime/ws_handshake.h"
+#include <utility>
 
 namespace rut {
 using GrpcHeaderCount = range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1>;
@@ -310,13 +311,17 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
     if (loop->metrics) loop->metrics->on_grpc_complete(kStatus, kElapsed);
     auto& entry = x.log_entry;
     entry.timestamp_us = realtime_us();
-    entry.duration_us = kElapsed > 0xffffffffull ? 0xffffffffu : static_cast<u32>(kElapsed);
+    range_int<0, __int128_t{UINT32_MAX} + 1> duration;
+    entry.duration_us =
+        duration.try_set(kElapsed) ? duration.to<decltype(entry.duration_us)>() : UINT32_MAX;
     // No separate upstream latency sample: lifetime includes downstream backpressure.
+    range_int<0, __int128_t{UINT32_MAX} + 1> req_size;
     entry.req_size =
-        x.request_bytes > 0xffffffffull ? 0xffffffffu : static_cast<u32>(x.request_bytes);
-    entry.resp_size = x.staged_response_bytes > 0xffffffffull
-                          ? 0xffffffffu
-                          : static_cast<u32>(x.staged_response_bytes);
+        req_size.try_set(x.request_bytes) ? req_size.to<decltype(entry.req_size)>() : UINT32_MAX;
+    range_int<0, __int128_t{UINT32_MAX} + 1> resp_size;
+    entry.resp_size = resp_size.try_set(x.staged_response_bytes)
+                          ? resp_size.to<decltype(entry.resp_size)>()
+                          : UINT32_MAX;
     entry.grpc_status_plus_one = wrap_seq<ProtocolSeqTag>(kStatus).next().raw();
     if (loop->access_log && loop->live_access_log)
         loop->live_access_log->fail_protocol(EINVAL);
@@ -507,7 +512,7 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
                              value_len.to_u64());
         }
         x.response_mutation_bytes = kEnd.min(kStorageSize);
-        target.mode = static_cast<u8>(source.mode);
+        target.mode = std::to_underlying(source.mode);
     }
     return true;
 }
@@ -532,14 +537,14 @@ template <size_t N>
                                               ? storage + value_start.index()
                                               : storage + mutation.value_offset.index());
         const bool remove =
-            mutation.mode == static_cast<u8>(Connection::RespHeaderMutationMode::Remove);
+            mutation.mode == std::to_underlying(Connection::RespHeaderMutationMode::Remove);
         if (validate_response_header(name,
                                      mutation.name_len,
                                      remove ? "" : value,
                                      remove ? StrLength{} : StrLength{mutation.value_len}) !=
             HttpHeaderValidation::Ok)
             return false;
-        if (mutation.mode != static_cast<u8>(Connection::RespHeaderMutationMode::Add)) {
+        if (mutation.mode != std::to_underlying(Connection::RespHeaderMutationMode::Add)) {
             for (range_int<0, __int128_t{N} + 1> i; i < count->value();) {
                 range_int<0, N> slot;
                 if (!slot.try_set(i.value()))
@@ -1056,17 +1061,17 @@ template <typename Loop>
 void grpc_response_reset(void* ctx, Http2Conn& h, u32 sid, Http2Error error) {
     if (auto* x = grpc_find(h, sid);
         x && (!x->response_end || (x->websocket && !x->request_end_sent))) {
-        switch (static_cast<u32>(error)) {
-            case static_cast<u32>(Http2Error::Cancel):
+        switch (error) {
+            case Http2Error::Cancel:
                 x->failure = 1;
                 break;
-            case static_cast<u32>(Http2Error::RefusedStream):
+            case Http2Error::RefusedStream:
                 x->failure = 14;
                 break;
-            case static_cast<u32>(Http2Error::EnhanceYourCalm):
+            case Http2Error::EnhanceYourCalm:
                 x->failure = 8;
                 break;
-            case static_cast<u32>(Http2Error::InadequateSecurity):
+            case Http2Error::InadequateSecurity:
                 x->failure = 7;
                 break;
             default:
@@ -1644,7 +1649,8 @@ template <typename Loop>
             ? target.addr_count
             : select_forward_backend(
                   cfg, down.shard_id, down.forward_load_balance, uid, target.addr_count, now);
-    if (backend >= target.addr_count) return false;
+    range_int<0, 256> backend_idx;
+    if (backend >= target.addr_count || !backend_idx.try_set(backend)) return false;
     const ConnHandle down_handle = grpc_conn_handle_of(loop, down);
     if (!down_handle.valid()) return false;
     Connection* up = nullptr;
@@ -1744,7 +1750,7 @@ template <typename Loop>
         up->keep_alive = true;
         up->request_config.set_borrowed(cfg);
         up->upstream_idx = uid;
-        up->upstream_backend_idx = static_cast<u8>(backend);
+        up->upstream_backend_idx = backend_idx.to<u8>();
         up_h2->grpc.upstream = true;
         up_h2->grpc.connecting = true;
         grpc_begin_handshake(up_h2->grpc, now);
@@ -1889,7 +1895,7 @@ template <typename Loop>
     if (!kWebsocket && loop->metrics) loop->metrics->on_grpc_start();
     auto& entry = x->log_entry;
     entry.status = 200;
-    entry.method = static_cast<u8>(LogHttpMethod::Post);
+    entry.method = std::to_underlying(LogHttpMethod::Post);
     entry.shard_id = down.shard_id;
     entry.addr = down.peer_addr;
     entry.target_state = AccessLogTargetState::Unavailable;

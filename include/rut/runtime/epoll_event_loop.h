@@ -29,6 +29,7 @@
 #include "rut/runtime/upstream_pool.h"
 #include "rut/runtime/yield_heap.h"
 #include <atomic>
+#include <utility>
 
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -48,10 +49,13 @@ static constexpr u32 kMaxConns = kDefaultConnectionCapacity;
 [[nodiscard]] inline u64 monotonic_ns() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
+    range_int<0> sec;
+    range_int<0> nsec;
+    if (!sec.try_set(ts.tv_sec) || !nsec.try_set(ts.tv_nsec)) return UINT64_MAX;
     u64 seconds = 0;
-    if (mul_overflow(static_cast<u64>(ts.tv_sec), u64{1'000'000'000}, &seconds)) return UINT64_MAX;
+    if (mul_overflow(sec.to_u64(), u64{1'000'000'000}, &seconds)) return UINT64_MAX;
     u64 result = 0;
-    if (add_overflow(seconds, static_cast<u64>(ts.tv_nsec), &result)) return UINT64_MAX;
+    if (add_overflow(seconds, nsec.to_u64(), &result)) return UINT64_MAX;
     return result;
 }
 
@@ -280,7 +284,7 @@ public:
         for (u32 i = 0; i < capacity; i++) {
             conns[i].reset();
             conns[i].id = i;
-            conns[i].shard_id = static_cast<u8>(id);
+            conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
             free_stack[i] = checked_connection_slot(i, capacity);
         }
         free_top = capacity;
@@ -733,7 +737,7 @@ public:
         backend.forget_fd_interest(id);
         conns[id].reset();
         conns[id].id = id;
-        conns[id].shard_id = static_cast<u8>(shard_id);
+        conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         conns[id].listener_context = this->listener_context;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
         conns[id].json_arena.backend.pool = &pool;
@@ -807,7 +811,7 @@ public:
                c.protocol == ConnProtocol::Http11 && c.response_policy_id == 0 &&
                c.resp_body_mode == BodyMode::ContentLength &&
                c.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
-               c.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+               c.req_method == std::to_underlying(LogHttpMethod::Get) &&
                c.req_body_mode == BodyMode::None && c.req_body_remaining == 0 &&
                !c.request_body_fully_buffered && !c.req_body_streamed &&
                c.request_upload_complete && c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
@@ -866,7 +870,7 @@ public:
             int fds[2];
             if (::pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) return false;
             if (::fcntl(fds[1], F_SETPIPE_SZ, kResponseSpliceChunkSize) <
-                static_cast<i32>(kResponseSpliceChunkSize)) {
+                range_int{kResponseSpliceChunkSize}.value()) {
                 ::close(fds[0]);
                 ::close(fds[1]);
                 return false;
@@ -1323,10 +1327,10 @@ public:
                 break;
             case IoEventType::Timeout: {
                 i32 ticks = ev.result > 0 ? ev.result : 1;
-                const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
+                const auto max_ticks = range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;
                 const bool catchup_reaches_probe_timeout =
-                    ticks > 1 && ticks >= static_cast<i32>(upstream_timeout);
+                    ticks > 1 && ticks >= range_int{upstream_timeout}.value();
                 // A Timeout makes due health checks eligible, but the sweep must run
                 // only after every event from this backend.wait() batch has drained.
                 // Earlier I/O completions in the same batch can free a probe slot
@@ -1423,7 +1427,9 @@ public:
                 // (1s-granular) — bounds dead-socket accumulation for endpoints that
                 // never get another request to trigger take_idle's probe.
                 if (upstream)
-                    upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
+                    upstream->sweep(
+                        bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                        keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);

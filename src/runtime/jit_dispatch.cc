@@ -1,5 +1,7 @@
 #include "rut/runtime/jit_dispatch.h"
 
+#include <utility>
+
 namespace rut {
 namespace {
 
@@ -15,7 +17,8 @@ consteval bool completion_contract_matches() {
         const bool event_wait = arms.primary != YieldArm::None && arms.primary != YieldArm::Timer;
         bool saw_primary = false;
         bool saw_secondary = false;
-        for (unsigned i = 0; i <= static_cast<unsigned>(IoEventType::Count); ++i) {
+        constexpr unsigned kEventCount = std::to_underlying(IoEventType::Count);
+        for (unsigned i = 0; i <= kEventCount; ++i) {
             const auto event = static_cast<IoEventType>(i);
             const auto tag = yield_kind_from_event(event);
             const auto completion = jit::yield_contract(tag, 1);

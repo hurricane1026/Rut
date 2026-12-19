@@ -131,9 +131,11 @@ bool password_hash(Str password, char* output, u32 capacity, u32& output_len) {
     return detail::password_hash_random(
         password, output, capacity, output_len, [](u8* bytes, u32 count) -> i32 {
 #ifdef __linux__
-            return static_cast<i32>(getrandom(bytes, count, GRND_NONBLOCK));
+            int written = -1;
+            return range_int{getrandom(bytes, count, GRND_NONBLOCK)}.to(&written) ? written : -1;
 #else
-            return getentropy(bytes, count) == 0 ? static_cast<i32>(count) : -1;
+            int result = -1;
+            return getentropy(bytes, count) == 0 && range_int{count}.to(&result) ? result : -1;
 #endif
         });
 }

@@ -139,8 +139,8 @@ inline u8 wait_event_kind_default_arm_mask(WaitEventKind kind, u32 payload = 0) 
         case WaitEventKind::Timer:
             return kWaitEventArmTimer;
         case WaitEventKind::Any:
-            return static_cast<u8>(kWaitEventArmRecv |
-                                   (payload != 0 ? kWaitEventArmTimer : kWaitEventArmNone));
+            return payload != 0 ? range_constant<kWaitEventArmRecv | kWaitEventArmTimer>().to<u8>()
+                                : range_constant<kWaitEventArmRecv>().to<u8>();
         case WaitEventKind::Recv:
             return kWaitEventArmRecv;
         case WaitEventKind::Send:
@@ -956,7 +956,9 @@ struct AstFile {
                 return (id + range_constant<1>()).to<u16>();
         }
         if (!response_policies.push(policy)) return 0;
-        return static_cast<u16>(response_policies.len);
+        range_int<0, __int128_t{kMaxResponsePolicies} + 1> count;
+        if (!count.try_set(response_policies.len)) return 0;
+        return count.to<u16>();
     }
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy) {
@@ -967,7 +969,9 @@ struct AstFile {
                 return (id + range_constant<1>()).to<u16>();
         }
         if (!failure_policies.push(policy)) return 0;
-        return static_cast<u16>(failure_policies.len);
+        range_int<0, __int128_t{kMaxForwardFailurePolicies} + 1> count;
+        if (!count.try_set(failure_policies.len)) return 0;
+        return count.to<u16>();
     }
 
     bool add_failure_policy_body(const u8* bytes, u32 len, Str& out) {
@@ -1082,7 +1086,9 @@ private:
                 return 0;
         }
         if (!strict_local_response_policies.push(policy)) return 0;
-        return static_cast<u16>(strict_local_response_policies.len);
+        range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> count;
+        if (!count.try_set(strict_local_response_policies.len)) return 0;
+        return count.to<u16>();
     }
 
 public:
@@ -1147,7 +1153,9 @@ public:
                 return 0;
         }
         if (!redirect_policies.push(policy)) return 0;
-        return static_cast<u16>(redirect_policies.len);
+        range_int<0, __int128_t{kMaxRedirectPolicies} + 1> count;
+        if (!count.try_set(redirect_policies.len)) return 0;
+        return count.to<u16>();
     }
 
 private:

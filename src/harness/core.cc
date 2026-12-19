@@ -1,6 +1,7 @@
 #include "rut/harness/core.h"
 
 #include "rut/common/range_int.h"
+#include <utility>
 
 namespace rut::harness {
 namespace {
@@ -19,9 +20,9 @@ HarnessResult validate_spec(const HarnessSpec& spec) {
     HarnessResult result{};
     result.phase = Phase::Prepare;
 
-    const u64 kKnownBits = static_cast<u8>(Capability::Count) == 64
+    const u64 kKnownBits = std::to_underlying(Capability::Count) == 64
                                ? ~u64{0}
-                               : (u64{1} << static_cast<u8>(Capability::Count)) - 1;
+                               : (u64{1} << std::to_underlying(Capability::Count)) - 1;
     if ((spec.required_capabilities.bits & ~kKnownBits) != 0 ||
         (spec.environment_capabilities.bits & ~kKnownBits) != 0) {
         copy_harness_detail(result.detail, "unknown capability bit");
@@ -123,8 +124,8 @@ const char* capability_name(Capability capability) {
         "scripted-faults",
         "syscall-faults",
     };
-    const u8 kIndex = static_cast<u8>(capability);
-    if (kIndex >= static_cast<u8>(Capability::Count)) return "unknown";
+    const u8 kIndex = std::to_underlying(capability);
+    if (kIndex >= std::to_underlying(Capability::Count)) return "unknown";
     return kNames[kIndex];
 }
 

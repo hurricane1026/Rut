@@ -45,9 +45,10 @@ void report(const char* filename, rut::Span span, rut::Str detail, const char* f
                                 span.line == 0u ? 1u : span.line,
                                 span.col == 0u ? 1u : span.col);
     if (length > 0) {
-        const size_t bounded = static_cast<size_t>(length) < sizeof(coordinates)
-                                   ? static_cast<size_t>(length)
-                                   : sizeof(coordinates) - 1u;
+        const size_t bounded = rut::range_int{length}
+                                   .max(rut::range_constant<0>())
+                                   .min(rut::range_constant<sizeof(coordinates) - 1u>())
+                                   .to_u64();
         if (!write_all(STDERR_FILENO, coordinates, bounded)) return;
     }
     if (detail.ptr != nullptr && detail.len.value() != 0) {
@@ -84,7 +85,8 @@ bool read_input(const char* filename, char** output, size_t* length, const char*
         close(fd);
         return false;
     }
-    if (before.st_size < 0 || static_cast<uintmax_t>(before.st_size) > kMaxInputBytes) {
+    if (before.st_size < 0 ||
+        rut::range_int{before.st_size}.max(rut::range_constant<0>()).to_u64() > kMaxInputBytes) {
         *error = "input exceeds the 1 MiB limit";
         close(fd);
         return false;
@@ -180,7 +182,7 @@ int main(int argc, char** argv) {
     if (!read_input(argv[3], &input, &input_length, &read_error))
         return input_error(argv[3], read_error == nullptr ? "input read failed" : read_error);
 
-    const rut::Str source{input, static_cast<rut::u32>(input_length)};
+    const rut::Str source{input, input_length};
     rut::Str output{};
     bool converted = false;
     rut::nginx::RutSource server_output{};

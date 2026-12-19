@@ -249,7 +249,7 @@ bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
                      sizeof(msg),
                      "jit: regex compilation failed for %s pattern `%.*s`: %s",
                      slot->symbol,
-                     static_cast<int>(pattern_len),
+                     range_int{pattern_len}.min(range_constant<0x7fffffff>()).to<int>(),
                      pattern,
                      regex_error ? regex_error : "unknown error");
             log_error(msg, nullptr);
@@ -260,9 +260,7 @@ bool JitEngine::prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count) {
         LLVMTypeRef i64_ty = LLVMInt64TypeInContext(llvm_ctx);
         LLVMTypeRef ptr_ty = LLVMPointerTypeInContext(llvm_ctx, 0);
         LLVMValueRef db_addr = LLVMConstIntToPtr(
-            LLVMConstInt(
-                i64_ty, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(slot->db)), 0),
-            ptr_ty);
+            LLVMConstInt(i64_ty, reinterpret_cast<uintptr_t>(slot->db), 0), ptr_ty);
         LLVMSetInitializer(db_global, db_addr);
         LLVMSetGlobalConstant(db_global, 1);
         LLVMSetLinkage(db_global, LLVMPrivateLinkage);

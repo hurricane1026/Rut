@@ -250,21 +250,26 @@ struct Writer {
                 RUT_TRAP("JSON writer progression exceeds signed extent");
         }
     }
+    void put_byte(u8 b) {
+        char c = 0;
+        __builtin_memcpy(&c, &b, 1);
+        put(c);
+    }
     void utf8(CodePoint cp) {
         if (cp < 0x80)
-            put(static_cast<char>(cp));
+            put_byte(bounded_remainder<128>(cp).to<u8>());
         else if (cp < 0x800) {
-            put(static_cast<char>(0xc0 | (cp >> 6)));
-            put(static_cast<char>(0x80 | (cp & 63)));
+            put_byte(bounded_remainder<256>(0xc0u | (cp >> 6)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         } else if (cp < 0x10000) {
-            put(static_cast<char>(0xe0 | (cp >> 12)));
-            put(static_cast<char>(0x80 | ((cp >> 6) & 63)));
-            put(static_cast<char>(0x80 | (cp & 63)));
+            put_byte(bounded_remainder<256>(0xe0u | (cp >> 12)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         } else {
-            put(static_cast<char>(0xf0 | (cp >> 18)));
-            put(static_cast<char>(0x80 | ((cp >> 12) & 63)));
-            put(static_cast<char>(0x80 | ((cp >> 6) & 63)));
-            put(static_cast<char>(0x80 | (cp & 63)));
+            put_byte(bounded_remainder<256>(0xf0u | (cp >> 18)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | ((cp >> 12) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         }
     }
 };
@@ -453,7 +458,7 @@ inline bool quote(Str s, Writer& out) {
         if (!detail::scalar_cursor(s, p, &cp)) return false;
         if (cp == '"' || cp == '\\') {
             out.put('\\');
-            out.put(static_cast<char>(cp));
+            out.put_byte(bounded_remainder<128>(cp).to<u8>());
         } else if (cp < 32) {
             constexpr char digits[] = "0123456789abcdef";
             out.text(lit_str("\\u00"));

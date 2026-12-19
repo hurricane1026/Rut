@@ -44,7 +44,7 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
         copy_harness_detail(result.detail, "source target is unreadable");
         return result;
     }
-    if (static_cast<u64>(st.st_size) > harness.limits.max_source_bytes) {
+    if (range_int{st.st_size}.max(range_constant<0>()).to_u64() > harness.limits.max_source_bytes) {
         result.outcome = Outcome::Failed;
         result.cleanup = CleanupOutcome::Clean;
         result.has_reached_limit = true;

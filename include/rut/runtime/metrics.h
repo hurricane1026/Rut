@@ -4,6 +4,7 @@
 #include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/rate_limit.h"
+#include <utility>
 
 namespace rut {
 
@@ -98,18 +99,20 @@ struct ShardMetrics {
     LatencyHistogram grpc_latency;
 
     // Timer updates and cross-thread scrapes use relaxed atomic accesses.
-    static constexpr u32 kBackgroundTimerEventCount = static_cast<u32>(BackgroundTimerEvent::Count);
+    static constexpr i64 kBackgroundTimerEventCount =
+        range_int{std::to_underlying(BackgroundTimerEvent::Count)}.value();
     i64 background_timer_events[kBackgroundTimerEventCount];
 
     i64 background_timer_count(BackgroundTimerEvent event) const {
-        return __atomic_load_n(&background_timer_events[static_cast<u32>(event)], __ATOMIC_RELAXED);
+        return __atomic_load_n(&background_timer_events[std::to_underlying(event)],
+                               __ATOMIC_RELAXED);
     }
 
     void on_background_timer(BackgroundTimerEvent event) {
         const i64 count = background_timer_count(event);
         if (count < INT64_MAX)
             __atomic_store_n(
-                &background_timer_events[static_cast<u32>(event)], count + 1, __ATOMIC_RELAXED);
+                &background_timer_events[std::to_underlying(event)], count + 1, __ATOMIC_RELAXED);
     }
 
     // --- Connection metrics ---
@@ -254,7 +257,7 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
                     &agg.rate_limit_rules_rejected_by_scope_reason[scope][reason],
                     s.rate_limit_rules_rejected_by_scope_reason[scope][reason]);
         }
-        for (u32 event = 0; event < ShardMetrics::kBackgroundTimerEventCount; ++event) {
+        for (i64 event = 0; event < ShardMetrics::kBackgroundTimerEventCount; ++event) {
             i64 sum = 0;
             const i64 count = s.background_timer_count(static_cast<BackgroundTimerEvent>(event));
             agg.background_timer_events[event] =

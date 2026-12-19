@@ -423,7 +423,7 @@ jobs:
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-22 \
             --require-arithmetic-proofs --arithmetic-proof-base "$ARITHMETIC_PROOF_MIGRATION_BASE" \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
-            --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --cast-inventory explicit-casts.txt \
+            --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \
             --diagnostic-inventory integer-policy-diagnostics.txt \
             --signed-buffer-inventory unsigned-buffer-arithmetic.jsonl \

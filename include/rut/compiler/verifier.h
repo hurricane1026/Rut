@@ -15,6 +15,7 @@
 #include "rut/jit/yield_contract.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/route_method.h"
+#include <utility>
 
 namespace rut {
 namespace rir {
@@ -597,7 +598,8 @@ constexpr u8 verify_yield_default_arm_mask(u8 kind, u32 payload) {
         case jit::YieldKind::Timer:
             return 1u << 0;
         case jit::YieldKind::Any:
-            return static_cast<u8>((1u << 1) | (payload != 0 ? (1u << 0) : 0));
+            return payload != 0 ? range_constant<(1u << 1) | (1u << 0)>().to<u8>()
+                                : range_constant<1u << 1>().to<u8>();
         case jit::YieldKind::Recv:
             return 1u << 1;
         case jit::YieldKind::Send:
@@ -833,14 +835,18 @@ inline bool verify_valid_block_target(const Function& fn, BlockId target) {
 
 inline u8 verify_yield_timer_kind(const Instruction& inst) {
     const i64 packed = inst.imm.i64_val;
-    u8 kind = static_cast<u8>((packed >> 48) & 0xffu);
-    if (kind == 0) kind = static_cast<u8>(jit::YieldKind::Timer);
+    range_int<0, 256> kind_byte;
+    if (!kind_byte.try_set((packed >> 48) & 0xff)) return 0;
+    u8 kind = kind_byte.to<u8>();
+    if (kind == 0) kind = std::to_underlying(jit::YieldKind::Timer);
     return kind;
 }
 
 inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     const i64 packed = inst.imm.i64_val;
-    return static_cast<u16>((packed >> 32) & 0xffffu);
+    range_int<0, 65536> state;
+    if (!state.try_set((packed >> 32) & 0xffff)) return 0;
+    return state.to<u16>();
 }
 
 namespace verifier_detail {
@@ -1085,7 +1091,9 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
             }
             node.kind = VerifyHandlerNodeKind::Yield;
             node.yield_kind = verify_yield_timer_kind(term);
-            node.yield_payload = static_cast<u32>(static_cast<u64>(term.imm.i64_val));
+            range_int<0, __int128_t{UINT32_MAX} + 1> payload;
+            if (!payload.try_set(term.imm.i64_val & 0xffffffffLL)) return false;
+            node.yield_payload = payload.to<decltype(node.yield_payload)>();
             node.next_state = verify_yield_timer_next_state(term);
             if (node.next_state != 0 && node.next_state <= fn->yield_count &&
                 fn->yield_arm_masks != nullptr) {
@@ -1303,12 +1311,17 @@ inline VerifyHandlerCheckResult verify_handler_runtime_states(
             return result;
         }
 
-        const u8 callback_mask = static_cast<u8>(
-            verify_runtime_callback_slot_mask(node.runtime.callback_slot) |
-            verify_runtime_callback_slot_mask(node.runtime.secondary_callback_slot));
+        const u64 kPrimaryCallbackMask =
+            verify_runtime_callback_slot_mask(node.runtime.callback_slot);
+        const u64 kSecondaryCallbackMask =
+            verify_runtime_callback_slot_mask(node.runtime.secondary_callback_slot);
+        const u8 callback_mask =
+            bounded_remainder<256>(kPrimaryCallbackMask | kSecondaryCallbackMask).to<u8>();
+        const u64 kPrimaryArmMask = verify_runtime_pending_op_arm_mask(node.runtime.pending_op);
+        const u64 kSecondaryArmMask =
+            verify_runtime_pending_op_arm_mask(node.runtime.secondary_pending_op);
         const u8 pending_arm_mask =
-            static_cast<u8>(verify_runtime_pending_op_arm_mask(node.runtime.pending_op) |
-                            verify_runtime_pending_op_arm_mask(node.runtime.secondary_pending_op));
+            bounded_remainder<256>(kPrimaryArmMask | kSecondaryArmMask).to<u8>();
         if (callback_mask == 0 || pending_arm_mask == 0 ||
             node.runtime.callback_slot != verify_callback_for_arm(node.runtime.pending_op) ||
             node.runtime.secondary_callback_slot !=
@@ -1699,7 +1712,7 @@ inline void format_verify_result(PrintBuf& buf, const VerifyResult& result) {
     }
 
     if (result.issue.code == VerifyIssueCode::InvalidYieldRuntimeProtocol) {
-        const u8 kind = static_cast<u8>(result.issue.target_index);
+        const u8 kind = bounded_remainder<256>(result.issue.target_index).to<u8>();
         const u32 payload = result.issue.detail_index;
         const VerifyRuntimeProtocolCheck runtime_check =
             VerifyRuntimeProtocolModel::check_yield(kind, payload);

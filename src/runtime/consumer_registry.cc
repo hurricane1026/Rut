@@ -476,7 +476,7 @@ static bool authenticate(json::Document& document,
         if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec <= 0 || now.tv_nsec < 0 ||
             now.tv_nsec >= 1000000000)
             return false;
-        now_seconds = static_cast<i64>(now.tv_sec);
+        now_seconds = range_int{now.tv_sec}.value();
     }
     if (registry.has_windows && now_seconds <= 0) return false;
     if (!presented.ptr || presented.len.value() <= 0) return false;

@@ -13,6 +13,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/route_method.h"
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace rut {
@@ -111,7 +112,7 @@ static bool response_read_deadline_request_policy_is_admitted_for_term(const Mir
         return true;
     if (function.method == kRouteMethodGet &&
         term.forward_request_policy_id ==
-            static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
+            std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
         forward_response_buffering_uses_content_length_machinery(term.forward_response_buffering) &&
         response_read_timeout_seconds_valid(term.forward_response_read_timeout_seconds))
         return true;
@@ -135,7 +136,7 @@ static bool complete_content_length_request_policy_is_admitted_for_term(const Mi
     return complete_content_length_request_policy_is_admitted(term.forward_request_policy_id) ||
            (function.method == kRouteMethodGet &&
             term.forward_request_policy_id ==
-                static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab));
+                std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab));
 }
 
 // HIR -> MIR trust boundary. Inspect the fully built MIR rather than trusting
@@ -212,7 +213,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
                    term.upstream_index < module.upstreams.len && !term.has_forward_path() &&
                    term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
                    term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
-                   term.forward_request_policy_id == static_cast<u16>(policy) &&
+                   term.forward_request_policy_id == std::to_underlying(policy) &&
                    response_read_timeout_seconds_valid(
                        term.forward_response_read_timeout_seconds) &&
                    (buffering == ForwardResponseBufferingMode::None
@@ -5110,10 +5111,11 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             bool array_local_ready[HirRoute::kMaxLocals]{};
             auto set_step_ctx = [&](RouteStep* step,
                                     const ForLoopCtx& ctx) -> FrontendResult<void> {
-                if (step_contexts.size() >= kMaxForRouteSteps)
+                range_int<0, kMaxForRouteSteps> ctx_slot;
+                if (!ctx_slot.try_set(step_contexts.size()))
                     return frontend_error(FrontendError::TooManyItems, step->span);
                 step->has_ctx = true;
-                step->ctx_index = static_cast<u32>(step_contexts.size());
+                step->ctx_index = ctx_slot.to<decltype(step->ctx_index)>();
                 step_contexts.push_back(ctx);
                 return {};
             };

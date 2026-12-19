@@ -58,19 +58,19 @@ ebpf::RoutePlan classify(const rir::Function& fn, const rir::Module& module, boo
             return reject(Reason::UserComputation);
     if (end->operand_count == 0 || end->operand_count > 3) return reject(Reason::DynamicForward);
     i32 upstream = -1, request = 0, response = 0;
-    if (!constant(fn, end->operand(0), upstream) || upstream < 0 ||
-        static_cast<u32>(upstream) >= module.upstream_count ||
-        !module.upstreams[upstream].has_address ||
+    range_int<0, 0x10000> upstream_id, request_id, response_id;
+    if (!constant(fn, end->operand(0), upstream) || !upstream_id.try_set(upstream) ||
+        upstream_id.to_u64() >= module.upstream_count || !module.upstreams[upstream].has_address ||
         (end->operand_count > 1 && !constant(fn, end->operand(1), request)) ||
-        (end->operand_count > 2 && !constant(fn, end->operand(2), response)) || request < 0 ||
-        request > 0xffff || response < 0 || response > 0xffff)
+        (end->operand_count > 2 && !constant(fn, end->operand(2), response)) ||
+        !request_id.try_set(request) || !response_id.try_set(response))
         return reject(Reason::DynamicForward);
     if (module.upstreams[upstream].http2) return reject(Reason::Http2Upstream);
     plan.decision = ebpf::Decision::BodyCandidate;
     plan.reason = Reason::None;
-    plan.upstream_id = static_cast<u16>(upstream);
-    plan.request_policy_id = static_cast<u16>(request);
-    plan.response_policy_id = static_cast<u16>(response);
+    plan.upstream_id = upstream_id.to<u16>();
+    plan.request_policy_id = request_id.to<u16>();
+    plan.response_policy_id = response_id.to<u16>();
     return plan;
 }
 }  // namespace

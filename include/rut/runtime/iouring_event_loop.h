@@ -36,9 +36,11 @@
 #include "rut/runtime/upstream_concurrency.h"
 #include "rut/runtime/upstream_pool.h"
 #include <atomic>
+#include <utility>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
@@ -277,7 +279,8 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_relay_calls = 0;
     u64 study_cq_probes = 0;
     u64 study_cq_entries = 0;
-    u64 study_yield_types[static_cast<u32>(IoEventType::Count) + 1]{};
+    u64 study_yield_types[(range_int{std::to_underlying(IoEventType::Count)} + range_constant<1>())
+                              .value()]{};
     IoUringBackend backend;
     TimerWheel timer;
     u32 shard_id = 0;
@@ -1028,13 +1031,13 @@ public:
         }
         h2_pool.destroy();
         if (::getenv("RUT_STUDY_BODY_POOL_LOG"))
-            ::fprintf(
-                stderr,
-                "RUT_DIRECT_BODY_STUDY completed=%llu attempts=%llu progress=%llu full=%llu\n",
-                static_cast<unsigned long long>(study_completed_responses),
-                static_cast<unsigned long long>(study_direct_body_attempts),
-                static_cast<unsigned long long>(study_direct_body_progress),
-                static_cast<unsigned long long>(study_direct_body_full));
+            ::fprintf(stderr,
+                      "RUT_DIRECT_BODY_STUDY completed=%" PRIu64 " attempts=%" PRIu64
+                      " progress=%" PRIu64 " full=%" PRIu64 "\n",
+                      study_completed_responses,
+                      study_direct_body_attempts,
+                      study_direct_body_progress,
+                      study_direct_body_full);
         if (::getenv("RUT_STUDY_BODY_POOL_LOG"))
             ::fprintf(stderr,
                       "RUT_BULK_CACHE_STUDY enabled=%u peak_borrowed=%u peak_cached=%u borrowed=%u "
@@ -1320,7 +1323,7 @@ private:
         const bool bodyless_get_retained_policy =
             c.http1_prebuilt_deadline_profile ==
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-            c.http1_prebuilt_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+            c.http1_prebuilt_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
             c.http1_prebuilt_deadline_route_method == kRouteMethodGet &&
             bodyless_get_complete_content_length_request_policy_is_admitted(c.request_policy_id);
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
@@ -1365,7 +1368,7 @@ private:
         if (c.http1_prebuilt_response_layout == Http1PrebuiltResponseLayout::HeaderOnlyHead) {
             if (!response_read_deadline_profile_suppresses_head(
                     c.http1_prebuilt_deadline_profile) ||
-                c.http1_prebuilt_deadline_method != static_cast<u8>(LogHttpMethod::Head) ||
+                c.http1_prebuilt_deadline_method != std::to_underlying(LogHttpMethod::Head) ||
                 response.head_mode != ResponsePolicyHeadMode::SuppressBody ||
                 failure.head_mode != FailurePolicyHeadMode::SuppressBody ||
                 timeout.head_mode != FailurePolicyHeadMode::SuppressBody ||
@@ -1671,11 +1674,14 @@ private:
                        ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
                    forward_response_buffering_uses_content_length_machinery(
                        bundle.response_buffering) &&
-                   c.http1_prebuilt_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+                   c.http1_prebuilt_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
                    c.http1_prebuilt_deadline_route_method == kRouteMethodGet &&
-                   (c.upstream_retirement_target_owned & static_cast<u8>(~kUpstreamOpRecv)) == 0 &&
-                   (c.upstream_retirement_cancel_owned & static_cast<u8>(~kUpstreamOpRecv)) == 0 &&
-                   (c.upstream_retirement_cancel_retry & static_cast<u8>(~kUpstreamOpRecv)) == 0 &&
+                   (c.upstream_retirement_target_owned & (~ModularBits{kUpstreamOpRecv}).bits()) ==
+                       0 &&
+                   (c.upstream_retirement_cancel_owned & (~ModularBits{kUpstreamOpRecv}).bits()) ==
+                       0 &&
+                   (c.upstream_retirement_cancel_retry & (~ModularBits{kUpstreamOpRecv}).bits()) ==
+                       0 &&
                    parsed.status_code == 304 && c.http1_prebuilt_status == 304 &&
                    c.http1_prebuilt_body_len > 0 &&
                    c.http1_prebuilt_header_end == c.http1_prebuilt_total_len &&
@@ -1877,7 +1883,7 @@ private:
              c.upstream_retirement_cancel_retry == 0);
         if (c.id >= connection_capacity || c.upstream_episode_quarantined ||
             !valid_upstream_episode(c.upstream_episode) || !replaceable_tombstone ||
-            (selected_targets & static_cast<u8>(~kAllUpstreamOps)) != 0 ||
+            (selected_targets & (~ModularBits{kAllUpstreamOps}).bits()) != 0 ||
             ((selected_targets & kUpstreamOpConnect) != 0 &&
              (selected_targets & kUpstreamOpSend) != 0) ||
             c.upstream_retirement_active || c.upstream_retirement_target_owned != 0 ||
@@ -2133,7 +2139,7 @@ public:
             ev.result <= 0 || ev.more || ev.upstream_episode != upstream_episode ||
             !matches_positive_copy_span(ev, ev.copy_begin) ||
             ev.copy_deadline_generation != deadline_generation ||
-            ev.copy_deadline_profile != static_cast<u8>(profile) ||
+            ev.copy_deadline_profile != std::to_underlying(profile) ||
             ev.copy_deadline_method != method || ev.copy_end != c.buffered_response_len() ||
             c.upstream_episode != upstream_episode)
             return false;
@@ -2196,7 +2202,7 @@ public:
                                  1];
         const u8 expected_wait =
             kHttp1WaitHeaderSend |
-            (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : static_cast<u8>(0));
+            (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : u8{});
         const bool phase_state =
             sending ? (c.state == ConnState::Sending &&
                        c.http1_prebuilt_disposition ==
@@ -2237,7 +2243,7 @@ public:
                    Http1PrebuiltResponsePurpose::ResponseReadTimeout &&
                c.http1_prebuilt_deadline_profile ==
                    ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-               c.http1_prebuilt_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+               c.http1_prebuilt_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
                c.http1_prebuilt_deadline_route_method == kRouteMethodGet &&
                c.http1_prebuilt_deadline_generation == c.response_read_deadline_generation &&
                !c.http1_prebuilt_response_proof_is_neutral() &&
@@ -2323,7 +2329,7 @@ public:
             c.http1_boundary_successor_episode != 0 || c.http1_prebuilt_wait != 0 ||
             c.http1_prebuilt_disposition != Http1RequestBufferDisposition::None ||
             c.http1_prebuilt_request_prefix_len != 0 ||
-            (selected_targets & static_cast<u8>(~kAllowed)) != 0 ||
+            (selected_targets & (~ModularBits{kAllowed}).bits()) != 0 ||
             ((selected_targets & kUpstreamOpConnect) != 0 &&
              (selected_targets & kUpstreamOpSend) != 0) ||
             ((strict_head || strict_no_body_metadata || fixed_upload_head_timeout ||
@@ -2375,12 +2381,12 @@ public:
     [[nodiscard]] bool complete_prebuilt_http1_header_send(Connection& c) {
         const u8 expected_wait =
             kHttp1WaitHeaderSend |
-            (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : static_cast<u8>(0));
+            (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : u8{});
         if (c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None ||
             c.http1_prebuilt_wait != expected_wait || c.http1_boundary_deferred ||
             c.http1_boundary_ready || c.http1_boundary_successor_episode != c.upstream_episode)
             return false;
-        c.http1_prebuilt_wait &= static_cast<u8>(~kHttp1WaitHeaderSend);
+        c.http1_prebuilt_wait &= (~ModularBits{kHttp1WaitHeaderSend}).bits();
         c.http1_boundary_deferred = true;
         publish_prebuilt_http1_ready(c);
         return true;
@@ -2390,10 +2396,10 @@ public:
                                                         const IoEvent& ev) const {
         const u8 expected_wait =
             kHttp1WaitHeaderSend |
-            (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : static_cast<u8>(0));
+            (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : u8{});
         if (c.id >= connection_capacity || ev.conn_id != c.id || ev.type != IoEventType::Send ||
             ev.more || ev.aux != 0 || ev.result <= 0 ||
-            static_cast<u32>(ev.result) != c.response_header_buf.len() ||
+            range_int{ev.result}.value() != range_int{c.response_header_buf.len()}.value() ||
             !prebuilt_http1_response_is_complete(c) ||
             c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None ||
             c.http1_prebuilt_wait != expected_wait || c.state != ConnState::Sending ||
@@ -2438,9 +2444,10 @@ public:
             return true;
         }
 
-        const bool full = ev.result > 0 &&
-                          static_cast<u32>(ev.result) == c.response_header_buf.len() &&
-                          send.offset == c.response_header_buf.len() && send.remaining == 0;
+        const bool full =
+            ev.result > 0 &&
+            range_int{ev.result}.value() == range_int{c.response_header_buf.len()}.value() &&
+            send.offset == c.response_header_buf.len() && send.remaining == 0;
         if (full) return false;
 
         // A terminal error/invalid short record terminates exactly the owned
@@ -2519,9 +2526,10 @@ public:
         const auto& send = backend.send_state[c.id];
         const bool raw_identity = tls_ciphertext_send_raw_state_matches(c) &&
                                   c.on_send == &tls_on_out_drain<Self> && ev.aux == 0;
-        const bool successful = raw_identity && ev.result > 0 &&
-                                static_cast<u32>(ev.result) == c.tls_out_inflight_len &&
-                                send.offset == c.tls_out_inflight_len && send.remaining == 0;
+        const bool successful =
+            raw_identity && ev.result > 0 &&
+            range_int{ev.result}.value() == range_int{c.tls_out_inflight_len}.value() &&
+            send.offset == c.tls_out_inflight_len && send.remaining == 0;
         if (!has_target) {
             backend.fatal_error.store(EPROTO, std::memory_order_release);
             running_.store(false, std::memory_order_release);
@@ -2682,7 +2690,7 @@ public:
         const bool exact_shape =
             c.id < connection_capacity && c.fd >= 0 && c.send_armed && c.pending_ops > 0 &&
             !ev.more && ev.aux == 0 && ev.result > 0 &&
-            static_cast<u32>(ev.result) == c.response_read_deadline_send_len &&
+            range_int{ev.result}.value() == range_int{c.response_read_deadline_send_len}.value() &&
             c.response_read_deadline_send_deadline_generation ==
                 c.response_read_deadline_post_commit_generation &&
             c.response_read_deadline_send_upstream_episode ==
@@ -2783,7 +2791,8 @@ public:
                    ev.conn_id == c.id &&
                    ev.non_upstream_generation == c.response_read_deadline_send_owner_generation &&
                    ev.result > 0 &&
-                   static_cast<u32>(ev.result) == c.response_read_deadline_send_len &&
+                   range_int{ev.result}.value() ==
+                       range_int{c.response_read_deadline_send_len}.value() &&
                    !c.send_armed && c.on_send == expected_callback &&
                    c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral() &&
                    c.tls_out_buf.len() == 0;
@@ -2796,7 +2805,9 @@ public:
                c.response_read_deadline_send_kind == kind && ev.type == IoEventType::Send &&
                !ev.more && ev.aux == 0 &&
                ev.non_upstream_generation == c.response_read_deadline_send_owner_generation &&
-               ev.result > 0 && static_cast<u32>(ev.result) == c.response_read_deadline_send_len &&
+               ev.result > 0 &&
+               range_int{ev.result}.value() ==
+                   range_int{c.response_read_deadline_send_len}.value() &&
                !c.send_armed && c.on_send == expected_callback &&
                send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
                send.type == IoEventType::Send &&
@@ -2845,10 +2856,10 @@ public:
         return c.upstream_abandoned && valid_upstream_episode(c.upstream_retiring_episode) &&
                (exact_normal_successor || exact_quarantined_successor) &&
                c.upstream_retirement_active == has_owner &&
-               (target & static_cast<u8>(~recv_only)) == 0 &&
-               (cancel & static_cast<u8>(~recv_only)) == 0 &&
-               (retry & static_cast<u8>(~recv_only)) == 0 &&
-               (retry & static_cast<u8>(~target)) == 0 && (cancel & retry) == 0 &&
+               (target & (~ModularBits{recv_only}).bits()) == 0 &&
+               (cancel & (~ModularBits{recv_only}).bits()) == 0 &&
+               (retry & (~ModularBits{recv_only}).bits()) == 0 &&
+               (retry & (~ModularBits{target}).bits()) == 0 && (cancel & retry) == 0 &&
                range_int{c.pending_ops}.value() >= counted_owners && !c.upstream_connect_armed &&
                (!c.upstream_recv_armed || (target & recv_only) != 0) && !c.upstream_send_armed &&
                c.on_upstream_recv == nullptr && c.on_upstream_send == nullptr &&
@@ -2869,7 +2880,7 @@ public:
             if (!c.upstream_retirement_active ||
                 (c.upstream_retirement_cancel_owned & c.upstream_retirement_cancel_retry) != 0 ||
                 (c.upstream_retirement_cancel_retry &
-                 static_cast<u8>(~c.upstream_retirement_target_owned)) != 0 ||
+                 (~ModularBits{c.upstream_retirement_target_owned}).bits()) != 0 ||
                 !valid_upstream_episode(c.upstream_retiring_episode)) {
                 // Corrupt retirement ownership cannot be repaired safely.
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2889,7 +2900,7 @@ public:
                 if (!backend.cancel_retiring_upstream(
                         c.id, upstream_event_for_op(op), c.upstream_retiring_episode))
                     continue;
-                c.upstream_retirement_cancel_retry &= static_cast<u8>(~op);
+                c.upstream_retirement_cancel_retry &= (~ModularBits{op}).bits();
                 c.upstream_retirement_cancel_owned |= op;
                 record_submitted_op(c);
                 upstream_retirement_retry_count =
@@ -2929,7 +2940,7 @@ public:
                 running_.store(false, std::memory_order_release);
                 return true;
             }
-            *owned &= static_cast<u8>(~retirement_op);
+            *owned &= (~ModularBits{retirement_op}).bits();
             if (ev.aux == 0 && retirement_op == kUpstreamOpSend)
                 backend.upstream_send_state[c.id] = {};
             if (ev.aux == 0 && (c.upstream_retirement_cancel_retry & retirement_op) != 0) {
@@ -2946,7 +2957,7 @@ public:
                     running_.store(false, std::memory_order_release);
                     return true;
                 }
-                c.upstream_retirement_cancel_retry &= static_cast<u8>(~retirement_op);
+                c.upstream_retirement_cancel_retry &= (~ModularBits{retirement_op}).bits();
                 upstream_retirement_retry_count =
                     remaining_retries.to<decltype(upstream_retirement_retry_count)>();
             }
@@ -2974,7 +2985,7 @@ public:
                         running_.store(false, std::memory_order_release);
                         return true;
                     }
-                    c.http1_prebuilt_wait &= static_cast<u8>(~kHttp1WaitUpstreamRetirement);
+                    c.http1_prebuilt_wait &= (~ModularBits{kHttp1WaitUpstreamRetirement}).bits();
                     publish_prebuilt_http1_ready(c);
                 } else if (c.http1_boundary_deferred && !c.http1_boundary_ready) {
                     maybe_publish_http1_boundary_ready(c);
@@ -2994,10 +3005,10 @@ public:
             bool owned = false;
             if (ev.aux == 0) {
                 owned = (c.upstream_close_target_owned & op) != 0;
-                if (owned && !ev.more) c.upstream_close_target_owned &= static_cast<u8>(~op);
+                if (owned && !ev.more) c.upstream_close_target_owned &= (~ModularBits{op}).bits();
             } else if (ev.aux == kUpstreamCloseCancelAux) {
                 owned = (c.upstream_close_cancel_owned & op) != 0;
-                if (owned && !ev.more) c.upstream_close_cancel_owned &= static_cast<u8>(~op);
+                if (owned && !ev.more) c.upstream_close_cancel_owned &= (~ModularBits{op}).bits();
             } else if (ev.aux == kPauseCancelAux && op == kUpstreamOpRecv) {
                 owned = c.upstream_close_pause_cancel_owned;
                 if (owned && !ev.more) c.upstream_close_pause_cancel_owned = false;
@@ -3535,7 +3546,7 @@ public:
         for (u32 i = slots_initialized; i < n; i++) {
             conns[i].reset();
             conns[i].id = i;
-            conns[i].shard_id = static_cast<u8>(shard_id);
+            conns[i].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         }
         slots_initialized = n;
     }
@@ -3580,7 +3591,7 @@ public:
         backend.upstream_send_state[id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
         conns[id].reset();
         conns[id].id = id;
-        conns[id].shard_id = static_cast<u8>(shard_id);
+        conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
@@ -3905,7 +3916,7 @@ public:
             c.id < connection_capacity && c.tls_active && c.fd == witness.fd &&
             witness.generation != 0 && (witness.generation & kNonUpstreamSendCancelBit) == 0 &&
             c.handler_gen == witness.handler_generation && witness.src.valid() &&
-            witness.len != 0 && witness.len <= static_cast<u32>(INT32_MAX) && !c.send_armed &&
+            witness.len != 0 && range_int{witness.len}.value() <= INT32_MAX && !c.send_armed &&
             c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral();
         if (!valid) {
             close_conn(c);
@@ -3915,7 +3926,7 @@ public:
         IoEvent ev = {};
         ev.conn_id = c.id;
         ev.type = IoEventType::Send;
-        ev.result = static_cast<i32>(witness.len);
+        ev.result = range_int{witness.len}.min(range_constant<INT32_MAX>()).to<int>();
         const ResponseReadDeadlineSendKind strict_kind = response_read_deadline_tls_send_kind(c);
         const bool prebuilt_candidate =
             continuation == &on_prebuilt_http1_header_sent<Self> ||
@@ -4073,7 +4084,8 @@ public:
             // follows the data before the client can close first.
             const ssize_t n = ::send(c.fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
             if (n > 0) {
-                const u32 written = static_cast<u32>(n);
+                const auto written =
+                    range_int{n}.max(range_constant<0>()).min(range_int{len}).to<decltype(len)>();
                 if (written == len) ::shutdown(c.fd, SHUT_WR);
                 if (backend.add_send_after_direct_write(
                         c.fd, c.id, buf, len, written, generation)) {
@@ -4128,7 +4140,7 @@ public:
                                                         c.id,
                                                         buf,
                                                         len,
-                                                        static_cast<u32>(n),
+                                                        sent.to<decltype(len)>(),
                                                         generation,
                                                         vector,
                                                         extra_flags)) {
@@ -4189,7 +4201,7 @@ public:
                                                  const u8* buf,
                                                  u32 len) const {
         return backend.nop_inject_result && !c.tls_active && !c.keep_alive && c.fd >= 0 &&
-               !c.send_armed && len != 0 && len <= static_cast<u32>(INT32_MAX) &&
+               !c.send_armed && len != 0 && range_int{len}.value() <= INT32_MAX &&
                c.on_send == &on_response_sent<Self> && c.send_progress == 0 &&
                c.local_body_remaining == 0 &&
                ((buf == c.send_buf.data() && len == c.send_buf.len() &&
@@ -4365,7 +4377,7 @@ public:
                c.protocol == ConnProtocol::Http11 && c.response_policy_id == 0 &&
                c.resp_body_mode == BodyMode::ContentLength &&
                c.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
-               c.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+               c.req_method == std::to_underlying(LogHttpMethod::Get) &&
                c.req_body_mode == BodyMode::None && c.req_body_remaining == 0 &&
                !c.request_body_fully_buffered && !c.req_body_streamed &&
                c.request_upload_complete && c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
@@ -4392,7 +4404,7 @@ public:
             c.fd < 0 || c.upstream_fd < 0 || c.tls_active || c.protocol != ConnProtocol::Http11 ||
             c.response_policy_id != 0 || c.resp_body_mode != BodyMode::ContentLength ||
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
-            c.req_method != static_cast<u8>(LogHttpMethod::Get) ||
+            c.req_method != std::to_underlying(LogHttpMethod::Get) ||
             c.req_body_mode != BodyMode::None || c.req_body_remaining != 0 ||
             c.request_body_fully_buffered || c.req_body_streamed || c.throttle_down_bps != 0 ||
             c.http_cache_ttl != 0 || c.http_cache_mutation_host != 0 ||
@@ -4491,8 +4503,9 @@ public:
         for (u32 i = 0; i < count; ++i) {
             const auto& cqe = backend.cq_entries[head.advanced_by(i).slot(*backend.cq_ring_mask)];
             TelemetryCounter<u64>::increment(&study_cq_entries);
-            const u32 tag = static_cast<u32>(cqe.user_data & 0xFFu);
-            const u32 type_count = static_cast<u32>(IoEventType::Count);
+            const auto tag = bounded_remainder<256>(cqe.user_data).to<unsigned>();
+            const auto type_count =
+                range_int{std::to_underlying(IoEventType::Count)}.to<unsigned>();
             const u32 type = tag < type_count ? tag : type_count;
             UpstreamEventToken token{};
             if (!decode_upstream_event_token(cqe.user_data, &token) ||
@@ -5254,7 +5267,7 @@ public:
 
     [[nodiscard]] bool response_read_deadline_uses_precise_timer(
         const Connection& c, bool allow_consumed_terminal_episode = false) const {
-        if (c.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+        if (c.req_http_version != std::to_underlying(HttpVersion::Http11) ||
             c.protocol != ConnProtocol::Http11 ||
             (c.tls_active && !response_read_deadline_tls_http11_engine_is_stable(c)) ||
             (c.tls_active && (c.on_recv != &tls_recv<Self> || c.tls_pending_on_recv != nullptr)) ||
@@ -5268,7 +5281,7 @@ public:
         if (c.response_read_deadline_profile ==
                 ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
             c.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
-            c.req_method == static_cast<u8>(LogHttpMethod::Head)) {
+            c.req_method == std::to_underlying(LogHttpMethod::Head)) {
             if (fixed_upload_head_after_host_precise_arm_is_stable(
                     c,
                     c.response_read_deadline_upload,
@@ -5293,7 +5306,7 @@ public:
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
             forward_response_buffering_uses_content_length_machinery(
                 c.response_read_deadline_buffering) &&
-            c.req_method == static_cast<u8>(LogHttpMethod::Get)) {
+            c.req_method == std::to_underlying(LogHttpMethod::Get)) {
             if (c.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::None)
                 return bodyless_get_complete_content_length_precise_buffering_is_stable(c);
@@ -5307,8 +5320,8 @@ public:
         }
         if (c.response_read_deadline_profile != ResponseReadDeadlineProfile::HeaderOnlyHead ||
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
-            c.req_method != static_cast<u8>(LogHttpMethod::Head) ||
-            c.request_policy_id != static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+            c.req_method != std::to_underlying(LogHttpMethod::Head) ||
+            c.request_policy_id != std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
             c.pipeline_depth != 0 || c.http1_pipeline_request_generation != 0)
             return false;
         if (c.response_read_deadline_upload.downstream_close)
@@ -5343,7 +5356,8 @@ public:
                    matches_positive_copy_span(ev, ev.copy_begin) &&
                    ev.copy_end == c.buffered_response_len() &&
                    ev.copy_deadline_generation == c.response_read_deadline_generation &&
-                   ev.copy_deadline_profile == static_cast<u8>(c.response_read_deadline_profile) &&
+                   ev.copy_deadline_profile ==
+                       std::to_underlying(c.response_read_deadline_profile) &&
                    ev.copy_deadline_method == c.response_read_deadline_method;
         }
         if (response_read_deadline_uses_precise_timer(c, allow_consumed_terminal_episode))
@@ -5353,7 +5367,7 @@ public:
             !matches_positive_copy_span(ev, ev.copy_begin) ||
             ev.copy_end != c.buffered_response_len() ||
             ev.copy_deadline_generation != c.response_read_deadline_generation ||
-            ev.copy_deadline_profile != static_cast<u8>(c.response_read_deadline_profile) ||
+            ev.copy_deadline_profile != std::to_underlying(c.response_read_deadline_profile) ||
             ev.copy_deadline_method != c.response_read_deadline_method)
             return false;
         const RouteConfig* cfg = c.request_config.config_ptr();
@@ -5361,7 +5375,7 @@ public:
                c.response_read_deadline_profile ==
                    ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
                c.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
-               c.req_method == static_cast<u8>(LogHttpMethod::Head) &&
+               c.req_method == std::to_underlying(LogHttpMethod::Head) &&
                fixed_upload_head_after_host_precise_progress_is_stable(
                    c,
                    c.response_read_deadline_upload,
@@ -5390,7 +5404,7 @@ public:
             c.response_read_deadline_profile !=
                 ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead ||
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
-            c.req_method != static_cast<u8>(LogHttpMethod::Head))
+            c.req_method != std::to_underlying(LogHttpMethod::Head))
             return false;
         return fixed_upload_head_after_host_precise_progress_is_stable(
             c,
@@ -5425,7 +5439,7 @@ public:
         if (c.id >= connection_capacity || c.state != ConnState::Sending || c.req_start_us == 0 ||
             c.epoch_held || !post_commit_incremental_release_active(c) ||
             (bounded_release ? !response_read_deadline_non_head_method_admitted(c.req_method)
-                             : c.req_method != static_cast<u8>(LogHttpMethod::Get)) ||
+                             : c.req_method != std::to_underlying(LogHttpMethod::Get)) ||
             !response_read_deadline_identity_is_stable(c) ||
             !response_read_deadline_post_commit_is_stable(c))
             return false;
@@ -5942,7 +5956,7 @@ public:
                     if (!c.upstream_recv_cancel_inflight || !c.upstream_recv_terminal_stale ||
                         ev.more == false ||
                         ev.copy_deadline_generation != owner.deadline_generation ||
-                        ev.copy_deadline_profile != static_cast<u8>(owner.profile) ||
+                        ev.copy_deadline_profile != std::to_underlying(owner.profile) ||
                         ev.copy_deadline_method != owner.method ||
                         !matches_positive_copy_span(ev, owner.expected_copy_end)) {
                         owner.bounded_terminal_custody_invalid = true;
@@ -6001,7 +6015,7 @@ public:
                     owner.saw_positive ? owner.expected_copy_end : ev.copy_begin;
                 if (!matches_positive_copy_span(ev, kExpectedBegin) ||
                     ev.copy_deadline_generation != owner.deadline_generation ||
-                    ev.copy_deadline_profile != static_cast<u8>(owner.profile) ||
+                    ev.copy_deadline_profile != std::to_underlying(owner.profile) ||
                     ev.copy_deadline_method != owner.method) {
                     owner.valid = false;
                 } else {
@@ -6676,8 +6690,11 @@ public:
         // Framing is already proven. Reject any queued surplus or FIN before
         // parking; take_idle repeats this probe to handle an origin closing later.
         u8 byte;
-        const i32 pending =
-            reusable ? static_cast<i32>(::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)) : 0;
+        const auto pending = reusable ? range_int{::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)}
+                                            .max(range_constant<INT32_MIN>())
+                                            .min(range_constant<INT32_MAX>())
+                                            .to<int>()
+                                      : 0;
         if (!reusable || pending >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK) ||
             !upstream->put_idle(fd,
                                 c.upstream_idx,
@@ -6847,9 +6864,9 @@ public:
             const bool precise_get_profile =
                 c.response_read_deadline_profile ==
                     ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-                c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+                c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
                 c.response_read_deadline_route_method == kRouteMethodGet &&
-                c.req_method == static_cast<u8>(LogHttpMethod::Get) && c.pipeline_depth == 0 &&
+                c.req_method == std::to_underlying(LogHttpMethod::Get) && c.pipeline_depth == 0 &&
                 c.http1_pipeline_request_generation == 0 && c.pipeline_stash_len == 0 &&
                 bodyless_get_complete_content_length_request_policy_is_admitted(
                     c.request_policy_id) &&
@@ -7008,7 +7025,7 @@ public:
             owner.deadline_generation != c.response_read_deadline_generation ||
             owner.upstream_episode != c.upstream_episode ||
             owner.profile != ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
-            owner.method != static_cast<u8>(LogHttpMethod::Get) ||
+            owner.method != std::to_underlying(LogHttpMethod::Get) ||
             !bodyless_get_complete_content_length_precise_buffering_is_stable(c) ||
             (owner.saw_precise_timer ? !response_read_deadline_batch_uses_precise_timer(c, owner)
                                      : !response_read_deadline_uses_precise_timer(c)))
@@ -7142,7 +7159,7 @@ public:
                     ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
                 forward_response_buffering_uses_content_length_machinery(
                     c.response_read_deadline_buffering) &&
-                c.response_read_deadline_method == static_cast<u8>(LogHttpMethod::Get) &&
+                c.response_read_deadline_method == std::to_underlying(LogHttpMethod::Get) &&
                 (owner.saw_precise_timer ||
                  c.response_read_timer_phase == ResponseReadTimerPhase::Armed);
             if (precise_complete_content_length) {
@@ -7658,7 +7675,7 @@ public:
             if (c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
                 c.response_read_deadline_profile !=
                     ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero ||
-                c.req_method != static_cast<u8>(LogHttpMethod::Get) ||
+                c.req_method != std::to_underlying(LogHttpMethod::Get) ||
                 c.response_read_deadline_post_commit_phase !=
                     ResponseReadDeadlinePostCommitPhase::WaitingBody ||
                 c.state != ConnState::Sending || c.req_start_us == 0 || c.epoch_held ||
@@ -8565,11 +8582,15 @@ public:
         // rounds ranges to host pages, so a host page larger than a slice
         // could discard neighbouring slices that are still in use.
         const long page_size = sysconf(_SC_PAGESIZE);
-        if (page_size <= 0 || static_cast<u64>(page_size) > SlicePool::kSliceSize) return false;
+        if (page_size <= 0 ||
+            range_int{page_size}.value() > range_int{SlicePool::kSliceSize}.value())
+            return false;
 #if defined(SYS_pidfd_open) && defined(SYS_process_madvise)
         if (detail::idle_trim_inject(detail::IdleTrimPidfdOpen, 0) >= 0) return false;
         const long fd = syscall(SYS_pidfd_open, getpid(), 0u);
         if (fd < 0) return false;
+        range_int<0, __int128_t{INT32_MAX} + 1> pidfd;
+        if (!pidfd.try_set(fd)) return false;
         void* page = mmap(nullptr,
                           SlicePool::kSliceSize,
                           PROT_READ | PROT_WRITE,
@@ -8577,7 +8598,7 @@ public:
                           -1,
                           0);
         if (page == MAP_FAILED) {
-            ::close(static_cast<i32>(fd));
+            ::close(pidfd.to<int>());
             return false;
         }
         *reinterpret_cast<volatile u8*>(page) = 1;
@@ -8591,10 +8612,10 @@ public:
             *reinterpret_cast<volatile u8*>(page) == 0;
         munmap(page, SlicePool::kSliceSize);
         if (!ok) {
-            ::close(static_cast<i32>(fd));
+            ::close(pidfd.to<int>());
             return false;
         }
-        idle_trim_pidfd = static_cast<i32>(fd);
+        idle_trim_pidfd = pidfd.to<int>();
         return true;
 #else
         return false;
@@ -8749,7 +8770,8 @@ public:
             errno = inject == 0 ? EPERM : EAGAIN;
             return -1;
         }
-        if (inject > 0 && static_cast<u64>(inject) < n) n = static_cast<u32>(inject);
+        if (inject > 0 && inject < range_int{n}.value())
+            n = range_int{n}.min(range_int{inject}.max(range_constant<0>())).to<decltype(n)>();
         return syscall(SYS_process_madvise, idle_trim_pidfd, iov, n, MADV_DONTNEED, 0u);
     }
 
@@ -8860,7 +8882,7 @@ public:
                     return false;
             }
             // The time budget is checked after the node, so every tick makes progress.
-            const u64 flush_cost = static_cast<u64>(idle_trim_nranges) * kIdleTrimFlushNsPerRange;
+            const u64 flush_cost = range_int{idle_trim_nranges}.to_u64() * kIdleTrimFlushNsPerRange;
             u64 projected_deadline = 0;
             if (add_overflow(monotonic_ns(), flush_cost, &projected_deadline) ||
                 projected_deadline >= deadline_ns)
@@ -8883,7 +8905,7 @@ public:
     // stall, and a longer one only skips nodes that are about to expire anyway.
     void sweep_idle_trim() {
         if (idle_trim_pidfd < 0) return;
-        const auto kWindow = idle_trim_window(static_cast<u32>(timer.cursor), keepalive_timeout);
+        const auto kWindow = idle_trim_window(std::to_underlying(timer.cursor), keepalive_timeout);
         if (kWindow.begin == kWindow.end) return;
         u64 deadline_ns = 0;
         if (add_overflow(monotonic_ns(), idle_trim_budget_ns, &deadline_ns))
@@ -8916,7 +8938,10 @@ public:
                     auto& c = conns[ev.conn_id];
                     if (c.pending_ops > 0) c.record_completed_op();
                     const bool matching_generation =
-                        ev.result == static_cast<i32>(c.yield_timer_gen);
+                        (ev.result >= 0
+                             ? range_int{ev.result}.value()
+                             : (range_int{ev.result} + range_constant<1LL << 32>()).value()) ==
+                        range_int{c.yield_timer_gen}.value();
                     const bool was_yield_armed = c.yield_armed;
                     if (matching_generation) {
                         c.yield_armed = false;
@@ -8949,7 +8974,8 @@ public:
                 // Last resort for a recv the batch-end gate kept waiting.
                 rearm_deferred_recvs(/*force=*/true);
                 i32 ticks = ev.result > 0 ? ev.result : 1;
-                const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
+                const decltype(ticks) max_ticks =
+                    range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;
                 for (i32 t = 0; t < ticks; t++) {
                     timer.advance([this](Connection* c) {
@@ -9031,7 +9057,9 @@ public:
                 // (1s-granular) — bounds dead-socket accumulation for endpoints that
                 // never get another request to trigger take_idle's probe.
                 if (upstream)
-                    upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
+                    upstream->sweep(
+                        bounded_remainder<u64{UINT32_MAX} + 1>(monotonic_secs()).to<unsigned>(),
+                        keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);
