@@ -480,9 +480,13 @@ public:
 // Share one source across all handlers for this event. Stale or unowned
 // events can leave without a claim. Handlers still validate operation tokens.
 class CompletionDispatch {
+    friend struct IoUringEventLoop;
+    template <typename Backend>
+    friend struct EventLoop;
+    friend class CompletionDispatchFixture;
+
     CompletionProof::Identity identity;
 
-public:
     explicit CompletionDispatch(const IoEvent& ev) {
         if (ev.more ||
             ev.upstream_recv_ticket !=
@@ -534,9 +538,12 @@ public:
         }
         identity.slot = range_int{ev.conn_id}.value();
     }
+
+public:
     CompletionDispatch(const CompletionDispatch&) = delete;
     [[nodiscard]] CompletionDispatch& operator=(const CompletionDispatch&) = delete;
 
+private:
     RUT_RETURN_TYPESTATE(unconsumed)
     [[nodiscard]] CompletionProof claim() {
         const auto value = identity;

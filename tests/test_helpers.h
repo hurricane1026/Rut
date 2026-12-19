@@ -2,6 +2,7 @@
 
 // Shared test infrastructure — mock event loop, real socket helpers.
 
+#include "completion_dispatch_fixture.h"
 #include "mock_backend.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
@@ -530,7 +531,7 @@ inline IoEvent make_connect_event(const Connection& conn,
 // Fixtures that rewind the SQ or enter a callback directly must also
 // consume the corresponding Connect receipt, as production dispatch does.
 inline void consume_staged_connect(Connection& conn) {
-    CompletionDispatch flight(make_connect_event(conn, 0, conn.upstream_episode, 0));
+    CompletionDispatchFixture flight(make_connect_event(conn, 0, conn.upstream_episode, 0));
     if (!FlightLedger::consume_completion(conn, flight.claim()))
         RUT_TRAP("invalid staged connect completion");
     conn.upstream_connect_armed = false;
@@ -547,7 +548,7 @@ inline IoEvent make_upstream_recv_event(
 }
 
 inline void consume_staged_upstream_recv(Connection& conn) {
-    CompletionDispatch flight(make_upstream_recv_event(conn, 0, conn.upstream_episode, 0));
+    CompletionDispatchFixture flight(make_upstream_recv_event(conn, 0, conn.upstream_episode, 0));
     if (!FlightLedger::consume_completion(conn, flight.claim()))
         RUT_TRAP("invalid staged upstream receive completion");
     conn.upstream_recv_armed = false;
@@ -567,7 +568,7 @@ inline IoEvent make_upstream_send_event(const Connection& conn,
 // Fixtures that rewind the SQ or enter a callback directly must also
 // consume the corresponding Send receipt, as production dispatch does.
 inline void consume_staged_upstream_send(Connection& conn) {
-    CompletionDispatch flight(make_upstream_send_event(conn, 0, conn.upstream_episode, 0));
+    CompletionDispatchFixture flight(make_upstream_send_event(conn, 0, conn.upstream_episode, 0));
     if (!FlightLedger::consume_completion(conn, flight.claim()))
         RUT_TRAP("invalid staged upstream_send completion");
     conn.upstream_send_armed = false;

@@ -19,6 +19,7 @@ set(src_file "${test_dir}/cases.cc")
 
 file(WRITE "${src_file}" [=[
 #include "rut/runtime/flight_ledger.h"
+#include "completion_dispatch_fixture.h"
 
 #ifdef __linux__
 #include "rut/runtime/io_uring_backend.h"
@@ -201,8 +202,18 @@ struct CountedSlot {
     bool flight_accounting_quarantined = false;
 };
 
+#if defined(BAD_FORGE_DISPATCH)
+void forge(const IoEvent& ev) { CompletionDispatch forged(ev); }
+#elif defined(BAD_DIRECT_CLAIM)
+void claim(CountedSlot& conn, CompletionDispatch& dispatch) {
+    (void)FlightLedger::consume_completion(conn, dispatch.claim());
+}
+#elif defined(BAD_COPY_DISPATCH)
+void copy(const CompletionDispatch& dispatch) { auto duplicate = dispatch; }
+#endif
+
 void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
-    CompletionDispatch flight(ev);
+    CompletionDispatchFixture flight(ev);
 #if defined(BAD_FORGE_COMPLETION)
     CompletionProof proof{{}};
 #elif defined(BAD_MISSING_PROOF)
@@ -214,8 +225,6 @@ void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
     (void)conn.connect_flight.record(1, 0);
 #elif defined(BAD_DIRECT_CONNECT_RETIRE)
     conn.connect_flight.retire(0);
-#elif defined(BAD_COPY_DISPATCH)
-    auto duplicate = flight;
 #elif defined(BAD_DROP_COMPLETION)
     (void)flight.claim();
     return;
@@ -314,7 +323,8 @@ if(NOT baseline_rc EQUAL 0)
 endif()
 
 set(negative_cases
-    BAD_DIRECT_RECORD BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_DIRECT_CONNECT_RETIRE BAD_DIRECT_SEND_ADVANCE
+    BAD_DIRECT_RECORD BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_FORGE_DISPATCH BAD_DIRECT_CLAIM
+    BAD_DIRECT_CONNECT_RETIRE BAD_DIRECT_SEND_ADVANCE
     BAD_FORGE_COMPLETION BAD_DROP_COMPLETION BAD_LEAK_COMPLETION_BRANCH BAD_DOUBLE_COMPLETION
     BAD_FORGE_QUIESCENT_PROOF
     BAD_LEAK_QUIESCENT_PROOF_BRANCH
@@ -372,11 +382,15 @@ foreach(case_macro IN LISTS negative_cases)
         if(NOT case_err MATCHES "'retire' is a private member")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
+    elseif(case_macro STREQUAL "BAD_DIRECT_CLAIM")
+        if(NOT case_err MATCHES "'claim' is a private member")
+            message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
+        endif()
     elseif(case_macro STREQUAL "BAD_COPY_DISPATCH")
         if(NOT case_err MATCHES "deleted constructor")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
-    elseif(case_macro MATCHES "^BAD_FORGE_(PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT|COMPLETION)$")
+    elseif(case_macro MATCHES "^BAD_FORGE_(DISPATCH|PAUSE|RECV|SEND|UPSTREAM_IO|CANCEL|WAIT|COMPLETION)$")
         if(NOT case_err MATCHES "private constructor")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
