@@ -20,19 +20,30 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
     if (!rut_crypto_digest_v1(
             algorithm, data, data_len, key, key_len, keyed, digest, sizeof(digest), &length))
         return 0;
-    const unsigned digest_len = length;
-    if (digest_len <= sizeof(digest)) {
-        const rut_crypto_size_v1 encoded_len = digest_len + digest_len;
-        if (output && capacity >= encoded_len) {
-            static const uint8_t hex[] = "0123456789abcdef";
-            const int64_t digest_length = digest_len;
-            for (int64_t i = 0; i < digest_length; ++i) {
-                *output++ = hex[digest[i] >> 4];
-                *output++ = hex[digest[i] & 15];
+    _Static_assert(sizeof(int) == sizeof(length), "digest length must match int size");
+    _Static_assert(sizeof(int) == sizeof(rut_crypto_size_v1),
+                   "encoded length must match rut_crypto_size_v1");
+    enum { kMaxDigestSize = sizeof(digest) };
+    _Static_assert(INT_MAX >= kMaxDigestSize * 2, "hex digest length must fit int");
+    if (length <= sizeof(digest)) {
+        int raw_digest_len = 0;
+        __builtin_memcpy(&raw_digest_len, &length, sizeof(raw_digest_len));
+        const int digest_len = raw_digest_len;
+        if (digest_len >= 0 && digest_len <= kMaxDigestSize) {
+            const int encoded_size = digest_len + digest_len;
+            rut_crypto_size_v1 encoded_len = 0;
+            __builtin_memcpy(&encoded_len, &encoded_size, sizeof(encoded_len));
+            if (output && capacity >= encoded_len) {
+                static const uint8_t hex[] = "0123456789abcdef";
+                const int64_t digest_length = digest_len;
+                for (int64_t i = 0; i < digest_length; ++i) {
+                    *output++ = hex[digest[i] >> 4];
+                    *output++ = hex[digest[i] & 15];
+                }
+                OPENSSL_cleanse(digest, sizeof(digest));
+                *output_len = encoded_len;
+                return 1;
             }
-            OPENSSL_cleanse(digest, sizeof(digest));
-            *output_len = encoded_len;
-            return 1;
         }
     }
     OPENSSL_cleanse(digest, sizeof(digest));
