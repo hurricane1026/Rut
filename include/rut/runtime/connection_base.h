@@ -694,7 +694,7 @@ struct ConnectionBase {
     u64 http_cache_mutation_host = 0;
 
     // Persistent io_uring fields use alignment gaps in the connection layout.
-    ConnectFlight connect_flight;
+    UpstreamFlight connect_flight;
 
     // @throttle downstream pacing — per-connection token bucket (virtual-time /
     // GCRA) for sends to the client. Set per request from the matched route. The
@@ -1052,6 +1052,7 @@ struct ConnectionBase {
     ResponseReadDeadlinePostCommitPhase response_read_deadline_post_commit_phase;
     u32 response_read_deadline_post_commit_generation;
     u32 response_read_deadline_post_commit_episode;
+    UpstreamFlight send_flight;  // Persistent across slot reuse, like connect_flight.
     i64 response_read_deadline_post_commit_raw_header_end;
     i64 response_read_deadline_post_commit_declared_body;
     CompleteContentLengthResponseClass response_read_deadline_post_commit_response_class;
@@ -2152,6 +2153,7 @@ struct ConnectionBase {
     // The local body's sealed memfd (fd, or -1) and its first byte, so a
     // chunk at local_body_cursor is file offset cursor - base.
     i32 local_body_file_fd = -1;
+    IoUpstreamEpisode send_flight_episode = 0;
     View::Borrowed local_body_base{};
     u32 local_response_size = 0;
     // Capacity declared when recv_slice was installed by the owning loop. Keep

@@ -3405,7 +3405,7 @@ private:
         input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
         input.recv_close_cancel_owned = c.recv_close_cancel_owned;
         input.handler_timer_owned = !c.yield_timer_owners.empty();
-        input.connect_owned = c.connect_flight.pending();
+        input.upstream_flight_owned = c.connect_flight.pending() || c.send_flight.pending();
         input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
@@ -8827,21 +8827,28 @@ public:
     void dispatch(const IoEvent& ev) {
         // A retry can reuse the episode. Check the submission before any
         // callback, including when a harvested event outlives that retry.
-        if (ev.connect_generation != 0 || ev.type == IoEventType::UpstreamConnect) {
+        const bool upstream_send =
+            ev.upstream_generation ? ev.upstream_send_ticket : ev.type == IoEventType::UpstreamSend;
+        if (ev.upstream_generation != 0 || ev.type == IoEventType::UpstreamConnect ||
+            upstream_send) {
             if (ev.conn_id >= slots_initialized) return;
             auto& conn = conns[ev.conn_id];
-            const auto& flight = conn.connect_flight;
-            if (ev.connect_generation != flight.generation()) return;
-            if (ev.connect_generation != 0) {
-                if (ev.type != IoEventType::UpstreamConnect || ev.more || ev.has_buf ||
-                    !valid_upstream_episode(ev.upstream_episode) ||
+            const auto& flight = upstream_send ? conn.send_flight : conn.connect_flight;
+            if (ev.upstream_generation != flight.generation()) return;
+            if (ev.upstream_generation != 0) {
+                if (ev.type != (upstream_send ? IoEventType::UpstreamSend
+                                              : IoEventType::UpstreamConnect) ||
+                    ev.more || ev.has_buf || !valid_upstream_episode(ev.upstream_episode) ||
                     (ev.aux != 0 && ev.aux != kUpstreamCloseCancelAux &&
                      ev.aux != kUpstreamRetirementCancelAux)) {
-                    if (conn.fd >= 0 && conn.upstream_connect_armed) close_conn(conn);
+                    if (conn.fd >= 0 &&
+                        (upstream_send ? conn.upstream_send_armed : conn.upstream_connect_armed))
+                        close_conn(conn);
                     return;
                 }
-                if (ev.upstream_episode != conn.connect_flight_episode ||
-                    !flight.owns(ev.connect_generation, ev.aux))
+                if (ev.upstream_episode !=
+                        (upstream_send ? conn.send_flight_episode : conn.connect_flight_episode) ||
+                    !flight.owns(ev.upstream_generation, ev.aux))
                     return;
             }
         }
