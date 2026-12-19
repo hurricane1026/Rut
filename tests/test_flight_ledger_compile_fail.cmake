@@ -187,6 +187,8 @@ struct CountedSlot {
     u32 pending_ops = 1;
     HandlerTimerGeneration yield_timer_gen = 0;
     HandlerTimerOwners yield_timer_owners;
+    UpstreamFlight recv_flight;
+    IoUpstreamEpisode recv_flight_episode = 0;
     UpstreamFlight send_flight;
     IoUpstreamEpisode send_flight_episode = 0;
     UpstreamFlight connect_flight;
@@ -206,7 +208,7 @@ void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
 #elif defined(BAD_MISSING_PROOF)
     (void)FlightLedger::consume_completion(conn);
 #elif defined(BAD_DIRECT_SEND_ADVANCE)
-    (void)conn.send_flight.advance_send(1);
+    (void)conn.send_flight.advance_target(1);
 #elif defined(BAD_DIRECT_CONNECT_RETIRE)
     conn.connect_flight.retire(0);
 #elif defined(BAD_COPY_DISPATCH)
@@ -336,7 +338,7 @@ foreach(case_macro IN LISTS negative_cases)
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
     elseif(case_macro STREQUAL "BAD_DIRECT_SEND_ADVANCE")
-        if(NOT case_err MATCHES "'advance_send' is a private member")
+        if(NOT case_err MATCHES "'advance_target' is a private member")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()
     elseif(case_macro STREQUAL "BAD_DIRECT_CONNECT_RETIRE")

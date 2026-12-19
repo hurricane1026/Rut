@@ -1564,6 +1564,9 @@ struct ConnectionBase {
     bool tls_recv_paused_hw;   // upstream recv paused at the high watermark
     bool resp_fully_buffered;  // whole proxy body read+encrypted into tls_out_buf
     bool tls_proxy_stream;     // mid proxy-over-TLS body (vs single-shot / handshake)
+    // Persistent io_uring receive ownership uses the alignment gap here.
+    bool recv_terminal_harvested = false;
+    UpstreamFlight recv_flight;
     // Plaintext awaiting encryption for an app-data send. Encryption may need
     // several rounds when the ciphertext doesn't fit tls_out_buf in one shot; the
     // send-completion handler resumes from tls_send_off and only fires the real
@@ -2076,6 +2079,7 @@ struct ConnectionBase {
 
     // Bytes staged in the owning loop's capture slice for this request.
     u16 capture_header_len;
+    IoUpstreamEpisode recv_flight_episode = 0;  // Persistent until the last owner drains.
 
     // Request timing (for access log)
     u64 req_start_us;

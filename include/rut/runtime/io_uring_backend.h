@@ -353,17 +353,21 @@ struct IoUringBackend {
 
     // Same as add_recv but encodes UpstreamRecv in user_data so dispatch
     // can distinguish upstream vs client recv CQEs.
-    bool add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode = 1);
+    [[nodiscard]] bool add_recv_upstream(decltype(io_uring_sqe::fd) fd,
+                                         TokenSlot conn_id,
+                                         IoUpstreamEpisode upstream_episode = 1,
+                                         UpstreamGeneration sequence = 0);
     // One-shot counterpart used by bounded HTTP/1 proxy profiles. It retains
     // provided-buffer selection and episode fencing but deliberately omits
     // IORING_RECV_MULTISHOT so each CQE is consumed before another upstream
     // buffer can be selected. max_len bounds the selected-buffer copy to the
     // current destination space; zero and values above upstream_once_max_len()
     // are rejected. Selects from the dedicated large ring when registered.
-    bool add_recv_upstream_once(i32 fd,
-                                u32 conn_id,
-                                u32 upstream_episode = 1,
-                                u32 max_len = kProvidedBufSize);
+    [[nodiscard]] bool add_recv_upstream_once(decltype(io_uring_sqe::fd) fd,
+                                              TokenSlot conn_id,
+                                              IoUpstreamEpisode upstream_episode = 1,
+                                              SqeLength max_len = kProvidedBufSize,
+                                              UpstreamGeneration sequence = 0);
     // Direct one-shot recv: IORING_OP_RECV straight into a caller-owned
     // buffer region (sqe->addr/len), with no IOSQE_BUFFER_SELECT and no
     // provided-buffer ring involved — the kernel writes the bytes exactly
@@ -391,7 +395,8 @@ struct IoUringBackend {
                                                 TokenSlot conn_id,
                                                 IoUpstreamEpisode upstream_episode,
                                                 u8* dst RUT_ASYNC_RETAINED,
-                                                SqeLength len);
+                                                SqeLength len,
+                                                UpstreamGeneration sequence = 0);
 
     // A one-shot relay poll or handler timeout owns exactly one completion.
     class RUT_CONSUMABLE(unknown) WaitSubmission {
@@ -428,11 +433,12 @@ struct IoUringBackend {
     // Dedicated single submission point for the bounded explicit
     // first-response deadline.  It intentionally does not inherit the ordinary
     // recv path's idempotent/deferred-rearm semantics.
-    bool add_first_response_recv(i32 fd,
-                                 u32 conn_id,
-                                 u32 upstream_episode,
-                                 bool separate_body_ring = false,
-                                 bool one_shot = false);
+    [[nodiscard]] bool add_first_response_recv(decltype(io_uring_sqe::fd) fd,
+                                               TokenSlot conn_id,
+                                               IoUpstreamEpisode upstream_episode,
+                                               bool separate_body_ring = false,
+                                               bool one_shot = false,
+                                               UpstreamGeneration sequence = 0);
 
     // A neutral episode identifies downstream pauses. Upstream pauses carry
     // the same nonzero episode as the receive target.
@@ -485,6 +491,7 @@ struct IoUringBackend {
         YieldTimerGeneration timer_cancel = 0;
         UpstreamGeneration connect_generation = 0;
         UpstreamGeneration send_generation = 0;
+        UpstreamGeneration upstream_recv_generation = 0;
 
         explicit CancelSubmission()
             : slot(-1), episode(0), count(0), kind(Kind::Close), mask(0), send(false) {}
@@ -498,7 +505,8 @@ struct IoUringBackend {
                          IoRecvGeneration target = 0,
                          YieldTimerGeneration timer = 0,
                          UpstreamGeneration sequence_id = 0,
-                         UpstreamGeneration send_id = 0)
+                         UpstreamGeneration send_id = 0,
+                         UpstreamGeneration recv_id = 0)
             : slot(id),
               episode(sequence),
               count(queued),
@@ -509,7 +517,8 @@ struct IoUringBackend {
               recv_generation(target),
               timer_cancel(timer),
               connect_generation(sequence_id),
-              send_generation(send_id) {}
+              send_generation(send_id),
+              upstream_recv_generation(recv_id) {}
 
     public:
         CancelSubmission(const CancelSubmission&) = delete;
@@ -725,7 +734,8 @@ struct IoUringBackend {
                                      bool* recv_cancel_owned = nullptr,
                                      YieldTimerGeneration* timer_cancel = nullptr,
                                      UpstreamGeneration connect_generation = 0,
-                                     UpstreamGeneration send_generation = 0);
+                                     UpstreamGeneration send_generation = 0,
+                                     UpstreamGeneration upstream_recv_generation = 0);
 
     bool cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen);
 
@@ -799,6 +809,13 @@ private:
 #endif
     // Encode/decode SQE user_data. Production callers should continue using the
     // typed submit/cancel helpers.
+    [[nodiscard]] static u64 recv_user_data(TokenSlot id,
+                                            IoUpstreamEpisode episode,
+                                            UpstreamGeneration sequence) {
+        return sequence ? encode_user_data(
+                              id, IoEventType::UpstreamRecv, UpstreamFlight::recv_tag(sequence, 0))
+                        : encode_upstream_user_data(id, IoEventType::UpstreamRecv, episode);
+    }
     static u64 encode_user_data(u32 conn_id, IoEventType type);
     static u64 encode_user_data(u32 conn_id, IoEventType type, u32 aux);
     static u64 encode_upstream_user_data(u32 conn_id,

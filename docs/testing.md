@@ -279,7 +279,7 @@ from the slot after checking the sequence and operation kind. Dispatch
 and the ledger recheck both values so a harvested event cannot consume
 a retry in the same episode. Outstanding owners block reuse. Exhaustion
 rejects submission without wrapping. The compile-failure suite checks that
-callers cannot invoke `UpstreamFlight::retire` or `advance_send` directly.
+callers cannot invoke `UpstreamFlight::retire` or `advance_target` directly.
 
 Each partial upstream write consumes its SQE sequence before applying the
 byte count. A continuation takes a fresh sequence while keeping the same
@@ -287,9 +287,19 @@ pending count. Only the final write reports the total. A cancellation
 targets the latest SQE and blocks further continuations. Tests replay
 both raw CQEs and harvested events across continuations and later sends.
 
+Upstream Recv uses a separate 29-bit sequence. With bit 31 clear, bits
+30 and 29 identify a receive target, close cancellation or retirement
+cancellation. Pause cancellation retains its independent generation with
+bit 31 set and targets the exact receive SQE. Multishot fragments share
+one sequence until the terminal CQE. The backend checks ownership before
+copying or committing bytes and returns valid selected buffers on stale
+events. A terminal closes the copy window immediately. An empty-ring
+retry obtains a fresh sequence without increasing the pending count.
+Deadline arbitration checks membership before admitting a fragment to
+the batch, including when a clean EOF is dispatched first.
+
 Standalone backend connections using the episode-only format have no
-submission sequence. Upstream receives still use the episode and their
-existing direction and cancellation checks.
+submission sequence.
 
 Relay polls and kernel timeouts for handler waits and throttling return a
 linear `WaitSubmission`. Recording checks the slot, descriptor and relay

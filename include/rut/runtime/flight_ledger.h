@@ -409,7 +409,8 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
         TimerTarget,
         TimerClose,
         Connect,
-        UpstreamSend
+        UpstreamSend,
+        UpstreamRecv
     };
     struct Identity {
         i64 slot = -1;
@@ -454,10 +455,12 @@ class CompletionDispatch {
 public:
     explicit CompletionDispatch(const IoEvent& ev) {
         if (ev.more ||
+            ev.upstream_recv_ticket !=
+                (ev.type == IoEventType::UpstreamRecv && ev.upstream_generation != 0) ||
             ev.upstream_send_ticket !=
                 (ev.type == IoEventType::UpstreamSend && ev.upstream_generation != 0) ||
             (ev.upstream_generation != 0 && ev.type != IoEventType::UpstreamConnect &&
-             ev.type != IoEventType::UpstreamSend))
+             ev.type != IoEventType::UpstreamSend && ev.type != IoEventType::UpstreamRecv))
             return;
         if (ev.type == IoEventType::Recv) {
             if (ev.aux == 0) {
@@ -475,6 +478,12 @@ public:
             } else {
                 return;
             }
+        } else if (ev.type == IoEventType::UpstreamRecv && ev.aux != kPauseCancelAux) {
+            if (ev.has_buf) return;
+            identity.owner = CompletionProof::Owner::UpstreamRecv;
+            identity.generation = ev.upstream_generation;
+            identity.episode = ev.upstream_episode;
+            identity.aux = ev.aux;
         } else if (ev.type == IoEventType::UpstreamConnect ||
                    ev.type == IoEventType::UpstreamSend) {
             if (ev.has_buf) return;
@@ -521,6 +530,8 @@ struct FlightLedger {
         const auto id = proof.consume();
         const bool connect = id.owner == CompletionProof::Owner::Connect &&
                              (id.generation != 0 || conn.connect_flight.generation() != 0);
+        const bool recv = id.owner == CompletionProof::Owner::UpstreamRecv &&
+                          (id.generation != 0 || conn.recv_flight.generation() != 0);
         const bool send = id.owner == CompletionProof::Owner::UpstreamSend &&
                           (id.generation != 0 || conn.send_flight.generation() != 0);
         const bool timer_cancel = id.owner == CompletionProof::Owner::TimerClose;
@@ -531,6 +542,8 @@ struct FlightLedger {
         // Recheck at consumption, even if a different dispatch already
         // harvested this CQE. Generation zero denotes an untagged target.
         if (id.slot < 0 || id.slot != range_int{conn.id}.value() ||
+            (recv && (id.episode != conn.recv_flight_episode ||
+                      !conn.recv_flight.owns(id.generation, id.aux))) ||
             (send && (id.episode != conn.send_flight_episode ||
                       !conn.send_flight.owns(id.generation, id.aux))) ||
             (connect && (id.episode != conn.connect_flight_episode ||
@@ -547,6 +560,7 @@ struct FlightLedger {
             return false;
         }
         if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
+        if (recv) conn.recv_flight.retire(id.aux);
         if (send) conn.send_flight.retire(id.aux);
         if (connect) conn.connect_flight.retire(id.aux);
         if (timer)
