@@ -190,6 +190,7 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
         return 0;
     const int signature_size =
         bounded_size_to_int(bytes); /* Validated to be 256 through 512 bytes. */
+    if (signature_size < 256 || signature_size > 512) return 0;
     if (!BN_bin2bn(signature, signature_size, input) || BN_cmp(input, modulus) >= 0 ||
         !BN_mod_exp_mont(output, input, exponent, modulus, scratch, mont))
         return 0;
