@@ -805,12 +805,12 @@ public:
             const bool can_block = deferred_relay_read_count == 0 && !fetch_busy &&
                                    !this->has_ready_jit_handlers() &&
                                    this->prepare_background_wait();
-            const u32 kEventCount = backend.wait(events,
-                                                 kMaxEventsPerWait,
-                                                 conns,
-                                                 slots_initialized,
-                                                 can_block,
-                                                 this->next_background_deadline());
+            const auto kEventCount = backend.wait_owned(events,
+                                                        kMaxEventsPerWait,
+                                                        conns,
+                                                        slots_initialized,
+                                                        can_block,
+                                                        this->next_background_deadline());
             if (can_block) this->finish_background_wait();
             if (backend.failure_code() != 0) {
                 // A zero-event wait is valid; a sticky backend error is not. Stop

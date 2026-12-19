@@ -2001,12 +2001,13 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
 
 // --- Wait (submit + harvest) ---
 
-u32 IoUringBackend::wait(IoEvent* events,
-                         u32 max_events,
-                         Connection* conns,
-                         u32 max_conns,
-                         bool wait_for_event,
-                         u64 deadline_ns) {
+IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
+                                                   EventCount max_events,
+                                                   Connection* conns,
+                                                   TokenSlot max_conns,
+                                                   bool wait_for_event,
+                                                   u64 deadline_ns,
+                                                   HarvestMode mode) {
     if (failure_code() != 0) return 0;
     // Retry timer read if previous submit_timer_read() failed (SQ was full)
     if (timer_fd >= 0 && !timer_read_armed) submit_timer_read();
@@ -2075,7 +2076,8 @@ u32 IoUringBackend::wait(IoEvent* events,
     const auto ring_mask = positive_capacity.try_set(window_capacity.value())
                                ? (positive_capacity - range_constant<1>()).to<WindowIndex>()
                                : WindowIndex{0};
-    auto terminal_window_lookup = [&](CompletionUserData user_data, u32& window_tail) -> i32 {
+    using CqTail = decltype(IoUringPosition::value);  // RUT_32BIT: ABI io_uring CQ tail.
+    auto terminal_window_lookup = [&](CompletionUserData user_data, CqTail* window_tail) {
         // Steady state: no live window, so never touch the side table.
         if (downstream_recv_terminal_window_count == 0) return -1;
         range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
@@ -2102,7 +2104,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         if (token_conn < downstream_recv_terminal_slot_capacity) {
             const auto& slot = downstream_recv_terminal_slots[token_conn];
             if (slot.live == 0 || slot.tail_exclusive == head.value) return -1;
-            window_tail = slot.tail_exclusive;
+            *window_tail = slot.tail_exclusive;
             return 0;
         }
         if (out_count.value() == 0) return -1;
@@ -2116,7 +2118,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             if (!slot.try_set(masked_slot) || slot.value() >= window_capacity.value()) return -2;
             const auto& window = downstream_recv_terminal_windows[slot.index()];
             if (window.user_data == user_data && window.tail_exclusive != head.value) {
-                window_tail = window.tail_exclusive;
+                *window_tail = window.tail_exclusive;
                 return 0;
             }
             const auto next_offset = offset + range_constant<1>();
@@ -2197,7 +2199,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         const u16 buf_id = bounded_remainder<65536>(cqe.flags >> IORING_CQE_BUFFER_SHIFT).to<u16>();
         return buf_id < kProvidedBufCount;
     };
-    auto add_terminal_window = [&](CompletionUserData user_data, u32 tail_exclusive) {
+    auto add_terminal_window = [&](CompletionUserData user_data, CqTail tail_exclusive) {
         range_int<0, __int128_t{UINT32_MAX} + 1> window_count;
         range_int<0, UINT32_MAX> window_start;
         range_int<0, __int128_t{UINT32_MAX} + 1> out_count;
@@ -2273,7 +2275,7 @@ u32 IoUringBackend::wait(IoEvent* events,
             decode_user_data(
                 deferred.user_data, deferred_conn, deferred_type, deferred_aux, deferred_episode);
             u32 window_tail = 0;
-            const i32 window = terminal_window_lookup(deferred.user_data, window_tail);
+            const auto window = terminal_window_lookup(deferred.user_data, &window_tail);
             if (deferred.user_data != deferred_downstream_recv.user_data ||
                 deferred_type != IoEventType::Recv ||
                 (deferred_aux != 0 && (deferred_aux & ~kRecvTargetMask) != kRecvTargetBit) ||
@@ -2387,6 +2389,34 @@ u32 IoUringBackend::wait(IoEvent* events,
             aux = role;
         } else if (io_event_uses_upstream_episode(type)) {
             decode_user_data(cqe->user_data, conn_id, type, aux, upstream_episode);
+        }
+
+        // A raw legacy CQE cannot authenticate a connection operation, even
+        // on a fresh slot whose sequence counter has never advanced. Filter
+        // before any copy, terminal-window update or partial-send continuation.
+        if (mode == HarvestMode::Owned && conn_id != kCancelConnId) {
+            const auto& event = events[count];
+            const bool missing =
+                (type == IoEventType::Recv && !event.non_upstream_generation &&
+                 !event.pause_generation) ||
+                (type == IoEventType::Send && !(aux & kNonUpstreamSendGenerationMask)) ||
+                ((type == IoEventType::UpstreamConnect || type == IoEventType::UpstreamSend ||
+                  type == IoEventType::UpstreamRecv) &&
+                 !event.upstream_generation && !event.pause_generation);
+            if (missing) {
+                if (cqe->flags & IORING_CQE_F_BUFFER) {
+                    decltype(IoEvent::buf_id) id = 0;
+                    if ((type != IoEventType::Recv && type != IoEventType::UpstreamRecv) ||
+                        !range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id) ||
+                        !provided_buffer_id_valid(id)) {
+                        protocol_failure();
+                        break;
+                    }
+                    return_buffer(id);
+                }
+                ++head;
+                continue;
+            }
         }
 
         // Fence the copy itself, including direct receives. Terminal harvest
@@ -2511,7 +2541,7 @@ u32 IoUringBackend::wait(IoEvent* events,
         }
         u32 quarantined_tail = 0;
         const i32 quarantined_window =
-            downstream_recv_target ? terminal_window_lookup(cqe->user_data, quarantined_tail) : -1;
+            downstream_recv_target ? terminal_window_lookup(cqe->user_data, &quarantined_tail) : -1;
         if (quarantined_window == -2) {
             protocol_failure();
             break;

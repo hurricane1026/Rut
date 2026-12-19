@@ -277,7 +277,7 @@ set(raw_io_methods
     add_recv add_recv_once add_recv_upstream add_recv_upstream_once
     add_recv_upstream_direct add_first_response_recv cancel_retiring_upstream
     cancel_retiring_upstream_recv add_send add_send_file add_send_after_direct_write
-    add_send_upstream add_connect cancel)
+    add_send_upstream add_connect cancel wait harvest)
 file(APPEND "${src_file}" "\n#if defined(BAD_RAW_IO)\nvoid raw_io() {\n")
 foreach(method IN LISTS raw_io_methods)
     file(APPEND "${src_file}" "    (void)&IoUringBackend::${method};\n")

@@ -106,7 +106,7 @@ bool read_exact(i32 fd, u8* data, u32 len) {
 bool pump_once(IoUringEventLoop& loop) {
     IoEvent events[kMaxEventsPerWait]{};
     const bool runnable = loop.deferred_relay_read_count != 0;
-    const u32 count = loop.backend.wait(
+    const auto count = loop.backend.wait_owned(
         events, kMaxEventsPerWait, loop.conns, IoUringEventLoop::kMaxConns, !runnable);
     if (loop.backend.failure_code() != 0 || (count == 0 && !runnable)) return false;
     // Match the production run loop's fresh per-wait shared splice budget.

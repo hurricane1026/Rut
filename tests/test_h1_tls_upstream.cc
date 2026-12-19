@@ -419,7 +419,7 @@ void exercise(rut::test::TestCase* _tc,
         for (u32 attempt = 0; attempt < 100 && loop.free_top < loop.connection_capacity;
              ++attempt) {
             const u32 count =
-                loop.backend.wait(events, 64, loop.conns, loop.slots_initialized, false);
+                loop.backend.wait_owned(events, 64, loop.conns, loop.slots_initialized, false);
             for (u32 i = 0; i < count; ++i) loop.dispatch(events[i]);
             loop.reclaim_pending();
             usleep(1000);

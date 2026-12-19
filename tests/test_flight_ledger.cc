@@ -574,6 +574,56 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
 }
 
 #ifdef __linux__
+TEST(flight_ledger, owned_wait_discards_untagged_operations_before_copy_or_accounting) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    auto& backend = loop->backend;
+    auto* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    const auto id = conn->id;
+    conn->upstream_episode = 7;
+    // Keep an unrelated count live on a fresh slot. Zero must not match zero.
+    FlightLedgerFixture::record_submission(*conn);
+    const auto returned = __atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE);
+    const auto sq_tail = __atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE);
+    const auto pending = backend.pending;
+    backend.pending = 0;
+    auto inject = [&](decltype(io_uring_cqe::user_data) token,
+                      decltype(io_uring_cqe::flags) flags = 0) {
+        const IoUringPosition tail{__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE)};
+        auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
+        cqe.user_data = token;
+        cqe.res = 1;
+        cqe.flags = flags;
+        __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
+    };
+    inject(encode_non_upstream_user_data({id, IoEventType::Recv, 0}), IORING_CQE_F_BUFFER);
+    inject(encode_non_upstream_user_data({id, IoEventType::Recv, kDownstreamCloseCancelAux}));
+    inject(encode_non_upstream_user_data({id, IoEventType::Recv, kPauseCancelAux}));
+    inject(encode_non_upstream_user_data({id, IoEventType::Send, 0}));
+    inject(encode_non_upstream_user_data({id, IoEventType::Send, kNonUpstreamSendCancelBit}));
+    inject(encode_upstream_event_token({id, IoEventType::UpstreamRecv, 7}),
+           IORING_CQE_F_BUFFER | (1u << IORING_CQE_BUFFER_SHIFT));
+    inject(encode_upstream_event_token({id, IoEventType::UpstreamRecv, 7, kPauseCancelAux}));
+    inject(encode_upstream_event_token({id, IoEventType::UpstreamConnect, 7}));
+    inject(encode_upstream_event_token({id, IoEventType::UpstreamSend, 7}));
+    IoEvent events[9]{};
+    CHECK_EQ(backend.wait_owned(events, 9, loop->conns, loop->slots_initialized, false), 0u);
+    CHECK_EQ(backend.failure_code(), 0);
+    CHECK_EQ(__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE),
+             __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE));
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), returned + 2);
+    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail);
+    CHECK_EQ(conn->recv_buf.len(), 0);
+    CHECK_EQ(conn->upstream_recv_buf.len(), 0);
+    CHECK_EQ(conn->pending_ops, 1u);
+    CHECK_FALSE(conn->flight_accounting_quarantined);
+    backend.pending = pending;
+    conn->pending_ops = 0;
+    loop->free_conn(*conn);
+}
+
 TEST(flight_ledger, recv_generation_rejects_stale_bytes_and_terminals_across_reuse) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");
@@ -641,7 +691,7 @@ TEST(flight_ledger, recv_generation_rejects_stale_bytes_and_terminals_across_reu
     inject(old_token, 0);
     inject(sqe.user_data, 1);
     IoEvent events[2]{};
-    REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+    REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 1u);
     CHECK_EQ(events[0].non_upstream_generation, 2u);
     CHECK_EQ(events[0].aux, 0u);
     CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), returned + 2);
@@ -709,7 +759,7 @@ TEST(flight_ledger, recv_close_cancel_tracks_target_across_reset_replay_and_reus
         cqe.flags = 0;
         __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
         IoEvent cancel{};
-        REQUIRE_EQ(backend.wait(&cancel, 1, loop->conns, loop->slots_initialized, false), 1u);
+        REQUIRE_EQ(backend.wait_owned(&cancel, 1, loop->conns, loop->slots_initialized, false), 1u);
         CHECK_EQ(cancel.aux, kDownstreamCloseCancelAux);
         CHECK_EQ(cancel.non_upstream_generation, generation);
         IoEvent target{conn->id, -ECANCELED, 0, 0, IoEventType::Recv, 0};
@@ -907,7 +957,7 @@ TEST(flight_ledger, handler_timer_close_and_target_drain_in_either_order_across_
         i64 count = 0;
         const auto started = monotonic_ns();
         while (count < 2 && monotonic_ns() - started < 1'000'000'000ull) {
-            if (loop->backend.wait(
+            if (loop->backend.wait_owned(
                     &events[count], 1, loop->conns, loop->slots_initialized, false) &&
                 events[count].type == IoEventType::HandlerTimer)
                 ++count;
@@ -978,7 +1028,7 @@ TEST(flight_ledger, malformed_handler_timer_flags_are_rejected_before_publicatio
         cqe.flags = flag;
         __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
         IoEvent event{};
-        CHECK_EQ(backend.wait(&event, 1, loop->conns, loop->slots_initialized, false), 0u);
+        CHECK_EQ(backend.wait_owned(&event, 1, loop->conns, loop->slots_initialized, false), 0u);
         CHECK_EQ(backend.failure_code(), EPROTO);
         loop->free_conn(*conn);
     }
@@ -1058,7 +1108,7 @@ TEST(flight_ledger, connect_retry_same_episode_rejects_replayed_cqe_and_harveste
     REQUIRE_NE(old_token, 0u);
     inject(old_token);
     IoEvent events[2]{};
-    REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+    REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 1u);
     const auto old = events[0];
     CHECK_EQ(old.upstream_episode, 17u);
     CHECK_EQ(old.upstream_generation, 1u);
@@ -1073,7 +1123,7 @@ TEST(flight_ledger, connect_retry_same_episode_rejects_replayed_cqe_and_harveste
     CHECK(conn->upstream_connect_armed);
     inject(old_token);
     inject(current);
-    REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+    REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 1u);
     CHECK_EQ(events[0].upstream_episode, 17u);
     CHECK_EQ(events[0].upstream_generation, 2u);
     loop->dispatch(events[0]);
@@ -1248,7 +1298,7 @@ TEST(flight_ledger, upstream_multishot_receive_fences_copy_and_rearm) {
     inject(first_token, 1, data);
     inject(first_token, 1, data | (1u << IORING_CQE_BUFFER_SHIFT));
     IoEvent events[4]{};
-    REQUIRE_EQ(backend.wait(events, 4, loop->conns, loop->slots_initialized, false), 2u);
+    REQUIRE_EQ(backend.wait_owned(events, 4, loop->conns, loop->slots_initialized, false), 2u);
     CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
     CHECK_EQ(conn->upstream_recv_buf.data()[0], 'a');
     CHECK_EQ(conn->upstream_recv_buf.data()[1], 'b');
@@ -1265,7 +1315,7 @@ TEST(flight_ledger, upstream_multishot_receive_fences_copy_and_rearm) {
     inject(first_token, -ECANCELED, 0);
     inject(first_token, 1, data | (2u << IORING_CQE_BUFFER_SHIFT));
     inject(cancel.user_data, 0, 0);
-    REQUIRE_EQ(backend.wait(events, 4, loop->conns, loop->slots_initialized, false), 2u);
+    REQUIRE_EQ(backend.wait_owned(events, 4, loop->conns, loop->slots_initialized, false), 2u);
     const auto old = events[0];
     CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
     loop->dispatch(old);
@@ -1281,7 +1331,7 @@ TEST(flight_ledger, upstream_multishot_receive_fences_copy_and_rearm) {
     inject(first_token, 1, data | (3u << IORING_CQE_BUFFER_SHIFT));
     inject(first_token, 0, 0);
     inject(second, 0, 0);
-    REQUIRE_EQ(backend.wait(events, 4, loop->conns, loop->slots_initialized, false), 1u);
+    REQUIRE_EQ(backend.wait_owned(events, 4, loop->conns, loop->slots_initialized, false), 1u);
     CHECK_EQ(events[0].upstream_generation, 2u);
     CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
     CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), before + 4u);
@@ -1350,7 +1400,8 @@ TEST(flight_ledger, upstream_recv_cancels_match_target_and_drain_in_either_order
             cqe.flags = 0;
             __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
             IoEvent event{};
-            REQUIRE_EQ(backend.wait(&event, 1, loop->conns, loop->slots_initialized, false), 1u);
+            REQUIRE_EQ(backend.wait_owned(&event, 1, loop->conns, loop->slots_initialized, false),
+                       1u);
             CHECK_EQ(event.aux, target ? 0 : role);
             CHECK_EQ(event.upstream_episode, 19u);
             CHECK_EQ(event.upstream_generation, 1u);
@@ -1409,20 +1460,21 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         old.upstream_send_ticket = true;
         IoEvent events[2]{};
         inject(original, 3);
-        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 0u);
+        REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 0u);
         const auto current = take_sqe();
         CHECK_NE(original, current);
         CHECK_EQ(current >> 32, UpstreamFlight::tag(2, 0));
         CHECK_EQ(conn->pending_ops, 1u);
         loop->dispatch(old);
         inject(original, 3);
-        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 0u);
+        REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 0u);
         CHECK_EQ(backend.upstream_send_state[conn->id].remaining, 5u);
         CHECK_EQ(conn->pending_ops, 1u);
         if (finish == Finish::Success) {
             inject(current, 5);
             inject(current, 5);
-            REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+            REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false),
+                       1u);
             CHECK_EQ(events[0].result, 8);
             CHECK_EQ(events[0].upstream_generation, 2u);
             loop->dispatch(events[0]);
@@ -1433,7 +1485,8 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
             CHECK_EQ(conn->pending_ops, 1u);
             inject(current, 5);
             inject(next, 4);
-            REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+            REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false),
+                       1u);
             CHECK_EQ(events[0].result, 4);
             CHECK_EQ(events[0].upstream_generation, 3u);
             loop->dispatch(events[0]);
@@ -1471,7 +1524,7 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         CHECK_EQ(conn->pending_ops, 2u);
         inject(cancel, -ENOENT);
         inject(current, 2);
-        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 2u);
+        REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 2u);
         CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.value);
         CHECK_EQ(events[0].aux, role);
         CHECK_EQ(events[1].aux, 0u);
@@ -1606,7 +1659,7 @@ TEST(flight_ledger, ordinary_send_close_and_reuse_reject_stale_completions) {
         cqe.flags = 0;
         __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
         IoEvent target{};
-        REQUIRE_EQ(backend.wait(&target, 1, loop->conns, loop->slots_initialized, false), 1u);
+        REQUIRE_EQ(backend.wait_owned(&target, 1, loop->conns, loop->slots_initialized, false), 1u);
         CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail);
         CHECK_EQ(target.non_upstream_generation, generation);
         IoEvent cancel{id, -ENOENT, 0, 0, IoEventType::Send, 0};
@@ -1704,7 +1757,7 @@ TEST(flight_ledger, pause_generation_fences_old_completions_before_and_after_wai
         const auto first = submit();
         REQUIRE(first != 0);
         inject(first);
-        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+        REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 1u);
         const auto late = events[0];
         REQUIRE_EQ(late.pause_generation, 1u);
         loop->dispatch(late);
@@ -1718,7 +1771,7 @@ TEST(flight_ledger, pause_generation_fences_old_completions_before_and_after_wai
         CHECK_EQ(conn->pending_ops, 1u);
         inject(first);
         inject(second);
-        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 1u);
+        REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 1u);
         CHECK_EQ(events[0].pause_generation, 2u);
         CHECK_EQ(events[0].upstream_episode, upstream ? 9u : 0u);
         loop->dispatch(events[0]);
@@ -1735,7 +1788,7 @@ TEST(flight_ledger, pause_generation_fences_old_completions_before_and_after_wai
         // No new pause is owned yet. A repeated last CQE still matches the
         // counter, but it must not enter the new connection's wait batch.
         inject(second);
-        REQUIRE_EQ(backend.wait(events, 2, loop->conns, loop->slots_initialized, false), 0u);
+        REQUIRE_EQ(backend.wait_owned(events, 2, loop->conns, loop->slots_initialized, false), 0u);
         CHECK_EQ(backend.failure_code(), 0);
         loop->free_conn(*reused);
     }

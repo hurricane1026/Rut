@@ -590,12 +590,16 @@ struct IoUringBackend {
     // A nonzero monotonic deadline bounds an otherwise blocking wait.
     // conns: connection table — recv completions using provided buffers are
     // copied into conns[conn_id].recv_buf. max_conns: table size for bounds checking.
-    u32 wait(IoEvent* events,
-             u32 max_events,
-             Connection* conns,
-             u32 max_conns,
-             bool wait_for_event = true,
-             u64 deadline_ns = 0);
+    using EventCount = decltype(io_uring_params::cq_entries);  // RUT_32BIT: ABI CQ entry count.
+    [[nodiscard]] EventCount wait_owned(IoEvent* events,
+                                        EventCount max_events,
+                                        Connection* conns,
+                                        TokenSlot max_conns,
+                                        bool wait_for_event = true,
+                                        u64 deadline_ns = 0) {
+        return harvest(
+            events, max_events, conns, max_conns, wait_for_event, deadline_ns, HarvestMode::Owned);
+    }
 
     i32 failure_code() const { return fatal_error.load(std::memory_order_acquire); }
 
@@ -654,6 +658,22 @@ struct IoUringBackend {
 #if !defined(RUT_TESTING) && !defined(RUT_TEST_RAW_URING)
 private:
 #endif
+    // Standalone ring fixtures can submit untagged operations without a ledger.
+    [[nodiscard]] EventCount wait(IoEvent* events,
+                                  EventCount max_events,
+                                  Connection* conns,
+                                  TokenSlot max_conns,
+                                  bool wait_for_event = true,
+                                  u64 deadline_ns = 0) {
+        return harvest(events,
+                       max_events,
+                       conns,
+                       max_conns,
+                       wait_for_event,
+                       deadline_ns,
+                       HarvestMode::Standalone);
+    }
+
     // Submit a multishot recv with provided buffer selection.
     // No user buffer needed — kernel picks from provided ring.
     // Returns false if SQ is full (no SQE submitted).
@@ -853,6 +873,15 @@ private:
         u64 data, u32& conn_id, IoEventType& type, u32& aux, u32& upstream_episode);
 
 private:
+    enum class HarvestMode : u8 { Owned, Standalone };
+    [[nodiscard]] EventCount harvest(IoEvent* events,
+                                     EventCount max_events,
+                                     Connection* conns,
+                                     TokenSlot max_conns,
+                                     bool wait_for_event,
+                                     u64 deadline_ns,
+                                     HarvestMode mode);
+
     template <typename Enter>
     [[nodiscard]] bool flush_pending_nonblocking_impl(Enter&& enter) {
         if (failure_code() != 0) return false;

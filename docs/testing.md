@@ -257,6 +257,15 @@ CQE owns a count. Keep stale-event filters in dispatch. Untagged receive
 targets and other operation types still rely on
 their own dispatch checks for operation identity.
 
+The production io_uring loop calls `wait_owned`. It discards untagged
+connection receives, sends, connects and their cancellations before
+copying data, continuing a partial send or publishing an event. Valid
+selected buffers are returned to the ring. Pause cancellations carry
+their own generation. Relay polls use episode and phase ownership.
+The raw `wait` entry point is reserved for standalone ring fixtures.
+The compile-failure suite checks that neither raw waiting nor the
+underlying harvest routine is public in production.
+
 The io_uring event loop uses a linear `RecvSubmission` for downstream
 multishot and bounded one-shot receives. Check the submission and record
 it once. Each slot keeps a 30-bit receive generation across resets. The
