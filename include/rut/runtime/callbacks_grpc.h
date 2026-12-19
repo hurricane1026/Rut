@@ -321,9 +321,9 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
     if (loop->access_log && loop->live_access_log)
         loop->live_access_log->fail_protocol(EINVAL);
     else if (loop->live_access_log && !loop->live_access_log->captures_downstream_host())
-        (void)loop->live_access_log->publish(entry);
+        loop->live_access_log->publish(entry);
     else if (loop->access_log)
-        (void)loop->access_log->push(entry);
+        loop->access_log->push(entry);
 }
 
 inline void grpc_discard_receive_data(Http2Conn& h, u32 stream_id, i64 len) {

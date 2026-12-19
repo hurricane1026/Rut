@@ -23,7 +23,7 @@ static_assert(sizeof(kNameLengths) / sizeof(kNameLengths[0]) ==
 }  // namespace
 
 const NativeHelperSymbol* native_helper_symbols(u32& count) {
-    count = u32{sizeof(kSymbols) / sizeof(kSymbols[0])};
+    count = range_constant<sizeof(kSymbols) / sizeof(kSymbols[0])>().to<unsigned>();
     return kSymbols;
 }
 

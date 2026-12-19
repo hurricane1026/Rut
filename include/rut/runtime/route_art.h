@@ -81,9 +81,9 @@ using ArtChildRef = u16;
 constexpr ArtChildRef kArtInvalidChildRef = 0xffffu;
 
 constexpr u32 kArtTypeBits = 2;
-constexpr u32 kArtIdxBits = u32{16LL - range_int{kArtTypeBits}.template to<i64>()};
+constexpr i64 kArtIdxBits = (range_constant<16>() - range_constant<kArtTypeBits>()).value();
 constexpr ArtChildRef kArtIdxMask =
-    ArtChildRef{ArtChildRef{range_int{1u << kArtIdxBits}.template to<i64>() - 1}};
+    (range_constant<(1u << kArtIdxBits)>() - range_constant<1>()).to<ArtChildRef>();
 
 enum ArtNodeType : u8 {
     kArtN4 = 0,

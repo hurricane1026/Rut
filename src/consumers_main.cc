@@ -93,7 +93,8 @@ bool sync_fd(int fd) {
     for (u32 attempt = 0; attempt < 32; ++attempt) {
         const long pid = getpid();
         const int length = snprintf(name, sizeof(name), ".rut-consumers-%ld-%u", pid, attempt);
-        if (length < 0 || length >= int{sizeof(name)}) return -1;
+        constexpr i64 kNameSize = range_constant<sizeof(name)>().value();
+        if (length < 0 || length >= kNameSize) return -1;
         const int fd =
             openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd >= 0 || errno != EEXIST) return fd;

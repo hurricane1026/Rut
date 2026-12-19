@@ -8,6 +8,7 @@
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/json.h"
 #include <new>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -216,10 +217,9 @@ NetReply NetClientWorker::call(u32 owner,
             if (state == Done) {
                 reply = s.reply;
                 OPENSSL_cleanse(&s.reply, sizeof(s.reply));
-                __atomic_store_n(
-                    &s.phase,
-                    u32{reply.status || operation == NetOp::Release ? Cancelled : Idle},
-                    __ATOMIC_RELEASE);
+                const decltype(s.phase) kNextPhase = std::to_underlying(
+                    reply.status || operation == NetOp::Release ? Cancelled : Idle);
+                __atomic_store_n(&s.phase, kNextPhase, __ATOMIC_RELEASE);
                 return reply;
             }
             reply.status = NetReply::kPending;

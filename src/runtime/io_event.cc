@@ -3,6 +3,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include <utility>
 
 #include <stdint.h>
 
@@ -12,8 +13,8 @@ namespace {
 // Compare to the wire layout independently of the encoder, so a matching
 // change in the encoder and decoder cannot silently move a field.
 consteval bool upstream_token_matches(IoEventType type, u32 id, u32 episode, u8 aux) {
-    const u64 kWire =
-        (u64{aux} << 56) | (u64{episode} << 32) | (u64{id} << 8) | static_cast<u8>(type);
+    const u64 kWire = (range_int{aux}.to_u64() << 56) | (range_int{episode}.to_u64() << 32) |
+                      (range_int{id}.to_u64() << 8) | std::to_underlying(type);
     NonUpstreamUserData other{};
     if (decode_non_upstream_user_data(kWire, &other)) return false;
     const auto kCompletion = decode_upstream_completion_token(kWire);

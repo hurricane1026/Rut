@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/route_params.h"
 
@@ -72,9 +73,9 @@ struct HandlerResult {
     u64 pack() const {
         u64 v = 0;
         v |= static_cast<u64>(action);
-        v |= u64{status_code} << 8;
-        v |= u64{upstream_id} << 24;
-        v |= u64{next_state} << 40;
+        v |= range_int{status_code}.to_u64() << 8;
+        v |= range_int{upstream_id}.to_u64() << 24;
+        v |= range_int{next_state}.to_u64() << 40;
         v |= static_cast<u64>(yield_kind) << 56;
         return v;
     }
@@ -169,7 +170,7 @@ struct alignas(alignof(u64)) HandlerCtx {
     T load_slot(u32 idx) const {
         static_assert(sizeof(T) <= 8, "Slot values must be <= 8 bytes");
         T val{};
-        const u8* src = slots() + size_t{idx} * 8;
+        const u8* src = slots() + range_int{idx}.scaled_by<8>().index();
         __builtin_memcpy(&val, src, sizeof(T));
         return val;
     }
@@ -177,7 +178,7 @@ struct alignas(alignof(u64)) HandlerCtx {
     template <typename T>
     void store_slot(u32 idx, T val) {
         static_assert(sizeof(T) <= 8, "Slot values must be <= 8 bytes");
-        u8* dst = slots() + size_t{idx} * 8;
+        u8* dst = slots() + range_int{idx}.scaled_by<8>().index();
         u64 zero = 0;
         __builtin_memcpy(dst, &zero, 8);
         __builtin_memcpy(dst, &val, sizeof(T));

@@ -106,14 +106,16 @@ static_assert(WideVectorApi<BufferedSendVector>, "Buffered send violates wide by
 [[nodiscard]] consteval bool vector_wide_domain_contract() {
     u8 first[2]{};
     u8 second[2]{};
-    constexpr i64 kWide = (range_int{UINT32_MAX} + range_int<1, 2>{}).value();
+    constexpr auto kWideRange = range_int{UINT32_MAX} + range_int<1, 2>{};
+    constexpr i64 kWide = kWideRange.value();
+    constexpr u64 kWideUnsigned = kWideRange.to_u64();
     BufferedSendVector v{};
     if (!v.bind(first, kWide, second, 1) || v.first_size != kWide || v.total_size != kWide + 1 ||
         !v.matches(first, kWide + 1))
         return false;
-    if (!v.advance(0) || v.first_size != kWide || v.parts[0].iov_len != u64(kWide)) return false;
+    if (!v.advance(0) || v.first_size != kWide || v.parts[0].iov_len != kWideUnsigned) return false;
     if (!v.bind(first, 1, second, kWide) || v.first_size != 1 || v.total_size != kWide + 1 ||
-        v.parts[1].iov_len != u64(kWide) || !v.matches(first, kWide + 1))
+        v.parts[1].iov_len != kWideUnsigned || !v.matches(first, kWide + 1))
         return false;
     if (!v.bind(first, 2, second, 2)) return false;
     if (v.advance(-1) || v.advance(-INT64_MAX - 1) || v.advance(INT64_MAX)) return false;

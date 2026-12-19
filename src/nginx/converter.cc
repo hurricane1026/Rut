@@ -479,7 +479,7 @@ bool proxy_buffering_has_inventory(const ProxyBuffering& buffering) {
             return unsupported(buffering.span,
                                lit_str("proxy_buffering off metadata does not match its source"));
         const u64 fresh_timeout_value_start64 =
-            u64{server.span.start} + fresh_timeout.value_span.start;
+            (range_int{server.span.start} + range_int{fresh_timeout.value_span.start}).to_u64();
         if (fresh_timeout_value_start64 > UINT32_MAX ||
             (range_int{fresh_timeout.value_span.end} - range_int{fresh_timeout.value_span.start}) !=
                 2u ||
@@ -2618,7 +2618,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
                        "Bad Request",
                        11,
                        kBadRequestBody,
-                       u32{__builtin_strlen(kBadRequestBody)}) ||
+                       range_constant<sizeof(kBadRequestBody) - 1>().to<unsigned>()) ||
         !put_unmatched(writer,
                        "CONNECT",
                        7,
@@ -2626,7 +2626,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
                        "Not Allowed",
                        11,
                        kNotAllowedBody,
-                       u32{__builtin_strlen(kNotAllowedBody)}) ||
+                       range_constant<sizeof(kNotAllowedBody) - 1>().to<unsigned>()) ||
         !put_unmatched(writer,
                        "",
                        0,
@@ -2634,7 +2634,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
                        "Bad Request",
                        11,
                        kBadRequestBody,
-                       u32{__builtin_strlen(kBadRequestBody)}))
+                       range_constant<sizeof(kBadRequestBody) - 1>().to<unsigned>()))
         return fail_overflow();
 
     if (is_root) {
@@ -2701,7 +2701,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
              "\"nginx/1.29.7\",\n") ||
         !put("            content_type: \"text/html\", target_path: \"") ||
         !writer.put(location_path) || !put("\", body: b\"") ||
-        !writer.put_lit(kRedirect301Body, u32{__builtin_strlen(kRedirect301Body)}) ||
+        !writer.put_lit(kRedirect301Body, range_constant<sizeof(kRedirect301Body) - 1>().value()) ||
         !put("\"})\n") || !put("    } else {\n") ||
         !put("        return forward(nginx_upstream, load_balance: .roundRobin,") ||
         (proxy_location.value() == ProxyLocationProfile::PrefixWithUri &&

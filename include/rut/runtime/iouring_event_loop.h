@@ -960,8 +960,8 @@ public:
         if (cfg && config_ptr) {
             const RouteConfig* prev = config_ptr->config_ptr();
             if (prev && prev != cfg) prev->cancel_jwks(shard_id);
-            (void)cfg->activate_rs256(shard_id);
-            (void)cfg->activate_es256(shard_id);
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
             config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
@@ -3038,7 +3038,7 @@ public:
         if (c.fd < 0 || c.state != ConnState::ReadingHeader ||
             c.tls_pending_on_recv != &on_header_received<Self>)
             return;
-        (void)process_buffered_tls_input(c);
+        process_buffered_tls_input(c);
     }
 
     void resume_deferred_http1_boundaries() {
@@ -4074,7 +4074,7 @@ public:
             const ssize_t n = ::send(c.fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
             if (n > 0) {
                 const u32 written = static_cast<u32>(n);
-                if (written == len) (void)::shutdown(c.fd, SHUT_WR);
+                if (written == len) ::shutdown(c.fd, SHUT_WR);
                 if (backend.add_send_after_direct_write(
                         c.fd, c.id, buf, len, written, generation)) {
                     record_submitted_op(c);
@@ -4324,7 +4324,7 @@ public:
     void end_stream_before_close(Connection& c) {
         // A send still in flight keeps the ordinary close ordering: half-
         // closing now would fail that send and truncate the response.
-        if (c.fd >= 0 && !c.tls_active && !c.send_armed) (void)::shutdown(c.fd, SHUT_WR);
+        if (c.fd >= 0 && !c.tls_active && !c.send_armed) ::shutdown(c.fd, SHUT_WR);
     }
 
     // Plaintext body relay: the one-shot body owner of an ordinary native
@@ -5499,7 +5499,7 @@ public:
             if (c.response_read_timer_phase == ResponseReadTimerPhase::Armed)
                 // Keep the target owner if cancel SQ submission is unavailable;
                 // its natural CQE drains the immutable timespec and barrier.
-                (void)backend.cancel_response_read_timer(c.id, c);
+                backend.cancel_response_read_timer(c.id, c);
             timer.remove(&c);
         }
         c.clear_response_read_deadline();
@@ -5898,9 +5898,9 @@ public:
                 continue;
             }
             if (current_upstream || downstream_terminal)
-                (void)find_or_add_response_read_batch_owner(ev.conn_id);
+                find_or_add_response_read_batch_owner(ev.conn_id);
             if (ev.type == IoEventType::ResponseReadTimer)
-                (void)find_or_add_precise_timer_batch_owner(ev.conn_id);
+                find_or_add_precise_timer_batch_owner(ev.conn_id);
         }
 
         for (u32 i = 0; i < count; ++i) {
@@ -8390,7 +8390,7 @@ public:
                                    .min(range_constant<UINT32_MAX>())
                                    .to<decltype(conn.yield_timer_gen)>();
         timer.remove(&conn);
-        if (timeout_armed) (void)backend.cancel_yield_timeout(conn.id, old_gen);
+        if (timeout_armed) backend.cancel_yield_timeout(conn.id, old_gen);
     }
 
     // Park a @throttle-paused proxy connection for `delay_ns` via an io_uring

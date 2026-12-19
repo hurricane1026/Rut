@@ -444,11 +444,10 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             (cfg != nullptr && route != nullptr) ? cfg->route_ref_of(route) : 0;
         c.upstream_idx = uid;
         const auto& target = cfg->upstreams[uid];
-        const u32 kNameLength = target.name_len < sizeof(c.upstream_name) - 1
-                                    ? target.name_len
-                                    : u32{sizeof(c.upstream_name) - 1};
-        __builtin_memcpy(c.upstream_name, target.name, kNameLength);
-        c.upstream_name[kNameLength] = '\0';
+        constexpr auto kMaxNameLength = range_constant<sizeof(c.upstream_name) - 1>();
+        const auto kNameLength = range_int{target.name_len}.min(kMaxNameLength);
+        __builtin_memcpy(c.upstream_name, target.name, kNameLength.to_u64());
+        c.upstream_name[kNameLength.index()] = '\0';
         c.set_slots(&h1ws_h2_received<Loop>, nullptr, nullptr, nullptr);
         c.on_close = &grpc_connection_closed<Loop>;
         c.state = ConnState::ReadingBody;

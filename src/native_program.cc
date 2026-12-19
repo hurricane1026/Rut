@@ -194,7 +194,7 @@ struct StartupSignalScope {
         g_startup_cancelled = 0;
         return cancelled;
     }
-    ~StartupSignalScope() { (void)finish(); }
+    ~StartupSignalScope() { finish(); }
 };
 
 #ifdef __linux__

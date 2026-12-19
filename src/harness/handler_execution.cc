@@ -140,7 +140,7 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
     const u64* previous_virtual_clock = rut_helper_time_set_virtual_clock(&environment.now_us);
     struct VirtualClockRestore {
         const u64* previous;
-        ~VirtualClockRestore() { (void)rut_helper_time_set_virtual_clock(previous); }
+        ~VirtualClockRestore() { rut_helper_time_set_virtual_clock(previous); }
     } virtual_clock_restore{previous_virtual_clock};
     const auto counter_exhausted = [&](LimitKind limit, const char* message) {
         out.harness.outcome = Outcome::Failed;
@@ -163,10 +163,10 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
             out.harness.has_reached_limit = true;
             out.harness.reached_limit = LimitKind::HandlerResumes;
             copy_harness_detail(out.harness.detail, "handler-resumes limit reached");
-            (void)publisher.emit(ObservationKind::LimitReached,
-                                 out.harness.handler_resumes,
-                                 harness.limits.max_handler_resumes,
-                                 {"handler-resumes", 15});
+            publisher.emit(ObservationKind::LimitReached,
+                           out.harness.handler_resumes,
+                           harness.limits.max_handler_resumes,
+                           {"handler-resumes", 15});
             return out;
         }
 
@@ -282,13 +282,11 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
             counter_exhausted(LimitKind::BackendCompletions, "injected-fault counter exhausted");
             return out;
         }
-        if (event.injected_fault && !publisher.emit(ObservationKind::FaultInjected,
-                                                    u64(event.kind),
-                                                    u64(range_int{event.result}.to<i64>())))
+        const u64 kResultBits = range_int{event.result}.value();
+        if (event.injected_fault &&
+            !publisher.emit(ObservationKind::FaultInjected, u64(event.kind), kResultBits))
             return out;
-        if (!publisher.emit(ObservationKind::WaitCompleted,
-                            u64(event.kind),
-                            u64(range_int{event.result}.to<i64>())))
+        if (!publisher.emit(ObservationKind::WaitCompleted, u64(event.kind), kResultBits))
             return out;
         if (!add_harness_count(&out.harness.handler_resumes, range_constant<1>())) {
             counter_exhausted(LimitKind::HandlerResumes, "handler-resume counter exhausted");

@@ -261,9 +261,9 @@ inline void record_passive_timeout(Loop* loop, Connection& conn) {
 inline void record_active_probe_result(u16 upstream_id,
                                        u32 backend_idx,
                                        ActiveProbeOutcome outcome,
-                                       u64 now_us,
+                                       [[maybe_unused]] u64 now_us,
                                        ActiveHealthThresholds thresholds = {}) {
-    (void)now_us;  // Active verdicts have no timed expiry.
+    // Active verdicts have no timed expiry.
     BackendHealth* h = backend_health(upstream_id, backend_idx);
     if (h == nullptr) return;
     if (outcome == ActiveProbeOutcome::Healthy) {
@@ -3063,7 +3063,7 @@ void release_upstream_conn(Loop* loop, Connection& conn) {
         loop->close_released_upstream(conn);
         return;
     }
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
 }
 
 // Body-state half of resendability: the request body must be fully delivered and
@@ -3193,7 +3193,7 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
         if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
             loop->timer.refresh(&conn, loop->upstream_timeout);
     }
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     // Clear any epoll partial-send bookkeeping for the dead fd before reconnecting:
     // a request send parked on EPOLLOUT leaves upstream_send_state set, which the
     // fresh connect's EPOLLOUT would otherwise resume / misread as the connect
@@ -3216,7 +3216,7 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
     if (!loop->submit_connect(conn,
                               &target.addrs[conn.upstream_backend_idx],
                               sizeof(target.addrs[conn.upstream_backend_idx]))) {
-        (void)detach_upstream_close(loop, conn);
+        detach_upstream_close(loop, conn);
         return false;
     }
     arm_connect_timeout(loop, conn, target);
@@ -3321,9 +3321,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
                     conn.access_log_downstream_host_snapshot,
                     conn.req_metadata_episode,
                     host_record);
-                (void)loop->live_access_log->publish_host(entry, host_record);
+                loop->live_access_log->publish_host(entry, host_record);
             } else {
-                (void)loop->live_access_log->publish(entry);
+                loop->live_access_log->publish(entry);
             }
         } else
             loop->access_log->push(entry);
@@ -3901,7 +3901,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // Admission was established before request accounting above so an invalid
     // matching request cannot publish a response or route/upstream effect.
     if (pre_route_policy_id != 0) {
-        (void)handle_configured_strict_local_response(loop, conn, config, pre_route_policy_id);
+        handle_configured_strict_local_response(loop, conn, config, pre_route_policy_id);
         return;
     }
 
@@ -3945,7 +3945,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                     return;
                 }
                 conn.http1_pipeline_boundary_owners_settled = false;
-                (void)handle_configured_strict_local_response_in_scope(
+                handle_configured_strict_local_response_in_scope(
                     loop, conn, config, exact_policy_id, exact_view);
                 return;
             }
@@ -4263,7 +4263,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         conn.upstream_fd = kUpstreamFd;
         conn.set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
         if (!loop->submit_connect(conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
-            (void)detach_upstream_close(loop, conn);
+            detach_upstream_close(loop, conn);
             conn.upstream_idx = 0;
             conn.resp_status = kStatusBadGateway;
             format_static_response(conn, 502, false, http1_request_is_head(conn));
@@ -4655,7 +4655,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
     conn.send_buf.reset();
     loop->epoch_leave();
 
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     conn.upstream_idx = 0;
 
     if (loop->is_draining() || !conn.keep_alive) {
@@ -5602,7 +5602,7 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 if (conn.upstream_fd >= 0) {
-                    (void)detach_upstream_close(loop, conn);
+                    detach_upstream_close(loop, conn);
                     conn.upstream_idx = 0;
                 }
                 conn.upstream_fd = kUpstreamFd;
@@ -5611,7 +5611,7 @@ void handle_jit_outcome(Loop* loop,
                 conn.upstream_backend_idx = static_cast<u8>(kBackend);
                 if (!loop->submit_connect(
                         conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
-                    (void)detach_upstream_close(loop, conn);
+                    detach_upstream_close(loop, conn);
                     conn.upstream_idx = 0;
                     send_bad_gateway();
                     return;
@@ -5687,7 +5687,7 @@ void handle_jit_outcome(Loop* loop,
                     // Best-effort: under SQ pressure the upstream op or
                     // keepalive still bounds the wait, so a missed FIN detector
                     // must not fail the in-flight upstream request.
-                    (void)loop->submit_recv(conn);
+                    loop->submit_recv(conn);
                 }
             }
             return;
@@ -6707,7 +6707,7 @@ void handle_jit_outcome(Loop* loop,
             else
                 conn.upstream_name[kUpstreamNameCap - 1] = '\0';
             if (conn.upstream_fd >= 0) {
-                (void)detach_upstream_close(loop, conn);
+                detach_upstream_close(loop, conn);
                 conn.upstream_idx = 0;
             }
             conn.upstream_idx = static_cast<u16>(outcome.upstream_id);
@@ -6829,7 +6829,7 @@ void handle_jit_outcome(Loop* loop,
                 } else if (conn.failure_policy_id != 0) {
                     respond_upstream_connect_failure(loop, conn);
                 } else {
-                    (void)detach_upstream_close(loop, conn);
+                    detach_upstream_close(loop, conn);
                     conn.upstream_idx = 0;
                     conn.resp_status = kStatusBadGateway;
                     format_static_response(
@@ -7001,7 +7001,7 @@ bool try_connect_next_backend_impl(Loop* loop,
                                                 conn.upstream_attempted_backends);
     detail::BackendSlot selected_backend;
     if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
-        (void)detach_upstream_close(loop, conn);
+        detach_upstream_close(loop, conn);
         return false;
     }
     conn.upstream_backend_idx = selected_backend.to<u8>();
@@ -7011,7 +7011,7 @@ bool try_connect_next_backend_impl(Loop* loop,
         arm_connect_timeout(loop, conn, target);
         return true;
     }
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     return false;
 }
 
@@ -7586,7 +7586,7 @@ void respond_upstream_timeout(Loop* loop, Connection& conn) {
     }
     conn.response_header_timeout_armed = false;
     const bool no_upstream_response_bytes = conn.upstream_recv_buf.len() == 0;
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     conn.upstream_abandoned = true;
     const bool policy_free_http1_timeout =
         conn.protocol == ConnProtocol::Http11 && conn.failure_policy_id == 0 &&
@@ -7690,7 +7690,7 @@ void expire_upstream_write_idle(Loop* loop, Connection& conn) {
         // The ledger retains the kernel's old buffer references until every
         // target and cancellation completion drains. Detach before formatting
         // the 504 so the old attempt cannot be counted twice or reused.
-        (void)detach_upstream_close(loop, conn);
+        detach_upstream_close(loop, conn);
     }
     respond_upstream_timeout(loop, conn);
 }
@@ -7826,7 +7826,7 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     }
     if (conn.retry_req_send_len == 0 && conn.upstream_connect_armed &&
         conn.on_upstream_send == &on_upstream_connected<Loop>)
-        (void)refresh_initial_connect_request_boundary(conn);
+        refresh_initial_connect_request_boundary(conn);
     if (initial_connect_request_owner<Loop>(conn)) {
         conn.req_body_lossy_successor = true;
         conn.keep_alive = false;
@@ -7898,7 +7898,7 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
             return;
         }
     }
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     conn.upstream_abandoned = true;
     static const char k413[] =
         "HTTP/1.1 413 Payload Too Large\r\n"
@@ -10207,7 +10207,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
             // client that stalls reading the 500 can't pin an idle upstream fd /
             // concurrency slot until keepalive/timeout (close_conn would otherwise only
             // reap it once the downstream connection finally goes away).
-            (void)detach_upstream_close(loop, conn);
+            detach_upstream_close(loop, conn);
             release_upstream_slot(loop, conn);
             static const char k500[] =
                 "HTTP/1.1 500 Internal Server Error\r\n"
@@ -10458,7 +10458,7 @@ void continue_request_body(Loop* loop, Connection& conn, i64 sent) {
     if constexpr (requires { loop->process_buffered_tls_input(conn); }) {
         // io_uring TLS: ciphertext that arrived while no recv slot was set waits in
         // tls_in_buf and no further CQE is guaranteed to drive it.
-        (void)loop->process_buffered_tls_input(conn);
+        loop->process_buffered_tls_input(conn);
     }
 }
 
@@ -10814,7 +10814,7 @@ void h2_proxy_teardown_upstream(Loop* loop, Connection& conn) {
     // ever armed there.) close() doesn't cancel these SQEs — their CQEs still come.
     if (conn.upstream_recv_armed) conn.h2_proxy_recv_draining = true;
     if (conn.upstream_send_armed) conn.h2_proxy_synth_quarantined = true;
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     // epoll-only: drop any partial upstream send still referencing pending_synth so
     // a later EPOLLOUT on a reused upstream fd can't ship overwritten bytes to the
     // next backend (io_uring uses the h2_proxy_synth_quarantined SQE-drain path).
@@ -11595,7 +11595,7 @@ void on_response_header_sent(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         conn.clear_response_read_deadline_send_owner();
-        (void)consume_upstream_sent(conn);
+        consume_upstream_sent(conn);
         conn.response_read_deadline_post_commit_phase =
             ResponseReadDeadlinePostCommitPhase::WaitingBody;
         if constexpr (requires(Loop* candidate, Connection& c) {
@@ -11969,7 +11969,7 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
         }
         // If the submission queue had room only for the send, the recv is
         // armed by on_response_body_sent once the send completes.
-        (void)loop->submit_recv_upstream(conn);
+        loop->submit_recv_upstream(conn);
         return true;
     }
 }
@@ -12444,7 +12444,7 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
         }
         conn.response_read_deadline_post_commit_inflight_body = 0;
         if (conn.upstream_recv_buf.len() != 0) {
-            (void)consume_upstream_sent(conn);
+            consume_upstream_sent(conn);
         } else {
             constexpr bool kHasDirectBodyRecv = requires(Loop* candidate, Connection& c) {
                 candidate->arm_response_read_direct_body_recv(c);
@@ -13555,7 +13555,7 @@ void on_ws_client_to_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
                 // alone cannot resume it. This completion runs outside the
                 // TLS decrypt callback; return immediately after driving it.
                 if (conn.fd >= 0 && !conn.ws_client_send_pending)
-                    (void)loop->process_buffered_tls_input(conn);
+                    loop->process_buffered_tls_input(conn);
             }
             return;
         }
@@ -13568,7 +13568,7 @@ void on_ws_client_to_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
                           candidate->process_buffered_tls_input(c);
                       }) {
             if (conn.fd >= 0 && !conn.ws_client_send_pending)
-                (void)loop->process_buffered_tls_input(conn);
+                loop->process_buffered_tls_input(conn);
         }
         return;
     }
@@ -13843,7 +13843,6 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
         ws_close_if_drained(loop, conn);
         return;
     }
-    (void)kRemaining;
     if (conn.recv_buf.len() > 0) {
         // Buffered post-upgrade client bytes: send them upstream. recv stays paused while that
         // send is in flight (correct backpressure); on_ws_client_to_upstream_sent resumes via
@@ -15351,7 +15350,7 @@ inline void respond_validated_preconnect_failure(Loop* loop,
     conn.upstream_abandoned = true;
     conn.upstream_keep_alive = false;
     conn.upstream_start_us = 0;
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     release_upstream_slot(loop, conn);
     conn.response_header_buf.reset();
     if (conn.response_header_buf.write(scratch, response_len) != response_len) {
@@ -15460,7 +15459,7 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
     conn.upstream_abandoned = true;
     conn.upstream_keep_alive = false;
     conn.upstream_start_us = 0;
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     release_upstream_slot(loop, conn);
     conn.response_header_buf.reset();
     if (conn.response_header_buf.write(scratch, response_len) != response_len) {
@@ -15546,7 +15545,7 @@ inline void respond_upstream_connect_failure(Loop* loop,
         if constexpr (requires { loop->discard_upstream_send(conn); }) {
             loop->discard_upstream_send(conn);
         }
-        (void)detach_upstream_close(loop, conn);
+        detach_upstream_close(loop, conn);
         release_upstream_slot(loop, conn);
     }
 
@@ -16519,7 +16518,7 @@ inline bool abandon_strict_upstream(Loop* loop, Connection& conn) {
     if constexpr (requires { loop->discard_upstream_send(conn); }) {
         loop->discard_upstream_send(conn);
     }
-    (void)detach_upstream_close(loop, conn);
+    detach_upstream_close(loop, conn);
     release_upstream_slot(loop, conn);
     return true;
 }
@@ -17195,7 +17194,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             reject_strict_response(loop, conn, StrictResponseRejectionCause::UpstreamParse);
             return;
         }
-        (void)detach_upstream_close_only(loop, conn);
+        detach_upstream_close_only(loop, conn);
         if (http1_request_is_head(conn)) {
             conn.send_buf.reset();
             format_static_response(conn, 502, /*keep_alive=*/false, /*headers_only=*/true);
@@ -17936,7 +17935,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 }
 
                 if (kChunkStatus == ChunkStatus::Error) {
-                    (void)detach_upstream_close_only(loop, conn);
+                    detach_upstream_close_only(loop, conn);
                     static const char k502[] =
                         "HTTP/1.1 502 Bad Gateway\r\n"
                         "Content-Length: 11\r\n"
@@ -18015,7 +18014,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 break;
             }
             if (kChunkStatus == ChunkStatus::Error) {
-                (void)detach_upstream_close_only(loop, conn);
+                detach_upstream_close_only(loop, conn);
                 static const char k502[] =
                     "HTTP/1.1 502 Bad Gateway\r\n"
                     "Content-Length: 11\r\n"

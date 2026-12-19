@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
+#include <utility>
 
 #include <sys/stat.h>
 
@@ -22,7 +23,7 @@ bool publish(
 }  // namespace
 
 HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const HarnessSpec& harness) {
-    (void)destroy();
+    destroy();
 
     HarnessResult result = validate_spec(harness);
     if (result.outcome != Outcome::Passed) return result;
@@ -49,11 +50,11 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
         result.has_reached_limit = true;
         result.reached_limit = LimitKind::SourceBytes;
         copy_harness_detail(result.detail, "source-bytes limit reached");
-        (void)publish(harness,
-                      ObservationKind::LimitReached,
-                      Phase::Prepare,
-                      static_cast<u64>(st.st_size),
-                      {"source-bytes", 12});
+        publish(harness,
+                ObservationKind::LimitReached,
+                Phase::Prepare,
+                range_int{st.st_size}.max(range_constant<0>()).to_u64(),
+                {"source-bytes", 12});
         return result;
     }
 
@@ -64,22 +65,22 @@ HarnessResult SourceTarget::prepare(const SourceTargetSpec& target, const Harnes
             result.has_reached_limit = true;
             result.reached_limit = LimitKind::SourceBytes;
             copy_harness_detail(result.detail, "source-bytes limit reached");
-            (void)publish(harness,
-                          ObservationKind::LimitReached,
-                          Phase::Prepare,
-                          harness.limits.max_source_bytes,
-                          {"source-bytes", 12});
+            publish(harness,
+                    ObservationKind::LimitReached,
+                    Phase::Prepare,
+                    harness.limits.max_source_bytes,
+                    {"source-bytes", 12});
             program.destroy();
             result.cleanup = CleanupOutcome::Clean;
             return result;
         }
         char detail[LoadError::kMaxDetail + 128]{};
-        (void)format_load_error(load_error, detail, sizeof(detail));
+        format_load_error(load_error, detail, sizeof(detail));
         copy_harness_detail(result.detail, detail);
-        (void)publish(harness,
-                      ObservationKind::CompileFailed,
-                      Phase::Prepare,
-                      static_cast<u64>(load_error.stage));
+        publish(harness,
+                ObservationKind::CompileFailed,
+                Phase::Prepare,
+                std::to_underlying(load_error.stage));
         program.destroy();
         result.cleanup = CleanupOutcome::Clean;
         return result;

@@ -457,7 +457,7 @@ void HttpsFetch::advance(u64 monotonic_ms) {
     u64 elapsed = 0;
     if (!monotonic_ms || monotonic_ms < started_ ||
         sub_overflow(monotonic_ms, started_, &elapsed) || elapsed >= timeout_ms_.to_u64()) {
-        (void)fail();
+        fail();
         return;
     }
     for (u32 i = 0; i < 16 && step_; ++i)

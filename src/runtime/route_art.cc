@@ -57,9 +57,9 @@ ArtChildRef find_in_n16(const ArtNode16& n, u8 b) {
 }
 
 ArtChildRef find_in_n48(const ArtNode48& n, u8 b) {
-    const u8 idx_1based = n.child_index[b];
-    if (idx_1based == 0) return kArtInvalidChildRef;
-    return n.children[u8((range_int{idx_1based} - range_int<1, 2>{}).template to<i64>())];
+    range_int<1, 49> idx_1based;
+    if (!idx_1based.try_set(n.child_index[b])) return kArtInvalidChildRef;
+    return (idx_1based - range_constant<1>()).at(n.children);
 }
 
 ArtChildRef find_in_n256(const ArtNode256& n, u8 b) {
@@ -234,10 +234,9 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             ArtNode256& n256 = n256_pool_[art_idx(new_ref)];
             n256.hdr = n.hdr;
             for (i64 byte = 0; byte < 256; byte++) {
-                const u8 slot1 = n.child_index[byte];
-                if (slot1 != 0) {
-                    n256.children[byte] =
-                        n.children[u8((range_int{slot1} - range_int<1, 2>{}).template to<i64>())];
+                range_int<1, 49> slot1;
+                if (slot1.try_set(n.child_index[byte])) {
+                    n256.children[byte] = (slot1 - range_constant<1>()).at(n.children);
                 }
             }
             n256.children[b] = child;
@@ -390,8 +389,10 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 }
                 case kArtN48: {
                     ArtNode48& n = n48_pool_[ci];
-                    site = &n.children[u8(
-                        (range_int{n.child_index[b]} - range_int<1, 2>{}).template to<i64>())];
+                    range_int<1, 49> slot1;
+                    if (!slot1.try_set(n.child_index[b]))
+                        RUT_TRAP("ART N48 child index out of range");
+                    site = &(slot1 - range_constant<1>()).at(n.children);
                     break;
                 }
                 case kArtN256: {
@@ -674,10 +675,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 }
                 case kArtN48: {
                     const ArtNode48& n = n48_pool_[ci];
-                    const u8 idx1 = n.child_index[b];
-                    if (idx1 != 0)
-                        child = n.children[u8(
-                            (range_int{idx1} - range_int<1, 2>{}).template to<i64>())];
+                    range_int<1, 49> idx1;
+                    if (idx1.try_set(n.child_index[b]))
+                        child = (idx1 - range_constant<1>()).at(n.children);
                     break;
                 }
                 case kArtN256: {

@@ -192,21 +192,20 @@ static void rearm_recv_interest(EpollBackend::FdInterest* interest,
     if (type == IoEventType::UpstreamRecv || type == IoEventType::UpstreamSend) {
         i32 fd = upstream_fd_map[conn_id];
         if (fd >= 0)
-            (void)set_fd_interest(interest,
-                                  capacity,
-                                  epoll_fd,
-                                  fd,
-                                  conn_id,
-                                  IoEventType::UpstreamRecv,
-                                  EPOLLIN,
-                                  upstream_episode);
+            set_fd_interest(interest,
+                            capacity,
+                            epoll_fd,
+                            fd,
+                            conn_id,
+                            IoEventType::UpstreamRecv,
+                            EPOLLIN,
+                            upstream_episode);
         return;
     }
 
     i32 fd = downstream_fd_map[conn_id];
     if (fd >= 0)
-        (void)set_fd_interest(
-            interest, capacity, epoll_fd, fd, conn_id, IoEventType::Recv, EPOLLIN, 0);
+        set_fd_interest(interest, capacity, epoll_fd, fd, conn_id, IoEventType::Recv, EPOLLIN, 0);
 }
 
 u64 EpollBackend::encode_data(u32 conn_id, IoEventType type, u32 upstream_episode) {

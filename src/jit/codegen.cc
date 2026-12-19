@@ -1015,7 +1015,9 @@ struct Ctx {
                 if (call_frame_fields[inst.result.id])
                     set_value(inst.result, value);
                 else
-                    call_phi_incoming[u64{inst.result.id} * 2 + incoming] = value;
+                    call_phi_incoming
+                        [(range_int{inst.result.id}.scaled_by<2>() + range_int{incoming}).index()] =
+                            value;
             }
         }
     }
@@ -1029,7 +1031,7 @@ struct Ctx {
         // Pack: action=ReturnStatus, status_code=code, rest=0
         u64 packed = 0;
         packed |= static_cast<u64>(HandlerAction::ReturnStatus);  // action
-        packed |= u64{code} << 8;                                 // status_code
+        packed |= range_int{code}.to_u64() << 8;                  // status_code
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1049,7 +1051,7 @@ struct Ctx {
     LLVMValueRef make_result_forward(u16 upstream) {
         u64 packed = 0;
         packed |= static_cast<u64>(HandlerAction::Forward);  // action
-        packed |= u64{upstream} << 24;                       // upstream_id
+        packed |= range_int{upstream}.to_u64() << 24;        // upstream_id
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1066,8 +1068,8 @@ struct Ctx {
     LLVMValueRef make_result_yield(u16 next_state, u8 yield_kind, u32 payload) {
         u64 packed = 0;
         packed |= static_cast<u64>(HandlerAction::Yield);  // action
-        packed |= u64{payload} << 8;                       // status + upstream slots
-        packed |= u64{next_state} << 40;                   // next_state
+        packed |= range_int{payload}.to_u64() << 8;        // status + upstream slots
+        packed |= range_int{next_state}.to_u64() << 40;    // next_state
         packed |= static_cast<u64>(yield_kind) << 56;      // yield_kind
         return LLVMConstInt(i64_ty, packed, 0);
     }
@@ -2505,8 +2507,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[8];
             for (u32 i = 0; i < 4; ++i) {
                 LLVMValueRef value = c.get_value(inst.operand(i));
-                args[size_t{i} * 2] = LLVMBuildExtractValue(c.builder, value, 0, "hmac.ptr");
-                args[size_t{i} * 2 + 1] = LLVMBuildExtractValue(c.builder, value, 1, "hmac.len");
+                const auto kArgIndex = range_int{i}.scaled_by<2>();
+                args[kArgIndex.index()] = LLVMBuildExtractValue(c.builder, value, 0, "hmac.ptr");
+                args[(kArgIndex + range_constant<1>()).index()] =
+                    LLVMBuildExtractValue(c.builder, value, 1, "hmac.len");
             }
             LLVMValueRef fn = c.get_hmac_sha256_matches();
             LLVMValueRef result =
@@ -2521,8 +2525,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[10];
             for (u32 i = 0; i < 5; ++i) {
                 LLVMValueRef value = c.get_value(inst.operand(i));
-                args[size_t{i} * 2] = LLVMBuildExtractValue(c.builder, value, 0, "hmac.ptr");
-                args[size_t{i} * 2 + 1] = LLVMBuildExtractValue(c.builder, value, 1, "hmac.len");
+                const auto kArgIndex = range_int{i}.scaled_by<2>();
+                args[kArgIndex.index()] = LLVMBuildExtractValue(c.builder, value, 0, "hmac.ptr");
+                args[(kArgIndex + range_constant<1>()).index()] =
+                    LLVMBuildExtractValue(c.builder, value, 1, "hmac.len");
             }
             LLVMValueRef fn = c.get_standard_webhook_valid();
             LLVMValueRef result =
@@ -2560,9 +2566,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[8];
             for (u32 i = 0; i < 3; ++i) {
                 LLVMValueRef value = c.get_value(inst.operand(i));
-                const size_t kArgIndex = size_t{i} * 2;
-                args[kArgIndex] = LLVMBuildExtractValue(c.builder, value, 0, "jwt.claims.ptr");
-                args[kArgIndex + 1] = LLVMBuildExtractValue(c.builder, value, 1, "jwt.claims.len");
+                const auto kArgIndex = range_int{i}.scaled_by<2>();
+                args[kArgIndex.index()] =
+                    LLVMBuildExtractValue(c.builder, value, 0, "jwt.claims.ptr");
+                args[(kArgIndex + range_constant<1>()).index()] =
+                    LLVMBuildExtractValue(c.builder, value, 1, "jwt.claims.len");
             }
             args[6] = c.get_value(inst.operand(3));
             args[7] = c.get_value(inst.operand(4));
@@ -2750,9 +2758,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCondBr(c.builder, valid, success, failure);
             LLVMPositionBuilderAtEnd(c.builder, failure);
             c.emit_parse_unprime();
-            const u64 kFailed =
-                std::to_underlying(HandlerAction::ReturnStatus) |
-                (u64{c.ws_body_mode ? std::to_underlying(WsFrameAction::Close) : 500u} << 8);
+            const u64 kStatusSlot =
+                c.ws_body_mode ? (range_int{std::to_underlying(WsFrameAction::Close)}.to_u64() << 8)
+                               : (500ULL << 8);
+            const u64 kFailed = std::to_underlying(HandlerAction::ReturnStatus) | kStatusSlot;
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, kFailed, 0));
             LLVMPositionBuilderAtEnd(c.builder, success);
             LLVMValueRef text = LLVMGetUndef(c.str_ty);
@@ -4810,11 +4819,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildShl(c.builder, status_ext, LLVMConstInt(c.i64_ty, 8, 0), "st.shl");
             LLVMValueRef result = LLVMBuildOr(c.builder, action, status_shifted, "result.st");
             if (body_idx_imm != 0) {
-                LLVMValueRef body_slot = LLVMConstInt(c.i64_ty, u64{body_idx_imm} << 24, 0);
+                LLVMValueRef body_slot =
+                    LLVMConstInt(c.i64_ty, range_int{body_idx_imm}.to_u64() << 24, 0);
                 result = LLVMBuildOr(c.builder, result, body_slot, "result.body");
             }
             if (headers_idx_imm != 0) {
-                LLVMValueRef headers_slot = LLVMConstInt(c.i64_ty, u64{headers_idx_imm} << 40, 0);
+                LLVMValueRef headers_slot =
+                    LLVMConstInt(c.i64_ty, range_int{headers_idx_imm}.to_u64() << 40, 0);
                 result = LLVMBuildOr(c.builder, result, headers_slot, "result.headers");
             }
             c.emit_parse_unprime();
@@ -5588,10 +5599,12 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             if (inst.op != rir::Opcode::Phi ||
                 (c.call_frame && c.call_frame_fields[inst.result.id]))
                 continue;
-            LLVMValueRef values[] = {c.call_frame ? c.call_phi_incoming[u64{inst.result.id} * 2]
-                                                  : c.get_value(inst.operands[0]),
-                                     c.call_frame ? c.call_phi_incoming[u64{inst.result.id} * 2 + 1]
-                                                  : c.get_value(inst.operands[1])};
+            const auto kPhiSlot = range_int{inst.result.id}.scaled_by<2>();
+            LLVMValueRef values[] = {
+                c.call_frame ? c.call_phi_incoming[kPhiSlot.index()]
+                             : c.get_value(inst.operands[0]),
+                c.call_frame ? c.call_phi_incoming[(kPhiSlot + range_constant<1>()).index()]
+                             : c.get_value(inst.operands[1])};
             LLVMBasicBlockRef incoming[] = {exits[inst.imm.block_targets[0].id],
                                             exits[inst.imm.block_targets[1].id]};
             if (!values[0] || !values[1] || !incoming[0] || !incoming[1]) return false;

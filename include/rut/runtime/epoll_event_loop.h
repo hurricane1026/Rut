@@ -476,8 +476,8 @@ public:
         if (cfg && config_ptr) {
             const RouteConfig* prev = config_ptr->config_ptr();
             if (prev && prev != cfg) prev->cancel_jwks(shard_id);
-            (void)cfg->activate_rs256(shard_id);
-            (void)cfg->activate_es256(shard_id);
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
             config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
@@ -1079,7 +1079,7 @@ public:
     void free_health_probe(Connection& c) {
         if (c.h1_tls_upstream) h1_tls_detach(this, c);
         release_health_probe_guard(c);
-        (void)backend.detach_upstream(c);
+        backend.detach_upstream(c);
         if (c.id < connection_capacity) {
             backend.downstream_fd_map[c.id] = -1;
         }
@@ -1125,7 +1125,7 @@ public:
             c.tls_active = false;
             c.tls_handshake_complete = false;
         }
-        (void)backend.detach_upstream(c);
+        backend.detach_upstream(c);
         // Clear downstream fd map to prevent stale fd matching after reuse.
         if (c.id < connection_capacity) backend.downstream_fd_map[c.id] = -1;
         backend.forget_fd_interest(c.id);

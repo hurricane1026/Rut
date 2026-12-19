@@ -1041,7 +1041,7 @@ bool IoUringBackend::cancel_retiring_upstream(u32 conn_id, IoEventType type, u32
         return false;
     const auto written = bounded_written.to<decltype(SendState::offset)>();
     if (written == len) {
-        if (shutdown_when_done) (void)::shutdown(fd, SHUT_WR);
+        if (shutdown_when_done) ::shutdown(fd, SHUT_WR);
         if (wrote_all) *wrote_all = true;
         if (!shutdown_when_done && allow_sync_completion) {
             // A keep-alive continuation that finished in this one call needs
@@ -2493,7 +2493,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     }
                     result = -ENOSPC;  // SQ full: fail rather than stall
                 }
-                if (result == 0 && ss.shutdown_when_done) (void)::shutdown(ss.fd, SHUT_WR);
+                if (result == 0 && ss.shutdown_when_done) ::shutdown(ss.fd, SHUT_WR);
                 ss.remaining = 0;
                 ss.file_fd = -1;
                 ss.shutdown_when_done = false;

@@ -69,7 +69,6 @@ bool h2ws_h1_tls_finished(Loop* loop, Connection& c) {
         }
     }
     c.ws_client_write_shutdown = true;
-    (void)loop;
     return true;
 }
 
