@@ -257,7 +257,15 @@ CQE owns a count. Keep stale-event filters in dispatch. Untagged receive
 targets and other operation types still rely on
 their own dispatch checks for operation identity.
 
-The production io_uring loop calls `wait_owned`. It discards untagged
+The production io_uring loop reuses a noncopyable `CompletionBatch` bound
+to that loop. Its event array and count are private. After each wait, dispatch
+the batch once, including an empty successful batch. Only a sticky backend
+error permits `discard_failed()`. Clang checks that a batch cannot be
+overwritten, dropped or dispatched twice. Direct calls to `dispatch` and
+`dispatch_batch` are private in production. Synthetic event fixtures use
+`RUT_TESTING` or `RUT_TEST_URING_DISPATCH`.
+
+The batch calls `wait_owned`. It discards untagged
 connection receives, sends, connects and their cancellations before
 copying data, continuing a partial send or publishing an event. Valid
 selected buffers are returned to the ring. Pause cancellations carry

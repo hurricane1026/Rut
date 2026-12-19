@@ -415,13 +415,16 @@ void exercise(rut::test::TestCase* _tc,
     shard->loop->force_close_all();
     if constexpr (requires { shard->loop->backend.failure_code(); }) {
         auto& loop = *shard->loop;
-        IoEvent events[64];
+        typename Loop::CompletionBatch batch(loop);
         for (u32 attempt = 0; attempt < 100 && loop.free_top < loop.connection_capacity;
              ++attempt) {
-            const u32 count =
-                loop.backend.wait_owned(events, 64, loop.conns, loop.slots_initialized, false);
-            for (u32 i = 0; i < count; ++i) loop.dispatch(events[i]);
-            loop.reclaim_pending();
+            [[maybe_unused]] const auto count = batch.wait(false, 0);
+            if (loop.backend.failure_code()) {
+                batch.discard_failed();
+                FAIL("io_uring drain failed");
+                break;
+            }
+            batch.dispatch();
             usleep(1000);
         }
         for (u32 i = 0; i < loop.slots_initialized; ++i)

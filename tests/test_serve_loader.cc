@@ -9011,14 +9011,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
                 conn->recv_buf.write(body + initial_body_len, sizeof(kBody) - initial_body_len),
                 sizeof(kBody) - initial_body_len);
             restore_ring();
-            loop->dispatch({conn->id,
-                            static_cast<i32>(sizeof(kBody) - initial_body_len),
-                            0,
-                            0,
-                            IoEventType::Recv,
-                            0,
-                            0,
-                            0});
+            loop->dispatch(make_recv_target_event(*conn, sizeof(kBody) - initial_body_len));
         }
 
         REQUIRE_FALSE(conn->request_policy_body_pending);
@@ -9033,7 +9026,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
 
         const u32 episode = conn->upstream_episode;
         restore_ring();
-        loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+        loop->dispatch(make_connect_event(*conn, 0, episode, 0));
         REQUIRE(conn->upstream_send_armed);
         const auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, expected_head_len + body_len);
@@ -9041,14 +9034,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         loop->backend.upstream_send_state[conn->id].offset = send.remaining;
         loop->backend.upstream_send_state[conn->id].remaining = 0;
         restore_ring();
-        loop->dispatch({conn->id,
-                        static_cast<i32>(expected_head_len + body_len),
-                        0,
-                        0,
-                        IoEventType::UpstreamSend,
-                        0,
-                        0,
-                        episode});
+        loop->dispatch(make_upstream_send_event(*conn, expected_head_len + body_len, episode, 0));
         REQUIRE(conn->upstream_recv_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Armed);
 
@@ -9059,18 +9045,12 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         const u32 precise_timer_generation = conn->response_read_timer_owner_generation;
         loop->close_conn(*conn);
         restore_ring();
-        loop->dispatch({conn_id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, episode});
-        loop->dispatch({conn_id,
-                        -ECANCELED,
-                        0,
-                        0,
-                        IoEventType::UpstreamRecv,
-                        0,
-                        kUpstreamCloseCancelAux,
-                        episode});
+        loop->dispatch(make_upstream_recv_event(*conn, -ECANCELED, episode, 0));
+        loop->dispatch(
+            make_upstream_recv_event(*conn, -ECANCELED, episode, kUpstreamCloseCancelAux));
         if (downstream_recv_armed) {
-            loop->dispatch({conn_id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
-            loop->dispatch({conn_id, -ENOENT, 0, 0, IoEventType::Recv, 0});
+            loop->dispatch(make_recv_target_event(*conn, -ECANCELED));
+            loop->dispatch(make_recv_close_cancel_event(*conn, -ENOENT));
         }
         if (precise_timer_armed) {
             IoEvent target{};
@@ -9194,14 +9174,14 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
             REQUIRE_EQ(conn->upstream_fd, -1);
             REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>("cd"), 2u), 2u);
             restore_ring();
-            loop->dispatch({conn->id, 2, 0, 0, IoEventType::Recv, 0, 0, 0});
+            loop->dispatch(make_recv_target_event(*conn, 2));
         }
         REQUIRE_FALSE(conn->request_policy_body_pending);
         REQUIRE(conn->upstream_connect_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Validated);
         const u32 episode = conn->upstream_episode;
         restore_ring();
-        loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+        loop->dispatch(make_connect_event(*conn, 0, episode, 0));
         REQUIRE(conn->upstream_send_armed);
         auto& send = loop->backend.upstream_send_state[conn->id];
         REQUIRE_EQ(send.remaining, expected_wire_len);
@@ -9210,14 +9190,7 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
         send.offset = send.remaining;
         send.remaining = 0;
         restore_ring();
-        loop->dispatch({conn->id,
-                        static_cast<i32>(expected_wire_len),
-                        0,
-                        0,
-                        IoEventType::UpstreamSend,
-                        0,
-                        0,
-                        episode});
+        loop->dispatch(make_upstream_send_event(*conn, expected_wire_len, episode, 0));
         REQUIRE(conn->request_upload_complete);
         REQUIRE(conn->upstream_recv_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Armed);
@@ -9228,18 +9201,12 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
         const u32 timer_generation = conn->response_read_timer_owner_generation;
         loop->close_conn(*conn);
         restore_ring();
-        loop->dispatch({conn_id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, episode});
-        loop->dispatch({conn_id,
-                        -ECANCELED,
-                        0,
-                        0,
-                        IoEventType::UpstreamRecv,
-                        0,
-                        kUpstreamCloseCancelAux,
-                        episode});
+        loop->dispatch(make_upstream_recv_event(*conn, -ECANCELED, episode, 0));
+        loop->dispatch(
+            make_upstream_recv_event(*conn, -ECANCELED, episode, kUpstreamCloseCancelAux));
         if (recv_armed) {
-            loop->dispatch({conn_id, -ECANCELED, 0, 0, IoEventType::Recv, 0, 0, 0});
-            loop->dispatch({conn_id, -ENOENT, 0, 0, IoEventType::Recv, 0, 0, 0});
+            loop->dispatch(make_recv_target_event(*conn, -ECANCELED));
+            loop->dispatch(make_recv_close_cancel_event(*conn, -ENOENT));
         }
         if (timer_armed) {
             IoEvent timer_target{};
@@ -9476,7 +9443,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                 REQUIRE_EQ(conn->recv_buf.write(kBody + initial_body_len, 7u), 7u);
                 REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
                 restore_ring();
-                loop->dispatch({conn->id, 7, 0, 0, IoEventType::Recv, 0, 0, 0});
+                loop->dispatch(make_recv_target_event(*conn, 7));
             }
 
             REQUIRE_FALSE(conn->request_policy_body_pending);
@@ -9504,7 +9471,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             const u32 episode = conn->upstream_episode;
             REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
             restore_ring();
-            loop->dispatch({conn->id, 0, 0, 0, IoEventType::UpstreamConnect, 0, 0, episode});
+            loop->dispatch(make_connect_event(*conn, 0, episode, 0));
             REQUIRE(conn->upstream_send_armed);
             REQUIRE_EQ(conn->pending_ops, 1u);
             REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Validated);
@@ -9517,14 +9484,8 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             loop->backend.upstream_send_state[conn->id].remaining = 0;
             REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
             restore_ring();
-            loop->dispatch({conn->id,
-                            static_cast<i32>(proof.expected_upload_length),
-                            0,
-                            0,
-                            IoEventType::UpstreamSend,
-                            0,
-                            0,
-                            episode});
+            loop->dispatch(
+                make_upstream_send_event(*conn, proof.expected_upload_length, episode, 0));
             REQUIRE(conn->request_upload_complete);
             REQUIRE_FALSE(conn->upstream_send_armed);
             REQUIRE(conn->upstream_recv_armed);
@@ -9559,15 +9520,9 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                 REQUIRE(conn->response_read_timer_cancel_owned);
             }
             restore_ring();
-            loop->dispatch({conn_id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, episode});
-            loop->dispatch({conn_id,
-                            -ECANCELED,
-                            0,
-                            0,
-                            IoEventType::UpstreamRecv,
-                            0,
-                            kUpstreamCloseCancelAux,
-                            episode});
+            loop->dispatch(make_upstream_recv_event(*conn, -ECANCELED, episode, 0));
+            loop->dispatch(
+                make_upstream_recv_event(*conn, -ECANCELED, episode, kUpstreamCloseCancelAux));
             REQUIRE_EQ(loop->conns[conn_id].pending_ops, 0u);
             if (precise_fixed_upload) {
                 REQUIRE_EQ(loop->pending_free_count, 1u);

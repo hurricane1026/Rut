@@ -574,6 +574,28 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
 }
 
 #ifdef __linux__
+TEST(flight_ledger, completion_batch_reuses_storage_after_failure_and_empty_wait) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    IoUringEventLoop::CompletionBatch batch(loop);
+    loop.backend.fatal_error.store(EPROTO, std::memory_order_release);
+    CHECK_EQ(batch.wait(false, 0), 0u);
+    batch.discard_failed();
+    loop.backend.fatal_error.store(0, std::memory_order_release);
+    // A successful wait with no CQEs still has end-of-batch work to run.
+    loop.study_inside_cq = true;
+    const auto count = batch.wait(false, 0);
+    if (loop.backend.failure_code()) {
+        batch.discard_failed();
+        FAIL("empty wait failed");
+        return;
+    }
+    batch.dispatch();
+    CHECK_EQ(count, 0u);
+    CHECK_FALSE(loop.study_inside_cq);
+}
+
 TEST(flight_ledger, owned_wait_discards_untagged_operations_before_copy_or_accounting) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");

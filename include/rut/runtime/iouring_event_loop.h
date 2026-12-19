@@ -782,6 +782,54 @@ public:
         return {};
     }
 
+    // Keep the storage, count and destination together across one wait. Only
+    // wait_owned can populate the array. Reuse it across turns without copying.
+    class RUT_CONSUMABLE(consumed) CompletionBatch {
+        IoUringEventLoop& loop;
+        IoEvent events[kMaxEventsPerWait];
+        IoUringBackend::EventCount count = 0;
+        bool ready = false;
+
+    public:
+        RUT_RETURN_TYPESTATE(consumed)
+        explicit CompletionBatch(IoUringEventLoop& owner RUT_LIFETIMEBOUND) : loop(owner) {}
+        CompletionBatch(const CompletionBatch&) = delete;
+        [[nodiscard]] CompletionBatch& operator=(const CompletionBatch&) = delete;
+        RUT_CALLABLE_WHEN(consumed)
+        ~CompletionBatch() {
+            if (ready) RUT_TRAP("undispatched io_uring batch");
+        }
+
+        RUT_CALLABLE_WHEN(consumed)
+        RUT_SET_TYPESTATE(unconsumed)
+        [[nodiscard]] IoUringBackend::EventCount wait(bool can_block, u64 deadline_ns) {
+            if (ready) RUT_TRAP("overwriting io_uring batch");
+            count = loop.backend.wait_owned(events,
+                                            kMaxEventsPerWait,
+                                            loop.conns,
+                                            loop.slots_initialized,
+                                            can_block,
+                                            deadline_ns);
+            ready = true;
+            return count;
+        }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void discard_failed() {
+            if (!ready || !loop.backend.failure_code()) RUT_TRAP("discarding live io_uring batch");
+            ready = false;
+        }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void dispatch() {
+            if (!ready || loop.backend.failure_code()) RUT_TRAP("invalid io_uring batch");
+            ready = false;
+            loop.dispatch_batch(events, count);
+        }
+    };
+
     void run() {
         ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
@@ -794,7 +842,7 @@ public:
         this->fire_due_timers();
         // Reset verdicts and arm probe deadlines from this configuration install.
         this->arm_health_on_config_change();
-        IoEvent events[kMaxEventsPerWait];
+        CompletionBatch batch(*this);
 
         while (is_running()) {
             this->drain_ready_jit_handlers();
@@ -805,14 +853,10 @@ public:
             const bool can_block = deferred_relay_read_count == 0 && !fetch_busy &&
                                    !this->has_ready_jit_handlers() &&
                                    this->prepare_background_wait();
-            const auto kEventCount = backend.wait_owned(events,
-                                                        kMaxEventsPerWait,
-                                                        conns,
-                                                        slots_initialized,
-                                                        can_block,
-                                                        this->next_background_deadline());
+            const auto kEventCount = batch.wait(can_block, this->next_background_deadline());
             if (can_block) this->finish_background_wait();
             if (backend.failure_code() != 0) {
+                batch.discard_failed();
                 // A zero-event wait is valid; a sticky backend error is not. Stop
                 // this shard so an io_uring_enter failure cannot become a silent
                 // request stall or an endless busy loop.
@@ -835,7 +879,7 @@ public:
                     }
                 }
             }
-            dispatch_batch(events, kEventCount);
+            batch.dispatch();
             rearm_deferred_recvs(/*force=*/false);
             retry_deferred_accepts();
             poll_command();
@@ -7792,6 +7836,9 @@ public:
         }
     }
 
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     void dispatch_batch(const IoEvent* events, u32 count) {
         study_turn_started_ns = monotonic_ns();
         study_inside_cq = true;
@@ -7867,6 +7914,7 @@ public:
         reclaim_pending();
     }
 
+public:
     bool pause_upstream_recv_impl(Connection& c) {
         if (!c.upstream_recv_armed) return true;  // nothing armed — no cancel, no CQE
         if (c.upstream_recv_pause_cancel_pending) {
@@ -8857,6 +8905,9 @@ public:
         idle_trim_flush();
     }
 
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     void dispatch(const IoEvent& ev) {
         // A retry can reuse the episode. Check the submission before any
         // callback, including when a harvested event outlives that retry.
@@ -9845,6 +9896,7 @@ public:
         }
     }
 
+public:
     // Forced drain-deadline shutdown: close every live client, then close any
     // upstream fd still parked for a deferred idle-pool return. Public so the
     // deferred-fd close path is unit-testable. Called only from run().

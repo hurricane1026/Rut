@@ -24,6 +24,35 @@ file(WRITE "${src_file}" [=[
 
 #ifdef __linux__
 #include "rut/runtime/io_uring_backend.h"
+#ifdef CHECK_BATCH
+#include "rut/runtime/iouring_event_loop.h"
+void check_batch(rut::IoUringEventLoop& loop, const rut::IoEvent& ev) {
+    rut::IoUringEventLoop::CompletionBatch batch(loop);
+#if defined(BAD_BATCH_RAW)
+    loop.dispatch(ev);
+    loop.dispatch_batch(&ev, 1);
+#elif defined(BAD_BATCH_COPY)
+    auto copy = batch;
+#elif defined(BAD_BATCH_EMPTY)
+    batch.dispatch();
+#else
+    (void)batch.wait(false, 0);
+#if defined(BAD_BATCH_OVERWRITE)
+    (void)batch.wait(false, 0);
+#endif
+#if !defined(BAD_BATCH_DROP)
+    if (loop.backend.failure_code()) {
+        batch.discard_failed();
+        return;
+    }
+    batch.dispatch();
+#if defined(BAD_BATCH_REPLAY)
+    batch.dispatch();
+#endif
+#endif
+#endif
+}
+#endif
 #endif
 
 using namespace rut;
@@ -298,7 +327,7 @@ set(common_flags
 
 # Baseline valid paths must compile cleanly.
 execute_process(
-    COMMAND "${CXX_COMPILER}" ${common_flags}
+    COMMAND "${CXX_COMPILER}" ${common_flags} -DCHECK_BATCH
     RESULT_VARIABLE baseline_rc
     OUTPUT_VARIABLE baseline_out
     ERROR_VARIABLE baseline_err
@@ -320,7 +349,8 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
+    list(APPEND negative_cases BAD_BATCH_RAW BAD_BATCH_COPY BAD_BATCH_EMPTY BAD_BATCH_OVERWRITE
+         BAD_BATCH_DROP BAD_BATCH_REPLAY BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
          BAD_LEAK_WAIT_BRANCH BAD_DOUBLE_WAIT BAD_DROP_WAIT_RELAY
          BAD_FORGE_CANCEL BAD_DROP_CANCEL BAD_UNCHECKED_CANCEL
          BAD_LEAK_CANCEL_BRANCH BAD_DOUBLE_CANCEL BAD_DROP_CANCEL_RETIREMENT BAD_DROP_CANCEL_RELAY
@@ -335,8 +365,12 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 foreach(case_macro IN LISTS negative_cases)
+    set(extra_flags)
+    if(case_macro MATCHES "^BAD_BATCH_")
+        set(extra_flags -DCHECK_BATCH)
+    endif()
     execute_process(
-        COMMAND "${CXX_COMPILER}" ${common_flags} "-D${case_macro}"
+        COMMAND "${CXX_COMPILER}" ${common_flags} ${extra_flags} "-D${case_macro}"
         RESULT_VARIABLE case_rc
         OUTPUT_VARIABLE case_out
         ERROR_VARIABLE case_err
@@ -345,7 +379,21 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro STREQUAL "BAD_RAW_IO")
+    if(case_macro STREQUAL "BAD_BATCH_RAW")
+        foreach(method IN ITEMS dispatch dispatch_batch)
+            if(NOT case_err MATCHES "'${method}' is a private member")
+                message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
+            endif()
+        endforeach()
+    elseif(case_macro STREQUAL "BAD_BATCH_COPY")
+        if(NOT case_err MATCHES "deleted constructor")
+            message(FATAL_ERROR "Expected noncopyable batch: ${case_err}")
+        endif()
+    elseif(case_macro MATCHES "^BAD_BATCH_")
+        if(NOT case_err MATCHES "-Wconsumed")
+            message(FATAL_ERROR "Expected a linear batch diagnostic for ${case_macro}: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_RAW_IO")
         foreach(method IN LISTS raw_io_methods)
             if(NOT case_err MATCHES "'${method}' is a private member")
                 message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")

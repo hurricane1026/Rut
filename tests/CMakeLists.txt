@@ -471,6 +471,7 @@ set(TIMER_MODEL_CHECK_COMMAND ${CMAKE_COMMAND} -E true)
 set(TIMER_MODEL_CHECK_DEPENDS)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_timer_model test_timer_model.cc)
+    target_compile_definitions(test_timer_model PRIVATE RUT_TEST_URING_DISPATCH=1)
     target_link_libraries(test_timer_model rut_runtime)
     target_include_directories(test_timer_model PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing)
@@ -825,6 +826,7 @@ target_include_directories(test_integration PRIVATE
 )
 target_compile_definitions(test_integration PRIVATE
     RUT_TEST_RAW_URING=1
+    RUT_TEST_URING_DISPATCH=1
     RUT_TESTDATA_DIR="${RUT_TLS_TESTDATA_DIR}"
 )
 if(RUT_ENABLE_JIT)
@@ -890,6 +892,7 @@ add_executable(test_flight_ledger
     test_flight_ledger.cc
     ${PROJECT_SOURCE_DIR}/src/placement_new.cc
 )
+target_compile_definitions(test_flight_ledger PRIVATE RUT_TEST_URING_DISPATCH=1)
 target_link_libraries(test_flight_ledger rut_runtime)
 target_include_directories(test_flight_ledger PRIVATE
     ${PROJECT_SOURCE_DIR}/include
@@ -5002,6 +5005,7 @@ if(RUT_ENABLE_JIT)
 
     # Exercise the same reusable loader library linked by rut and SourceTarget.
     add_executable(test_serve_loader test_serve_loader.cc)
+    target_compile_definitions(test_serve_loader PRIVATE RUT_TEST_URING_DISPATCH=1)
     target_link_libraries(test_serve_loader rut_loader rut_nginx)
     target_include_directories(test_serve_loader PRIVATE
         ${PROJECT_SOURCE_DIR}/include
