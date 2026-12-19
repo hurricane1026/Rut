@@ -2,6 +2,7 @@
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/flight_ledger.h"
 #ifdef __linux__
+#include "iouring_storage_fixture.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/iouring_event_loop.h"
 
@@ -595,6 +596,47 @@ static void open_batch_reader(IoUringEventLoop& loop) {
     IoUringEventLoop::CompletionBatch other(loop);
 }
 
+using StorageAction = void (*)(IoUringEventLoop&);
+static constexpr StorageAction storage_conflicts[] = {
+    [](IoUringEventLoop& owner) { IoUringStorageFixture::destroy_slots(owner); },
+    [](IoUringEventLoop& owner) { IoUringStorageFixture::destroy_sends(owner.backend); },
+    [](IoUringEventLoop& owner) { owner.~IoUringEventLoop(); },
+    [](IoUringEventLoop& owner) { owner.backend.~IoUringBackend(); },
+    [](IoUringEventLoop& owner) {
+        [[maybe_unused]] auto result = IoUringStorageFixture::init_slots(owner, 32);
+    },
+    [](IoUringEventLoop& owner) {
+        [[maybe_unused]] auto result = IoUringStorageFixture::init_sends(owner.backend, 32);
+    },
+};
+
+static void check_storage_trap(rut::test::TestCase* _tc,
+                               IoUringEventLoop& loop,
+                               StorageAction conflict) {
+    const pid_t child = fork();
+    if (child == 0) {
+        const rlimit no_core{};
+        if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
+        conflict(loop);
+        _exit(0);
+    }
+    REQUIRE(child > 0);
+    int status = 0;
+    REQUIRE_EQ(waitpid(child, &status, 0), child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+}
+
+TEST(flight_ledger, live_ring_owns_storage_between_completion_readers) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    for (auto conflict : storage_conflicts) check_storage_trap(_tc, loop, conflict);
+    loop.shutdown();
+    REQUIRE(IoUringStorageFixture::init_slots(loop, 32).has_value());
+    IoUringStorageFixture::destroy_slots(loop);
+}
+
 TEST(flight_ledger, completion_reader_excludes_aliases_until_scope_exit) {
     // Reader exclusion does not require kernel io_uring support.
     auto mapped = make_mapped<IoUringEventLoop>();
@@ -602,40 +644,17 @@ TEST(flight_ledger, completion_reader_excludes_aliases_until_scope_exit) {
     auto& loop = *mapped;
     {
         IoUringEventLoop::CompletionBatch batch(loop);
-        using Action = void (*)(IoUringEventLoop&);
-        const Action conflicts[] = {
+        const StorageAction conflicts[] = {
             open_batch_reader,
             [](IoUringEventLoop& owner) { owner.shutdown(); },
             [](IoUringEventLoop& owner) { owner.backend.shutdown(); },
-            [](IoUringEventLoop& owner) { owner.destroy_slot_storage(); },
-            [](IoUringEventLoop& owner) { owner.backend.destroy_send_state_storage(); },
-            [](IoUringEventLoop& owner) { owner.~IoUringEventLoop(); },
-            [](IoUringEventLoop& owner) { owner.backend.~IoUringBackend(); },
             [](IoUringEventLoop& owner) { [[maybe_unused]] auto result = owner.init(0, -1); },
             [](IoUringEventLoop& owner) {
                 [[maybe_unused]] auto result = owner.backend.init(0, -1);
             },
-            [](IoUringEventLoop& owner) {
-                [[maybe_unused]] auto result = owner.init_slot_storage(32);
-            },
-            [](IoUringEventLoop& owner) {
-                [[maybe_unused]] auto result = owner.backend.init_send_state_storage(32);
-            },
         };
-        for (auto conflict : conflicts) {
-            const pid_t child = fork();
-            if (child == 0) {
-                const rlimit no_core{};
-                if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(2);
-                conflict(loop);
-                _exit(0);
-            }
-            REQUIRE(child > 0);
-            int status = 0;
-            REQUIRE_EQ(waitpid(child, &status, 0), child);
-            REQUIRE(WIFSIGNALED(status));
-            CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
-        }
+        for (auto conflict : conflicts) check_storage_trap(_tc, loop, conflict);
+        for (auto conflict : storage_conflicts) check_storage_trap(_tc, loop, conflict);
     }
     open_batch_reader(loop);
 }

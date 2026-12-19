@@ -11,6 +11,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/http2_conn.h"
 #ifdef __linux__
+#include "iouring_storage_fixture.h"
 #include "rut/runtime/io_uring_backend.h"
 #include "rut/runtime/io_uring_memlock.h"
 #include "rut/runtime/iouring_event_loop.h"
@@ -10572,7 +10573,7 @@ struct ScopedTlsRawSendLoop {
                        0);
         if (storage == MAP_FAILED) return false;
         loop = new (storage) IoUringEventLoop();
-        initialized = loop->init_slot_storage(capacity).has_value();
+        initialized = IoUringStorageFixture::init_slots(*loop, capacity).has_value();
         if (initialized) {
             test_initialize_slots(*loop, capacity);
             loop->timer.init();
@@ -10609,7 +10610,7 @@ struct ScopedTlsRawSendLoop {
             if (initialized) {
                 for (u32 i = 0; i < loop->connection_capacity; i++)
                     loop->timer.remove(&loop->conns[i]);
-                loop->destroy_slot_storage();
+                IoUringStorageFixture::destroy_slots(*loop);
             }
             loop->~IoUringEventLoop();
         }
@@ -44468,7 +44469,7 @@ struct StagedLocalSendFixture {
                             0);
         if (loop_storage == MAP_FAILED) return false;
         loop = new (loop_storage) IoUringEventLoop();
-        if (!loop->init_slot_storage(1).has_value()) return false;
+        if (!IoUringStorageFixture::init_slots(*loop, 1).has_value()) return false;
         test_initialize_slots(*loop, 1);
         loop->backend.sq_head = &sq_head;
         loop->backend.sq_tail = &sq_tail;
@@ -81401,7 +81402,7 @@ struct UserspaceSendWaitFixture {
     io_uring_cqe cq_entries[8]{};
 
     bool init() {
-        auto states = backend.init_send_state_storage(1);
+        auto states = IoUringStorageFixture::init_sends(backend, 1);
         if (!states) return false;
         backend.sq_head = &sq_head;
         backend.sq_tail = &sq_tail;
@@ -81429,7 +81430,7 @@ struct UserspaceSendWaitFixture {
         return true;
     }
 
-    ~UserspaceSendWaitFixture() { backend.destroy_send_state_storage(); }
+    ~UserspaceSendWaitFixture() { IoUringStorageFixture::destroy_sends(backend); }
 };
 
 TEST(iouring_send_generation, backend_wait_bypasses_stale_cancel_and_more_before_proactor) {
@@ -91919,7 +91920,7 @@ TEST(connection_capacity, runtime_storage_bounds_and_backend_guards) {
     }
     {
         IoUringEventLoop iouring;
-        REQUIRE(iouring.init_slot_storage(32768).has_value());
+        REQUIRE(IoUringStorageFixture::init_slots(iouring, 32768).has_value());
         REQUIRE(iouring.pool.init(SlicePool::capacity_for_connections(32768u), 0).has_value());
         CHECK_EQ(iouring.connection_capacity, 32768u);
         CHECK_EQ(iouring.backend.send_state.size(), 32768u);
@@ -91969,7 +91970,7 @@ TEST(connection_capacity, runtime_storage_bounds_and_backend_guards) {
         CHECK_FALSE(iouring.backend.add_send(-1, 32768, nullptr, 0));
         CHECK_EQ(iouring.backend.pending, old_pending);
         iouring.pool.destroy();
-        iouring.destroy_slot_storage();
+        IoUringStorageFixture::destroy_slots(iouring);
     }
     {
         EpollEventLoop epoll;
@@ -92060,7 +92061,7 @@ struct ScopedIoUringBodyPumpStorage {
 
     bool init(u32 capacity) {
         if (loop == nullptr && !construct()) return false;
-        auto result = loop->init_slot_storage(capacity);
+        auto result = IoUringStorageFixture::init_slots(*loop, capacity);
         initialized = result.has_value();
         // These tests poke conns[i] without allocating; publish the slots.
         if (initialized) test_initialize_slots(*loop, capacity);
@@ -92075,7 +92076,7 @@ struct ScopedIoUringBodyPumpStorage {
 
     ~ScopedIoUringBodyPumpStorage() {
         if (loop != nullptr) {
-            loop->destroy_slot_storage();
+            IoUringStorageFixture::destroy_slots(*loop);
             loop->~IoUringEventLoop();
         }
         if (storage != MAP_FAILED) munmap(storage, sizeof(IoUringEventLoop));
@@ -92141,7 +92142,7 @@ TEST(iouring_body_pump_ready_set, bounded_capacity_edges_coalesce_and_empty_drai
 
         // Re-initializing identical storage is idempotent and must preserve a
         // pending bit rather than clearing work already published to the loop.
-        REQUIRE(loop.init_slot_storage(capacity).has_value());
+        REQUIRE(IoUringStorageFixture::init_slots(loop, capacity).has_value());
         loop.test_drain_response_read_deadline_body_pump_ready(
             [&](Connection& c) { visits.push_back(c.id); });
         check_body_pump_visits(_tc, visits, {id});
@@ -92255,7 +92256,7 @@ TEST(iouring_body_pump_ready_set, rejects_foreign_slots_and_rolls_back_bitmap_al
     guard.loop->defer_response_read_deadline_body_pump(foreign);
     CHECK_FALSE(guard.loop->response_read_deadline_body_pump_pending);
 
-    auto invalid = guard.loop->init_slot_storage(0);
+    auto invalid = IoUringStorageFixture::init_slots(*guard.loop, 0);
     CHECK_FALSE(invalid.has_value());
     CHECK_EQ(guard.loop->connection_capacity, 0u);
     CHECK_EQ(guard.loop->body_pump_ready_words.data(), nullptr);
@@ -92264,7 +92265,7 @@ TEST(iouring_body_pump_ready_set, rejects_foreign_slots_and_rolls_back_bitmap_al
     // pending-free, two send-state arrays, the ready-word set, then the re-arm bitmap.
     {
         ScopedMemoryFault fail_ready_words(6);
-        auto failed = guard.loop->init_slot_storage(65);
+        auto failed = IoUringStorageFixture::init_slots(*guard.loop, 65);
         CHECK_FALSE(failed.has_value());
     }
     CHECK_EQ(guard.loop->connection_capacity, 0u);
@@ -92280,7 +92281,7 @@ TEST(iouring_body_pump_ready_set, rejects_foreign_slots_and_rolls_back_bitmap_al
     // The seventh table (downstream re-arm bitmap) must roll back the six before it.
     {
         ScopedMemoryFault fail_rearm_words(7);
-        auto failed = guard.loop->init_slot_storage(65);
+        auto failed = IoUringStorageFixture::init_slots(*guard.loop, 65);
         CHECK_FALSE(failed.has_value());
     }
     CHECK_EQ(guard.loop->connection_capacity, 0u);
@@ -92328,7 +92329,7 @@ struct ScopedAcceptRearmLoop {
                        0);
         if (storage == MAP_FAILED) return false;
         loop = new (storage) IoUringEventLoop();
-        initialized = loop->init_slot_storage(1).has_value();
+        initialized = IoUringStorageFixture::init_slots(*loop, 1).has_value();
         if (!initialized) return false;
         loop->timer.init();
         auto& backend = loop->backend;
@@ -92402,7 +92403,7 @@ struct ScopedAcceptRearmLoop {
             if (initialized) {
                 for (u32 i = 0; i < loop->slots_initialized; i++)
                     loop->timer.remove(&loop->conns[i]);
-                loop->destroy_slot_storage();
+                IoUringStorageFixture::destroy_slots(*loop);
             }
             loop->~IoUringEventLoop();
         }

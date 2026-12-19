@@ -283,7 +283,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
                               .value()]{};
     IoUringBackend backend;
 
-    ~IoUringEventLoop() RUT_UNBORROWED(backend) { backend.require_no_reader(); }
+    ~IoUringEventLoop() RUT_UNBORROWED(backend) { backend.require_detached_storage(); }
     TimerWheel timer;
     u32 shard_id = 0;
     // Set for the duration of the synthetic dispatch_event() call that
@@ -602,10 +602,12 @@ public:
     static constexpr u32 kCaptureSliceSize = 8192;
     MappedArray<CaptureSlice> capture_region_;
 
+private:
+    friend struct IoUringStorageFixture;
     using SlotCount = IoUringBackend::TokenSlot;
     [[nodiscard]] core::Expected<void, Error> init_slot_storage(SlotCount capacity)
         RUT_UNBORROWED(backend) {
-        backend.require_no_reader();
+        backend.require_detached_storage();
         if (!validate_connection_capacity(capacity))
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         if (connection_capacity != 0)
@@ -626,7 +628,7 @@ public:
             conns.destroy();
             return core::make_unexpected(p.error());
         }
-        auto b = backend.init_send_state_storage(capacity);
+        auto b = IoUringBackend::StorageAccess::init(backend, capacity);
         if (!b) {
             pending_free.destroy();
             free_stack.destroy();
@@ -638,7 +640,7 @@ public:
                                    .template to<u32>();
         auto ready_words = body_pump_ready_words.init(word_count);
         if (!ready_words) {
-            backend.destroy_send_state_storage();
+            IoUringBackend::StorageAccess::destroy(backend);
             pending_free.destroy();
             free_stack.destroy();
             conns.destroy();
@@ -647,7 +649,7 @@ public:
         auto rearm_words = recv_rearm_words.init(word_count);
         if (!rearm_words) {
             body_pump_ready_words.destroy();
-            backend.destroy_send_state_storage();
+            IoUringBackend::StorageAccess::destroy(backend);
             pending_free.destroy();
             free_stack.destroy();
             conns.destroy();
@@ -657,7 +659,7 @@ public:
         if (!gens) {
             recv_rearm_words.destroy();
             body_pump_ready_words.destroy();
-            backend.destroy_send_state_storage();
+            IoUringBackend::StorageAccess::destroy(backend);
             pending_free.destroy();
             free_stack.destroy();
             conns.destroy();
@@ -683,7 +685,7 @@ public:
     }
 
     void destroy_slot_storage() RUT_UNBORROWED(backend) {
-        backend.require_no_reader();
+        backend.require_detached_storage();
         connection_capacity = 0;
         slots_initialized = 0;
         pending_free_count = 0;
@@ -695,12 +697,13 @@ public:
         body_pump_ready_words.destroy();
         recv_rearm_words.destroy();
         recv_rearm_count = 0;
-        backend.destroy_send_state_storage();
+        IoUringBackend::StorageAccess::destroy(backend);
         pending_free.destroy();
         free_stack.destroy();
         conns.destroy();
     }
 
+public:
     ShardMetrics* metrics = nullptr;
     // Registry of every shard's metrics, for the built-in /metrics endpoint to
     // aggregate across shards. Null → endpoint disabled (the default).
@@ -3432,6 +3435,7 @@ public:
             (position + range_constant<1>()).to<decltype(response_read_batch_pin_count)>();
     }
 
+private:
     void release_deferred_epoch(Connection& c) {
         if (c.epoch_leave_deferred) {
             epoch_leave();
@@ -3439,7 +3443,6 @@ public:
         }
     }
 
-private:
     [[nodiscard]] bool retire_completion(Connection& conn,
                                          RUT_CONSUME_PARAM CompletionProof&& proof) {
         if (FlightLedger::consume_completion(conn, proof.transfer())) return true;

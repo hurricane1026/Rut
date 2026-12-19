@@ -273,6 +273,14 @@ before cleanup begins, including through aliases. This guard is shard-local.
 Stop and join the loop before tearing it down from another thread. Closing
 individual connections during dispatch remains supported.
 
+A live ring retains the connection slots and send tables even between
+batches. Production callers use loop initialization and shutdown. Raw storage
+helpers are private, and the synthetic queue fixture uses them only without a
+kernel ring. A shard-local guard covers the interval from successful ring setup
+through ring teardown, including initialization rollback. It also checks both
+destructors before member storage can be released. Deferred configuration
+epochs are released internally on proven slot reclamation or after shutdown.
+
 The event array and count are private. After each wait, dispatch
 the batch once, including an empty successful batch. Only a sticky backend
 error permits `discard_failed()`. Clang checks that a batch cannot be

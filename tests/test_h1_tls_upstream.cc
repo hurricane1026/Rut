@@ -1,3 +1,4 @@
+#include "iouring_storage_fixture.h"
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
@@ -771,7 +772,7 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     auto mapped = make_mapped<IoUringEventLoop>();
     REQUIRE(mapped != nullptr);
     IoUringEventLoop& loop = *mapped;
-    REQUIRE(loop.init_slot_storage(2).has_value());
+    REQUIRE(IoUringStorageFixture::init_slots(loop, 2).has_value());
     test_initialize_slots(loop, 2);
     REQUIRE(loop.pool.init(12).has_value());
     loop.timer.init();
@@ -866,7 +867,7 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     loop.free_conn(*owner);
     loop.tls_server = nullptr;
     loop.pool.destroy();
-    loop.destroy_slot_storage();
+    IoUringStorageFixture::destroy_slots(loop);
     SSL_free(client);
     SSL_CTX_free(client_context);
 }

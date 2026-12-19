@@ -86,12 +86,21 @@ struct RUT_EXCLUSIVE_OWNER IoUringBackend {
 private:
     // The loop and the ring share one shard-local lifetime boundary.
     bool reader_active = false;
+    // A synthetic queue can have a fake fd, and a failed syscall can invalidate
+    // a live ring's fd. Track ownership from successful setup through shutdown.
+    bool ring_attached = false;
+    friend struct IoUringStorageFixture;
 
 public:
+    void require_detached_storage() const {
+        require_no_reader();
+        if (ring_attached) RUT_TRAP("io_uring storage still belongs to a live ring");
+    }
+
     void require_no_reader() const {
         if (reader_active) RUT_TRAP("io_uring resources still have a completion reader");
     }
-    ~IoUringBackend() RUT_UNBORROWED(this) { require_no_reader(); }
+    ~IoUringBackend() RUT_UNBORROWED(this) { require_detached_storage(); }
 
     using CompletionUserData = decltype(io_uring_cqe::user_data);
     using SqeLength = decltype(io_uring_sqe::len);              // RUT_32BIT: ABI SQE length.
@@ -190,9 +199,21 @@ public:
     MappedArray<SendState> upstream_send_state;
     u32 connection_capacity = 0;
 
+private:
     [[nodiscard]] core::Expected<void, Error> init_send_state_storage(TokenSlot capacity)
         RUT_UNBORROWED(this);
     void destroy_send_state_storage() RUT_UNBORROWED(this);
+
+public:
+    // Limit loop access to the storage operations. Friendship with the entire
+    // backend would also expose raw submission and completion methods.
+    class StorageAccess {
+        friend struct IoUringEventLoop;
+        [[nodiscard]] static auto init(IoUringBackend& backend, TokenSlot capacity) {
+            return backend.init_send_state_storage(capacity);
+        }
+        static void destroy(IoUringBackend& backend) { backend.destroy_send_state_storage(); }
+    };
 
     // Pending SQE count (for submission)
     u32 pending = 0;

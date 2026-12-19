@@ -39,7 +39,28 @@ void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& se
     second.shutdown();
     second.backend.shutdown();
 }
+#if defined(BAD_BATCH_STORAGE)
+void bypass_storage_lifetime(rut::IoUringEventLoop& loop) {
+    auto slots = loop.init_slot_storage(32);
+    loop.destroy_slot_storage();
+    auto sends = loop.backend.init_send_state_storage(32);
+    loop.backend.destroy_send_state_storage();
+    loop.release_deferred_epoch(loop.conns[0]);
+    auto indirect = rut::IoUringBackend::StorageAccess::init(loop.backend, 32);
+    rut::IoUringBackend::StorageAccess::destroy(loop.backend);
+}
+#endif
+// Check reader exclusion even for privileged storage calls.
+#if defined(BAD_BATCH_LOOP_TEARDOWN) || defined(BAD_BATCH_BACKEND_TEARDOWN)
+namespace rut {
+struct IoUringStorageFixture {
+    static void check_batch(IoUringEventLoop&, const IoEvent&);
+};
+}
+void rut::IoUringStorageFixture::check_batch(IoUringEventLoop& loop, const IoEvent& ev) {
+#else
 void check_batch(rut::IoUringEventLoop& loop, const rut::IoEvent& ev) {
+#endif
     rut::IoUringEventLoop::CompletionBatch batch(loop);
 #if defined(BAD_BATCH_LOOP_TEARDOWN)
     auto init = loop.init(0, -1);
@@ -379,7 +400,7 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_BATCH_LOOP_TEARDOWN BAD_BATCH_BACKEND_TEARDOWN
+    list(APPEND negative_cases BAD_BATCH_STORAGE BAD_BATCH_LOOP_TEARDOWN BAD_BATCH_BACKEND_TEARDOWN
          BAD_BATCH_OVERLAP BAD_BATCH_ACCESS
          BAD_BATCH_RAW BAD_BATCH_COPY BAD_BATCH_EMPTY BAD_BATCH_OVERWRITE
          BAD_BATCH_DROP BAD_BATCH_REPLAY BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
@@ -420,6 +441,13 @@ foreach(case_macro IN LISTS negative_cases)
         foreach(method IN ITEMS init shutdown ${blocked_methods})
             if(NOT case_err MATCHES "cannot call function '${method}' while exclusive owner")
                 message(FATAL_ERROR "Missing reader exclusion for ${method}: ${case_err}")
+            endif()
+        endforeach()
+    elseif(case_macro STREQUAL "BAD_BATCH_STORAGE")
+        foreach(method IN ITEMS init_slot_storage destroy_slot_storage init_send_state_storage
+                                destroy_send_state_storage release_deferred_epoch init destroy)
+            if(NOT case_err MATCHES "'${method}' is a private member")
+                message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
             endif()
         endforeach()
     elseif(case_macro STREQUAL "BAD_BATCH_OVERLAP")

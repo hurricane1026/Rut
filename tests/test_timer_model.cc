@@ -1,3 +1,4 @@
+#include "iouring_storage_fixture.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
@@ -145,7 +146,7 @@ TEST(timer_model, heap_matches_deadline_oracle) {
 
 TEST(timer_model, stale_uring_completion_preserves_successor) {
     IoUringEventLoop loop;
-    REQUIRE(loop.init_slot_storage(64).has_value());
+    REQUIRE(IoUringStorageFixture::init_slots(loop, 64).has_value());
     REQUIRE(loop.pool.init(SlicePool::capacity_for_connections(64u), 0).has_value());
     auto* c = loop.alloc_conn();
     REQUIRE(c != nullptr);
@@ -170,7 +171,7 @@ TEST(timer_model, stale_uring_completion_preserves_successor) {
     CHECK_EQ(c->pending_ops, 0u);
     c->fd = -1;
     loop.pool.destroy();
-    loop.destroy_slot_storage();
+    IoUringStorageFixture::destroy_slots(loop);
 }
 
 TEST(timer_model, epoll_disarm_removes_all_entries_and_preserves_peer) {

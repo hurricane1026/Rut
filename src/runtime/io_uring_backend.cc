@@ -319,7 +319,7 @@ void IoUringBackend::commit_sqe() {
 
 [[nodiscard]] core::Expected<void, Error> IoUringBackend::init_send_state_storage(
     TokenSlot capacity) {
-    require_no_reader();
+    require_detached_storage();
     if (!validate_connection_capacity(capacity))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
     auto downstream = send_state.init(capacity);
@@ -338,7 +338,7 @@ void IoUringBackend::commit_sqe() {
 }
 
 void IoUringBackend::destroy_send_state_storage() {
-    require_no_reader();
+    require_detached_storage();
     connection_capacity = 0;
     upstream_send_state.destroy();
     send_state.destroy();
@@ -415,6 +415,7 @@ void IoUringBackend::destroy_send_state_storage() {
     }
     ring_fd = setup.value();
 
+    ring_attached = true;
     sq_ring_entries = params.sq_entries;
     cq_ring_entries = params.cq_entries;
 
@@ -3408,6 +3409,7 @@ void IoUringBackend::shutdown() {
         close(ring_fd);
         ring_fd = -1;
     }
+    ring_attached = false;
     destroy_send_state_storage();
 }
 
