@@ -53,13 +53,18 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     return {buffer + cursor.min(range_constant<kFormatIntegerBufferSize - 1>()).index(), length};
 }
 
+[[nodiscard]] inline bool try_negate_wide(__int128 value, __uint128_t* out) {
+    return !sub_overflow(__int128{0}, value, out);
+}
+
 [[nodiscard]] inline Str format_integer_wide(__int128 value,
                                              char (&buffer)[kWideFormatIntegerBufferSize]) {
     const bool negative = value < 0;
-    __uint128_t magnitude = value;
-    if (value < 0) {
-        magnitude = -(value + 1);
-        if (add_overflow(magnitude, __uint128_t{1}, &magnitude)) return {};
+    __uint128_t magnitude = 0;
+    if (negative) {
+        if (!try_negate_wide(value, &magnitude)) return {};
+    } else if (!try_add_to(&magnitude, value)) {
+        return {};
     }
     // Split at fixed decimal boundaries. The top chunk of a signed 128-bit
     // magnitude is at most 170, and each lower chunk fits in 18 digits.
@@ -135,9 +140,17 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
         return pairs;
     }();
     const bool kNegative = value < 0;
-    // Unsigned negation also gives the exact magnitude of INT64_MIN.
-    const u64 bits = value;  // Conversion to unsigned is modulo 2^64.
-    const u64 magnitude = kNegative ? (ModularBits<u64>{0} - ModularBits<u64>{bits}).bits() : bits;
+    // Compute magnitude in signed range so INT64_MIN never narrows or wraps via signed conversion.
+    range_int<0> nonneg;
+    if (kNegative) {
+        range_int<INT64_MIN, 0> neg;
+        if (!neg.try_set(value) || !nonneg.try_set((range_constant<-1>() - neg).value())) return {};
+    } else if (!nonneg.try_set(value)) {
+        return {};
+    }
+    const u64 magnitude = kNegative
+                              ? (ModularBits<u64>{nonneg.to_u64()} + ModularBits<u64>{1}).bits()
+                              : nonneg.to_u64();
     range_int<0, kFormatIntegerBufferSize + 1> cursor;
     if (!cursor.try_set(sizeof(buffer))) return {};
     auto append_pair = [&](range_int<0, 100> remainder) {

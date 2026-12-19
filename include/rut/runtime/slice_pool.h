@@ -574,7 +574,7 @@ private:
         // This diagnostic counter stops counting once full.
         if (!try_add_to(&study_body_bulk_clear_bytes, length.to_u64()))
             study_body_bulk_clear_bytes = UINT64_MAX;
-        __builtin_memset(ptr, 0, length.index());
+        __builtin_memset(ptr, 0, length.to_u64());
     }
 
     [[nodiscard]] u8* alloc_bulk_impl(BulkDirtyLength* previous_dirty) {

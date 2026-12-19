@@ -122,8 +122,11 @@ public:
             static constexpr u8 kMask[] = {0x00, 0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff};
             static_assert(sizeof(kMask) > UpstreamTarget::kMaxBackends);
 
-            selected = select_consistent_hash(
-                spec, addresses, weights, snapshot.count, address_count.at(kMask));
+            range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> chosen;
+            if (!chosen.try_set(select_consistent_hash(
+                    spec, addresses, weights, snapshot.count, address_count.at(kMask))))
+                return false;
+            selected = chosen.to<decltype(selected)>();
         } else if (snapshot.count > 1) {
             auto& cursor = live_dns_cursor
                 [(range_int{spec.site} - range_constant<1>()).max(range_constant<0>()).index()];

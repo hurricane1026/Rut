@@ -30,10 +30,10 @@ bool Es256Policy::import_jwks(
     if (!key_set.load(jwks, approved_ids, count)) return false;
     char issuer_copy[kMaxName];
     char audience_copy[kMaxName];
-    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.value());
-    __builtin_memcpy(audience_copy, audience.ptr, audience.len.value());
-    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len.value());
-    __builtin_memcpy(audience_bytes, audience_copy, audience.len.value());
+    __builtin_memcpy(issuer_copy, issuer.ptr, issuer.len.to_u64());
+    __builtin_memcpy(audience_copy, audience.ptr, audience.len.to_u64());
+    __builtin_memcpy(issuer_bytes, issuer_copy, issuer.len.to_u64());
+    __builtin_memcpy(audience_bytes, audience_copy, audience.len.to_u64());
     issuer_len = issuer.len.value();
     audience_len = audience.len.value();
     return true;
@@ -258,8 +258,8 @@ bool Es256Policies::load(const Str* configuration_values, u32 configuration_coun
             destroy();
             return false;
         }
-        auto* bytes = ::new (storage) char[configuration_values[i].len.index()];
-        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.value());
+        auto* bytes = ::new (storage) char[configuration_values[i].len.to_u64()];
+        __builtin_memcpy(bytes, configuration_values[i].ptr, configuration_values[i].len.to_u64());
         configurations[i] = {bytes, configuration_values[i].len.value()};
     }
     rows =

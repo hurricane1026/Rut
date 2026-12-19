@@ -900,7 +900,8 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
 
     // One immediate/error completion is the only synchronous result this
     // producer can append; partial/EAGAIN uses epoll and consumes no slot.
-    ssize_t nw = send(fd, buf, len, MSG_NOSIGNAL | extra_flags);
+    const int send_flags = MSG_NOSIGNAL | (more_follows ? MSG_MORE : 0);
+    ssize_t nw = send(fd, buf, len, send_flags);
 
     if (nw == bytes.to<ssize_t>()) {
         return queue_pending_completion(pending_completions,
@@ -1570,11 +1571,11 @@ void EpollBackend::cancel_accept() {
                     }
                 }
             } else {
-                const i64 avail = buf.write_avail();
-                if (avail > 0) {
+                range_int<1> read_avail;
+                if (read_avail.try_set(buf.write_avail())) {
                     ssize_t nr;
                     do {
-                        nr = recv(fd, buf.write_ptr(), avail, 0);
+                        nr = recv(fd, buf.write_ptr(), read_avail.to_u64(), 0);
                     } while (nr < 0 && errno == EINTR);
                     if (nr > 0) {
                         decltype(result) read_bytes = 0;
@@ -1774,12 +1775,12 @@ void EpollBackend::cancel_accept() {
                         ss.remaining = 0;
                         break;
                     }
+                    int send_flags = MSG_NOSIGNAL;
+                    if (ss.msg_flags == range_constant<MSG_MORE>().to<decltype(ss.msg_flags)>())
+                        send_flags |= MSG_MORE;
                     ssize_t nw;
                     do {
-                        nw = send(ss.fd,
-                                  ss.src.data() + start.index(),
-                                  ss.remaining,
-                                  MSG_NOSIGNAL | ss.msg_flags);
+                        nw = send(ss.fd, ss.src.data() + start.index(), ss.remaining, send_flags);
                     } while (nw < 0 && errno == EINTR);
                     if (nw > 0) {
                         range_int<1, __int128_t{UINT32_MAX} + 1> completed;

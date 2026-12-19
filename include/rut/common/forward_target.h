@@ -50,9 +50,10 @@ inline bool forward_target_valid(Str target) {
 
         TripletStart triplet;
         if (length - index < 3 || !triplet.try_set(index.value()) ||
-            !detail::kForwardTargetHexTable.contains(target.ptr[(triplet + kOne).index()]) ||
             !detail::kForwardTargetHexTable.contains(
-                target.ptr[(triplet + range_constant<2>()).index()]))
+                byte_value(target.ptr[(triplet + kOne).index()])) ||
+            !detail::kForwardTargetHexTable.contains(
+                byte_value(target.ptr[(triplet + range_constant<2>()).index()])))
             return false;
         cursor = triplet + range_constant<3>();
     }

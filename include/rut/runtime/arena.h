@@ -44,6 +44,19 @@ struct MmapBackend {
         return {};
     }
 
+    template <detail::RangeSetSource Size>
+        requires(!__is_same(Size, u64))
+    [[nodiscard]] core::Expected<void, Error> init(Size block_size) {
+        constexpr auto kMinBlockSize = range_constant<256>();
+        ArenaBytes admitted;
+        if (!admitted.try_set(block_size)) {
+            errno = EOVERFLOW;
+            return core::make_unexpected(Error::from_errno(Error::Source::Arena));
+        }
+        default_block_size = admitted.max(kMinBlockSize);
+        return {};
+    }
+
     // Acquire a block of at least `needed` bytes. Returns raw ptr + actual size.
     // The caller embeds a Block header at the start.
     [[nodiscard]] u8* acquire(i64 needed, i64* out_size) {

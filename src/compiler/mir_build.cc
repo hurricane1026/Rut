@@ -26,6 +26,12 @@ static_assert(MirModule::kMaxFunctions >= HirModule::kMaxRoutes + HirModule::kMa
               "MIR function capacity must cover all HIR routes plus timers");
 
 namespace {
+template <typename Target>
+[[nodiscard]] inline FrontendResult<void> assign_mir_index(Target* out, i64 value, Span span) {
+    if (!range_int(value).to(out)) return frontend_error(FrontendError::UnsupportedSyntax, span);
+    return {};
+}
+
 constexpr auto kHirProbeDepthLimit = range_constant<128>();
 using HirProbeDepth = range_int<0, kHirProbeDepthLimit.value() + 2>;
 constexpr auto kScopedReadDepthLimit = range_constant<64>();
@@ -2069,7 +2075,7 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
         return frontend_error(FrontendError::UnsupportedSyntax, {});
     for (const auto shape_slot : mir_shape_slots) {
         mir->type_shapes[shape_slot.index()].carrier_ready =
-            shape_carrier_ready(*mir, shape_slot.index(), struct_ready, variant_ready);
+            shape_carrier_ready(*mir, shape_slot.to<unsigned>(), struct_ready, variant_ready);
     }
 
     bool invalid_redirect_policy = false;
@@ -2670,7 +2676,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     return frontend_error(FrontendError::TooManyItems, span);
                 MirValue carrier = value.value();
                 carrier.kind = MirValueKind::LocalRef;
-                carrier.local_index = ref_index;
+                if (auto ok = assign_mir_index(&carrier.local_index, ref_index, span); !ok)
+                    return core::make_unexpected(ok.error());
                 carrier.lhs = nullptr;
                 carrier.rhs = nullptr;
                 carrier.args.len = 0;
@@ -2998,8 +3005,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     fail_block.term.cond.kind = MirValueKind::BoolConst;
                     fail_block.term.cond.type = MirTypeKind::Bool;
                     fail_block.term.cond.bool_value = true;
-                    fail_block.term.then_block = loop_target;
-                    fail_block.term.else_block = loop_target;
+                    if (auto ok =
+                            assign_mir_index(&fail_block.term.then_block, loop_target, guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok =
+                            assign_mir_index(&fail_block.term.else_block, loop_target, guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     if (!fn.blocks.push(fail_block))
                         return frontend_error(FrontendError::TooManyItems, guard.span);
                 } else {
@@ -3082,7 +3095,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
             block.term.then_block = arm.guards.len != 0 ? first_guard_index : body_index;
             auto fallback = fallthrough();
             if (!fallback) return core::make_unexpected(fallback.error());
-            block.term.else_block = fallback.value();
+            if (auto ok =
+                    assign_mir_index(&block.term.else_block, fallback.value(), arm.arm_guard.span);
+                !ok)
+                return core::make_unexpected(ok.error());
             return {};
         };
         auto emit_match_prelude_guard_blocks = [&](const HirMatchArm& arm,
@@ -3150,7 +3166,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 return frontend_error(FrontendError::OutOfMemory, decision.span);
             MirValue subject_carrier = fn.values[subject_value_index];
             subject_carrier.kind = MirValueKind::LocalRef;
-            subject_carrier.local_index = decision.subject_ref_index;
+            if (auto ok = assign_mir_index(
+                    &subject_carrier.local_index, decision.subject_ref_index, decision.span);
+                !ok)
+                return core::make_unexpected(ok.error());
             subject_carrier.lhs = nullptr;
             subject_carrier.rhs = nullptr;
             subject_carrier.args.len = 0;
@@ -3267,8 +3286,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             if (!next_ai.try_set((next_ai + range_constant<1>()).value())) break;
                         }
                     }
-                    test.term.then_block = decision_arm.at(case_index);
-                    test.term.else_block = next;
+                    if (auto ok = assign_mir_index(
+                            &test.term.then_block, decision_arm.at(case_index), test.term.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok = assign_mir_index(&test.term.else_block, next, test.term.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                 }
                 if (!decision_arm.try_set((decision_arm + range_constant<1>()).value())) break;
             }
@@ -3298,11 +3322,20 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 } else {
                     fn.blocks[entry_index].term.cond = *subject_value;
                 }
-                fn.blocks[entry_index].term.then_block = case_index[0];
-                fn.blocks[entry_index].term.else_block = case_index[1];
+                if (auto ok = assign_mir_index(
+                        &fn.blocks[entry_index].term.then_block, case_index[0], decision.span);
+                    !ok)
+                    return core::make_unexpected(ok.error());
+                if (auto ok = assign_mir_index(
+                        &fn.blocks[entry_index].term.else_block, case_index[1], decision.span);
+                    !ok)
+                    return core::make_unexpected(ok.error());
             } else if (!has_test) {
                 fn.blocks[entry_index].term.kind = MirTerminatorKind::Jump;
-                fn.blocks[entry_index].term.then_block = case_index[0];
+                if (auto ok = assign_mir_index(
+                        &fn.blocks[entry_index].term.then_block, case_index[0], decision.span);
+                    !ok)
+                    return core::make_unexpected(ok.error());
             }
 
             for (i64 ai = 0; ai < range_int{decision.arms.len}.value(); ++ai) {
@@ -3335,7 +3368,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                               Span span) -> FrontendResult<void> {
                         HirExpr local = definition;
                         local.kind = HirExprKind::LocalRef;
-                        local.local_index = ref_index;
+                        if (auto ok = assign_mir_index(&local.local_index, ref_index, span); !ok)
+                            return core::make_unexpected(ok.error());
                         local.lhs = nullptr;
                         local.rhs = nullptr;
                         local.args.len = 0;
@@ -3344,7 +3378,8 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         if (!value) return core::make_unexpected(value.error());
                         MirValue carrier = value.value();
                         carrier.kind = MirValueKind::LocalRef;
-                        carrier.local_index = ref_index;
+                        if (auto ok = assign_mir_index(&carrier.local_index, ref_index, span); !ok)
+                            return core::make_unexpected(ok.error());
                         carrier.lhs = nullptr;
                         carrier.rhs = nullptr;
                         carrier.args.len = 0;
@@ -3419,21 +3454,39 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.arm_guard.span;
                     case_block.term.cond = cond.value();
-                    case_block.term.then_block =
-                        arm.guards.len != 0 ? guard_index[ai][0] : body_index[ai];
-                    case_block.term.else_block = fallback();
+                    if (auto ok = assign_mir_index(
+                            &case_block.term.then_block,
+                            arm.guards.len != 0 ? guard_index[ai][0] : body_index[ai],
+                            arm.arm_guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok = assign_mir_index(
+                            &case_block.term.else_block, fallback(), arm.arm_guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                 } else if (arm.guards.len != 0) {
                     auto cond = mir_value(arm.guards[0].cond, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.guards[0].span;
                     case_block.term.cond = cond.value();
-                    case_block.term.then_block =
-                        arm.guards.len > 1 ? guard_index[ai][1] : body_index[ai];
-                    case_block.term.else_block = guard_fail_index[ai][0];
+                    if (auto ok = assign_mir_index(
+                            &case_block.term.then_block,
+                            arm.guards.len > 1 ? guard_index[ai][1] : body_index[ai],
+                            arm.guards[0].span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok = assign_mir_index(&case_block.term.else_block,
+                                                   guard_fail_index[ai][0],
+                                                   arm.guards[0].span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                 } else if (has_body) {
                     case_block.term.kind = MirTerminatorKind::Jump;
-                    case_block.term.then_block = body_index[ai];
+                    if (auto ok =
+                            assign_mir_index(&case_block.term.then_block, body_index[ai], arm.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                 } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
                     auto cond = mir_value(arm.cond, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
@@ -3447,8 +3500,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (!fn.blocks.push(MirBlock{}))
                         return frontend_error(FrontendError::TooManyItems, arm.span);
                     const i64 else_block = fn.blocks.last_index();
-                    case_block.term.then_block = then_block;
-                    case_block.term.else_block = else_block;
+                    if (auto ok =
+                            assign_mir_index(&case_block.term.then_block, then_block, arm.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok =
+                            assign_mir_index(&case_block.term.else_block, else_block, arm.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &arm_ctx);
                     set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &arm_ctx);
                 } else {
@@ -3467,12 +3526,19 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (!current_guard.try_set(gi))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                     range_int<1, HirMatchArm::kMaxPreludeGuards> next_guard;
-                    guard_block.term.then_block =
+                    const i64 next_then =
                         next_guard.try_set((current_guard + range_constant<1>()).value()) &&
                                 next_guard < arm.guards.len
                             ? guard_index[ai][next_guard.index()]
                             : body_index[ai];
-                    guard_block.term.else_block = guard_fail_index[ai][gi];
+                    if (auto ok =
+                            assign_mir_index(&guard_block.term.then_block, next_then, guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok = assign_mir_index(
+                            &guard_block.term.else_block, guard_fail_index[ai][gi], guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     auto binding = append_phase_binds(guard_block, arm, gi, &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
                 }
@@ -3502,8 +3568,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                         const i64 else_block = fn.blocks.len;
                         if (!fn.blocks.push(MirBlock{}))
                             return frontend_error(FrontendError::TooManyItems, arm.span);
-                        body.term.then_block = then_block;
-                        body.term.else_block = else_block;
+                        if (auto ok = assign_mir_index(&body.term.then_block, then_block, arm.span);
+                            !ok)
+                            return core::make_unexpected(ok.error());
+                        if (auto ok = assign_mir_index(&body.term.else_block, else_block, arm.span);
+                            !ok)
+                            return core::make_unexpected(ok.error());
                         set_term_from_hir(&fn.blocks[then_block].term, arm.then_term, &arm_ctx);
                         set_term_from_hir(&fn.blocks[else_block].term, arm.else_term, &arm_ctx);
                     } else {
@@ -4784,8 +4854,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     fn.blocks[cur_idx].term.kind = MirTerminatorKind::Branch;
                     fn.blocks[cur_idx].term.span = guard.span;
                     fn.blocks[cur_idx].term.cond = cond.value();
-                    fn.blocks[cur_idx].term.then_block = next_res.value();
-                    fn.blocks[cur_idx].term.else_block = fail_idx;
+                    if (auto ok = assign_mir_index(
+                            &fn.blocks[cur_idx].term.then_block, next_res.value(), guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
+                    if (auto ok = assign_mir_index(
+                            &fn.blocks[cur_idx].term.else_block, fail_idx, guard.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     cur_idx = next_res.value();
                 } else {
                     const HirForLoop& fl = source_route.for_loops[st.index];
@@ -4805,7 +4881,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
 
                     fn.blocks[cur_idx].term.kind = MirTerminatorKind::Jump;
                     fn.blocks[cur_idx].term.span = fl.span;
-                    fn.blocks[cur_idx].term.then_block = header_idx;
+                    if (auto ok = assign_mir_index(
+                            &fn.blocks[cur_idx].term.then_block, header_idx, fl.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
 
                     fn.blocks[header_idx].term.kind = MirTerminatorKind::LoopHeader;
                     fn.blocks[header_idx].term.span = fl.span;
@@ -4813,7 +4892,10 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     fn.blocks[header_idx].term.rhs = end_v.value();
                     fn.blocks[header_idx].term.use_cmp = fl.range_inclusive;
                     fn.blocks[header_idx].term.local_ref_index = fl.loop_var_ref_index;
-                    fn.blocks[header_idx].term.then_block = body_idx;
+                    if (auto ok = assign_mir_index(
+                            &fn.blocks[header_idx].term.then_block, body_idx, fl.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     fn.blocks[header_idx].term.else_block = kExitPlaceholder;
                     fn.blocks[header_idx].term.latch_block = kExitPlaceholder;
 
@@ -4882,8 +4964,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             fn.blocks[body_cur].term.kind = MirTerminatorKind::Branch;
                             fn.blocks[body_cur].term.span = g.span;
                             fn.blocks[body_cur].term.cond = cond.value();
-                            fn.blocks[body_cur].term.then_block = next_b.value();
-                            fn.blocks[body_cur].term.else_block = fail_target;
+                            if (auto ok = assign_mir_index(
+                                    &fn.blocks[body_cur].term.then_block, next_b.value(), g.span);
+                                !ok)
+                                return core::make_unexpected(ok.error());
+                            if (auto ok = assign_mir_index(
+                                    &fn.blocks[body_cur].term.else_block, fail_target, g.span);
+                                !ok)
+                                return core::make_unexpected(ok.error());
                             body_cur = next_b.value();
                         } else if (bstep.kind == HirForLoopBody::Step::Kind::If) {
                             const HirForLoopIf& bif = fl.body.ifs[bstep.index];
@@ -4906,8 +4994,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                             fn.blocks[body_cur].term.kind = MirTerminatorKind::Branch;
                             fn.blocks[body_cur].term.span = bif.span;
                             fn.blocks[body_cur].term.cond = cond.value();
-                            fn.blocks[body_cur].term.then_block = then_b.value();
-                            fn.blocks[body_cur].term.else_block = else_b.value();
+                            if (auto ok = assign_mir_index(
+                                    &fn.blocks[body_cur].term.then_block, then_b.value(), bif.span);
+                                !ok)
+                                return core::make_unexpected(ok.error());
+                            if (auto ok = assign_mir_index(
+                                    &fn.blocks[body_cur].term.else_block, else_b.value(), bif.span);
+                                !ok)
+                                return core::make_unexpected(ok.error());
 
                             auto emit_if_branch = [&](i64 blk_idx,
                                                       HirForLoopIf::BranchKind kind,
@@ -4938,7 +5032,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                     if (!ar) return core::make_unexpected(ar.error());
                                     fn.blocks[blk_idx].term.kind = MirTerminatorKind::Jump;
                                     fn.blocks[blk_idx].term.span = bif.span;
-                                    fn.blocks[blk_idx].term.then_block = merge_idx;
+                                    if (auto ok =
+                                            assign_mir_index(&fn.blocks[blk_idx].term.then_block,
+                                                             merge_idx,
+                                                             bif.span);
+                                        !ok)
+                                        return core::make_unexpected(ok.error());
                                 }
                                 return {};
                             };
@@ -4978,27 +5077,39 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     for (i64 cki = 0; cki < range_int{continue_blocks.len}.value(); cki++) {
                         auto& ct = fn.blocks[continue_blocks[cki]].term;
                         if (ct.kind == MirTerminatorKind::Jump &&
-                            range_int{ct.then_block}.value() == kExitPlaceholder)
-                            ct.then_block = latch_idx;
-                        else if (ct.kind == MirTerminatorKind::Branch &&
-                                 range_int{ct.else_block}.value() == kExitPlaceholder)
-                            ct.else_block = latch_idx;
+                            range_int{ct.then_block}.value() == kExitPlaceholder) {
+                            if (auto ok = assign_mir_index(&ct.then_block, latch_idx, fl.span); !ok)
+                                return core::make_unexpected(ok.error());
+                        } else if (ct.kind == MirTerminatorKind::Branch &&
+                                   range_int{ct.else_block}.value() == kExitPlaceholder) {
+                            if (auto ok = assign_mir_index(&ct.else_block, latch_idx, fl.span); !ok)
+                                return core::make_unexpected(ok.error());
+                        }
                     }
                     fn.blocks[latch_idx].term.kind = MirTerminatorKind::Jump;
                     fn.blocks[latch_idx].term.span = fl.span;
-                    fn.blocks[latch_idx].term.then_block = header_idx;
+                    if (auto ok = assign_mir_index(
+                            &fn.blocks[latch_idx].term.then_block, header_idx, fl.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     auto exit_res = push_block(cont_label());
                     if (!exit_res) return frontend_error(FrontendError::TooManyItems, fl.span);
                     const i64 exit_idx = exit_res.value();
-                    fn.blocks[header_idx].term.else_block = exit_idx;
+                    if (auto ok = assign_mir_index(
+                            &fn.blocks[header_idx].term.else_block, exit_idx, fl.span);
+                        !ok)
+                        return core::make_unexpected(ok.error());
                     for (i64 bki = 0; bki < range_int{break_blocks.len}.value(); bki++) {
                         auto& bt = fn.blocks[break_blocks[bki]].term;
                         if (bt.kind == MirTerminatorKind::Jump &&
-                            range_int{bt.then_block}.value() == kExitPlaceholder)
-                            bt.then_block = exit_idx;
-                        else if (bt.kind == MirTerminatorKind::Branch &&
-                                 range_int{bt.else_block}.value() == kExitPlaceholder)
-                            bt.else_block = exit_idx;
+                            range_int{bt.then_block}.value() == kExitPlaceholder) {
+                            if (auto ok = assign_mir_index(&bt.then_block, exit_idx, fl.span); !ok)
+                                return core::make_unexpected(ok.error());
+                        } else if (bt.kind == MirTerminatorKind::Branch &&
+                                   range_int{bt.else_block}.value() == kExitPlaceholder) {
+                            if (auto ok = assign_mir_index(&bt.else_block, exit_idx, fl.span); !ok)
+                                return core::make_unexpected(ok.error());
+                        }
                     }
                     cur_idx = exit_idx;
                 }
@@ -5017,8 +5128,14 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 fn.blocks[cur_idx].term.kind = MirTerminatorKind::Branch;
                 fn.blocks[cur_idx].term.span = source_route.span;
                 fn.blocks[cur_idx].term.cond = cond.value();
-                fn.blocks[cur_idx].term.then_block = then_b.value();
-                fn.blocks[cur_idx].term.else_block = else_b.value();
+                if (auto ok = assign_mir_index(
+                        &fn.blocks[cur_idx].term.then_block, then_b.value(), source_route.span);
+                    !ok)
+                    return core::make_unexpected(ok.error());
+                if (auto ok = assign_mir_index(
+                        &fn.blocks[cur_idx].term.else_block, else_b.value(), source_route.span);
+                    !ok)
+                    return core::make_unexpected(ok.error());
                 set_term_from_hir(&fn.blocks[then_b.value()].term, source_route.control.then_term);
                 set_term_from_hir(&fn.blocks[else_b.value()].term, source_route.control.else_term);
             }
@@ -5645,9 +5762,9 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     if (arm.timer_body_index != 0xffffffffu &&
                         (arm.guards.len == 0 || arm.timer_body_index != arm.guards.last_index()))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                    const u32 case_blocks =
+                    const auto case_blocks =
                         arm.timer_body_index == 0xffffffffu
-                            ? 1
+                            ? 1LL
                             : guard_fail_block_count(arm.guards[arm.timer_body_index]);
                     body_match_case_index[ai] = plan.take(case_blocks, arm.span);
                     if (body_match.arms[ai].body_kind == HirForLoopMatchArm::BodyKind::If) {
@@ -6046,11 +6163,13 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     auto subject = mir_value(body_match.match_expr, module, &fn, step_ctx);
                     if (!subject) return core::make_unexpected(subject.error());
                     auto body_match_fallthrough_target = [&](u32 arm_index) -> u32 {
-                        const auto next = (range_int{arm_index} + range_constant<1>()).index();
-                        if (next < range_int{body_match.arms.len}.index()) {
-                            if (body_match.arms[next].is_wildcard)
-                                return body_match_arm_entry_index(body_match.arms[next], next);
-                            const u32 ordinal = body_match_test_ordinal[next];
+                        const auto next = range_int{arm_index} + range_constant<1>();
+                        unsigned next_idx = 0;
+                        if (next.to(&next_idx) && next_idx < body_match.arms.len) {
+                            if (body_match.arms[next_idx].is_wildcard)
+                                return body_match_arm_entry_index(body_match.arms[next_idx],
+                                                                  next_idx);
+                            const auto ordinal = body_match_test_ordinal[next_idx];
                             return ordinal == 0 ? si : body_match_extra_test_index[ordinal];
                         }
                         return body_match_arm_entry_index(body_match.arms.back(),
@@ -6131,11 +6250,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                 auto subject = mir_value(body_match.match_expr, module, &fn, terminating_ctx);
                 if (!subject) return core::make_unexpected(subject.error());
                 auto body_match_fallthrough_target = [&](u32 arm_index) -> u32 {
-                    const auto next = (range_int{arm_index} + range_constant<1>()).index();
-                    if (next < range_int{body_match.arms.len}.index()) {
-                        if (body_match.arms[next].is_wildcard)
-                            return body_match_arm_entry_index(body_match.arms[next], next);
-                        return body_match_extra_test_index[body_match_test_ordinal[next]];
+                    const auto next = range_int{arm_index} + range_constant<1>();
+                    unsigned next_idx = 0;
+                    if (next.to(&next_idx) && next_idx < body_match.arms.len) {
+                        if (body_match.arms[next_idx].is_wildcard)
+                            return body_match_arm_entry_index(body_match.arms[next_idx], next_idx);
+                        return body_match_extra_test_index[body_match_test_ordinal[next_idx]];
                     }
                     return body_match_arm_entry_index(body_match.arms.back(),
                                                       body_match.arms.last_index());
@@ -6807,12 +6927,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                                                   source_route.control.match_expr.span);
                     }
                     if (arm.has_arm_guard) {
-                        auto guarded =
-                            set_match_arm_guard_branch(case_block,
-                                                       arm,
-                                                       match_arm_guard_index[ai][0],
-                                                       match_arm_body_index[ai],
-                                                       [&] { return arm_fallthrough_target(ai); });
+                        auto guarded = set_match_arm_guard_branch(
+                            case_block,
+                            arm,
+                            match_arm_guard_index[ai][0],
+                            match_arm_body_index[ai],
+                            [&] { return arm_fallthrough_target(arm_slot_index.to<unsigned>()); });
                         if (!guarded) return core::make_unexpected(guarded.error());
                     } else if (arm.guards.len != 0) {
                         auto cond = mir_value(arm.guards[0].cond, module, &fn);
@@ -7048,12 +7168,12 @@ static FrontendResult<MirModule*> build_mir_impl(const HirModule& module,
                     const auto& arm = source_route.control.match_arms[ai];
                     case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
                     if (arm.has_arm_guard) {
-                        auto guarded =
-                            set_match_arm_guard_branch(case_block,
-                                                       arm,
-                                                       match_arm_guard_index[ai][0],
-                                                       match_arm_body_index[ai],
-                                                       [&] { return arm_fallthrough_target(ai); });
+                        auto guarded = set_match_arm_guard_branch(
+                            case_block,
+                            arm,
+                            match_arm_guard_index[ai][0],
+                            match_arm_body_index[ai],
+                            [&] { return arm_fallthrough_target(arm_slot_index.to<unsigned>()); });
                         if (!guarded) return core::make_unexpected(guarded.error());
                     } else if (arm.guards.len != 0) {
                         auto cond = mir_value(arm.guards[0].cond, module, &fn);

@@ -320,8 +320,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
             if (!server_count.try_set((server_count + range_constant<1>()).value())) return false;
             if (header.value.len.value() != policy.server.len.value() ||
                 (policy.server.len.value() != 0 &&
-                 __builtin_memcmp(header.value.ptr, policy.server.ptr, policy.server.len.value()) !=
-                     0))
+                 __builtin_memcmp(
+                     header.value.ptr, policy.server.ptr, policy.server.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {
@@ -399,7 +399,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         raw.status_code != pinned.status_code ||
         raw.reason.len.value() != pinned.reason.len.value() ||
         (raw.reason.len.value() != 0 &&
-         __builtin_memcmp(raw.reason.ptr, pinned.reason.ptr, raw.reason.len.value()) != 0))
+         __builtin_memcmp(raw.reason.ptr, pinned.reason.ptr, raw.reason.len.to_u64()) != 0))
         return false;
     const CompleteContentLengthResponseClassification raw_classification =
         classify_complete_content_length_response(raw);
@@ -426,7 +426,7 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
                    (raw_content_type.value.len.value() == pinned_content_type.value.len.value() &&
                     __builtin_memcmp(raw_content_type.value.ptr,
                                      pinned_content_type.value.ptr,
-                                     raw_content_type.value.len.value()) == 0));
+                                     raw_content_type.value.len.to_u64()) == 0));
     if (!content_type_matches) return false;
     if (out_classification != nullptr) *out_classification = raw_classification;
     return true;
@@ -864,7 +864,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         parser.header_end != c.http1_prebuilt_header_end || parsed.version != HttpVersion::Http11 ||
         parsed.status_code != 504 || parsed.reason.len.value() != timeout.reason.len.value() ||
         (timeout.reason.len.value() != 0 &&
-         __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) !=
+         __builtin_memcmp(parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.to_u64()) !=
              0) ||
         parsed.content_length_count != 1 ||
         parsed.content_length != range_int{c.http1_prebuilt_body_len}.value() || parsed.chunked ||
@@ -884,7 +884,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
             if (header.value.len.value() != timeout.server.len.value() ||
                 (timeout.server.len.value() != 0 &&
                  __builtin_memcmp(
-                     header.value.ptr, timeout.server.ptr, timeout.server.len.value()) != 0))
+                     header.value.ptr, timeout.server.ptr, timeout.server.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "date", 4)) {
             if (!date_count.try_set((date_count + range_constant<1>()).value())) return false;
@@ -897,7 +897,7 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
                 (timeout.content_type.len.value() != 0 &&
                  __builtin_memcmp(header.value.ptr,
                                   timeout.content_type.ptr,
-                                  timeout.content_type.len.value()) != 0))
+                                  timeout.content_type.len.to_u64()) != 0))
                 return false;
         } else if (http_header_name_eq_ci(
                        header.name.ptr, header.name.len.value(), "connection", 10)) {

@@ -100,5 +100,42 @@ class StandaloneHeaderTests(unittest.TestCase):
         self.assertEqual(flags[-1], '/source/debug.h')
 
 
+class ImplicitConversionGateTests(unittest.TestCase):
+    def test_conversion_warning_pragmas_are_restricted_to_range_int(self):
+        root = Path(__file__).resolve().parents[1]
+        allowed = root / 'include/rut/common/range_int.h'
+        forbidden_tokens = (
+            '-Wconversion',
+            '-Wsign-conversion',
+            '-Wshorten-64-to-32',
+            '-Wimplicit-int-conversion',
+            '-Wconstant-conversion',
+            '-Wbitfield-constant-conversion',
+        )
+        violations = []
+        for directory in ('include', 'src'):
+            for path in sorted((root / directory).rglob('*')):
+                if path == allowed or path.suffix not in ('.h', '.cc', '.c', '.hpp', '.cpp'):
+                    continue
+                for lineno, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+                    if 'diagnostic' in line and 'ignored' in line and any(
+                        token in line for token in forbidden_tokens
+                    ):
+                        violations.append(f'{path.relative_to(root)}:{lineno}: {line.strip()}')
+        self.assertEqual(violations, [], 'conversion warning suppression outside range_int.h')
+
+    def test_production_cmake_enforces_implicit_integer_conversion_errors(self):
+        root = Path(__file__).resolve().parents[1]
+        cmake = (root / 'src/CMakeLists.txt').read_text()
+        for flag in (
+            '-Werror=shorten-64-to-32',
+            '-Werror=implicit-int-conversion',
+            '-Werror=sign-conversion',
+            '-Werror=constant-conversion',
+            '-Werror=bitfield-constant-conversion',
+        ):
+            self.assertIn(flag, cmake)
+
+
 if __name__ == '__main__':
     unittest.main()
