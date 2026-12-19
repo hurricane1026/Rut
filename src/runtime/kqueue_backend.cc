@@ -45,7 +45,9 @@ int change(int queue,
 }
 
 bool remove_filter(int queue, int fd, i16 filter) {
-    return change(queue, fd, filter, EV_DELETE) == 0 || errno == ENOENT;
+    if (fd < 0) return false;
+    return change(queue, range_int{fd}.max(range_constant<0>()).to_u64(), filter, EV_DELETE) == 0 ||
+           errno == ENOENT;
 }
 
 bool detach(int queue, int fd) {
@@ -153,7 +155,7 @@ void KqueueBackend::arm_yield_timer(u64 deadline_ns) {
 
 void KqueueBackend::add_accept() {
     if (listen_fd >= 0 && change(kqueue_fd,
-                                 listen_fd,
+                                 range_int{listen_fd}.max(range_constant<0>()).to_u64(),
                                  EVFILT_READ,
                                  EV_ADD | EV_ENABLE,
                                  0,
@@ -182,9 +184,10 @@ bool KqueueBackend::register_read(u32 id, bool upstream) {
     const bool send_reads = send.remaining && send.tls && send.tls_wait_filter == EVFILT_READ;
     const bool recv_writes =
         !upstream && mode == ReadMode::Active && tls_recv_filter_[id] == EVFILT_WRITE;
+    const uintptr_t fd_ident = range_int{fd}.max(range_constant<0>()).to_u64();
     if (send_reads) {
         if (change(kqueue_fd,
-                   fd,
+                   fd_ident,
                    EVFILT_READ,
                    EV_ADD | EV_ENABLE,
                    NOTE_LOWAT,
@@ -194,7 +197,7 @@ bool KqueueBackend::register_read(u32 id, bool upstream) {
     } else if (mode == ReadMode::Disabled || recv_writes) {
         if (!remove_filter(kqueue_fd, fd, EVFILT_READ)) return false;
     } else if (change(kqueue_fd,
-                      fd,
+                      fd_ident,
                       EVFILT_READ,
                       EV_ADD | EV_ENABLE,
                       NOTE_LOWAT,
@@ -206,7 +209,7 @@ bool KqueueBackend::register_read(u32 id, bool upstream) {
     }
     if (recv_writes && (!send.remaining || send_reads))
         return change(kqueue_fd,
-                      fd,
+                      fd_ident,
                       EVFILT_WRITE,
                       EV_ADD | EV_ENABLE,
                       0,
@@ -275,7 +278,7 @@ bool KqueueBackend::queue(u32 id, IoEventType type, i32 result, u32 episode, u8 
         const IoEvent candidate = pending_[--pending_count];
         if (io_event_is_upstream(candidate.type) &&
             (!valid_owner(candidate.conn_id, candidate.upstream_episode) || !conns ||
-             candidate.conn_id >= max_conns ||
+             range_int{candidate.conn_id}.value() >= max_conns ||
              conns[candidate.conn_id].upstream_episode != candidate.upstream_episode))
             continue;
         *event = candidate;
@@ -286,9 +289,10 @@ bool KqueueBackend::queue(u32 id, IoEventType type, i32 result, u32 episode, u8 
 }
 
 bool KqueueBackend::arm_send(u32 id, SendState& state) {
-    const i16 filter = state.tls ? state.tls_wait_filter : static_cast<i16>(EVFILT_WRITE);
+    if (state.fd < 0) return false;
+    const i16 filter = state.tls ? state.tls_wait_filter : range_constant<EVFILT_WRITE>().to<i16>();
     if (change(kqueue_fd,
-               state.fd,
+               range_int{state.fd}.max(range_constant<0>()).to_u64(),
                filter,
                EV_ADD | EV_ENABLE,
                filter == EVFILT_READ ? NOTE_LOWAT : 0,
@@ -313,17 +317,18 @@ i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
         if (state.tls) {
             if (!ssl) return -EINVAL;
             ERR_clear_error();
-            written =
+            const int tls_written =
                 SSL_write(ssl, state.src.data() + range_int{state.offset}.index(), tls_length);
-            if (written <= 0) {
-                const int error = SSL_get_error(ssl, static_cast<int>(written));
+            if (tls_written <= 0) {
+                const int error = SSL_get_error(ssl, tls_written);
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
                     state.tls_wait_filter =
                         error == SSL_ERROR_WANT_READ ? EVFILT_READ : EVFILT_WRITE;
                     return kWouldBlock;
                 }
-                return tls_error(ssl, static_cast<int>(written));
+                return tls_error(ssl, tls_written);
             }
+            written = tls_written;
         } else {
             written = send(state.fd,
                            state.src.data() + range_int{state.offset}.index(),
@@ -468,13 +473,13 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
     const int result = connect(fd, static_cast<const sockaddr*>(addr), native_length);
     if (result == 0) return queue(id, IoEventType::UpstreamConnect, 0, episode);
     if (errno != EINPROGRESS) return queue(id, IoEventType::UpstreamConnect, -errno, episode);
-    if (change(kqueue_fd,
-               fd,
-               EVFILT_WRITE,
-               EV_ADD | EV_ONESHOT,
-               0,
-               0,
-               token(id, IoEventType::UpstreamConnect, episode)) < 0)
+    if (fd < 0 || change(kqueue_fd,
+                         range_int{fd}.max(range_constant<0>()).to_u64(),
+                         EVFILT_WRITE,
+                         EV_ADD | EV_ONESHOT,
+                         0,
+                         0,
+                         token(id, IoEventType::UpstreamConnect, episode)) < 0)
         return queue(id, IoEventType::UpstreamConnect, -errno, episode, kLocalSubmitFailureAux);
     return true;
 }
@@ -542,15 +547,17 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
             if (tls_negotiated_protocol(ssl) == AlpnProtocol::H2)
                 conn.protocol = ConnProtocol::Http2;
         }
-        if (buf.write_avail()) {
+        range_int<1> read_avail;
+        if (read_avail.try_set(buf.write_avail())) {
             errno = 0;
             ERR_clear_error();
-            result = SSL_read(ssl, buf.write_ptr(), static_cast<int>(buf.write_avail()));
+            const int tls_avail = read_avail.min(range_constant<INT_MAX>()).to<int>();
+            result = SSL_read(ssl, buf.write_ptr(), tls_avail);
             if (result <= 0) {
                 if (retry(result)) return false;
                 result = tls_error(ssl, result);
             } else {
-                buf.commit(static_cast<u32>(result));
+                buf.commit(range_int{result}.max(range_constant<0>()).to<unsigned>());
                 tls_recv_filter_[id] = EVFILT_READ;
                 if (!send_state[id].remaining && !remove_filter(kqueue_fd, fd, EVFILT_WRITE))
                     fail(errno);
@@ -558,13 +565,16 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
                 if (SSL_pending(ssl)) tls_read_hint_ = id;
             }
         }
-    } else if (buf.write_avail()) {
+    } else if (range_int<1> read_avail; read_avail.try_set(buf.write_avail())) {
+        ssize_t n = 0;
         do {
-            result = static_cast<int>(recv(fd, buf.write_ptr(), buf.write_avail(), 0));
-        } while (result < 0 && errno == EINTR);
-        if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+            n = recv(fd, buf.write_ptr(), read_avail.to_u64(), 0);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+        result =
+            range_int{n}.max(range_constant<INT_MIN>()).min(range_constant<INT_MAX>()).to<int>();
         if (result > 0)
-            buf.commit(static_cast<u32>(result));
+            buf.commit(range_int{result}.max(range_constant<0>()).to<unsigned>());
         else if (result < 0)
             result = -errno;
     }
@@ -580,7 +590,7 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
         return 0;
     if (pending_count && pending_streak_ < kPendingBurstQuota)
         return pop_pending(events, conns, max_conns);
-    if (tls_read_hint_ < kMaxFdMap && tls_read_hint_ < max_conns && conns) {
+    if (tls_read_hint_ < kMaxFdMap && range_int{tls_read_hint_}.value() < max_conns && conns) {
         const u32 id = tls_read_hint_;
         tls_read_hint_ = kMaxFdMap;
         if (downstream_read_[id] == ReadMode::Active && conns[id].fd == downstream_fd_map[id] &&
@@ -615,7 +625,10 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
     }
     if (n == 0) return pop_pending(events, conns, max_conns);
     if (ready.flags & EV_ERROR) {
-        fail(static_cast<int>(ready.data));
+        fail(range_int{ready.data}
+                 .max(range_constant<INT_MIN>())
+                 .min(range_constant<INT_MAX>())
+                 .to<int>());
         return 0;
     }
     if (ready.filter == EVFILT_USER) return 0;  // control wake, not an elapsed timer tick
@@ -624,22 +637,24 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
         // timer. Normalize handler expiration to one; periodic ticks retain
         // their count so the timer wheel can catch up after a delayed wait.
         const bool handler = ready.ident == kYieldTimer;
-        const i32 ticks = ready.data > INT_MAX ? INT_MAX : static_cast<i32>(ready.data);
+        const auto ticks =
+            range_int{ready.data}.max(range_constant<1>()).min(range_constant<INT_MAX>()).to<int>();
         *events = completion(
             0, handler ? IoEventType::HandlerTimer : IoEventType::Timeout, handler ? 1 : ticks);
         return 1;
     }
     const u64 data = ready.udata;
     const IoEventType type = static_cast<IoEventType>(data & 0xFFu);
+    range_int<0, __int128_t{INT_MAX} + 1> ready_fd;
     u32 id, episode = 0;
     if (io_event_is_upstream(type)) {
         UpstreamEventToken value;
         if (!decode_upstream_event_token(data, &value)) return 0;
         id = value.conn_id;
         episode = value.episode;
-        if (!valid_owner(id, episode) || !conns || id >= max_conns ||
-            conns[id].upstream_episode != episode ||
-            upstream_fd_map[id] != static_cast<int>(ready.ident))
+        if (!valid_owner(id, episode) || !conns || range_int{id}.value() >= max_conns ||
+            conns[id].upstream_episode != episode || !ready_fd.try_set(ready.ident) ||
+            upstream_fd_map[id] != ready_fd.to<int>())
             return 0;
     } else {
         NonUpstreamUserData value;
@@ -657,9 +672,8 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
         *events = completion(0, IoEventType::Accept, fd);
         return 1;
     }
-    if (id >= kMaxFdMap) return 0;
-    if (!io_event_is_upstream(type) && downstream_fd_map[id] != static_cast<int>(ready.ident))
-        return 0;
+    if (id >= kMaxFdMap || !ready_fd.try_set(ready.ident)) return 0;
+    if (!io_event_is_upstream(type) && downstream_fd_map[id] != ready_fd.to<int>()) return 0;
     if (type == IoEventType::UpstreamConnect) {
         int error = 0;
         socklen_t length = sizeof(error);
@@ -670,18 +684,21 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
     }
     if (type == IoEventType::Send || type == IoEventType::UpstreamSend) {
         auto& state = type == IoEventType::Send ? send_state[id] : upstream_send_state[id];
-        if (!state.remaining || state.fd != static_cast<int>(ready.ident)) {
-            if (!remove_filter(kqueue_fd, static_cast<int>(ready.ident), ready.filter)) fail(errno);
+        if (!state.remaining || state.fd != ready_fd.to<int>()) {
+            if (!remove_filter(kqueue_fd, ready_fd.to<int>(), ready.filter)) fail(errno);
             if (ready.filter == EVFILT_READ &&
                 !register_read(id, type == IoEventType::UpstreamSend))
                 fail(errno);
             return 0;
         }
-        return finish_send(id, state, conns && id < max_conns ? conns[id].tls : nullptr, *events)
+        return finish_send(id,
+                           state,
+                           conns && range_int{id}.value() < max_conns ? conns[id].tls : nullptr,
+                           *events)
                    ? 1
                    : 0;
     }
-    if (!conns || id >= max_conns) return 0;
+    if (!conns || range_int{id}.value() >= max_conns) return 0;
     return receive(conns[id], type == IoEventType::UpstreamRecv, *events) ? 1 : 0;
 }
 

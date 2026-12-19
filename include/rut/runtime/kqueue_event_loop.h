@@ -242,7 +242,7 @@ public:
         for (u32 i = 0; i < kMaxConns; i++) {
             conns[i].reset();
             conns[i].id = i;
-            conns[i].shard_id = static_cast<u8>(id);
+            conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
             // The resident Connection retains its handler generation across reset().
             publish_reclaimed_connection_slot(free_stack,
                                               &free_top,
@@ -590,7 +590,7 @@ public:
         }
         conns[id].reset();
         conns[id].id = id;
-        conns[id].shard_id = static_cast<u8>(shard_id);
+        conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
         conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
@@ -901,10 +901,11 @@ public:
                 break;
             case IoEventType::Timeout: {
                 i32 ticks = ev.result > 0 ? ev.result : 1;
-                const i32 max_ticks = static_cast<i32>(TimerWheel::kSlots);
+                const decltype(ticks) max_ticks =
+                    range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;
                 const bool catchup_reaches_probe_timeout =
-                    ticks > 1 && ticks >= static_cast<i32>(upstream_timeout);
+                    ticks > 1 && range_int{ticks}.value() >= range_int{upstream_timeout}.value();
                 // A Timeout makes due health checks eligible, but the sweep must run
                 // only after every event from this backend.wait() batch has drained.
                 // Earlier I/O completions in the same batch can free a probe slot
@@ -980,7 +981,9 @@ public:
                 // (1s-granular) — bounds dead-socket accumulation for endpoints that
                 // never get another request to trigger take_idle's probe.
                 if (upstream)
-                    upstream->sweep(static_cast<u32>(monotonic_secs()), keepalive_timeout);
+                    upstream->sweep(
+                        bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                        keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);
