@@ -379,7 +379,7 @@ jobs:
           if [[ "$CI_FULL" != true ]]; then
             selection=(--pr --changed-files-json "$CI_CHANGED_FILES")
           fi
-          python3 scripts/run_ci_shard.py --build-dir build --shard "$CI_SHARD" --shards 4 --jobs 2 "${selection[@]}"
+          python3 scripts/run_ci_shard.py --build-dir build --shard "$CI_SHARD" --shards 4 --jobs 1 "${selection[@]}"
 
       - name: Preserve test results and shard inventory
         if: always()
