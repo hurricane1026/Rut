@@ -748,7 +748,7 @@ static FlatMirShape resolved_payload_shape(const MirModule& mir, const VariantLo
         (prefix_length.value() != 0 && !prefix.ptr))
         return false;
     char buf[64];
-    if (prefix_length.value() != 0) __builtin_memcpy(buf, prefix.ptr, prefix_length.index());
+    if (prefix_length.value() != 0) __builtin_memcpy(buf, prefix.ptr, prefix_length.to_u64());
     range_int<0, 65> pos = prefix_length;
     char tmp[10];
     range_int<0, 11> digits_used;
@@ -1698,7 +1698,7 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!array_type || array_type.value()->kind != rir::TypeKind::Array)
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto allocated =
-            b.emit_array_new(array_type.value()->inner, slots.size().value(), location);
+            b.emit_array_new(array_type.value()->inner, slots.size().to<unsigned>(), location);
         if (!allocated) return frontend_error(FrontendError::UnsupportedSyntax, span);
         auto fail = b.create_block(b.cur_func, lit("collect.fail"));
         auto success = b.create_block(b.cur_func, lit("collect.success"));
@@ -2072,8 +2072,11 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 field_shape.type = shape.tuple_types[0];
                 field_shape.has_int_range = shape.tuple_has_int_range[0];
                 field_shape.int_range = shape.tuple_int_ranges[0];
-                field_shape.variant_index = shape.tuple_variant_indices[0].value();
-                field_shape.struct_index = shape.tuple_struct_indices[0].value();
+                field_shape.variant_index = shape.tuple_variant_indices[0]
+                                                .range()
+                                                .to<decltype(field_shape.variant_index)>();
+                field_shape.struct_index =
+                    shape.tuple_struct_indices[0].range().to<decltype(field_shape.struct_index)>();
                 auto field_type = rir_type_for_flat_shape(field_shape,
                                                           variant_infos,
                                                           tuple_infos,
@@ -2171,8 +2174,12 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                     field_shape.type = tuple_shape.tuple_types[slot];
                     field_shape.has_int_range = tuple_shape.tuple_has_int_range[slot];
                     field_shape.int_range = tuple_shape.tuple_int_ranges[slot];
-                    field_shape.variant_index = tuple_shape.tuple_variant_indices[slot].value();
-                    field_shape.struct_index = tuple_shape.tuple_struct_indices[slot].value();
+                    field_shape.variant_index = tuple_shape.tuple_variant_indices[slot]
+                                                    .range()
+                                                    .to<decltype(field_shape.variant_index)>();
+                    field_shape.struct_index = tuple_shape.tuple_struct_indices[slot]
+                                                   .range()
+                                                   .to<decltype(field_shape.struct_index)>();
                     auto field_type = rir_type_for_flat_shape(field_shape,
                                                               variant_infos,
                                                               tuple_infos,
@@ -7990,8 +7997,11 @@ template <typename Predicate>
             const auto& local = mir.functions[i].locals[li];
             if (!persistent_frame_locals || frame_slots[li] == 0) return {};
             const rir::SourceLoc location{local.span.line, local.span.col};
+            range_int<0, kMaxJitHandlerSlots> slot;
+            if (!slot.try_set(frame_slots[li]))
+                return frontend_error(FrontendError::OutOfMemory, local.span);
             if (!is_checked_frame_local(local)) {
-                if (!b.emit_ctx_store_scalar(frame_slots[li], value, location))
+                if (!b.emit_ctx_store_scalar(slot.to<unsigned>(), value, location))
                     return frontend_error(FrontendError::OutOfMemory, local.span);
                 return {};
             }
@@ -8003,8 +8013,10 @@ template <typename Predicate>
             auto payload = b.emit_struct_field(value, fields[0].name, fields[0].type, location);
             auto flag = b.emit_struct_field(value, fields[1].name, fields[1].type, location);
             if (!payload || !flag) return frontend_error(FrontendError::OutOfMemory, local.span);
-            if (!b.emit_ctx_store_scalar(frame_slots[li], payload.value(), location) ||
-                !b.emit_ctx_store_scalar(frame_overflow_slots[li], flag.value(), location))
+            range_int<0, kMaxJitHandlerSlots> overflow_slot;
+            if (!overflow_slot.try_set(frame_overflow_slots[li]) ||
+                !b.emit_ctx_store_scalar(slot.to<unsigned>(), payload.value(), location) ||
+                !b.emit_ctx_store_scalar(overflow_slot.to<unsigned>(), flag.value(), location))
                 return frontend_error(FrontendError::OutOfMemory, local.span);
             return {};
         };
@@ -8088,8 +8100,11 @@ template <typename Predicate>
                     if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
                     local_vals[local.ref_index] = restored.value();
                     if (checked_result) {
+                        range_int<0, kMaxJitHandlerSlots> overflow_slot;
+                        if (!overflow_slot.try_set(frame_overflow_slots[li]))
+                            return frontend_error(FrontendError::OutOfMemory, local.span);
                         auto flag = b.emit_ctx_load_scalar(
-                            frame_overflow_slots[li], rir::TypeKind::Bool, location);
+                            overflow_slot.to<unsigned>(), rir::TypeKind::Bool, location);
                         if (!flag) return frontend_error(FrontendError::OutOfMemory, local.span);
                         rir::ValueId fields[] = {restored.value(), flag.value()};
                         auto record =

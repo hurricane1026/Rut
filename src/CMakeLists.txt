@@ -339,6 +339,10 @@ target_include_directories(rut_compiler PUBLIC
 
 # Capture syntax is validated even by the LLVM-free frontend.
 include(${PROJECT_SOURCE_DIR}/cmake/RutRE2.cmake)
+if(TARGET re2)
+    set_target_properties(re2 PROPERTIES
+        INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:re2,INTERFACE_INCLUDE_DIRECTORIES>")
+endif()
 add_library(rut_regex_capture STATIC runtime/regex_capture.cc)
 target_include_directories(rut_regex_capture PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(rut_regex_capture PUBLIC rut_runtime PRIVATE re2::re2)
@@ -675,4 +679,50 @@ if(RUT_ENABLE_JIT)
     endif()
     add_dependencies(rut rut-compile)
     target_compile_definitions(rut PRIVATE RUT_ENABLE_JIT=1)
+endif()
+
+# Enforce zero implicit integer narrowing/sign conversions across all first-party
+# production targets. Only include/rut/common/range_int.h's proved primitives may
+# narrow or change signedness after compile-time/runtime range checks.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(_RUT_IMPLICIT_INT_CONVERSION_FLAGS
+        -Wconversion
+        -Wsign-conversion
+        -Wno-float-conversion
+        -Wno-implicit-int-float-conversion
+        -Werror=shorten-64-to-32
+        -Werror=implicit-int-conversion
+        -Werror=sign-conversion
+        -Werror=constant-conversion
+        -Werror=bitfield-constant-conversion
+    )
+    set(_RUT_PROD_TARGETS
+        rut_crypto_digest
+        rut_crypto_rsa_core
+        rut_crypto
+        rut_integer_parser
+        rut_runtime
+        rut_harness_core
+        rut_nginx
+        rut-nginx-convert
+        rut_verifier
+        rut_compiler
+        rut_regex_capture
+        rut_native_helpers
+        rut_jit
+        rut_loader
+        rut-compile
+        rut_native_loader
+        rut_harness_runtime
+        rut_simulate
+        rut-simulate
+        rut
+        rut-password
+        rut-consumers
+    )
+    foreach(_rut_target IN LISTS _RUT_PROD_TARGETS)
+        if(TARGET ${_rut_target})
+            target_compile_options(${_rut_target} PRIVATE ${_RUT_IMPLICIT_INT_CONVERSION_FLAGS})
+        endif()
+    endforeach()
 endif()

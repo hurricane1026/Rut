@@ -187,7 +187,7 @@ struct HuffFsm {
                     if (kTrie.sym[cur] == kEosSym)
                         failed = 1;
                     else
-                        emitted = kTrie.sym[cur];
+                        emitted = range_int{kTrie.sym[cur]}.max(range_constant<0>()).to<u16>();
                     cur = 0;  // back to root for the remaining bits
                 }
             }

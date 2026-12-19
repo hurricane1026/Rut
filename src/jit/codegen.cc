@@ -1534,7 +1534,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // Uses make_global_str() with explicit length (Str is not null-terminated).
             Str s = inst.imm.str_val;
             LLVMValueRef gs = c.make_global_str(s, "str");
-            LLVMValueRef len = LLVMConstInt(c.i64_ty, s.len.value(), 0);
+            LLVMValueRef len = LLVMConstInt(c.i64_ty, s.len.to_u64(), 0);
             LLVMValueRef strval = LLVMGetUndef(c.str_ty);
             strval = LLVMBuildInsertValue(c.builder, strval, gs, 0, "str.ptr");
             strval = LLVMBuildInsertValue(c.builder, strval, len, 1, "str.len");
@@ -1611,7 +1611,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef fn = LLVMGetNamedFunction(c.llvm_mod, name);
             if (!fn) fn = LLVMAddFunction(c.llvm_mod, name, ft);
             LLVMValueRef args_forward[] = {
-                c.param_conn, ptr, len, LLVMConstInt(c.i8_ty, inst.imm.i32_val, 0)};
+                c.param_conn, ptr, len, LLVMConstInt(c.i8_ty, unsigned_bits(inst.imm.i32_val), 0)};
             LLVMValueRef close_code = kForward ? nullptr : c.get_value(inst.operands[0]);
             if (!kForward && LLVMTypeOf(close_code) == c.i32_ty)
                 close_code = LLVMBuildSExt(c.builder, close_code, c.i64_ty, "ws.close.code");
@@ -1964,7 +1964,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                         c.param_req_data,
                                         c.param_req_len,
                                         c.make_global_str(inst.imm.str_val, "hdr.all.name"),
-                                        LLVMConstInt(c.i32_ty, inst.imm.str_val.len.value(), 0)};
+                                        LLVMConstInt(c.i32_ty, inst.imm.str_val.len.to_u64(), 0)};
             const auto pointer =
                 LLVMBuildCall2(c.builder, type, helper, arguments, 6, "header.all");
             const auto has = LLVMBuildICmp(
@@ -1984,7 +1984,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[] = {c.param_req_data,
                                    c.param_req_len,
                                    name,
-                                   LLVMConstInt(c.i32_ty, inst.imm.str_val.len.value(), 0)};
+                                   LLVMConstInt(c.i32_ty, inst.imm.str_val.len.to_u64(), 0)};
             LLVMValueRef fn = is_query ? c.get_req_query_count() : c.get_req_header_count();
             c.set_value(
                 inst.result,
@@ -1997,7 +1997,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr =
                 c.make_global_str(name, is_query ? "qry.at.name" : "hdr.at.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef idx = c.get_value(inst.operands[0]);
             const auto index_kind = c.cur_fn->values[inst.operands[0].id].type->kind;
             if (index_kind == rir::TypeKind::Int) {
@@ -2038,7 +2038,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::ReqHeader: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "hdr.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "hdr.has");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "hdr.ptr");
             LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "hdr.len");
@@ -2136,7 +2136,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // replaces the line in the outbound request before forwarding.
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "setheader.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef value = c.get_value(inst.operands[0]);
             LLVMValueRef vptr = LLVMBuildExtractValue(c.builder, value, 0, "setheader.vptr");
             LLVMValueRef vlen = LLVMBuildExtractValue(c.builder, value, 1, "setheader.vlen");
@@ -2161,7 +2161,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::ReqAddHeader: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "addheader.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef value = c.get_value(inst.operands[0]);
             LLVMValueRef vptr = LLVMBuildExtractValue(c.builder, value, 0, "addheader.vptr");
             LLVMValueRef vlen = LLVMBuildExtractValue(c.builder, value, 1, "addheader.vlen");
@@ -2178,7 +2178,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const Str name = inst.imm.str_val;
             LLVMValueRef args[] = {c.param_conn,
                                    c.make_global_str(name, "removeheader.name"),
-                                   LLVMConstInt(c.i32_ty, name.len.value(), 0)};
+                                   LLVMConstInt(c.i32_ty, name.len.to_u64(), 0)};
             LLVMBuildCall2(c.builder,
                            LLVMGlobalGetValueType(c.get_req_remove_header()),
                            c.get_req_remove_header(),
@@ -2192,7 +2192,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const bool add = inst.op == rir::Opcode::RespAddHeader;
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, add ? "respadd.name" : "respset.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef value = c.get_value(inst.operands[0]);
             const bool optional =
                 !add && c.cur_fn->values[inst.operands[0].id].type->kind == rir::TypeKind::Optional;
@@ -2217,7 +2217,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::RespRemoveHeader: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "respremove.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef args[] = {c.param_conn, name_ptr, name_len};
             LLVMBuildCall2(c.builder,
                            LLVMGlobalGetValueType(c.get_resp_remove_header()),
@@ -2240,7 +2240,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::RespHeader: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "respheader.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef fallback = c.get_value(inst.operands[0]);
             LLVMValueRef fallback_has =
                 LLVMBuildExtractValue(c.builder, fallback, 0, "resp.fb.has");
@@ -2279,7 +2279,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::ReqParam: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "param.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "param.ptr");
             LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "param.len");
             LLVMValueRef args[] = {c.param_ctx, name_ptr, name_len, out_ptr, out_len};
@@ -2302,7 +2302,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::ReqUniqueCookie: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "cookie.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "cookie.has");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "cookie.ptr");
             LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "cookie.len");
@@ -2329,7 +2329,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::ReqQuery: {
             Str name = inst.imm.str_val;
             LLVMValueRef name_ptr = c.make_global_str(name, "query.name");
-            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.value(), 0);
+            LLVMValueRef name_len = LLVMConstInt(c.i32_ty, name.len.to_u64(), 0);
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "query.has");
             LLVMValueRef out_ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "query.ptr");
             LLVMValueRef out_len = LLVMBuildAlloca(c.builder, c.i32_ty, "query.len");
@@ -2386,7 +2386,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_req_connection_scalar");
             if (fn == nullptr)
                 fn = LLVMAddFunction(c.llvm_mod, "rut_helper_req_connection_scalar", type);
-            LLVMValueRef args[] = {c.param_conn, LLVMConstInt(c.i32_ty, inst.imm.i32_val, 0)};
+            LLVMValueRef args[] = {c.param_conn,
+                                   LLVMConstInt(c.i32_ty, unsigned_bits(inst.imm.i32_val), 0)};
             LLVMValueRef value = LLVMBuildCall2(c.builder, type, fn, args, 2, "connection.scalar");
             if (inst.imm.i32_val == 2)
                 value = LLVMBuildICmp(
@@ -2407,7 +2408,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[] = {c.param_conn,
                                    c.param_req_data,
                                    c.param_req_len,
-                                   LLVMConstInt(c.i32_ty, inst.imm.i32_val, 0),
+                                   LLVMConstInt(c.i32_ty, unsigned_bits(inst.imm.i32_val), 0),
                                    has,
                                    ptr,
                                    len};
@@ -2815,7 +2816,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             };
             add(c.param_conn, c.ptr_ty);
             add(c.param_arena, c.ptr_ty);
-            if (!regex) add(LLVMConstInt(c.i32_ty, inst.imm.i32_val, 0), c.i32_ty);
+            if (!regex) add(LLVMConstInt(c.i32_ty, unsigned_bits(inst.imm.i32_val), 0), c.i32_ty);
             add_text(text);
             if (regex)
                 add(c.make_regex_db_load(inst.imm.str_val, true), c.ptr_ty);
@@ -3264,7 +3265,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.param_conn,
                 c.param_arena,
                 LLVMBuildIntCast2(c.builder, LLVMSizeOf(element_type), c.i32_ty, 0, ""),
-                LLVMConstInt(c.i32_ty, inst.imm.i32_val, 0),
+                LLVMConstInt(c.i32_ty, unsigned_bits(inst.imm.i32_val), 0),
                 offset_pointer,
                 LLVMConstInt(c.i32_ty, described ? strings.to_u64() : 17, 0)};
             const auto pointer =
@@ -4824,8 +4825,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             } else {
                 const i64 packed = inst.imm.i64_val;
                 const auto status_u = bounded_remainder<0x10000u>(unsigned_bits(packed)).to_u64();
-                body_idx_imm = bounded_remainder<65536>(packed >> 16).to<u16>();
-                headers_idx_imm = bounded_remainder<65536>(packed >> 32).to<u16>();
+                body_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 16).to<u16>();
+                headers_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 32).to<u16>();
                 status = LLVMConstInt(c.i32_ty, status_u, 0);
             }
             LLVMValueRef action =

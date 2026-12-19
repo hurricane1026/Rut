@@ -185,12 +185,12 @@ bool ws_json_number_text_matches_at_path(
             case WsJsonStringMatch::Equal:
                 matches = kActual.len.value() == expected.len.value() &&
                           (expected.len.value() == 0 ||
-                           memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
+                           memcmp(kActual.ptr, expected.ptr, expected.len.to_u64()) == 0);
                 break;
             case WsJsonStringMatch::Prefix:
                 matches = expected.len.value() <= kActual.len.value() &&
                           (expected.len.value() == 0 ||
-                           memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
+                           memcmp(kActual.ptr, expected.ptr, expected.len.to_u64()) == 0);
                 break;
             case WsJsonStringMatch::Suffix:
                 matches = ws_json_suffix_matches(kActual, expected);
@@ -199,7 +199,8 @@ bool ws_json_number_text_matches_at_path(
                 matches =
                     expected.len.value() == 0 ||
                     (expected.len.value() <= kActual.len.value() &&
-                     memmem(kActual.ptr, kActual.len.value(), expected.ptr, expected.len.value()) !=
+                     memmem(
+                         kActual.ptr, kActual.len.to_u64(), expected.ptr, expected.len.to_u64()) !=
                          nullptr);
                 break;
             default:
@@ -232,12 +233,12 @@ bool ws_json_stringify_matches_at_path(
         case WsJsonStringMatch::Equal:
             matches = kActual.len.value() == expected.len.value() &&
                       (expected.len.value() == 0 ||
-                       memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
+                       memcmp(kActual.ptr, expected.ptr, expected.len.to_u64()) == 0);
             break;
         case WsJsonStringMatch::Prefix:
             matches = expected.len.value() <= kActual.len.value() &&
                       (expected.len.value() == 0 ||
-                       memcmp(kActual.ptr, expected.ptr, expected.len.value()) == 0);
+                       memcmp(kActual.ptr, expected.ptr, expected.len.to_u64()) == 0);
             break;
         case WsJsonStringMatch::Suffix:
             matches = ws_json_suffix_matches(kActual, expected);
@@ -246,7 +247,7 @@ bool ws_json_stringify_matches_at_path(
             matches =
                 expected.len.value() == 0 ||
                 (expected.len.value() <= kActual.len.value() &&
-                 memmem(kActual.ptr, kActual.len.value(), expected.ptr, expected.len.value()) !=
+                 memmem(kActual.ptr, kActual.len.to_u64(), expected.ptr, expected.len.to_u64()) !=
                      nullptr);
             break;
         default:
@@ -277,12 +278,12 @@ bool ws_json_string_matches_at_path(
                 case WsJsonStringMatch::Equal:
                     matches = decoded.len == expected.len.value() &&
                               (expected.len.value() == 0 ||
-                               memcmp(document.scratch, expected.ptr, expected.len.value()) == 0);
+                               memcmp(document.scratch, expected.ptr, expected.len.to_u64()) == 0);
                     break;
                 case WsJsonStringMatch::Prefix:
                     matches = expected.len.value() <= decoded.len &&
                               (expected.len.value() == 0 ||
-                               memcmp(document.scratch, expected.ptr, expected.len.value()) == 0);
+                               memcmp(document.scratch, expected.ptr, expected.len.to_u64()) == 0);
                     break;
                 case WsJsonStringMatch::Suffix:
                     matches = ws_json_suffix_matches({document.scratch, decoded.len}, expected);
@@ -713,7 +714,7 @@ namespace {
 
 bool ws_valid_text_payload(Str text) {
     return (text.ptr || text.len.value() == 0) &&
-           utf8_valid(reinterpret_cast<const u8*>(text.ptr), text.len.value());
+           utf8_valid(reinterpret_cast<const u8*>(text.ptr), text.len.to_u64());
 }
 
 bool ws_valid_text_rewrite(const WsTextRewrite& rewrite, u64 max_size) {
@@ -1101,7 +1102,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
                             produced,
                             published.opcode,
                             reinterpret_cast<const u8*>(published.payload.ptr),
-                            published.payload.len.value(),
+                            published.payload.len.to_u64(),
                             st.masked,
                             st.mask_rng))
                 return WsInspectStatus::Error;

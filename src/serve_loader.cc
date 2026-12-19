@@ -549,6 +549,8 @@ bool load_rut_program(const char* path,
                                     ? route.ws_handler.max_message_size
                                     : kWsDefaultMaxMessageSize;
             if (!ws_valid_message_capacity(max_msg)) return false;
+            range_int<0> max_message_size;
+            if (!max_message_size.try_set(max_msg)) return false;
             auto copy_terminated = [&](Str value, Str& result) {
                 range_int<0, UINT32_MAX> length;
                 if (!length.try_set(value.len.value())) return false;
@@ -584,7 +586,7 @@ bool load_rut_program(const char* path,
                         return source.prefix_expr == 0xffffffffu &&
                                source.suffix_expr == 0xffffffffu && !source.source_path.ptr &&
                                !source.source_path.len.value() &&
-                               ws_valid_text_rewrite(result, max_msg);
+                               ws_valid_text_rewrite(result, max_message_size.to_u64());
                     case HirWsTextSource::Literal:
                         result.source = WsTextSource::Literal;
                         if (source.source_path.ptr || source.source_path.len.value() != 0)
@@ -630,7 +632,7 @@ bool load_rut_program(const char* path,
                 const bool kBinary = source.source == HirWsTextSource::LiteralBinary;
                 return retain_forward_text(source.prefix_expr, result.prefix, kBinary) &&
                        retain_forward_text(source.suffix_expr, result.suffix, kBinary) &&
-                       ws_valid_text_rewrite(result, max_msg);
+                       ws_valid_text_rewrite(result, max_message_size.to_u64());
             };
             WsTextRewrite forward_text{};
             if (route.ws_handler.has_forward_payload &&

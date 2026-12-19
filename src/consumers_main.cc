@@ -80,7 +80,7 @@ int failure(const char* message) {
     return 2;
 }
 [[nodiscard]] bool write_all(int fd, Str value) {
-    return platform::write_all(fd, value.ptr, value.len.value());
+    return platform::write_all(fd, value.ptr, value.len.to_u64());
 }
 bool sync_fd(int fd) {
     int rc;
@@ -1629,9 +1629,9 @@ int main(int argc, char** argv) {
         return error ? failure(error) : 0;
     }
     if (kGenerateKey) {
-        const u32 consumer_length = bounded_argument(argv[3], 65);
-        const u32 credential_length = bounded_argument(argv[4], 65);
-        const u32 method_length = bounded_argument(argv[5], 16);
+        const i64 consumer_length = bounded_argument(argv[3], 65);
+        const i64 credential_length = bounded_argument(argv[4], 65);
+        const i64 method_length = bounded_argument(argv[5], 16);
         const Str consumer_id{argv[3], consumer_length};
         const Str credential_id{argv[4], credential_length};
         const Str method{argv[5], method_length};
@@ -1675,9 +1675,9 @@ int main(int argc, char** argv) {
         return error ? failure(error) : 0;
     }
     if (kGenerateKeyVerifier || kRotateKeyVerifier) {
-        const u32 consumer_length = bounded_argument(argv[3], 65);
-        const u32 credential_length = bounded_argument(argv[4], 65);
-        const u32 method_length = bounded_argument(argv[5], 16);
+        const i64 consumer_length = bounded_argument(argv[3], 65);
+        const i64 credential_length = bounded_argument(argv[4], 65);
+        const i64 method_length = bounded_argument(argv[5], 16);
         const Str consumer_id{argv[3], consumer_length};
         const Str credential_id{argv[4], credential_length};
         const Str method{argv[5], method_length};

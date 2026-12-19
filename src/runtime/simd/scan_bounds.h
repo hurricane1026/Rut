@@ -51,7 +51,27 @@ template <i64 Width>
 template <i64 Width, typename T>
     requires(Width > 0 && Width <= 64)
 [[nodiscard]] constexpr auto scan_mask(T value) {
-    const u64 bits = value;  // Extract the intrinsic's low bits, including a signed high lane.
+    u64 bits = 0;
+    if constexpr (detail::SignedAbiInteger<T> && sizeof(T) <= 4 && Width <= 32) {
+        // Offset by 2^32 to keep signed 32-bit movemask values nonnegative;
+        // bounded_remainder below discards bit 32 and above.
+        bits = (range_int{value} + range_constant<0x100000000LL>()).to_u64();
+    } else if constexpr (detail::SignedAbiInteger<T>) {
+        const auto widened = range_int{value};
+        if (widened.value() >= 0) {
+            bits = widened.max(range_constant<0>()).to_u64();
+        } else {
+            const auto magnitude =
+                (range_constant<0>() - widened.max(range_constant<INT64_MIN + 1>()))
+                    .max(range_constant<0>())
+                    .to_u64();
+            bits = widened.value() == INT64_MIN
+                       ? (u64{1} << 63)
+                       : (ModularBits<u64>{0} - ModularBits<u64>{magnitude}).bits();
+        }
+    } else {
+        bits = value;
+    }
     if constexpr (Width == 64)
         return bits;
     else if constexpr (Width <= 32)

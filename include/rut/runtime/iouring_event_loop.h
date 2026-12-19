@@ -1412,8 +1412,9 @@ private:
                     parsed.status_code != timeout.status_code ||
                     parsed.reason.len.value() != timeout.reason.len.value() ||
                     (timeout.reason.len.value() != 0 &&
-                     __builtin_memcmp(
-                         parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) != 0) ||
+                     __builtin_memcmp(parsed.reason.ptr,
+                                      timeout.reason.ptr,
+                                      timeout.reason.len.to_u64()) != 0) ||
                     parsed.content_length_count != 1 || parsed.chunked ||
                     parsed.headers_truncated ||
                     parsed.content_length != range_int{c.http1_prebuilt_body_len}.value() ||
@@ -1434,7 +1435,7 @@ private:
                             (expected.len.value() != 0 &&
                              __builtin_memcmp(i.at(parsed.headers).value.ptr,
                                               expected.ptr,
-                                              expected.len.value()) != 0))
+                                              expected.len.to_u64()) != 0))
                             return false;
                     }
                     return count == 1;
@@ -1493,7 +1494,7 @@ private:
                     (configured.reason.len.value() != 0 &&
                      __builtin_memcmp(parsed.reason.ptr,
                                       configured.reason.ptr,
-                                      configured.reason.len.value()) != 0) ||
+                                      configured.reason.len.to_u64()) != 0) ||
                     parsed.content_length_count != 1 ||
                     parsed.content_length != configured.body.len.value() || parsed.chunked ||
                     parsed.headers_truncated || c.http1_prebuilt_body_len != 0)
@@ -1513,7 +1514,7 @@ private:
                             (expected.len.value() != 0 &&
                              __builtin_memcmp(i.at(parsed.headers).value.ptr,
                                               expected.ptr,
-                                              expected.len.value()) != 0))
+                                              expected.len.to_u64()) != 0))
                             return false;
                     }
                     return count == 1;
@@ -1653,7 +1654,7 @@ private:
                 if (i.at(parsed.headers).value.len.value() != expected.len.value() ||
                     (expected.len.value() != 0 &&
                      __builtin_memcmp(
-                         i.at(parsed.headers).value.ptr, expected.ptr, expected.len.value()) != 0))
+                         i.at(parsed.headers).value.ptr, expected.ptr, expected.len.to_u64()) != 0))
                     return false;
             }
             return count == 1;
@@ -1706,7 +1707,7 @@ private:
         return parsed.status_code == timeout.status_code &&
                parsed.reason.len.value() == timeout.reason.len.value() &&
                __builtin_memcmp(
-                   parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.value()) == 0 &&
+                   parsed.reason.ptr, timeout.reason.ptr, timeout.reason.len.to_u64()) == 0 &&
                range_int{c.http1_prebuilt_body_len}.value() == body_length.value() &&
                (body_length == 0 ||
                 (positive_length.try_set(body_length.value()) &&
@@ -2112,10 +2113,13 @@ public:
         if (!c.response_body_tail.reserve_tail(pool, bulk_after)) return false;
         range_int<1, __int128_t{SlicePool::kBulkSliceSize} + 1> available;
         if (!available.try_set(c.response_body_tail.write_avail(pool))) return false;
-        const auto len = available.min(range_int{kBodyRoom}).to<decltype(View::Borrowed{}.len())>();
-        if (len == 0) return false;
+        const auto bounded_len = available.min(range_int{kBodyRoom});
+        const auto len = bounded_len.template to<decltype(View::Borrowed{}.len())>();
+        unsigned recv_len = 0;
+        if (len == 0 || !bounded_len.to(&recv_len)) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
-        if (!backend.add_recv_upstream_direct(c.upstream_fd, c.id, c.upstream_episode, dst, len))
+        if (!backend.add_recv_upstream_direct(
+                c.upstream_fd, c.id, c.upstream_episode, dst, recv_len))
             return false;
         c.chain_direct_recv_owner = {
             c.response_body_tail.tail, View::Borrowed::from(dst, len), c.upstream_episode, true};
@@ -3256,7 +3260,11 @@ public:
             c.upstream_fd = -1;
             c.upstream_send_armed = false;
             if (!upstream->put_idle(
-                    fd, upstream_id, backend_idx, monotonic_secs(), c.upstream_completed_requests))
+                    fd,
+                    upstream_id,
+                    backend_idx,
+                    bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                    c.upstream_completed_requests))
                 ::close(fd);
             return;
         }
@@ -3361,7 +3369,8 @@ public:
         if (!region) return false;
         const auto n = c.tls_in_buf.len();
         __builtin_memcpy(region.data(), c.tls_in_buf.data(), n);
-        munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
+        munmap(c.tls_in_slice.data(),
+               range_int{c.tls_in_buf.capacity()}.max(range_constant<0>()).to_u64());
         c.tls_in_slice = {};
         c.tls_in_slice.store_into_empty(region.transfer());
         c.tls_in_buf.bind(c.tls_in_slice.data(), SlicePool::kBulkSliceSize);
@@ -3374,7 +3383,8 @@ public:
         if (pool.is_bulk(c.tls_in_slice.data())) {
             c.tls_in_slice.release(pool);
         } else {
-            munmap(c.tls_in_slice.data(), c.tls_in_buf.capacity());
+            munmap(c.tls_in_slice.data(),
+                   range_int{c.tls_in_buf.capacity()}.max(range_constant<0>()).to_u64());
             c.tls_in_slice = {};
         }
         c.tls_in_buf.bind(nullptr, 0);
@@ -4125,7 +4135,7 @@ public:
             !c.tls_active &&
             c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Body &&
             len >= 32768u && backend.nop_inject_result && backend.sq_has_room()) {
-            const u32 extra_flags = c.plaintext_send_has_follow_up(len) ? MSG_MORE : 0;
+            const int extra_flags = c.plaintext_send_has_follow_up(len) ? MSG_MORE : 0;
             TelemetryCounter<u64>::increment(&study_direct_body_attempts);
             const ssize_t n =
                 vector
@@ -5291,15 +5301,17 @@ public:
                     &on_upstream_response<Self>,
                     allow_consumed_terminal_episode))
                 return true;
-            return fixed_upload_head_after_host_precise_progress_is_stable(
-                c,
-                c.response_read_deadline_upload,
-                cfg,
-                c.response_read_deadline_bundle_id,
-                ResponseReadDeadlineOwnerPhase::ActiveAfterCopy,
-                &on_upstream_response<Self>,
-                c.buffered_response_len(),
-                allow_consumed_terminal_episode);
+            unsigned retained_len = 0;
+            return range_int{c.buffered_response_len()}.to(&retained_len) &&
+                   fixed_upload_head_after_host_precise_progress_is_stable(
+                       c,
+                       c.response_read_deadline_upload,
+                       cfg,
+                       c.response_read_deadline_bundle_id,
+                       ResponseReadDeadlineOwnerPhase::ActiveAfterCopy,
+                       &on_upstream_response<Self>,
+                       retained_len,
+                       allow_consumed_terminal_episode);
         }
         if (streaming_response_read_timer_is_stable(c)) return true;
         if (c.response_read_deadline_profile ==
@@ -5371,7 +5383,8 @@ public:
             ev.copy_deadline_method != c.response_read_deadline_method)
             return false;
         const RouteConfig* cfg = c.request_config.config_ptr();
-        return cfg != nullptr &&
+        unsigned copy_begin = 0;
+        return cfg != nullptr && range_int{ev.copy_begin}.to(&copy_begin) &&
                c.response_read_deadline_profile ==
                    ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead &&
                c.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
@@ -5383,7 +5396,7 @@ public:
                    c.response_read_deadline_bundle_id,
                    ResponseReadDeadlineOwnerPhase::ActiveAfterCopy,
                    &on_upstream_response<Self>,
-                   ev.copy_begin,
+                   copy_begin,
                    allow_consumed_terminal_episode);
     }
 
@@ -5406,6 +5419,8 @@ public:
             c.response_read_deadline_buffering != ForwardResponseBufferingMode::None ||
             c.req_method != std::to_underlying(LogHttpMethod::Head))
             return false;
+        unsigned first_copy_begin = 0;
+        if (!range_int{owner.first_copy_begin}.to(&first_copy_begin)) return false;
         return fixed_upload_head_after_host_precise_progress_is_stable(
             c,
             c.response_read_deadline_upload,
@@ -5413,7 +5428,7 @@ public:
             c.response_read_deadline_bundle_id,
             ResponseReadDeadlineOwnerPhase::ActiveAfterCopy,
             &on_upstream_response<Self>,
-            owner.first_copy_begin);
+            first_copy_begin);
     }
 
     [[nodiscard]] bool rearm_precise_response_read_timer(Connection& c, u64 now_ns) {
@@ -5459,8 +5474,8 @@ public:
         const auto& send = backend.send_state[c.id];
         range_int<1, __int128_t{UINT32_MAX} + 1> bounded_length;
         if (!bounded_length.try_set(length)) return false;
-        return (header || c.buffered_response_send_range_is_valid(length)) && c.send_armed &&
-               c.pending_ops != 0 && c.response_read_deadline_send_owner_active &&
+        return (header || c.buffered_response_send_range_is_valid(bounded_length.to<unsigned>())) &&
+               c.send_armed && c.pending_ops != 0 && c.response_read_deadline_send_owner_active &&
                c.response_read_deadline_send_owner_generation != 0 &&
                c.response_read_deadline_send_deadline_generation ==
                    c.response_read_deadline_generation &&
@@ -6699,7 +6714,7 @@ public:
             !upstream->put_idle(fd,
                                 c.upstream_idx,
                                 c.upstream_backend_idx,
-                                monotonic_secs(),
+                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
                                 c.upstream_completed_requests))
             ::close(fd);
     }
@@ -7973,7 +7988,11 @@ public:
             c.upstream_recv_idle_stale_bytes = false;
             if (kConfigStale || kStaleBytes || kDraining || !upstream ||
                 !upstream->put_idle(
-                    fd, c.idle_return_uid, c.idle_return_bidx, monotonic_secs(), completed))
+                    fd,
+                    c.idle_return_uid,
+                    c.idle_return_bidx,
+                    bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                    completed))
                 ::close(fd);
             // A request boundary parked behind this drain (defer_http1_request_boundary)
             // is now ready: the pin is cleared, so request 2 sees a neutral connection.
@@ -8326,7 +8345,11 @@ public:
             c.upstream_recv_idle_stale_bytes = false;
             if (kConfigStale || kStaleBytes || kDraining || !upstream ||
                 !upstream->put_idle(
-                    fd, c.idle_return_uid, c.idle_return_bidx, monotonic_secs(), completed))
+                    fd,
+                    c.idle_return_uid,
+                    c.idle_return_bidx,
+                    bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                    completed))
                 ::close(fd);
         }
         this->free_conn(c);

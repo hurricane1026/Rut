@@ -7,6 +7,23 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
+_Static_assert(sizeof(int) == sizeof(rut_crypto_size_v1),
+               "OpenSSL int must match rut_crypto_size_v1");
+
+/* Copy a validated nonnegative int into rut_crypto_size_v1 without a cast. */
+__attribute__((warn_unused_result)) static rut_crypto_size_v1 nonneg_int_to_size(int value) {
+    rut_crypto_size_v1 out = 0;
+    __builtin_memcpy(&out, &value, sizeof(out));
+    return out;
+}
+
+/* Copy a validated [0, INT_MAX] rut_crypto_size_v1 into int without a cast. */
+__attribute__((warn_unused_result)) static int bounded_size_to_int(rut_crypto_size_v1 value) {
+    int out = 0;
+    __builtin_memcpy(&out, &value, sizeof(out));
+    return out;
+}
+
 uint32_t rut_crypto_error_scope_begin_internal(void) {
     return ERR_set_mark() != 0;
 }
@@ -22,7 +39,7 @@ void rut_crypto_rsa_key_free_internal(EVP_PKEY* key) {
 }
 uint32_t rut_crypto_rsa_key_bits_internal(const EVP_PKEY* key) {
     const int bits = key ? EVP_PKEY_bits(key) : 0;
-    return bits > 0 ? bits : 0;
+    return bits > 0 ? nonneg_int_to_size(bits) : 0u;
 }
 
 EVP_PKEY* rut_crypto_rsa_load_der_internal(const uint8_t* der, uint32_t length) {
@@ -58,7 +75,8 @@ fail:
 EVP_PKEY* rut_crypto_rsa_from_modulus_internal(const uint8_t* modulus, uint32_t length) {
     if (!modulus || length < 256 || length > 512) return 0;
     RSA* rsa = RSA_new();
-    const int modulus_size = length; /* Validated to be 256 through 512 bytes. */
+    const int modulus_size =
+        bounded_size_to_int(length); /* Validated to be 256 through 512 bytes. */
     BIGNUM* n = BN_bin2bn(modulus, modulus_size, 0);
     BIGNUM* e = BN_new();
     EVP_PKEY* owner = EVP_PKEY_new();
@@ -71,7 +89,7 @@ EVP_PKEY* rut_crypto_rsa_from_modulus_internal(const uint8_t* modulus, uint32_t 
             const int size = i2d_PUBKEY(owner, 0);
             const int der_capacity = sizeof(der);
             if (size > 0 && size <= der_capacity) {
-                const uint32_t der_length = size;
+                const rut_crypto_size_v1 der_length = nonneg_int_to_size(size);
                 uint8_t* cursor = der;
                 if (i2d_PUBKEY(owner, &cursor) == size)
                     accepted = rut_crypto_rsa_load_der_internal(der, der_length);
@@ -151,7 +169,7 @@ uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
     BN_zero(*input);
     BN_zero(*output);
     /* The loaded RSA modulus has between 2048 and 4096 bits. */
-    *bytes = (bits + 7) / 8;
+    *bytes = nonneg_int_to_size((bits + 7) / 8);
     return 1;
 }
 
@@ -170,7 +188,8 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
         bytes > 512 || !signature || signature_len != bytes || (!message && message_len) ||
         message_len > 1024u * 1024u)
         return 0;
-    const int signature_size = bytes; /* Validated to be 256 through 512 bytes. */
+    const int signature_size =
+        bounded_size_to_int(bytes); /* Validated to be 256 through 512 bytes. */
     if (!BN_bin2bn(signature, signature_size, input) || BN_cmp(input, modulus) >= 0 ||
         !BN_mod_exp_mont(output, input, exponent, modulus, scratch, mont))
         return 0;

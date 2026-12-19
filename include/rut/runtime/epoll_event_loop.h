@@ -634,8 +634,11 @@ public:
         i32 fd = -1;
         if (!detach_upstream_for_pool(c, fd)) return false;
         if (fd >= 0 &&
-            !upstream->put_idle(
-                fd, upstream_id, backend_idx, monotonic_secs(), c.upstream_completed_requests))
+            !upstream->put_idle(fd,
+                                upstream_id,
+                                backend_idx,
+                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                                c.upstream_completed_requests))
             ::close(fd);
         return true;
     }

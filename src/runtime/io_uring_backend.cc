@@ -2096,7 +2096,9 @@ u32 IoUringBackend::wait(IoEvent* events,
                                                        overflow,
                                                        conn.buffered_response_bulk_after());
                     if (deadline_copy_eligible && prefix_copy != 0) {
-                        __builtin_memcpy(target_buf.write_ptr(), src, prefix_copy);
+                        __builtin_memcpy(target_buf.write_ptr(),
+                                         src,
+                                         range_int{prefix_copy}.max(range_constant<0>()).to_u64());
                         target_buf.commit(prefix_copy);
                     }
                 }
@@ -2106,7 +2108,9 @@ u32 IoUringBackend::wait(IoEvent* events,
                 const i64 to_copy = deadline_owner ? (deadline_copy_eligible ? nbytes : 0)
                                                    : (nbytes < avail ? nbytes : avail);
                 if (to_copy > 0 && !buffered_overflow) {
-                    __builtin_memcpy(target_buf.write_ptr(), src, to_copy);
+                    __builtin_memcpy(target_buf.write_ptr(),
+                                     src,
+                                     range_int{to_copy}.max(range_constant<0>()).to_u64());
                     target_buf.commit(to_copy);
                 }
                 // Adjacent fragments only append bytes: dispatch has not run,

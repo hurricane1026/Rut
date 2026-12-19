@@ -767,7 +767,7 @@ bool build_module_from_manifest(const Manifest& manifest, ModuleContext& ctx) {
         const auto name_length_wide = range_constant<6>() + number_length;
         range_int<0, sizeof(name_buf)> name_length;
         if (!name_length.try_set(name_length_wide.value())) return kFail();
-        __builtin_memcpy(name_buf + 6, route_number.ptr, number_length.index());
+        __builtin_memcpy(name_buf + 6, route_number.ptr, number_length.to_u64());
         name_buf[name_length.index()] = '\0';
 
         Str name;

@@ -283,7 +283,14 @@ HandlerExecutionResult drive_handler_deterministically(const DeterministicHandle
             counter_exhausted(LimitKind::BackendCompletions, "injected-fault counter exhausted");
             return out;
         }
-        const u64 kResultBits = range_int{event.result}.value();
+        const auto result_range = range_int{event.result};
+        const u64 kResultBits =
+            result_range.value() >= 0
+                ? result_range.max(range_constant<0>()).to_u64()
+                : (ModularBits<u64>{0} -
+                   ModularBits<u64>{
+                       (range_constant<0>() - result_range).max(range_constant<0>()).to_u64()})
+                      .bits();
         if (event.injected_fault &&
             !publisher.emit(ObservationKind::FaultInjected, u64(event.kind), kResultBits))
             return out;

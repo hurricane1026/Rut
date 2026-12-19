@@ -1196,9 +1196,9 @@ private:
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return invalid;
         uintptr_t raw_end, normalized_end;
-        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len.value(), &raw_end) ||
+        if (!raw_byte_span_address_end(raw_target.ptr, raw_target.len.to_u64(), &raw_end) ||
             !raw_byte_span_address_end(
-                slash_normalized_path.ptr, slash_normalized_path.len.value(), &normalized_end))
+                slash_normalized_path.ptr, slash_normalized_path.len.to_u64(), &normalized_end))
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
@@ -1961,7 +1961,7 @@ private:
         const auto tail = (bounded_count - next).max(range_constant<0>());
         if (tail.value() != 0) {
             const auto bytes = tail * range_constant<sizeof(T)>();
-            __builtin_memmove(rules + position.index(), rules + next.index(), bytes.index());
+            __builtin_memmove(rules + position.index(), rules + next.index(), bytes.to_u64());
         }
         const auto last = bounded_count - range_constant<1>();
         last.at(rules) = {};

@@ -25,7 +25,7 @@ using f64 = double;
 
 // Interpret a char from a byte stream as an unsigned octet on either char ABI.
 [[nodiscard]] constexpr u8 byte_value(char value) {
-    return bounded_remainder<256>(value).to<u8>();
+    return bounded_remainder<256>((range_int{value} + range_constant<256>()).to_u64()).to<u8>();
 }
 
 using StrLength = range_int<0, kI64ExclusiveEnd>;
