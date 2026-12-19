@@ -317,16 +317,16 @@ void IoUringBackend::commit_sqe() {
     require_detached_storage();
     if (!validate_connection_capacity(capacity))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
-    auto downstream = send_state.init(capacity);
+    auto downstream = send_state.entries.init(capacity);
     if (!downstream) return core::make_unexpected(downstream.error());
-    auto upstream = upstream_send_state.init(capacity);
+    auto upstream = upstream_send_state.entries.init(capacity);
     if (!upstream) {
-        send_state.destroy();
+        send_state.entries.destroy();
         return core::make_unexpected(upstream.error());
     }
     for (u32 i = 0; i < capacity; i++) {
-        send_state[i] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
-        upstream_send_state[i] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
+        send_state.initialize(i, IoEventType::Send);
+        upstream_send_state.initialize(i, IoEventType::UpstreamSend);
     }
     connection_capacity = capacity;
     return {};
@@ -335,8 +335,8 @@ void IoUringBackend::commit_sqe() {
 void IoUringBackend::destroy_send_state_storage() {
     require_detached_storage();
     connection_capacity = 0;
-    upstream_send_state.destroy();
-    send_state.destroy();
+    upstream_send_state.entries.destroy();
+    send_state.entries.destroy();
 }
 
 [[nodiscard]] core::Expected<void, Error> IoUringBackend::init(ShardId /*shard_id*/,
@@ -1450,15 +1450,15 @@ void IoUringBackend::SendSubmission::record(Connection& conn) {
     // Record send state only after acquiring SQE — if kernel returns partial,
     // wait() re-submits the remainder.
     if (conn_id < connection_capacity) {
-        send_state[conn_id] = {View::Borrowed::from(buf, len),
-                               fd,
-                               0,
-                               len,
-                               IoEventType::Send,
-                               0,
-                               generation,
-                               extra_flags};
-        send_state[conn_id].vector = vector;
+        send_state.entries[conn_id] = {View::Borrowed::from(buf, len),
+                                       fd,
+                                       0,
+                                       len,
+                                       IoEventType::Send,
+                                       0,
+                                       generation,
+                                       extra_flags};
+        send_state.entries[conn_id].vector = vector;
     }
 
     memset(sqe, 0, sizeof(*sqe));
@@ -1524,13 +1524,13 @@ void IoUringBackend::SendSubmission::record(Connection& conn) {
     memset(sqe, 0, sizeof(*sqe));
     if (written == len && nop_inject_result) {
         // Complete through the ordinary proactor path, like a direct write.
-        send_state[conn_id] = {{}, fd, 0, len, IoEventType::Send, 0, generation};
+        send_state.entries[conn_id] = {{}, fd, 0, len, IoEventType::Send, 0, generation};
         sqe->opcode = IORING_OP_NOP;
         sqe->rw_flags = range_constant<IORING_NOP_INJECT_RESULT>().to<decltype(sqe->rw_flags)>();
         sqe->len = len;
     } else {
         const auto remaining = (bounded_length - bounded_written).max(range_constant<0>());
-        send_state[conn_id] = {{},
+        send_state.entries[conn_id] = {{},
                                fd,
                                written,
                                remaining.to<decltype(SendState::remaining)>(),
@@ -1613,7 +1613,7 @@ void IoUringBackend::probe_nop_inject_result() {
     if (vector && written != len && !vector->advance(written)) return false;
     // Same send state as add_send, advanced past the bytes the caller already
     // wrote directly; the Send completion still reports the whole length.
-    send_state[conn_id] = {View::Borrowed::from(buf, len),
+    send_state.entries[conn_id] = {View::Borrowed::from(buf, len),
                            fd,
                            written,
                            remaining.to<decltype(SendState::remaining)>(),
@@ -1621,14 +1621,14 @@ void IoUringBackend::probe_nop_inject_result() {
                            0,
                            generation,
                            extra_flags};
-    send_state[conn_id].vector = vector;
+    send_state.entries[conn_id].vector = vector;
     memset(sqe, 0, sizeof(*sqe));
     if (written == len) {
         sqe->opcode = IORING_OP_NOP;
         sqe->rw_flags = range_constant<IORING_NOP_INJECT_RESULT>().to<decltype(sqe->rw_flags)>();
         sqe->len = len;
-        send_state[conn_id].offset = 0;
-        send_state[conn_id].remaining = len;
+        send_state.entries[conn_id].offset = 0;
+        send_state.entries[conn_id].remaining = len;
     } else {
         sqe->opcode = vector ? IORING_OP_SENDMSG : IORING_OP_SEND;
         sqe->msg_flags = MSG_NOSIGNAL | extra_flags;
@@ -1668,13 +1668,13 @@ bool IoUringBackend::flush_pending_nonblocking() {
     if (!sqe) return false;
 
     if (conn_id < connection_capacity) {
-        upstream_send_state[conn_id] = {View::Borrowed::from(buf, len),
-                                        fd,
-                                        0,
-                                        len,
-                                        IoEventType::UpstreamSend,
-                                        upstream_episode,
-                                        sequence};
+        upstream_send_state.entries[conn_id] = {View::Borrowed::from(buf, len),
+                                                fd,
+                                                0,
+                                                len,
+                                                IoEventType::UpstreamSend,
+                                                upstream_episode,
+                                                sequence};
     }
 
     memset(sqe, 0, sizeof(*sqe));
@@ -1946,7 +1946,8 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
         }
     }
     if (send_armed) {
-        const u32 generation = conn_id < connection_capacity ? send_state[conn_id].generation : 0;
+        const auto generation =
+            conn_id < connection_capacity ? send_state.entries[conn_id].generation : 0;
         if (cancel_by_user_data(encode_user_data(conn_id, IoEventType::Send, generation),
                                 conn_id,
                                 IoEventType::Send,
@@ -3063,11 +3064,11 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         // records reach the default emitter unchanged for dispatch to handle.
         const bool downstream_send_proactor =
             type == IoEventType::Send && conn_id < connection_capacity &&
-            matches_downstream_send_target(send_state[conn_id].generation, aux, cqe->flags);
+            matches_downstream_send_target(send_state.entries[conn_id].generation, aux, cqe->flags);
         if (downstream_send_proactor ||
             (type == IoEventType::UpstreamSend && aux == 0 && conn_id < connection_capacity)) {
-            auto& ss = (type == IoEventType::UpstreamSend) ? upstream_send_state[conn_id]
-                                                           : send_state[conn_id];
+            auto& ss = (type == IoEventType::UpstreamSend) ? upstream_send_state.entries[conn_id]
+                                                           : send_state.entries[conn_id];
             if (type == IoEventType::UpstreamSend) {
                 // Consume each SQE once, before applying its byte count. Only a
                 // successful continuation installs another ticket.

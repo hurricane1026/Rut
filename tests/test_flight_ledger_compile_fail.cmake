@@ -32,6 +32,23 @@ concept UnrestrictedWait = requires(Backend& backend, rut::IoEvent* events) {
 };
 static_assert(!UnrestrictedWait<rut::IoUringBackend>);
 
+template <typename Table>
+concept MutableSend = requires(Table& t) { t[0].remaining = 0; };
+template <typename Table>
+concept RawSendSource = requires(Table& t) { t[0].src.data(); };
+template <typename Table>
+concept RawSendVector = requires(Table& t) { t[0].vector; };
+template <typename Table>
+concept RawSendTable = requires(Table& t) { t.data(); };
+template <typename Table>
+concept ReadOnlySend = requires(Table& t, const rut::u8* bytes) {
+    t[0].src.matches(bytes);
+    t[0].remaining;
+    t[0].generation;
+} && !MutableSend<Table> && !RawSendSource<Table> && !RawSendVector<Table> && !RawSendTable<Table>;
+static_assert(ReadOnlySend<decltype(rut::IoUringBackend::send_state)>);
+static_assert(ReadOnlySend<decltype(rut::IoUringBackend::upstream_send_state)>);
+
 void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& second) {
     rut::IoUringEventLoop::CompletionBatch a(first);
     { rut::IoUringEventLoop::CompletionBatch b(second); }
@@ -41,6 +58,9 @@ void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& se
 }
 #if defined(BAD_BATCH_STORAGE)
 void bypass_storage_lifetime(rut::IoUringEventLoop& loop) {
+    loop.backend.send_state.entries.destroy();
+    rut::IoUringBackend::SendAccess::clear_send(loop.backend.send_state, 0);
+    rut::IoUringBackend::SendAccess::initialize_sends(loop.backend, 0);
     auto slots = loop.init_slot_storage(32);
     loop.destroy_slot_storage();
     auto sends = loop.backend.init_send_state_storage(32);
@@ -489,7 +509,7 @@ foreach(case_macro IN LISTS negative_cases)
             endif()
         endforeach()
     elseif(case_macro STREQUAL "BAD_BATCH_STORAGE")
-        foreach(method IN ITEMS init_slot_storage destroy_slot_storage init_send_state_storage
+        foreach(method IN ITEMS entries clear_send initialize_sends init_slot_storage destroy_slot_storage init_send_state_storage
                                 destroy_send_state_storage release_deferred_epoch init destroy
                                 drain_for_shutdown release_drained_storage has_ordinary_work SelectedBuffer)
             if(NOT case_err MATCHES "'${method}' is a private member")

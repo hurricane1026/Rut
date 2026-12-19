@@ -203,8 +203,80 @@ public:
         bool shutdown_when_done = false;  // end the stream once every byte is out
         BufferedSendVector* vector = nullptr;
     };
-    MappedArray<SendState> send_state;
-    MappedArray<SendState> upstream_send_state;
+    // A snapshot can prove source identity but cannot dereference a source
+    // after a completion, or retain the vector used for a partial send.
+    class SendSource {
+        uintptr_t address;
+
+    public:
+        explicit SendSource(const u8* source) : address(reinterpret_cast<uintptr_t>(source)) {}
+        [[nodiscard]] bool valid() const { return address != 0; }
+        [[nodiscard]] bool matches(const u8* source) const { return *this == SendSource(source); }
+        [[nodiscard]] bool operator==(const SendSource&) const = default;
+    };
+
+    using SendGeneration =
+        decltype(SendState::generation);  // RUT_32BIT: PROTOCOL io_uring send target.
+    struct SendProgress {
+        using SqeFd = decltype(io_uring_sqe::fd);  // RUT_32BIT: ABI SQE file descriptor.
+        SendSource src;
+        SqeFd fd;
+        SqeLength offset;
+        SqeLength remaining;
+        IoEventType type;
+        IoUpstreamEpisode upstream_episode;
+        SendGeneration generation;
+        SqeFd file_fd;
+        i64 file_base;
+    };
+
+    class SendTable {
+        friend struct IoUringBackend;
+        MappedArray<SendState> entries;
+
+        SendTable() = default;
+        ~SendTable() = default;
+        void initialize(TokenSlot slot, IoEventType type) {
+            entries[slot] = {{}, -1, 0, 0, type, 0, 0};
+        }
+
+    public:
+        [[nodiscard]] SendProgress progress(TokenSlot slot) const {
+            if (slot >= entries.size()) RUT_TRAP("send slot out of bounds");
+            const auto& state = entries[slot];
+            return {SendSource(state.src.data()),
+                    state.fd,
+                    state.offset,
+                    state.remaining,
+                    state.type,
+                    state.upstream_episode,
+                    state.generation,
+                    state.file_fd,
+                    state.file_base};
+        }
+        [[nodiscard]] const SendProgress operator[](TokenSlot slot) const { return progress(slot); }
+#if defined(RUT_TESTING) || defined(RUT_TEST_RAW_URING) || defined(RUT_TEST_URING_DISPATCH)
+        [[nodiscard]] SendState& operator[](TokenSlot slot) { return entries[slot]; }
+        [[nodiscard]] auto size() const { return entries.size(); }
+        [[nodiscard]] auto data() const { return entries.data(); }
+#endif
+    };
+    SendTable send_state;
+    SendTable upstream_send_state;
+
+    // Terminal dispatch may retire a slot, but cannot read its borrowed
+    // pointers or write an arbitrary continuation into the table.
+    class SendAccess {
+        friend struct IoUringEventLoop;
+        template <class Self>
+        friend void tls_on_out_drain(void*, Connection&, IoEvent);
+        static void clear_send(SendTable& table, TokenSlot slot) { table.entries[slot] = {}; }
+        static void initialize_sends(IoUringBackend& ring, TokenSlot slot) {
+            ring.send_state.initialize(slot, IoEventType::Send);
+            ring.upstream_send_state.initialize(slot, IoEventType::UpstreamSend);
+        }
+    };
+
     u32 connection_capacity = 0;
 
 private:
@@ -524,8 +596,6 @@ public:
     [[nodiscard]] CancelSubmission submit_close_cancels(Connection& conn,
                                                         bool idle_return_recv_draining);
 
-    using SendGeneration =
-        decltype(SendState::generation);  // RUT_32BIT: PROTOCOL io_uring send target.
     class RUT_CONSUMABLE(unknown) SendSubmission {
         friend struct IoUringBackend;
         i64 slot;

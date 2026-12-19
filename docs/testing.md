@@ -269,6 +269,15 @@ deducts only the number of SQEs accepted by the kernel. A short submission
 leaves the suffix pending. Connection ownership remains live until terminal
 completion. The compile-failure suite checks both raw fields and helpers.
 
+In production, both io_uring send tables expose progress by value. Callers
+can compare source identity with an expected buffer but cannot obtain the
+borrowed bytes, the send vector or a mutable slot. Only the backend accesses
+the mapped entries. Dispatch and TLS use restricted helpers to clear a
+retired send, and the loop initializes both slots on connection reuse.
+The flight ledger suite checks that partial sends keep their source while
+changing tickets and that a second submission cannot replace an armed send.
+A progress snapshot does not extend the lifetime of the source buffer.
+
 The backend also owns the mapped completion queue and publishes its head
 only through `publish_cq_head()`. The relay scheduler inspects at most 32
 entries without consuming them. It receives copies of the event token and

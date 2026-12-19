@@ -8,6 +8,16 @@
 
 namespace rut {
 
+// io_uring exposes only source identity. Readiness backends still use
+// their borrowed view directly.
+template <typename Send>
+[[nodiscard]] bool send_source_matches(const Send& send, const u8* expected) {
+    if constexpr (requires { send.src.matches(expected); })
+        return send.src.matches(expected);
+    else
+        return send.src.data() == expected;
+}
+
 // I/O event types — shared by both io_uring and epoll backends
 enum class IoEventType : u8 {
     Accept,

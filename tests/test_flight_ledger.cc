@@ -1671,6 +1671,10 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         };
         REQUIRE(loop->submit_send_upstream_impl(*conn, conn->send_buf.data(), 8));
         const auto original = take_sqe();
+        const auto initial = backend.upstream_send_state.progress(conn->id);
+        CHECK(initial.src.matches(conn->send_buf.data()));
+        CHECK_FALSE(initial.src.matches(conn->recv_buf.data()));
+        CHECK_EQ(initial.remaining, 8u);
         IoEvent old{conn->id, 8, 0, 0, IoEventType::UpstreamSend, 0, 0, 17};
         old.upstream_generation = 1;
         old.upstream_send_ticket = true;
@@ -1684,7 +1688,12 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         loop->dispatch(old);
         inject(original, 3);
         REQUIRE_EQ(FlightLedgerFixture::harvest(*loop, events, 2), 0u);
-        CHECK_EQ(backend.upstream_send_state[conn->id].remaining, 5u);
+        const auto partial = backend.upstream_send_state.progress(conn->id);
+        CHECK(partial.src == initial.src);
+        CHECK_NE(partial.generation, initial.generation);
+        CHECK_EQ(partial.offset, 3u);
+        CHECK_EQ(partial.remaining, 5u);
+        CHECK_EQ(initial.remaining, 8u);
         CHECK_EQ(conn->pending_ops, 1u);
         if (finish == Finish::Success) {
             inject(current, 5);
@@ -1854,9 +1863,13 @@ TEST(flight_ledger, ordinary_send_close_and_reuse_reject_stale_completions) {
         const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
         REQUIRE(loop->submit_send_raw(*conn, conn->send_buf.data(), 2));
         const auto token = backend.sq_entries[first.slot(*backend.sq_ring_mask)].user_data;
-        const auto generation = backend.send_state[id].generation;
+        const auto generation = backend.send_state.progress(id).generation;
         REQUIRE_NE(generation, 0u);
-        CHECK_FALSE(loop->submit_send_raw(*conn, conn->send_buf.data(), 2));
+        CHECK_FALSE(loop->submit_send_raw(*conn, conn->recv_buf.data(), 2));
+        const auto retained = backend.send_state.progress(id);
+        CHECK(retained.src.matches(conn->send_buf.data()));
+        CHECK_EQ(retained.generation, generation);
+        CHECK_EQ(retained.remaining, 2u);
         CHECK_EQ(conn->pending_ops, 1u);
         const IoUringPosition cancel_pos{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
         loop->close_conn(*conn);

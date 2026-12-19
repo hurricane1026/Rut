@@ -10563,7 +10563,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
         bool send_owner_stable = false;
         if constexpr (requires(Loop* candidate) { candidate->backend.upstream_send_state[0]; }) {
             const auto& send = loop->backend.upstream_send_state[conn.id];
-            send_owner_stable = send.src.data() == conn.recv_buf.data() &&
+            send_owner_stable = send_source_matches(send, conn.recv_buf.data()) &&
                                 send.fd == conn.upstream_fd &&
                                 send.offset == proof.expected_upload_length &&
                                 send.remaining == 0 && send.type == IoEventType::UpstreamSend &&

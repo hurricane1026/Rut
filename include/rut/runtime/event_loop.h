@@ -235,8 +235,8 @@ public:
                           self().timer;
                       }) {
             const auto& send = self().backend.upstream_send_state[c.id];
-            if (send.src.data() != src || send.fd != c.upstream_fd || send.remaining == 0 ||
-                send.upstream_episode != c.upstream_episode)
+            if (!send_source_matches(send, src) || send.fd != c.upstream_fd ||
+                send.remaining == 0 || send.upstream_episode != c.upstream_episode)
                 return;
             c.upstream_write_idle_armed = true;
             c.upstream_write_idle_expiry_pending = false;
@@ -289,7 +289,7 @@ public:
                 }();
                 if (c.fd < 0 || c.upstream_fd < 0 || c.req_start_us == 0 || c.epoch_held ||
                     c.upstream_episode != c.upstream_write_idle_episode ||
-                    send.fd != c.upstream_fd || send.src.data() != c.recv_buf.data() ||
+                    send.fd != c.upstream_fd || !send_source_matches(send, c.recv_buf.data()) ||
                     send.upstream_episode != c.upstream_write_idle_episode || send.remaining == 0 ||
                     !c.request_config.pinned() ||
                     c.upstream_idx >= c.request_config.config_ptr()->upstream_count) {

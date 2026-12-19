@@ -354,15 +354,16 @@ private:
             c.on_send != &on_validated_preconnect_failure_sent<IoUringEventLoop> ||
             c.resp_status != kStatusBadGateway || c.resp_body_mode != BodyMode::None ||
             c.resp_body_remaining != 0 || c.upstream_fd >= 0 || !c.upstream_abandoned ||
-            c.send_armed || backend.send_state[c.id].remaining != 0 ||
+            c.send_armed || backend.send_state.progress(c.id).remaining != 0 ||
             !c.response_read_deadline_owner_is_neutral() ||
             !c.http1_prebuilt_response_proof_is_neutral() ||
             !c.tls_single_shot_send_owner_is_neutral() || !c.tls_raw_send_owner_is_neutral() ||
             c.tls_in_buf.len() != 0 || c.tls_out_buf.len() != 0 || c.tls_proxy_stream ||
             c.upstream_send_len != 0 || c.upstream_send_armed || c.on_upstream_send != nullptr ||
-            backend.upstream_send_state[c.id].remaining != 0 || c.retry_req_send_len != 0 ||
-            c.pipeline_stash_len != 0 || c.response_mutations_snapshotted ||
-            c.upstream_request_incomplete || backend.failure_code() != 0)
+            backend.upstream_send_state.progress(c.id).remaining != 0 ||
+            c.retry_req_send_len != 0 || c.pipeline_stash_len != 0 ||
+            c.response_mutations_snapshotted || c.upstream_request_incomplete ||
+            backend.failure_code() != 0)
             return false;
 
         // SSL_write consumes the staged plaintext before the ciphertext SQE
@@ -378,21 +379,22 @@ private:
             src == c.response_header_buf.data() && len == c.response_header_buf.len() && len != 0;
         if (c.id >= connection_capacity || c.fd < 0 || src == nullptr || len == 0 || c.tls_active ||
             !staged_in_response_header_buf || c.send_armed ||
-            backend.send_state[c.id].remaining != 0 ||
+            backend.send_state.progress(c.id).remaining != 0 ||
             !c.response_read_deadline_owner_is_neutral() || c.upstream_send_armed ||
             c.on_upstream_send != nullptr || c.upstream_send_len != 0 ||
-            backend.upstream_send_state[c.id].remaining != 0 || c.retry_req_send_len != 0 ||
-            c.pipeline_stash_len != 0 || c.response_mutations_snapshotted ||
-            c.upstream_request_incomplete || backend.failure_code() != 0)
+            backend.upstream_send_state.progress(c.id).remaining != 0 ||
+            c.retry_req_send_len != 0 || c.pipeline_stash_len != 0 ||
+            c.response_mutations_snapshotted || c.upstream_request_incomplete ||
+            backend.failure_code() != 0)
             return false;
 
         const u32 pending_ops_before = c.pending_ops;
-        const auto send_state_before = backend.send_state[c.id];
+        const auto send_state_before = backend.send_state.progress(c.id);
         const auto attempt_left_no_owner = [&]() {
-            const auto& send = backend.send_state[c.id];
+            const auto& send = backend.send_state.progress(c.id);
             return c.pending_ops == pending_ops_before && !c.send_armed &&
-                   send.src.data() == send_state_before.src.data() &&
-                   send.fd == send_state_before.fd && send.offset == send_state_before.offset &&
+                   send.src == send_state_before.src && send.fd == send_state_before.fd &&
+                   send.offset == send_state_before.offset &&
                    send.remaining == send_state_before.remaining &&
                    send.type == send_state_before.type &&
                    send.upstream_episode == send_state_before.upstream_episode &&
@@ -1751,10 +1753,10 @@ private:
                                         u32 request_prefix_len) const {
         const bool retiring_connect = (selected_targets & kUpstreamOpConnect) != 0;
         const bool retiring_send = (selected_targets & kUpstreamOpSend) != 0;
-        const auto& send = backend.upstream_send_state[c.id];
+        const auto& send = backend.upstream_send_state.progress(c.id);
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
-                   (expected != nullptr && send.src.data() == expected && send.offset <= total &&
+                   (expected != nullptr && send.src.matches(expected) && send.offset <= total &&
                     send.remaining == (range_int{total} - range_int{send.offset})
                                           .max(range_constant<0>())
                                           .to<decltype(send.remaining)>() &&
@@ -1931,8 +1933,8 @@ private:
             c.upstream_recv_cancel_inflight || c.upstream_recv_terminal_stale)
             return false;
 
-        const auto& downstream_send = backend.send_state[c.id];
-        const auto& upstream_send = backend.upstream_send_state[c.id];
+        const auto& downstream_send = backend.send_state.progress(c.id);
+        const auto& upstream_send = backend.upstream_send_state.progress(c.id);
         if (downstream_send.remaining != 0) return false;
 
         u8 actual_targets = 0;
@@ -2448,8 +2450,8 @@ public:
                    c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral() &&
                    !c.tls_out_inflight && c.tls_out_buf.len() == 0;
         }
-        const auto& send = backend.send_state[c.id];
-        return send.src.data() == c.response_header_buf.data() && send.fd == c.fd &&
+        const auto& send = backend.send_state.progress(c.id);
+        return send.src.matches(c.response_header_buf.data()) && send.fd == c.fd &&
                send.offset == c.response_header_buf.len() && send.remaining == 0 &&
                send.type == IoEventType::Send;
     }
@@ -2467,11 +2469,11 @@ public:
             return false;
         if ((c.http1_prebuilt_wait & kHttp1WaitHeaderSend) == 0) return true;
 
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const bool exact_owner = c.id < connection_capacity && c.state == ConnState::Sending &&
                                  c.send_armed && c.req_start_us != 0 && !c.epoch_held &&
                                  c.on_send == &on_prebuilt_http1_header_sent<IoUringEventLoop> &&
-                                 send.src.data() == c.response_header_buf.data() &&
+                                 send.src.matches(c.response_header_buf.data()) &&
                                  send.fd == c.fd && send.type == IoEventType::Send;
         if (!exact_owner || ev.conn_id != c.id || ev.aux != 0 || ev.more) {
             close_conn(c);
@@ -2495,7 +2497,7 @@ public:
             running_.store(false, std::memory_order_release);
         } else {
             c.send_armed = false;
-            backend.send_state[c.id] = {};
+            IoUringBackend::SendAccess::clear_send(backend.send_state, c.id);
         }
         close_conn(c);
         return true;
@@ -2559,7 +2561,7 @@ public:
             return true;
         }
         const bool has_target = c.send_armed && c.pending_ops > 0;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const bool raw_identity = tls_ciphertext_send_raw_state_matches(c) &&
                                   c.on_send == &tls_on_out_drain<Self> && ev.aux == 0;
         const bool successful =
@@ -2596,7 +2598,7 @@ public:
         }
         c.clear_recv_pause_for_send();
         if (!successful) {
-            backend.send_state[c.id] = {};
+            IoUringBackend::SendAccess::clear_send(backend.send_state, c.id);
             Connection::visit_tls_raw_send_owner_fields(
                 c, [](auto& value, const auto& reset_value) { value = reset_value; });
             close_conn(c);
@@ -2713,7 +2715,7 @@ public:
         if (!c.response_read_deadline_send_owner_active) {
             // Ordinary sends share the slot sequence with deadline and TLS
             // targets. Only the current armed target can enter generic dispatch.
-            const auto generation = backend.send_state[c.id].generation;
+            const auto generation = backend.send_state.progress(c.id).generation;
             if (generation == 0)
                 return ev.non_upstream_generation != 0 ||
                        c.response_read_deadline_send_generation != 0;
@@ -2730,7 +2732,7 @@ public:
         const bool body = c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Body;
         const bool combined =
             c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const bool exact_shape =
             c.id < connection_capacity && c.fd >= 0 && c.send_armed && c.pending_ops > 0 &&
             !ev.more && ev.aux == 0 && ev.result > 0 &&
@@ -2758,7 +2760,7 @@ public:
                   ResponseReadDeadlinePostCommitPhase::CombinedSend &&
               c.on_send == &on_complete_response_sent<Self> &&
               response_read_deadline_combined_send_frame_is_stable(c))) &&
-            send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
+            send.src.matches(c.response_read_deadline_send_src.data()) && send.fd == c.fd &&
             send.type == IoEventType::Send && send.generation == owner &&
             send.offset == c.response_read_deadline_send_len && send.remaining == 0;
         if (exact_shape) {
@@ -2783,7 +2785,7 @@ public:
         if (c.send_armed) {
             if (!retire_completion(c, flight.claim(c))) return true;
             c.send_armed = false;
-            backend.send_state[c.id] = {};
+            IoUringBackend::SendAccess::clear_send(backend.send_state, c.id);
         }
         c.response_read_deadline_send_owner_active = false;
         c.response_read_deadline_send_tombstone_generation = owner;
@@ -2841,7 +2843,7 @@ public:
                    c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral() &&
                    c.tls_out_buf.len() == 0;
         }
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         return !c.response_read_deadline_send_owner_active &&
                c.response_read_deadline_send_owner_generation != 0 &&
                c.response_read_deadline_send_tombstone_generation ==
@@ -2853,7 +2855,7 @@ public:
                range_int{ev.result}.value() ==
                    range_int{c.response_read_deadline_send_len}.value() &&
                !c.send_armed && c.on_send == expected_callback &&
-               send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
+               send.src.matches(c.response_read_deadline_send_src.data()) && send.fd == c.fd &&
                send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset == c.response_read_deadline_send_len && send.remaining == 0;
@@ -2986,7 +2988,7 @@ public:
             }
             *owned &= (~ModularBits{retirement_op}).bits();
             if (ev.aux == 0 && retirement_op == kUpstreamOpSend)
-                backend.upstream_send_state[c.id] = {};
+                IoUringBackend::SendAccess::clear_send(backend.upstream_send_state, c.id);
             if (ev.aux == 0 && (c.upstream_retirement_cancel_retry & retirement_op) != 0) {
                 // The target reached its terminal CQE before an initially-full
                 // SQ could accept the cancel. No kernel recv remains to cancel,
@@ -3627,8 +3629,7 @@ public:
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
         // Clear both proactors before the new connection can validate or send.
-        backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
-        backend.upstream_send_state[id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
+        IoUringBackend::SendAccess::initialize_sends(backend, id);
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
@@ -3687,8 +3688,9 @@ public:
         // Direct free can bypass close_conn_impl. Keep the actual submitted
         // send identity across reset even if the aggregate count is already zero.
         if (c.send_armed && c.response_read_deadline_send_close_generation == 0 &&
-            backend.send_state[cid].generation != 0) {
-            c.response_read_deadline_send_close_generation = backend.send_state[cid].generation;
+            backend.send_state.progress(cid).generation != 0) {
+            c.response_read_deadline_send_close_generation =
+                backend.send_state.progress(cid).generation;
             c.response_read_deadline_send_close_target_owned = true;
         }
         // Reclaim immediately only when FlightLedger proves every ordinary op,
@@ -3942,9 +3944,9 @@ public:
             c.tls_out_inflight_src.data() != c.tls_out_buf.data() ||
             c.tls_out_inflight_len > c.tls_out_buf.len() || !c.send_armed || c.pending_ops == 0)
             return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
-        return send.src.data() == c.tls_out_inflight_src.data() &&
+        return send.src.matches(c.tls_out_inflight_src.data()) &&
                send.fd == c.tls_out_inflight_fd && send.type == IoEventType::Send &&
                send.generation == c.tls_out_inflight_generation &&
                range_int{send.remaining}.value() <= kRemaining;
@@ -3952,7 +3954,7 @@ public:
 
     bool tls_ciphertext_send_is_current(const Connection& c) const {
         if (!tls_ciphertext_send_raw_state_matches(c)) return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         return range_int{send.offset}.template to<i64>() +
                    range_int{send.remaining}.template to<i64>() ==
                range_int{c.tls_out_inflight_len}.template to<i64>();
@@ -4063,7 +4065,7 @@ public:
             !c.tls_active || c.tls_engine.ssl == nullptr || c.send_armed ||
             !c.tls_raw_send_owner_is_neutral() || src == nullptr || len == 0 ||
             src != c.tls_out_buf.data() || len > c.tls_out_buf.len() ||
-            backend.send_state[c.id].remaining != 0)
+            backend.send_state.progress(c.id).remaining != 0)
             return false;
         u32 generation = 0;
         if (!c.next_non_upstream_send_generation(generation)) return false;
@@ -5457,7 +5459,7 @@ public:
         if (!header && phase != ResponseReadDeadlinePostCommitPhase::BodySend) return false;
         const i64 length = header ? c.response_header_buf.len() : inflight;
         const auto* source = header ? c.response_header_buf.data() : c.buffered_response_data();
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         range_int<1, __int128_t{UINT32_MAX} + 1> bounded_length;
         if (!bounded_length.try_set(length)) return false;
         return (header || c.buffered_response_send_range_is_valid(bounded_length.to<unsigned>())) &&
@@ -5477,7 +5479,7 @@ public:
                (header ? submitted == 0 && completed == 0 && inflight == 0
                        : submitted >= completed &&
                              nonnegative_interval_has_size(completed, submitted, inflight)) &&
-               send.src.data() == source && send.fd == c.fd && send.type == IoEventType::Send &&
+               send.src.matches(source) && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                range_int{send.offset}.value() <= length &&
                (bounded_length - range_int{send.offset}) == send.remaining;
@@ -6865,7 +6867,7 @@ public:
         // transport ownership is neutral. A capacity miss is an ordinary
         // fallback; stale ownership is a hard failure for either path.
         if (c.id >= connection_capacity) return false;
-        const auto& send_state = backend.send_state[c.id];
+        const auto& send_state = backend.send_state.progress(c.id);
         if (c.send_armed || c.send_progress != 0 || c.on_send != nullptr ||
             c.response_read_deadline_send_owner_active ||
             c.response_read_deadline_send_owner_generation != 0 ||
@@ -8064,7 +8066,7 @@ public:
                 ResponseReadDeadlinePostCommitPhase::None ||
             c.on_send != &on_response_sent<IoUringEventLoop>)
             return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const auto progress = range_int{c.send_progress};
         const auto remaining =
             (range_int{c.local_body_send_len} - progress).max(range_constant<0>());
@@ -8074,7 +8076,7 @@ public:
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
         const auto start = progress.min(range_constant<UINT32_MAX - 1>());
-        const bool memory_send = send.src.data() == c.local_body_cursor.data() + start.index();
+        const bool memory_send = send.src.matches(c.local_body_cursor.data() + start.index());
         range_int<0, __int128_t{UINT32_MAX} + 1> body_offset;
         const bool file_send =
             !send.src.valid() && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
@@ -8140,7 +8142,7 @@ public:
             c.response_read_deadline_send_close_generation = c.tls_out_inflight_generation;
             if (c.response_read_deadline_send_close_generation == 0 && c.id < connection_capacity)
                 c.response_read_deadline_send_close_generation =
-                    backend.send_state[c.id].generation;
+                    backend.send_state.progress(c.id).generation;
             c.response_read_deadline_send_close_target_owned = c.send_armed;
             c.response_read_deadline_send_close_cancel_owned = false;
         } else if (c.tls_active && !c.tls_out_inflight &&
@@ -8158,8 +8160,9 @@ public:
                 c.response_read_deadline_send_owner_generation;
             c.clear_response_read_deadline_send_owner();
         } else if (c.send_armed && c.id < connection_capacity &&
-                   backend.send_state[c.id].generation != 0) {
-            c.response_read_deadline_send_close_generation = backend.send_state[c.id].generation;
+                   backend.send_state.progress(c.id).generation != 0) {
+            c.response_read_deadline_send_close_generation =
+                backend.send_state.progress(c.id).generation;
             c.response_read_deadline_send_close_target_owned = true;
             c.response_read_deadline_send_close_cancel_owned = false;
         }
@@ -8642,7 +8645,7 @@ public:
             c.local_body_send_len != 0 || c.local_body_cursor.valid())
             return false;
         if (c.id >= connection_capacity) return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         if (send.remaining != 0 || send.file_fd >= 0) return false;
         // Neutrality checks shared with submit_staged_local_response_impl:
         // detach_upstream_close / return_idle_upstream clear upstream_send_armed
@@ -8652,9 +8655,9 @@ public:
         // send sourced from upstream_recv_buf and is left stale after every
         // proxied response, so vetoing on it would exempt all proxied connections;
         // idle_trim_upstream_slice_quiet applies it to that one slice.)
-        if (backend.upstream_send_state[c.id].remaining != 0 || c.upstream_request_incomplete ||
-            c.response_mutations_snapshotted || !c.response_read_deadline_owner_is_neutral() ||
-            backend.failure_code() != 0)
+        if (backend.upstream_send_state.progress(c.id).remaining != 0 ||
+            c.upstream_request_incomplete || c.response_mutations_snapshotted ||
+            !c.response_read_deadline_owner_is_neutral() || backend.failure_code() != 0)
             return false;
         // The downstream recv must be the armed multishot and not mid pause/rearm.
         if (!c.recv_armed || c.recv_paused_for_send || c.recv_pause_cancel_pending ||
