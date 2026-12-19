@@ -67,7 +67,7 @@ public:
         requires(B >= 0 && E <= __int128_t{sizeof(T)} * __CHAR_BIT__)
     [[nodiscard, gnu::always_inline]] constexpr ModularBits shift_left(range_int<B, E> dist) const {
         if constexpr (sizeof(T) < sizeof(int)) {
-            range_int<1, __int128_t{1} << (sizeof(T) * __CHAR_BIT__)> factor;
+            range_int<1, u64{1} << (sizeof(T) * __CHAR_BIT__)> factor;
             if (!factor.try_set(u64{1} << dist.to_u64())) return ModularBits{0};
             return ModularBits{detail::ModularAccess::mul(bits_, factor.template to<T>())};
         } else {

@@ -126,12 +126,12 @@ enum class WaitKind : u8 { Event, HttpRace };
 
 enum WaitEventArmMask : u8 {
     kWaitEventArmNone = 0,
-    kWaitEventArmTimer = 1u << 0,
-    kWaitEventArmRecv = 1u << 1,
-    kWaitEventArmSend = 1u << 2,
-    kWaitEventArmUpstreamConnect = 1u << 3,
-    kWaitEventArmUpstreamRecv = 1u << 4,
-    kWaitEventArmUpstreamSend = 1u << 5,
+    kWaitEventArmTimer = 1u << 0u,
+    kWaitEventArmRecv = 1u << 1u,
+    kWaitEventArmSend = 1u << 2u,
+    kWaitEventArmUpstreamConnect = 1u << 3u,
+    kWaitEventArmUpstreamRecv = 1u << 4u,
+    kWaitEventArmUpstreamSend = 1u << 5u,
 };
 
 inline u8 wait_event_kind_default_arm_mask(WaitEventKind kind, u32 payload = 0) {

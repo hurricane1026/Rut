@@ -10,7 +10,7 @@ namespace {
 // Independently arm one timer at every possible age, from oldest to
 // youngest. Compare its expiry to the next tick the sweep plans to visit.
 [[nodiscard]] consteval bool matches_armed_timers(u32 cursor, u32 timeout) {
-    constexpr i64 kCycle = range_int{1}.template to<i64>() << 32;
+    constexpr i64 kCycle = 1ULL << 32u;
     const auto kWindow = idle_trim_window(cursor, timeout);
     u32 next = kWindow.begin;
     constexpr i64 kMaxAge = range_int{IdleTrimWindow::kMinIdleTicks}.template to<i64>() +

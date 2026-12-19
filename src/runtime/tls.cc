@@ -307,7 +307,10 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     if (out_hex == nullptr) return false;
     __builtin_memset(out_hex, 0, 64);
     if (ssl == nullptr) return false;
-    if ((SSL_get_verify_mode(ssl) & SSL_VERIFY_FAIL_IF_NO_PEER_CERT) == 0) return true;
+    range_int<0, __int128_t{INT32_MAX} + 1> verify_mode;
+    if (!verify_mode.try_set(SSL_get_verify_mode(ssl))) return false;
+    if ((verify_mode.to_u64() & range_constant<SSL_VERIFY_FAIL_IF_NO_PEER_CERT>().to_u64()) == 0)
+        return true;
     if (!SSL_is_init_finished(ssl) || SSL_get_verify_result(ssl) != X509_V_OK) return false;
     X509* peer = SSL_get1_peer_certificate(ssl);
     if (peer == nullptr) return false;
@@ -321,9 +324,9 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     range_int<0, 32> i;
     do {
         const auto offset = i.scaled_by<2>();
-        const auto byte = i.at(digest);
-        out_hex[offset.index()] = kHex[byte >> 4];
-        out_hex[(offset + kNext).index()] = kHex[byte & 0x0f];
+        const u32 byte = i.at(digest);
+        out_hex[offset.index()] = kHex[byte >> 4u];
+        out_hex[(offset + kNext).index()] = kHex[byte & 0x0fu];
     } while (i.try_set((i + kNext).value()));
     out_valid = true;
     return true;

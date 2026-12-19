@@ -467,7 +467,11 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
             if (errno == EINTR) continue;
             return false;
         }
-        if (pfd.revents & (POLLERR | POLLHUP)) return false;
+        range_int<0, 0x8000> revents;
+        if (!revents.try_set(pfd.revents) ||
+            (revents.to_u64() &
+             (range_constant<POLLERR>().to_u64() | range_constant<POLLHUP>().to_u64())) != 0u)
+            return false;
 
         range_int<0, kMaxOutput> source;
         if (!source.try_set(written.value())) return false;
@@ -752,9 +756,12 @@ core::Expected<void, Error> AccessLogFlusher::start() {
     // Set output fd non-blocking so write() never blocks the flusher thread.
     // Combined with poll(POLLOUT) + bounded 4KB chunks, this guarantees the
     // flusher can always check the running flag between writes.
-    i32 flags = fcntl(output_fd, F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(output_fd, F_SETFL, flags | O_NONBLOCK);
+    range_int<0, INT_MAX + 1LL> flags;
+    if (flags.try_set(fcntl(output_fd, F_GETFL, 0))) {
+        range_int<0, INT_MAX + 1LL> nonblock_flags;
+        if (nonblock_flags.try_set(flags.to_u64() | range_constant<O_NONBLOCK>().to_u64())) {
+            fcntl(output_fd, F_SETFL, nonblock_flags.to<int>());
+        }
     }
 
     // Initialize zstd streaming context if compression enabled.

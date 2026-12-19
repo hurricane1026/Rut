@@ -100,7 +100,10 @@ void h1_tls_closed(void* lp, Connection& transport) {
     Connection* owner = h1_tls_resolve_conn(loop, owner_handle);
     if (owner) h1_tls_transfer_probe_guard(*owner, transport);
     SSL* ssl = transport.tls_engine.ssl ? transport.tls_engine.ssl : transport.tls;
-    const bool clean = state->ready && ssl && (SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN);
+    range_int<0> shutdown_flags;
+    constexpr u64 kReceivedShutdown = SSL_RECEIVED_SHUTDOWN;
+    const bool clean = state->ready && ssl && shutdown_flags.try_set(SSL_get_shutdown(ssl)) &&
+                       (shutdown_flags.to_u64() & kReceivedShutdown) != 0;
     const bool ready = state->ready;
     const bool local_setup_failure = state->local_setup_failure;
     const bool socket_timeout = state->socket_timeout;

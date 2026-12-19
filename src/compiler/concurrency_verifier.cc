@@ -39,9 +39,9 @@ struct Frame {
 };
 
 struct Explorer {
-    static constexpr i64 kMaxStates = 1LL << 20;
-    static constexpr i64 kMaxEdges = 1LL << 24;
-    static constexpr i64 kMaxActions = 1LL << 20;
+    static constexpr i64 kMaxStates = 0x100000;
+    static constexpr i64 kMaxEdges = 0x1000000;
+    static constexpr i64 kMaxActions = 0x100000;
     static constexpr i64 kMaxInvariants = 1024;
     static constexpr i64 kMaxActorCount = kMaxActors;
     static constexpr i64 kMaxLocationsPerActor = UINT16_MAX;
@@ -307,9 +307,9 @@ struct Explorer {
             value = (ModularBits{value ^ state.locations[actor.index()]} *
                      ModularBits{u64{0x100000001b3ull}})
                         .bits();
-        value ^= value >> 33;
+        value ^= value >> 33u;
         value = (ModularBits{value} * ModularBits{u64{0xff51afd7ed558ccdull}}).bits();
-        return value ^ (value >> 33);
+        return value ^ (value >> 33u);
     }
 
     bool equal(const State& a, const State& b) const {
@@ -418,7 +418,7 @@ struct Explorer {
                         range_int<0, 64> group;
                         if (!group.try_set(action.fairness))
                             return fail(Issue::InvalidModel, id, action_id);
-                        node.enabled |= u64{1} << group.value();
+                        node.enabled |= u64{1} << group.to_u64();
                     }
                 }
             }
@@ -514,12 +514,12 @@ struct Explorer {
         for (range_int<0, 65> position; position < 64; advance(&position)) {
             range_int<0, 64> group;
             if (!group.try_set(position.value())) return false;
-            if (!(model.weak_fairness & (u64{1} << group.value()))) continue;
+            if (!(model.weak_fairness & (u64{1} << group.to_u64()))) continue;
             StateId chosen_node = kNoIndex;
             decltype(Edge::next) chosen_edge = kNoIndex;
             for (const StateIndex id : state_slots) {
                 if (nodes[id.index()].component != component) continue;
-                if (!(nodes[id.index()].enabled & (u64{1} << group.value())))
+                if (!(nodes[id.index()].enabled & (u64{1} << group.to_u64())))
                     chosen_node = id.to<StateId>();
                 EdgeCursor edge_cursor;
                 if (!load_edge(nodes[id.index()].head, &edge_cursor)) return false;
@@ -697,7 +697,7 @@ struct Explorer {
                             range_int<0, 64> bit;
                             if (!bit.try_set(group))
                                 return fail(Issue::InvalidModel, id.to<StateId>());
-                            internal_groups |= u64{1} << bit.value();
+                            internal_groups |= u64{1} << bit.to_u64();
                         }
                     }
                 }

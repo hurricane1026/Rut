@@ -103,16 +103,16 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
         }
     }
     in_addr address{};
-    if ((seen & 3) != 3) return false;
+    if ((seen & 3u) != 3u) return false;
     const bool literal = inet_pton(AF_INET, endpoint.address, &address) == 1;
     if (!literal && !dns_hostname(endpoint.address)) return false;
-    if ((seen & 128) && !(seen & 64)) return false;
-    if ((seen & 64) &&
+    if ((seen & 128u) && !(seen & 64u)) return false;
+    if ((seen & 64u) &&
         (literal || inet_pton(AF_INET, endpoint.dns_server, &address) != 1 || !address.s_addr))
         return false;
-    if (datagram && (seen & 28)) return false;
-    if (endpoint.tls.enabled) return (seen & 24) == 24 && valid_upstream_tls(endpoint.tls);
-    return !(seen & 24);
+    if (datagram && (seen & 28u)) return false;
+    if (endpoint.tls.enabled) return (seen & 24u) == 24u && valid_upstream_tls(endpoint.tls);
+    return !(seen & 24u);
 }
 core::Expected<void, Error> NetClientWorker::start() {
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
@@ -572,7 +572,10 @@ bool NetClientWorker::read(Slot& s) {
         if (n < 0)
             return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ? false : failed(s);
         IoCount length;
-        if ((message.msg_flags & MSG_TRUNC) || n < 0 || n > requested.value() || !length.try_set(n))
+        range_int<0, INT32_MAX + 1LL> msg_flags;
+        if (!msg_flags.try_set(message.msg_flags) ||
+            (msg_flags.to_u64() & range_constant<MSG_TRUNC>().to_u64()) != 0 || n < 0 ||
+            n > requested.value() || !length.try_set(n))
             return failed(s);
         s.reply.length = length.to<u32>();
         return success(s, 0);

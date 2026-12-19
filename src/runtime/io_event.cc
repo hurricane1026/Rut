@@ -13,8 +13,8 @@ namespace {
 // Compare to the wire layout independently of the encoder, so a matching
 // change in the encoder and decoder cannot silently move a field.
 consteval bool upstream_token_matches(IoEventType type, u32 id, u32 episode, u8 aux) {
-    const u64 kWire = (range_int{aux}.to_u64() << 56) | (range_int{episode}.to_u64() << 32) |
-                      (range_int{id}.to_u64() << 8) | std::to_underlying(type);
+    const u64 kWire = (range_int{aux}.to_u64() << 56u) | (range_int{episode}.to_u64() << 32u) |
+                      (range_int{id}.to_u64() << 8u) | std::to_underlying(type);
     NonUpstreamUserData other{};
     if (decode_non_upstream_user_data(kWire, &other)) return false;
     const auto kCompletion = decode_upstream_completion_token(kWire);
@@ -52,13 +52,13 @@ consteval bool upstream_wire_contract() {
             !upstream_token_matches(type, 0x123456, 0, kUpstreamCloseCancelAux))
             return false;
         for (const auto bit : checked_index_range<24>::constant<24>()) {
-            if (!upstream_token_matches(type, 1u << bit.value(), 1, 0) ||
-                !upstream_token_matches(type, 0, 1u << bit.value(), 0))
+            if (!upstream_token_matches(type, 1u << bit.to_u64(), 1, 0) ||
+                !upstream_token_matches(type, 0, 1u << bit.to_u64(), 0))
                 return false;
         }
         for (const auto bit : checked_index_range<8>::constant<8>()) {
             range_int<0, 256> flag;
-            if (!flag.try_set(1u << bit.value()) ||
+            if (!flag.try_set(1u << bit.to_u64()) ||
                 !upstream_token_matches(type, 0, 1, flag.to<u8>()))
                 return false;
         }
@@ -70,7 +70,7 @@ consteval bool upstream_wire_contract() {
         for (auto upstream : kTypes) expected |= kType == upstream;
         if (io_event_uses_upstream_episode(kType) != expected) return false;
         UpstreamEventToken checked{};
-        if (decode_upstream_event_token((u64{1} << 32) | tag, &checked) != expected) return false;
+        if (decode_upstream_event_token((1ULL << 32u) | tag, &checked) != expected) return false;
     }
     return true;
 }

@@ -14,7 +14,7 @@ gpg --batch --show-keys --with-colons "$key_file" | awk -F: -v expected="$expect
   END { if (count != 1 || fingerprint != expected) exit 1 }
 '
 sudo install -m 0644 "$key_file" /usr/share/keyrings/rut-llvm-archive.asc
-printf '%s\n' 'deb [signed-by=/usr/share/keyrings/rut-llvm-archive.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | \
+printf '%s\n' 'deb [signed-by=/usr/share/keyrings/rut-llvm-archive.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | \
   sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
 
 # A failed index refresh must not silently reuse stale lists.

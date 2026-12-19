@@ -138,11 +138,11 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             cap = sizeof(endpoint.path);
         } else if (name.eq(lit_str("port"))) {
             i64 port = 0;
-            if ((seen & 16) || doc.nodes[n].kind != json::Kind::Number ||
+            if ((seen & 16u) || doc.nodes[n].kind != json::Kind::Number ||
                 !json::integer(doc.raw(n), port) || port == 0 ||
                 !range_int{port}.to(&endpoint.port))
                 return false;
-            seen |= 16;
+            seen |= 16u;
             continue;
         } else
             return false;
@@ -156,7 +156,7 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
         value[length] = 0;
         seen |= bit;
     }
-    return (seen & 15) == 15 && endpoint.valid();
+    return (seen & 15u) == 15u && endpoint.valid();
 }
 
 bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 cap, u32& length) {
@@ -199,7 +199,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     const char* verb_text = nullptr;
     for (auto allowed : methods)
         if (allowed.eq(verb)) verb_text = allowed.ptr;
-    if (!verb_text || !(seen & 1)) return false;
+    if (!verb_text || !(seen & 1u)) return false;
     char port_suffix[7]{};
     if (endpoint.port != 443)
         snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());

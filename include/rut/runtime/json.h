@@ -259,16 +259,16 @@ struct Writer {
         if (cp < 0x80)
             put_byte(bounded_remainder<128>(cp).to<u8>());
         else if (cp < 0x800) {
-            put_byte(bounded_remainder<256>(0xc0u | (cp >> 6)).to<u8>());
+            put_byte(bounded_remainder<256>(0xc0u | (cp >> 6u)).to<u8>());
             put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         } else if (cp < 0x10000) {
-            put_byte(bounded_remainder<256>(0xe0u | (cp >> 12)).to<u8>());
-            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0xe0u | (cp >> 12u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6u) & 63u)).to<u8>());
             put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         } else {
-            put_byte(bounded_remainder<256>(0xf0u | (cp >> 18)).to<u8>());
-            put_byte(bounded_remainder<256>(0x80u | ((cp >> 12) & 63u)).to<u8>());
-            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0xf0u | (cp >> 18u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | ((cp >> 12u) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6u) & 63u)).to<u8>());
             put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         }
     }
@@ -317,26 +317,28 @@ namespace detail {
     }
     range_int<1, 4> n;
     range_int<0x80, 0x10001> minimum;
+    const u32 byte = c;
     if (c >= 0xc2 && c <= 0xdf) {
         n = range_constant<1>();
         minimum = range_constant<0x80>();
-        cp = c & 31;
+        cp = byte & 31u;
     } else if (c >= 0xe0 && c <= 0xef) {
         n = range_constant<2>();
         minimum = range_constant<0x800>();
-        cp = c & 15;
+        cp = byte & 15u;
     } else if (c >= 0xf0 && c <= 0xf4) {
         n = range_constant<3>();
         minimum = range_constant<0x10000>();
-        cp = c & 7;
+        cp = byte & 7u;
     } else
         return false;
-    range_int<0, 1LL << 21> decoded;
+    range_int<0, u64{1} << 21u> decoded;
     if (!decoded.try_set(cp)) RUT_TRAP("JSON UTF-8 prefix exceeds accumulator");
     for (range_int<0, 3> i;;) {
         if (p >= s.len.value()) return false;
         const auto d = byte_value(consume(s, p));
-        if ((d & 0xc0) != 0x80) return false;
+        const u32 cont = d;
+        if ((cont & 0xc0u) != 0x80u) return false;
         const auto tail = bounded_remainder<64>(range_int{d}.to_u64());
         if (!decoded.try_set((decoded.scaled_by<64>() + tail).value())) return false;
         cp = decoded.to<CodePoint>();
@@ -462,8 +464,8 @@ inline bool quote(Str s, Writer& out) {
         } else if (cp < 32) {
             constexpr char digits[] = "0123456789abcdef";
             out.text(lit_str("\\u00"));
-            out.put(digits[cp >> 4]);
-            out.put(digits[cp & 15]);
+            out.put(digits[cp >> 4u]);
+            out.put(digits[cp & 15u]);
         } else
             out.utf8(cp);
     }

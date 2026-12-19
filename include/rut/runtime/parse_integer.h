@@ -28,7 +28,7 @@ namespace integer_detail {
         ((packed_digits & kPairMask) * ModularBits<u64>{0x000f424000000064ULL} +
          (packed_digits.shift_right<16>() & kPairMask) * ModularBits<u64>{0x0000271000000001ULL})
             .bits();
-    *result = bounded_quotient<(u64{1} << 32)>(packed).to<u32>();
+    *result = bounded_quotient<(u64{1} << 32u)>(packed).to<u32>();
     return true;
 }
 

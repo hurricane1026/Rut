@@ -12,7 +12,7 @@ namespace rut {
 struct ConnectionBase;
 class PasswordGateway;
 constexpr u64 password_h2_generation(u32 stream_id) {
-    return (u64{1} << 32) | stream_id;
+    return (u64{1} << 32u) | stream_id;
 }
 
 struct PasswordGatewayReply {

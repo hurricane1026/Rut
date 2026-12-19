@@ -18,10 +18,10 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - name: Install existing build dependencies
-        run: brew install cmake ninja llvm@20 boost ragel
+        run: brew install cmake ninja llvm boost ragel
       - name: Verify the native Clang integer width policy
         run: |
-          llvm_prefix="$(brew --prefix llvm@20)"
+          llvm_prefix="$(brew --prefix llvm)"
           llvm_config="$llvm_prefix/bin/llvm-config"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           mkdir -p build-policy
@@ -59,7 +59,7 @@ jobs:
           INTEGER_FIELD_MIGRATION_BASE: 3eb65b180fe5131ec1ad9f952f77993aeb098e77
           UAF_POINTER_MIGRATION_BASE: 21de791ca085283365ba8354a13e14856f3cc65c
         run: |
-          llvm_prefix="$(brew --prefix llvm@20)"
+          llvm_prefix="$(brew --prefix llvm)"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           base="$(git merge-base HEAD origin/main)"
           if [[ "$base" == "$(git rev-parse HEAD)" ]]; then
@@ -108,8 +108,8 @@ jobs:
       - name: Build and test without JIT
         run: |
           cmake -B build-nojit -G Ninja \
-            -DCMAKE_C_COMPILER="$(brew --prefix llvm@20)/bin/clang" \
-            -DCMAKE_CXX_COMPILER="$(brew --prefix llvm@20)/bin/clang++" \
+            -DCMAKE_C_COMPILER="$(brew --prefix llvm)/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++" \
             -DRUT_ENABLE_JIT=OFF
           cmake --build build-nojit
           ctest --test-dir build-nojit --output-on-failure --no-tests=error

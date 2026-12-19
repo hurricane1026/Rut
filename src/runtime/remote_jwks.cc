@@ -187,7 +187,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                 address[value_length.index()] = 0;
                 if (strlen(address) != value_length.to_u64()) return false;
             }
-            fields |= 256;
+            fields |= 256u;
             continue;
         }
         if (kKey.eq(lit_str("dnsRecordType"))) {
@@ -197,7 +197,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             next.dns_aaaa = type.eq(lit_str("AAAA"));
             next.dns_dual_stack = type.eq(lit_str("A+AAAA"));
             if (!next.dns_aaaa && !next.dns_dual_stack && !type.eq(lit_str("A"))) return false;
-            fields |= 8192;
+            fields |= 8192u;
             continue;
         }
         if (kKey.eq(lit_str("dnsTransport"))) {
@@ -214,7 +214,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                 next.dns_transport = DnsTransport::Https;
             else
                 return false;
-            fields |= 262144;
+            fields |= 262144u;
             continue;
         }
         if (kKey.eq(lit_str("requireNonEmptyKeys"))) {
@@ -242,55 +242,55 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         if (kKey.eq(lit_str("address"))) {
             target = next.endpoint.address;
             capacity = sizeof(next.endpoint.address);
-            fields |= 1;
+            fields |= 1u;
         } else if (kKey.eq(lit_str("serverName"))) {
             target = next.endpoint.tls.server_name;
             capacity = sizeof(next.endpoint.tls.server_name);
-            fields |= 2;
+            fields |= 2u;
         } else if (kKey.eq(lit_str("ca"))) {
             target = next.endpoint.tls.ca;
             capacity = sizeof(next.endpoint.tls.ca);
-            fields |= 4;
+            fields |= 4u;
         } else if (kKey.eq(lit_str("path"))) {
             target = next.endpoint.path;
             capacity = sizeof(next.endpoint.path);
-            fields |= 8;
+            fields |= 8u;
         } else if (kKey.eq(lit_str("dnsAddress"))) {
             target = next.dns_address;
             capacity = sizeof(next.dns_address);
-            fields |= 512;
+            fields |= 512u;
         } else if (kKey.eq(lit_str("dnsTlsServerName"))) {
             target = next.dns_tls.server_name;
             capacity = sizeof(next.dns_tls.server_name);
-            fields |= 524288;
+            fields |= 524288u;
         } else if (kKey.eq(lit_str("dnsTlsCa"))) {
             target = next.dns_tls.ca;
             capacity = sizeof(next.dns_tls.ca);
-            fields |= 1048576;
+            fields |= 1048576u;
         } else if (kKey.eq(lit_str("dnsHttpsPath"))) {
             target = next.dns_https_path;
             capacity = sizeof(next.dns_https_path);
-            fields |= 4194304;
+            fields |= 4194304u;
         } else if (kKey.eq(lit_str("discoveryPath"))) {
             target = next.discovery_path;
             capacity = sizeof(next.discovery_path);
-            fields |= 1024;
+            fields |= 1024u;
         } else if (kKey.eq(lit_str("discoveryIssuer"))) {
             target = next.discovery_issuer;
             capacity = sizeof(next.discovery_issuer);
-            fields |= 2048;
+            fields |= 2048u;
         } else if (kKey.eq(lit_str("discoveryAddress"))) {
             target = next.discovery_endpoint.address;
             capacity = sizeof(next.discovery_endpoint.address);
-            fields |= 16384;
+            fields |= 16384u;
         } else if (kKey.eq(lit_str("discoveryServerName"))) {
             target = next.discovery_endpoint.tls.server_name;
             capacity = sizeof(next.discovery_endpoint.tls.server_name);
-            fields |= 65536;
+            fields |= 65536u;
         } else if (kKey.eq(lit_str("discoveryCa"))) {
             target = next.discovery_endpoint.tls.ca;
             capacity = sizeof(next.discovery_endpoint.tls.ca);
-            fields |= 131072;
+            fields |= 131072u;
         }
         if (target) {
             if (capacity <= 0) return false;
@@ -307,19 +307,19 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             return false;
         if (kKey.eq(lit_str("port"))) {
             if (!positive_value<UINT16_MAX>(value, &next.endpoint.port)) return false;
-            fields |= 16;
+            fields |= 16u;
         } else if (kKey.eq(lit_str("dnsPort"))) {
             if (!positive_value<UINT16_MAX>(value, &next.dns_port)) return false;
-            fields |= 4096;
+            fields |= 4096u;
         } else if (kKey.eq(lit_str("dnsTlsPort"))) {
             if (!positive_value<UINT16_MAX>(value, &next.dns_tls_port)) return false;
-            fields |= 2097152;
+            fields |= 2097152u;
         } else if (kKey.eq(lit_str("dnsHttpsPort"))) {
             if (!positive_value<UINT16_MAX>(value, &next.dns_https_port)) return false;
-            fields |= 8388608;
+            fields |= 8388608u;
         } else if (kKey.eq(lit_str("discoveryPort"))) {
             if (!positive_value<UINT16_MAX>(value, &next.discovery_endpoint.port)) return false;
-            fields |= 32768;
+            fields |= 32768u;
         } else if (kKey.eq(lit_str("dnsTimeoutSeconds"))) {
             if (!positive_value<60>(value, &next.dns_timeout_seconds)) return false;
         } else if (kKey.eq(lit_str("discoveryTimeoutSeconds"))) {
@@ -330,7 +330,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             if (!positive_value<3600>(value, &next.dns_cache_seconds)) return false;
         } else if (kKey.eq(lit_str("refreshSeconds"))) {
             if (!positive_value<3600>(value, &next.refresh_seconds)) return false;
-            fields |= 32;
+            fields |= 32u;
         } else if (kKey.eq(lit_str("retrySeconds"))) {
             if (!positive_value<3600>(value, &next.retry_seconds)) return false;
         } else if (kKey.eq(lit_str("maxRetrySeconds"))) {
@@ -339,10 +339,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             if (!positive_value<3600>(value, &next.max_retry_after_seconds)) return false;
         } else if (kKey.eq(lit_str("maxAgeSeconds"))) {
             if (!positive_value<86400>(value, &next.max_age_seconds)) return false;
-            fields |= 64;
+            fields |= 64u;
         } else if (kKey.eq(lit_str("timeoutSeconds"))) {
             if (!positive_value<60>(value, &next.timeout_seconds)) return false;
-            fields |= 128;
+            fields |= 128u;
         } else
             return false;
     }
@@ -353,10 +353,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         return false;
     next.endpoint.tls.enabled = true;
     next.endpoint.allow_ipv6 = true;
-    if ((fields & 255) != 255 || !next.endpoint.valid() ||
+    if ((fields & 255u) != 255u || !next.endpoint.valid() ||
         next.max_age_seconds <= next.refresh_seconds)
         return false;
-    constexpr u32 kDiscoveryOriginMask = 16384 | 32768 | 65536 | 131072;
+    constexpr u32 kDiscoveryOriginMask = 16384u | 32768u | 65536u | 131072u;
     if (fields & kDiscoveryOriginMask) {
         constexpr decltype(fields) kRequiredDiscoveryOrigin = 16384u | 65536u | 131072u;
         if ((fields & kRequiredDiscoveryOrigin) != kRequiredDiscoveryOrigin) return false;
@@ -366,13 +366,14 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     } else {
         next.discovery_endpoint = next.endpoint;
     }
-    constexpr u32 kDnsTrustMask = 524288 | 1048576;
-    constexpr u32 kDnsHttpsMask = 4194304 | 8388608;
-    if ((fields & (256 | 512 | 4096 | 8192 | 262144 | kDnsTrustMask | 2097152 | kDnsHttpsMask)) ||
+    constexpr u32 kDnsTrustMask = 524288u | 1048576u;
+    constexpr u32 kDnsHttpsMask = 4194304u | 8388608u;
+    if ((fields &
+         (256u | 512u | 4096u | 8192u | 262144u | kDnsTrustMask | 2097152u | kDnsHttpsMask)) ||
         next.dns_cache_seconds || next.dns_timeout_seconds) {
         sockaddr_storage resolver{};
         AllowedAddressSlots allowed;
-        if (!(fields & 256) || !(fields & 512) ||
+        if (!(fields & 256u) || !(fields & 512u) ||
             !AllowedAddressSlots::try_make(next.allowed_count, &allowed) || allowed.size() == 0 ||
             !platform::ip_socket_address(next.dns_address, next.dns_port, resolver))
             return false;
@@ -403,18 +404,18 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     const bool kDnsHttps = next.dns_transport == DnsTransport::Https;
     const bool kDnsTls = next.dns_transport == DnsTransport::Tls;
     if (kDnsTls || kDnsHttps) {
-        if ((fields & kDnsTrustMask) != kDnsTrustMask || (fields & 4096)) return false;
+        if ((fields & kDnsTrustMask) != kDnsTrustMask || (fields & 4096u)) return false;
         next.dns_tls.enabled = true;
         if (!valid_upstream_tls(next.dns_tls)) return false;
     } else if (fields & kDnsTrustMask) {
         return false;
     }
-    if ((!kDnsTls && (fields & 2097152)) || (!kDnsHttps && (fields & kDnsHttpsMask))) return false;
+    if ((!kDnsTls && (fields & 2097152u)) || (!kDnsHttps && (fields & kDnsHttpsMask))) return false;
     if (kDnsHttps && !dns_https_endpoint(next).valid()) return false;
     if (next.discovery_cache_seconds > next.max_age_seconds) return false;
-    if ((fields & (1024 | 2048 | kDiscoveryOriginMask)) || next.discovery_timeout_seconds ||
+    if ((fields & (1024u | 2048u | kDiscoveryOriginMask)) || next.discovery_timeout_seconds ||
         next.conditional_discovery || next.discovery_cache_seconds) {
-        if (!(fields & 1024) || !(fields & 2048) ||
+        if (!(fields & 1024u) || !(fields & 2048u) ||
             !discovery_issuer_valid(ctext(next.discovery_issuer)))
             return false;
         if (next.discovery_separate) {
@@ -450,7 +451,7 @@ u32 JwksRetry::failure(const RemoteJwks& policy, u32 server_hint) {
     if (!kCap || !local_seconds_) {
         local_seconds_ = policy.retry_seconds;
     } else {
-        range_int<0, 1LL << 31> half;
+        range_int<0, 1ull << 31u> half;
         if (local_seconds_ > kCap / 2 || !half.try_set(local_seconds_))
             local_seconds_ = kCap;
         else
@@ -550,8 +551,9 @@ u16 read16(const u8* data) {
         PacketSlot start;
         if (!start.try_set(cursor - packet)) return false;
         const u8 count = *cursor;
+        const u32 count_bits = count;
         cursor += range_constant<1>().index();
-        if ((count & 0xc0) == 0xc0) {
+        if ((count_bits & 0xc0u) == 0xc0u) {
             if (cursor >= limit || !jumps.try_set((jumps + range_constant<1>()).value()))
                 return false;
             const auto pointer = bounded_remainder<64>(count).scaled_by<256>() + range_int{*cursor};
@@ -565,7 +567,7 @@ u16 read16(const u8* data) {
             cursor = packet + target.index();
             continue;
         }
-        if (count & 0xc0) return false;
+        if (count_bits & 0xc0u) return false;
         if (!count) {
             if (output == kOutput) return false;
             known[start.index()] = true;
@@ -700,7 +702,8 @@ bool jwks_dns_answer(Str packet,
     range_int<17, __int128_t{kJwksDnsMessageLimit} + 1> packet_size;
     if (!packet_size.try_set(packet.len.value())) return false;
     const auto* bytes = reinterpret_cast<const u8*>(packet.ptr);
-    if (memcmp(packet.ptr, query.ptr, 2) != 0 || (read16(bytes + 2) & 0xfa4f) != 0x8000 ||
+    const u32 flags = read16(bytes + 2);
+    if (memcmp(packet.ptr, query.ptr, 2) != 0 || (flags & 0xfa4fu) != 0x8000u ||
         read16(bytes + 4) != 1 || read16(bytes + 8) || read16(bytes + 10) ||
         memcmp(packet.ptr + 12, query.ptr + 12, (query_size - range_int<12, 13>{}).to_u64()) != 0)
         return false;

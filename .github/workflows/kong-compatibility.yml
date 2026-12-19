@@ -23,9 +23,9 @@ jobs:
       - name: Install build tools
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
-          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build llvm-21-dev libboost-dev ragel
+          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel
       - name: Provision immutable Kong OSS oracle
         shell: bash
         run: |
@@ -39,7 +39,7 @@ jobs:
           docker image inspect "${images[0]}" > /dev/null
       - name: Build Rut
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRUT_ENABLE_JIT=ON -DLLVM_DIR=/usr/lib/llvm-21/lib/cmake/llvm
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRUT_ENABLE_JIT=ON -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm
           cmake --build build --target rut --parallel 2
           git rev-parse HEAD > build/kong-rut-revision.txt
       - name: Compare both I/O backends

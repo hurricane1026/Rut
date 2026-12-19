@@ -168,7 +168,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             return;
         u32 rng = study_phase_rng;
         rng ^= ModularBits{rng}.shift_left<13>().bits();
-        rng ^= rng >> 17;
+        rng ^= rng >> 17u;
         rng ^= ModularBits{rng}.shift_left<5>().bits();
         study_phase_rng = rng;
         if ((rng & 63u) != 0) return;
@@ -1874,7 +1874,11 @@ private:
                                                       u8 selected_targets,
                                                       bool detached_recv_callback,
                                                       bool transfer_live_state) {
-        constexpr u8 kAllUpstreamOps = kUpstreamOpConnect | kUpstreamOpRecv | kUpstreamOpSend;
+        constexpr u32 kOpConnect = kUpstreamOpConnect;
+        constexpr u32 kOpRecv = kUpstreamOpRecv;
+        constexpr u32 kOpSend = kUpstreamOpSend;
+        constexpr u8 kAllUpstreamOps = kOpConnect | kOpRecv | kOpSend;
+        const u32 selected = selected_targets;
         const u32 previous_tombstone = c.upstream_retiring_episode;
         const bool replaceable_tombstone =
             previous_tombstone == 0 ||
@@ -1910,9 +1914,7 @@ private:
         if (c.upstream_recv_armed) actual_targets |= kUpstreamOpRecv;
         if (c.upstream_send_armed) actual_targets |= kUpstreamOpSend;
         if (actual_targets != selected_targets) return false;
-        if ((selected_targets & (kUpstreamOpConnect | kUpstreamOpSend)) != 0 &&
-            c.on_upstream_send == nullptr)
-            return false;
+        if ((selected & (kOpConnect | kOpSend)) != 0 && c.on_upstream_send == nullptr) return false;
         if ((selected_targets & kUpstreamOpRecv) != 0 && !detached_recv_callback &&
             c.on_upstream_recv == nullptr)
             return false;
@@ -1958,8 +1960,7 @@ private:
                 c.on_upstream_recv = nullptr;
             }
             if ((selected_targets & kUpstreamOpSend) != 0) c.upstream_send_armed = false;
-            if ((selected_targets & (kUpstreamOpConnect | kUpstreamOpSend)) != 0)
-                c.on_upstream_send = nullptr;
+            if ((selected & (kOpConnect | kOpSend)) != 0) c.on_upstream_send = nullptr;
         }
 
         // Publish a different current token before another backend wait can
@@ -2264,7 +2265,10 @@ public:
                                                      Http1RequestBufferDisposition disposition,
                                                      u32 request_prefix_len,
                                                      const IoEvent* consumed_terminal = nullptr) {
-        constexpr u8 kAllowed = kUpstreamOpConnect | kUpstreamOpSend | kUpstreamOpRecv;
+        constexpr u32 kOpConnect = kUpstreamOpConnect;
+        constexpr u32 kOpSend = kUpstreamOpSend;
+        constexpr u32 kOpRecv = kUpstreamOpRecv;
+        constexpr u8 kAllowed = kOpConnect | kOpSend | kOpRecv;
         const bool fixed_upload =
             response_read_deadline_profile_is_fixed_upload(c.http1_prebuilt_deadline_profile);
         const bool strict_head =
@@ -3263,7 +3267,7 @@ public:
                     fd,
                     upstream_id,
                     backend_idx,
-                    bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                    bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                     c.upstream_completed_requests))
                 ::close(fd);
             return;
@@ -3750,7 +3754,7 @@ public:
         const auto slot = range_int{c.id};
         const auto word_index = slot.template divided_by<64>();
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
-        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).value();
+        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
         if ((word & bit) != 0) return;
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         const auto next = advance_connection_count(
@@ -3764,7 +3768,7 @@ public:
         const auto slot = range_int{cid};
         const auto word_index = slot.template divided_by<64>();
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
-        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).value();
+        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
         if ((word & bit) == 0) return;
         range_int<1, __int128_t{kMaxConnectionCapacity} + 1> count;
         if (!count.try_set(recv_rearm_count)) RUT_TRAP("invalid deferred receive count");
@@ -6714,7 +6718,7 @@ public:
             !upstream->put_idle(fd,
                                 c.upstream_idx,
                                 c.upstream_backend_idx,
-                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                                bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                                 c.upstream_completed_requests))
             ::close(fd);
     }
@@ -6996,7 +7000,7 @@ public:
         const auto slot = range_int{c.id};
         const auto word_index = slot.template divided_by<64>();
         body_pump_ready_words[word_index.template to<decltype(body_pump_ready_words.size())>()] |=
-            u64{1} << bounded_remainder<64>(slot.to_u64()).value();
+            u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
         response_read_deadline_body_pump_pending = true;
     }
 
@@ -7791,7 +7795,7 @@ private:
                 range_int<0, 64> bit;
                 if (!bit.try_set(__builtin_ctzll(ready))) RUT_TRAP("invalid ready bitmap lane");
                 const auto id = (word_index.scaled_by<64>() + bit).to<decltype(Connection::id)>();
-                const u64 bit_mask = u64{1} << bit.value();
+                const u64 bit_mask = u64{1} << bit.to_u64();
                 body_pump_ready_words.data()[word_index.index()] &= ~bit_mask;
                 // Exclude this lane and all earlier lanes without shifting by 64.
                 remaining_mask = ~(bit_mask | (ModularBits{bit_mask} - ModularBits{u64{1}}).bits());
@@ -7991,7 +7995,7 @@ public:
                     fd,
                     c.idle_return_uid,
                     c.idle_return_bidx,
-                    bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                    bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                     completed))
                 ::close(fd);
             // A request boundary parked behind this drain (defer_http1_request_boundary)
@@ -8348,7 +8352,7 @@ public:
                     fd,
                     c.idle_return_uid,
                     c.idle_return_bidx,
-                    bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                    bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                     completed))
                 ::close(fd);
         }
@@ -8963,7 +8967,7 @@ public:
                     const bool matching_generation =
                         (ev.result >= 0
                              ? range_int{ev.result}.value()
-                             : (range_int{ev.result} + range_constant<1LL << 32>()).value()) ==
+                             : (range_int{ev.result} + range_constant<u64{1} << 32u>()).value()) ==
                         range_int{c.yield_timer_gen}.value();
                     const bool was_yield_armed = c.yield_armed;
                     if (matching_generation) {

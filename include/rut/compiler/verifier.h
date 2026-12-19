@@ -596,20 +596,20 @@ struct VerifyRuntimeProtocolModel {
 constexpr u8 verify_yield_default_arm_mask(u8 kind, u32 payload) {
     switch (static_cast<jit::YieldKind>(kind)) {
         case jit::YieldKind::Timer:
-            return 1u << 0;
+            return 1u << 0u;
         case jit::YieldKind::Any:
-            return payload != 0 ? range_constant<(1u << 1) | (1u << 0)>().to<u8>()
-                                : range_constant<1u << 1>().to<u8>();
+            return payload != 0 ? range_constant<(1u << 1u) | (1u << 0u)>().to<u8>()
+                                : range_constant<1u << 1u>().to<u8>();
         case jit::YieldKind::Recv:
-            return 1u << 1;
+            return 1u << 1u;
         case jit::YieldKind::Send:
-            return 1u << 2;
+            return 1u << 2u;
         case jit::YieldKind::UpstreamConnect:
-            return 1u << 3;
+            return 1u << 3u;
         case jit::YieldKind::UpstreamRecv:
-            return 1u << 4;
+            return 1u << 4u;
         case jit::YieldKind::UpstreamSend:
-            return 1u << 5;
+            return 1u << 5u;
         case jit::YieldKind::HttpGet:
         case jit::YieldKind::HttpPost:
         case jit::YieldKind::Forward:
@@ -623,17 +623,17 @@ constexpr u8 verify_runtime_pending_op_arm_mask(VerifyRuntimePendingOp op) {
         case VerifyRuntimePendingOp::None:
             return 0;
         case VerifyRuntimePendingOp::Timer:
-            return 1u << 0;
+            return 1u << 0u;
         case VerifyRuntimePendingOp::DownstreamRecv:
-            return 1u << 1;
+            return 1u << 1u;
         case VerifyRuntimePendingOp::DownstreamSend:
-            return 1u << 2;
+            return 1u << 2u;
         case VerifyRuntimePendingOp::UpstreamConnect:
-            return 1u << 3;
+            return 1u << 3u;
         case VerifyRuntimePendingOp::UpstreamRecv:
-            return 1u << 4;
+            return 1u << 4u;
         case VerifyRuntimePendingOp::UpstreamSend:
-            return 1u << 5;
+            return 1u << 5u;
     }
     return 0;
 }
@@ -643,15 +643,15 @@ inline u8 verify_runtime_callback_slot_mask(VerifyRuntimeCallbackSlot slot) {
         case VerifyRuntimeCallbackSlot::None:
             return 0;
         case VerifyRuntimeCallbackSlot::HandlerTimer:
-            return 1u << 0;
+            return 1u << 0u;
         case VerifyRuntimeCallbackSlot::DownstreamRecv:
-            return 1u << 1;
+            return 1u << 1u;
         case VerifyRuntimeCallbackSlot::DownstreamSend:
-            return 1u << 2;
+            return 1u << 2u;
         case VerifyRuntimeCallbackSlot::UpstreamRecv:
-            return 1u << 3;
+            return 1u << 3u;
         case VerifyRuntimeCallbackSlot::UpstreamSend:
-            return 1u << 4;
+            return 1u << 4u;
     }
     return 0;
 }
@@ -833,19 +833,25 @@ inline bool verify_valid_block_target(const Function& fn, BlockId target) {
     return target != kNoBlock && target.id < fn.block_count;
 }
 
+[[nodiscard]] constexpr u64 verify_unsigned_bits(i64 value) {
+    if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
+    const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
+    return (u64{1} << 63u) | offset.to_u64();
+}
+
 inline u8 verify_yield_timer_kind(const Instruction& inst) {
-    const i64 packed = inst.imm.i64_val;
+    const u64 packed = verify_unsigned_bits(inst.imm.i64_val);
     range_int<0, 256> kind_byte;
-    if (!kind_byte.try_set((packed >> 48) & 0xff)) return 0;
+    if (!kind_byte.try_set((packed >> 48u) & 0xffu)) return 0;
     u8 kind = kind_byte.to<u8>();
     if (kind == 0) kind = std::to_underlying(jit::YieldKind::Timer);
     return kind;
 }
 
 inline u16 verify_yield_timer_next_state(const Instruction& inst) {
-    const i64 packed = inst.imm.i64_val;
+    const u64 packed = verify_unsigned_bits(inst.imm.i64_val);
     range_int<0, 65536> state;
-    if (!state.try_set((packed >> 32) & 0xffff)) return 0;
+    if (!state.try_set((packed >> 32u) & 0xffffu)) return 0;
     return state.to<u16>();
 }
 
@@ -1092,7 +1098,8 @@ inline bool build_verify_handler_automaton(const Function* fn, VerifyHandlerAuto
             node.kind = VerifyHandlerNodeKind::Yield;
             node.yield_kind = verify_yield_timer_kind(term);
             range_int<0, __int128_t{UINT32_MAX} + 1> payload;
-            if (!payload.try_set(term.imm.i64_val & 0xffffffffLL)) return false;
+            if (!payload.try_set(verify_unsigned_bits(term.imm.i64_val) & 0xffffffffull))
+                return false;
             node.yield_payload = payload.to<decltype(node.yield_payload)>();
             node.next_state = verify_yield_timer_next_state(term);
             if (node.next_state != 0 && node.next_state <= fn->yield_count &&

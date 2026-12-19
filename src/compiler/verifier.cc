@@ -24,11 +24,11 @@ namespace {
 [[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
     if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
     const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
-    return (u64{1} << 63) | offset.to_u64();
+    return (u64{1} << 63u) | offset.to_u64();
 }
 
 [[nodiscard]] constexpr unsigned low32_bits(i64 value) {
-    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+    return bounded_remainder<(u64{1} << 32u)>(unsigned_bits(value)).to<unsigned>();
 }
 
 }  // namespace
@@ -106,11 +106,11 @@ namespace {
     }
     range_int<0, kI64ExclusiveEnd> checked_bits;
     if (!checked_bits.try_set(inst.imm.i64_val)) return false;
-    if (checked_bits.divided_by<(1LL << 48)>().value() != 0) return false;
+    if (checked_bits.divided_by<0x1000000000000LL>().value() != 0) return false;
     const u64 bits = checked_bits.to_u64();
     const i64 timer_ms = bounded_remainder<0x1000000u>(bits).value();
     const i64 timer_arm =
-        bounded_remainder<0x100u>(checked_bits.divided_by<(1LL << 24)>().to_u64()).value();
+        bounded_remainder<0x100u>(checked_bits.divided_by<0x1000000LL>().to_u64()).value();
     if (inst.operand_count == 6) return timer_ms == 0 && timer_arm == 0xff;
     return timer_ms >= 1 && timer_ms <= 60000 && timer_arm <= 1;
 }
@@ -206,7 +206,7 @@ namespace {
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term->imm.i64_val)) return true;
                 const auto decoded_state =
-                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<0x100000000LL>().to_u64());
                 range_int<1, Function::kMaxResumeBlocks> state;
                 if (!state.try_set(decoded_state.value()) || state > fn.yield_count) return true;
                 if (!successors.push({state.at(fn.resume_blocks)})) return true;
@@ -266,7 +266,7 @@ namespace {
     if (!fn.has_explicit_resume_blocks || next_state >= Function::kMaxResumeBlocks) return false;
     const i64 resume_id = fn.resume_blocks[next_state];
     if (resume_id >= range_int{fn.block_count}.value() || !fn.blocks[resume_id].insts) return false;
-    i64 seen_fields = 0;
+    u32 seen_fields = 0;
     bool more_blocks = true;
     for (verifier_detail::NodeIndex bi; more_blocks && bi < fn.block_count;
          more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
@@ -284,13 +284,13 @@ namespace {
                     continue;
                 if (bi != resume_id || ii >= 3 || inst.op != Opcode::StructField || oi != 0)
                     return false;
-                i64 bit = 0;
+                u32 bit = 0;
                 if (inst.imm.struct_ref.name.eq(lit_str("outcome")))
-                    bit = 1;
+                    bit = 1u;
                 else if (inst.imm.struct_ref.name.eq(lit_str("winner")))
-                    bit = 2;
+                    bit = 2u;
                 else if (inst.imm.struct_ref.name.eq(lit_str("reply")))
-                    bit = 4;
+                    bit = 4u;
                 else
                     return false;
                 if (seen_fields & bit) return false;
@@ -348,7 +348,7 @@ namespace {
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term.imm.i64_val)) return false;
                 const auto decoded_state =
-                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<0x100000000LL>().to_u64());
                 range_int<1, Function::kMaxResumeBlocks> state;
                 if (!state.try_set(decoded_state.value()) || state > fn.yield_count) return false;
                 raw_target = state.at(fn.resume_blocks);
@@ -645,7 +645,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                                        last_index,
                                        0);
                 const u16 next_state =
-                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64())
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<0x100000000LL>().to_u64())
                         .to<u16>();
                 if (next_state == 0 || next_state > fn->yield_count ||
                     seen_yield_next_state[next_state])

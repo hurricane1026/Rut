@@ -106,20 +106,20 @@ bool EcP256PublicKey::load_es256_jwk(Str jwk) {
         const Str kName{document.scratch, writer.len};
         if (kName.eq(lit_str("kty"))) {
             if (!jwk_string(document, node, lit_str("EC"))) return false;
-            required |= 1;
+            required |= 1u;
         } else if (kName.eq(lit_str("alg"))) {
             if (!jwk_string(document, node, lit_str("ES256"))) return false;
-            required |= 2;
+            required |= 2u;
         } else if (kName.eq(lit_str("crv"))) {
             if (!jwk_string(document, node, lit_str("P-256"))) return false;
-            required |= 4;
+            required |= 4u;
         } else if (kName.eq(lit_str("x")) || kName.eq(lit_str("y"))) {
             const bool kIsX = kName.eq(lit_str("x"));
             json::Writer value{document.other};
             if (!document.string(node, value) ||
                 !coordinate({document.other, value.len}, kIsX ? x : y))
                 return false;
-            required |= kIsX ? 8 : 16;
+            required |= kIsX ? 8u : 16u;
         } else if (kName.eq(lit_str("use"))) {
             if (!jwk_string(document, node, lit_str("sig"))) return false;
         } else if (kName.eq(lit_str("key_ops"))) {

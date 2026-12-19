@@ -79,9 +79,9 @@ using Http2WireFrameLength = u32;  // RUT_32BIT: PROTOCOL 24-bit wire field.
 using Http2WireStreamId = u32;     // RUT_32BIT: PROTOCOL HTTP/2 stream identifier field.
 
 struct Http2FrameHeader {
-    range_int<0, 1LL << 24> length;  // 24-bit payload length (excludes frame header)
-    Http2WireStreamId stream_id;     // 31-bit; reserved bit always masked off
-    u8 type;                         // Http2FrameType (kept as u8 — unknown types are valid)
+    range_int<0, u64{1} << 24u> length;  // 24-bit payload length (excludes frame header)
+    Http2WireStreamId stream_id;         // 31-bit; reserved bit always masked off
+    u8 type;                             // Http2FrameType (kept as u8 — unknown types are valid)
     u8 flags;
 };
 

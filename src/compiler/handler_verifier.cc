@@ -9,7 +9,7 @@ namespace rut::rir {
 namespace {
 
 constexpr i64 kMaxNodes = VerifyHandlerAutomaton::kMaxNodes;
-constexpr i64 kMaxPeerActions = 1LL << 20;
+constexpr i64 kMaxPeerActions = 1u << 20u;
 constexpr i64 kMaxActions = kMaxPeerActions + kMaxNodes * 4;
 using NodeCount = range_int<0, kMaxNodes + 1>;
 using NodeIndex = range_int<0, kMaxNodes>;
@@ -197,7 +197,8 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
             for (range_int<0, 2> arm; validate_arms && arm < binding.arm_count;
                  validate_arms = arm.try_set((arm + range_constant<1>()).value())) {
                 const auto kMask = arm.at(binding.arms).arm_mask;
-                if (!kMask || (kMask & (kMask - 1)) || (covered & kMask))
+                const u32 mask_bits = kMask;
+                if (!mask_bits || (mask_bits & (mask_bits - 1u)) || (covered & kMask))
                     return verify_fail(summary,
                                        VerifyIssueCode::ConcurrentProtocolFailure,
                                        function_index,
@@ -205,7 +206,8 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
                 covered |= kMask;
             }
         } else {
-            if (node.wait_arm_mask & (node.wait_arm_mask - 1))
+            const u32 wait_mask_bits = node.wait_arm_mask;
+            if (__builtin_popcount(wait_mask_bits) > 1)
                 return verify_fail(summary,
                                    VerifyIssueCode::ConcurrentProtocolFailure,
                                    function_index,

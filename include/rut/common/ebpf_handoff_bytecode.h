@@ -53,10 +53,10 @@ constexpr u32 kHandoffPending = 0x40000000u;
 constexpr u32 kHandoffBudgetMask = 0x3fffffffu;
 static_assert(kHandoffOwned >= 0x80000000u && (~kHandoffBudgetMask) >= 0x80000000u);
 constexpr int kHandoffOwnedImm =
-    (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31>(kHandoffOwned))
+    (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31u>(kHandoffOwned))
         .to<int>();
 constexpr int kHandoffNotBudgetImm =
-    (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31>(~kHandoffBudgetMask))
+    (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31u>(~kHandoffBudgetMask))
         .to<int>();
 inline u32 handoff_budget(u64 control) {
     return bounded_remainder<u64{kHandoffBudgetMask} + 1>(control >> 32u).to<unsigned>();

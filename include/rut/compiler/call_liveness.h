@@ -79,7 +79,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
         if (!compact.try_set(indices[value])) return;
         const auto kOffset = compact - range_int<1, 2>{};
         const auto kWord = kOffset.divided_by<64>();
-        bits[kWord.index()] |= u64(1) << bounded_remainder<64>(kOffset.to_u64()).value();
+        bits[kWord.index()] |= u64{1} << bounded_remainder<64>(kOffset.to_u64()).to_u64();
     };
     for (u32 b = 0; b < fn.block_count; ++b) {
         const auto kBlockOffset = range_int{b} * kWordCount;
@@ -98,7 +98,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                         const auto kOffset = compact - range_int<1, 2>{};
                         const auto kWord = kOffset.divided_by<64>();
                         if (!(defined[kWord.index()] &
-                              (u64(1) << bounded_remainder<64>(kOffset.to_u64()).value())))
+                              (u64{1} << bounded_remainder<64>(kOffset.to_u64()).to_u64())))
                             set(used, id.id);
                     }
                 }
@@ -132,7 +132,7 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term->imm.i64_val)) return false;
                 const auto decoded_state =
-                    bounded_remainder<0x10000u>(checked_imm.divided_by<(1LL << 32)>().to_u64());
+                    bounded_remainder<0x10000u>(checked_imm.divided_by<0x1'0000'0000LL>().to_u64());
                 range_int<1, Function::kMaxResumeBlocks> next_state;
                 if (!next_state.try_set(decoded_state.value()) || next_state > fn.yield_count)
                     return false;
@@ -191,7 +191,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 if (!compact.try_set(indices[inst.result.id])) return false;
                 const auto kOffset = compact - range_int<1, 2>{};
                 const auto kWord = kOffset.divided_by<64>();
-                live[kWord.index()] &= ~(u64(1) << bounded_remainder<64>(kOffset.to_u64()).value());
+                live[kWord.index()] &=
+                    ~(u64{1} << bounded_remainder<64>(kOffset.to_u64()).to_u64());
             }
             if (inst.op != Opcode::Phi)
                 for (u32 o = 0; o < inst.operand_count; ++o) set(live, inst.operand(o).id);
@@ -203,7 +204,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     const auto slot = value.min(range_constant<kCallLivenessMaxValueCount - 1>());
                     const auto kWord = slot.divided_by<kCallLivenessWordBits>();
                     if (live[kWord.index()] &
-                        (u64(1) << bounded_remainder<kCallLivenessWordBits>(slot.to_u64()).value()))
+                        (u64{1}
+                         << bounded_remainder<kCallLivenessWordBits>(slot.to_u64()).to_u64()))
                         saved[candidates[slot.index()]] = 1;
                     value = slot + range_constant<1>();
                 }

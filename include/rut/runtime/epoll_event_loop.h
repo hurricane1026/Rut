@@ -637,7 +637,7 @@ public:
             !upstream->put_idle(fd,
                                 upstream_id,
                                 backend_idx,
-                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                                bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                                 c.upstream_completed_requests))
             ::close(fd);
         return true;
@@ -1431,7 +1431,7 @@ public:
                 // never get another request to trigger take_idle's probe.
                 if (upstream)
                     upstream->sweep(
-                        bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                        bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                         keepalive_timeout);
                 if (draining_.load(std::memory_order_acquire)) {
                     u64 start = drain_start_.load(std::memory_order_relaxed);

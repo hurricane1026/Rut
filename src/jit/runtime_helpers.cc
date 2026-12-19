@@ -651,7 +651,7 @@ extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
                                       amount,
                                       timeout);
     if (reply.status == NetReply::kPending)
-        return (range_int{reply.retry_ms}.to_u64() << 32) | 0x80000000u;
+        return (range_int{reply.retry_ms}.to_u64() << 32u) | 0x80000000u;
     if (reply.status != 0) return 0;
     *scalar = reply.scalar;
     if (reply.length) {
@@ -714,7 +714,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
         if (http_call_policy({policy, policy_len}, endpoint))
             reply = http_call_for_request(connection, endpoint, {request, request_len}, timeout);
     }
-    if (reply.status == INT32_MIN) return (range_int{reply.retry_ms}.to_u64() << 32) | 0x80000000u;
+    if (reply.status == INT32_MIN) return (range_int{reply.retry_ms}.to_u64() << 32u) | 0x80000000u;
     Str result{reply.document, reply.length};
     if (reply.status != 0) {
         result = reply.status == -2 ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"timeout\"}")
@@ -753,7 +753,7 @@ struct JwtTokenScratch {
 [[nodiscard]] static u64 pack_jwt_sign_pending_retry(i64 retry_ms) {
     range_int<1, JwtRs256IssueRequest::kMaxTimeoutMs + 1> bounded;
     if (!bounded.try_set(retry_ms)) bounded = range_constant<1>();
-    return bounded.scaled_by<(1LL << 32)>().to_u64() | 0x80000000u;
+    return bounded.scaled_by<(1ULL << 32u)>().to_u64() | 0x80000000u;
 }
 [[nodiscard]] static u64 jwt_sign_call(bool reissue,
                                        ConnectionBase* connection,
@@ -901,7 +901,7 @@ static void store_http_race_scalars(const HttpRaceReply& race,
 [[nodiscard]] static u64 pack_http_race_pending_retry(i64 retry_ms) {
     range_int<1, HttpCallWorker::kMaxTimeoutMs + 1> bounded;
     if (!bounded.try_set(retry_ms)) bounded = range_constant<1>();
-    return bounded.scaled_by<(1LL << 32)>().to_u64() | 0x80000000u;
+    return bounded.scaled_by<(1ULL << 32u)>().to_u64() | 0x80000000u;
 }
 
 extern "C" [[nodiscard]] u64 rut_helper_http_race_two(ConnectionBase* connection,
@@ -1065,7 +1065,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
                                  {reinterpret_cast<const char*>(kTarget), cursor - kTarget},
                                  timeout_ms);
     if (kReply.status == INT32_MIN)
-        return (range_int{kReply.retry_ms}.to_u64() << 32) | 0x80000000u;
+        return (range_int{kReply.retry_ms}.to_u64() << 32u) | 0x80000000u;
     if (kReply.status == 1) {
         range_int<1, sizeof(policy.identity_header)> name_length;
         if (!name_length.try_set(strnlen(policy.identity_header, sizeof(policy.identity_header))))
@@ -1108,7 +1108,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
         return 0;
     const auto kReply = verify_password_for_request(connection, password, kRecordView, timeout_ms);
     if (kReply.status == PasswordRequestStatus::Pending)
-        return (range_int{kReply.retry_ms}.to_u64() << 32) | 0x80000000u;
+        return (range_int{kReply.retry_ms}.to_u64() << 32u) | 0x80000000u;
     if (kReply.status == PasswordRequestStatus::Matched) return 1;
     if (kReply.status == PasswordRequestStatus::Rejected) return 0;
     if (kReply.status == PasswordRequestStatus::TimedOut) return 0xfffffffeu;
@@ -1296,13 +1296,13 @@ void rut_helper_req_set_hash(void* conn,
 
 u32 rut_helper_req_set_load_balance(void* conn, u32 encoded) {
     if (!conn)
-        return (encoded & 255) == std::to_underlying(LoadBalancePolicy::ConsistentHash) ? 503 : 0;
+        return (encoded & 255u) == std::to_underlying(LoadBalancePolicy::ConsistentHash) ? 503 : 0;
     auto& spec = static_cast<ConnectionBase*>(conn)->forward_load_balance;
-    const auto policy = static_cast<LoadBalancePolicy>(encoded & 255);
+    const auto policy = LoadBalancePolicy{bounded_remainder<256>(encoded).to<u8>()};
     if (policy != LoadBalancePolicy::ConsistentHash) spec = {};
-    spec.site = bounded_remainder<65536>(encoded >> 8).to<u16>();
+    spec.site = bounded_remainder<65536>(encoded >> 8u).to<u16>();
     spec.policy = policy;
-    if ((encoded >> 8) > kMaxForwardSites || !forward_load_balance_valid(spec)) {
+    if ((encoded >> 8u) > kMaxForwardSites || !forward_load_balance_valid(spec)) {
         spec = {0, LoadBalancePolicy::Invalid};
         return 503;
     }
@@ -1341,7 +1341,7 @@ static void record_req_header(
     auto& o = index.at(c->req_header_overrides);
     o.name = Str{name, nlen};
     o.value = Str{val, vlen};
-    const auto bit = bounded_remainder<65536>(1u << index.index()).to<u16>();
+    const auto bit = bounded_remainder<65536>(1u << index.to_u64()).to<u16>();
     const auto clear_mask = (~ModularBits<u16>{bit}).bits();
     c->req_header_remove_mask &= clear_mask;
     if (append)
@@ -3064,11 +3064,11 @@ struct RegexScratchCache {
     RegexScratchCache* prev = nullptr;
     pthread_mutex_t mutex = {};
 
-    using SlotCount = range_int<0, (1LL << 30) + 1>;
-    using SlotCapacity = range_int<32, (1LL << 30) + 1>;
-    using IndexCount = range_int<0, (1LL << 31) + 1>;
-    using IndexCapacity = range_int<64, (1LL << 31) + 1>;
-    using IndexPosition = range_int<0, 1LL << 31>;
+    using SlotCount = range_int<0, (1ULL << 30u) + 1>;
+    using SlotCapacity = range_int<32, (1ULL << 30u) + 1>;
+    using IndexCount = range_int<0, (1ULL << 31u) + 1>;
+    using IndexCapacity = range_int<64, (1ULL << 31u) + 1>;
+    using IndexPosition = range_int<0, 1ULL << 31u>;
 
     [[nodiscard]] IndexCapacity checked_index_capacity() const {
         IndexCapacity capacity;
@@ -3218,7 +3218,7 @@ struct RegexScratchCache {
         if (idx >= count) return;
         const auto current = checked_count();
         const auto remaining = current.max(range_constant<1>()) - range_constant<1>();
-        range_int<0, 1LL << 30> position;
+        range_int<0, 1ULL << 30u> position;
         if (!position.try_set(idx)) RUT_TRAP("regex scratch slot exceeds capacity");
         const u64 generation = slots[position.index()].generation;
         if (slots[position.index()].scratch) hs_free_scratch(slots[position.index()].scratch);
@@ -3243,7 +3243,7 @@ struct RegexScratchCache {
         if (hs_alloc_scratch(handle->db, &scratch) != HS_SUCCESS || !scratch) return nullptr;
         const auto current = checked_count();
         constexpr auto one = range_constant<1>();
-        range_int<0, 1LL << 30> position;
+        range_int<0, 1ULL << 30u> position;
         if (!position.try_set(current.value()) ||
             !reserve((position + one).to<decltype(count)>())) {
             hs_free_scratch(scratch);
@@ -3905,7 +3905,7 @@ namespace {
             if (written >= capacity.value()) return false;
             if (!output_slot.try_set(written.value()))
                 RUT_TRAP("Base64URL output cursor invariant violated");
-            const u8 byte = bounded_remainder<256>(acc >> bits.value()).to<u8>();
+            const u8 byte = bounded_remainder<256>(acc >> bits.to_u64()).to<u8>();
             __builtin_memcpy(out + output_slot.index(), &byte, 1);
             written = output_slot + range_constant<1>();
             *out_len = written.value();
@@ -3916,7 +3916,7 @@ namespace {
             RUT_TRAP("Base64URL input length invariant violated");
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
-    if (bits != 0 && (acc & ((1u << bits.value()) - 1u)) != 0) return false;
+    if (bits != 0 && (acc & ((1u << bits.to_u64()) - 1u)) != 0) return false;
     return true;
 }
 
@@ -4767,7 +4767,7 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
         hash ^= byte_value(data[i]);
         hash = (ModularBits{hash} * ModularBits{Fnv32Bits{16777619u}}).bits();
     }
-    constexpr u64 kSignBit = u64{1} << 31;
+    constexpr u64 kSignBit = u64{1} << 31u;
     const auto low = bounded_remainder<kSignBit>(hash);
     return hash < kSignBit ? low.template to<rut::JitFnv32>()
                            : (range_int<INT32_MIN, 0>{} + low).template to<rut::JitFnv32>();

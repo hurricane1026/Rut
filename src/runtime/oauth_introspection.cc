@@ -170,9 +170,10 @@ void form_value(Str value, json::Writer& form) {
         if (unreserved(kByte)) {
             form.put(value.ptr[i]);
         } else {
+            const u32 kCode = kByte;
             form.put('%');
-            form.put(kHex[kByte >> 4]);
-            form.put(kHex[kByte & 15]);
+            form.put(kHex[kCode >> 4u]);
+            form.put(kHex[kCode & 15u]);
         }
     }
 }
@@ -253,9 +254,10 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
             } else if (kByte == ' ') {
                 form.put('+');
             } else {
+                const u32 kCode = kByte;
                 form.put('%');
-                form.put(kHex[kByte >> 4]);
-                form.put(kHex[kByte & 15]);
+                form.put(kHex[kCode >> 4u]);
+                form.put(kHex[kCode & 15u]);
             }
         }
     };

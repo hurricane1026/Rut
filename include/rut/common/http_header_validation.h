@@ -30,7 +30,7 @@ inline bool is_http_tchar(u8 c) {
     const auto byte = range_int{c};
     const auto word = byte.divided_by<64>();
     const auto bit = bounded_remainder<64>(byte.to_u64());
-    return ((word.at(kTokenBits) >> bit.value()) & 1u) != 0;
+    return ((word.at(kTokenBits) >> bit.to_u64()) & 1u) != 0;
 }
 
 // Case-insensitive ASCII compare — returns true iff the two byte

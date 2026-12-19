@@ -215,7 +215,7 @@ u64 EpollBackend::encode_data(u32 conn_id, IoEventType type, u32 upstream_episod
 }
 
 bool EpollBackend::decode_data(u64 data, u32& conn_id, IoEventType& type, u32& upstream_episode) {
-    type = static_cast<IoEventType>(data & 0xFF);
+    type = IoEventType{bounded_remainder<256>(data).to<u8>()};
     upstream_episode = 0;
     if (io_event_uses_upstream_episode(type)) {
         UpstreamEventToken token;
@@ -900,7 +900,10 @@ bool EpollBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) 
 
     // One immediate/error completion is the only synchronous result this
     // producer can append; partial/EAGAIN uses epoll and consumes no slot.
-    const int send_flags = MSG_NOSIGNAL | (more_follows ? MSG_MORE : 0);
+    constexpr int kSendFlagsMore = range_constant<range_constant<MSG_NOSIGNAL>().to_u64() |
+                                                  range_constant<MSG_MORE>().to_u64()>()
+                                       .to<int>();
+    const int send_flags = more_follows ? kSendFlagsMore : MSG_NOSIGNAL;
     ssize_t nw = send(fd, buf, len, send_flags);
 
     if (nw == bytes.to<ssize_t>()) {
@@ -1775,9 +1778,14 @@ void EpollBackend::cancel_accept() {
                         ss.remaining = 0;
                         break;
                     }
-                    int send_flags = MSG_NOSIGNAL;
-                    if (ss.msg_flags == range_constant<MSG_MORE>().to<decltype(ss.msg_flags)>())
-                        send_flags |= MSG_MORE;
+                    constexpr int kSendFlagsMore =
+                        range_constant<range_constant<MSG_NOSIGNAL>().to_u64() |
+                                       range_constant<MSG_MORE>().to_u64()>()
+                            .to<int>();
+                    const int send_flags =
+                        ss.msg_flags == range_constant<MSG_MORE>().to<decltype(ss.msg_flags)>()
+                            ? kSendFlagsMore
+                            : MSG_NOSIGNAL;
                     ssize_t nw;
                     do {
                         nw = send(ss.fd, ss.src.data() + start.index(), ss.remaining, send_flags);

@@ -79,7 +79,9 @@ WsDeflateStatus inflate_bytes(
         if (kAtLimit && produced != 0) return WsDeflateStatus::Limit;
         if (produced > remaining) return WsDeflateStatus::Error;
         codec.decoded = (decoded + range_int{produced}).value();
-        boundary = (stream.data_type & 128) != 0 && (stream.data_type & 63) == 0;
+        range_int<0, __int128_t{INT32_MAX} + 1> data_type;
+        boundary = data_type.try_set(stream.data_type) && (data_type.to_u64() & 128u) != 0 &&
+                   (data_type.to_u64() & 63u) == 0;
         if (kStatus == Z_STREAM_END) {
             // RFC 7692 permits BFINAL=1 followed by further blocks. Keep the
             // received history while resetting the raw stream's framing state.

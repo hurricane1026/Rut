@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
+include(CheckCXXCompilerFlag)
 include(CheckIPOSupported)
 
 project(rut
@@ -22,6 +23,12 @@ endif()
 # Core compiler flags per DESIGN.md: no exceptions, no RTTI, no C++ stdlib
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Wswitch-enum")
+# Clang 23 warns on __COUNTER__ under -Wpedantic as a C2y extension; core/expected.h
+# uses __COUNTER__ in TRY/TRY_VOID for unique macro temporaries.
+check_cxx_compiler_flag(-Wno-c2y-extensions RUT_HAS_NO_C2Y_EXTENSIONS)
+if(RUT_HAS_NO_C2Y_EXTENSIONS)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-c2y-extensions")
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wconsumed -Werror=consumed")
 endif()

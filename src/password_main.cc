@@ -260,7 +260,7 @@ struct Directory {
         struct stat st{};
         // Publication uses directory-relative names. Require a parent controlled
         // by this administrative user, without group/other rename access.
-        return fstat(fd, &st) == 0 && st.st_uid == geteuid() && (st.st_mode & 0022) == 0;
+        return fstat(fd, &st) == 0 && st.st_uid == geteuid() && (st.st_mode & 0022u) == 0;
     }
     ~Directory() {
         if (fd >= 0) close(fd);

@@ -14,7 +14,7 @@ using HexDigit = range_int<0, 16>;
         return true;
     }
     range_int<0, 6> letter;
-    if (!letter.try_set((range_int{c | 0x20} - range_int<'a', 'a' + 1>{}).value())) return false;
+    if (!letter.try_set((range_int{c | 0x20u} - range_int<'a', 'a' + 1>{}).value())) return false;
     *out = letter + range_int<10, 11>{};
     return true;
 }

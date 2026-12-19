@@ -11,7 +11,7 @@ namespace rut {
         *out = negative ? (range_constant<0>() - value).value() : value.value();
         return true;
     }
-    if (!negative || magnitude != (u64{1} << 63)) return false;
+    if (!negative || magnitude != (u64{1} << 63u)) return false;
     *out = INT64_MIN;
     return true;
 }

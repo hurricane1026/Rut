@@ -529,7 +529,7 @@ def test_kqueue_uaf_gate(plugin, clang):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('plugin', type=Path)
-    parser.add_argument('--clang', default='clang-22')
+    parser.add_argument('--clang', default='clang-23')
     args = parser.parse_args()
     plugin = args.plugin.resolve()
     with tempfile.TemporaryDirectory(prefix='rut-uaf-pointer-gate-') as tmp:

@@ -63,7 +63,13 @@ def main():
     units = [p for p in units if p.is_relative_to(ROOT / 'src/runtime') and p.suffix != '.c']
     if not units:
         raise SystemExit('no runtime C++ sources in compile_commands.json')
-    subprocess.run([tool, '-p', str(build), *units], check=True)
+    extra_args = []
+    compiler = next((e['command'].split()[0] for e in entries if e.get('command')), None)
+    if compiler:
+        res = subprocess.run([compiler, '-print-resource-dir'], capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout.strip():
+            extra_args = [f'--extra-arg=-resource-dir={res.stdout.strip()}']
+    subprocess.run([tool, '-p', str(build), *extra_args, *units], check=True)
     print(f'{len(CASES)} iterator fixtures and {len(units)} runtime translation units passed')
 
 

@@ -243,8 +243,8 @@ enum class Http1RequestBufferDisposition : u8 {
     ExistingPipeline,
 };
 
-static constexpr u8 kHttp1WaitHeaderSend = 1u << 0;
-static constexpr u8 kHttp1WaitUpstreamRetirement = 1u << 1;
+static constexpr u8 kHttp1WaitHeaderSend = 1u << 0u;
+static constexpr u8 kHttp1WaitUpstreamRetirement = 1u << 1u;
 
 enum class RawRequestTargetWitnessState : u8 {
     Neutral,
@@ -2248,7 +2248,7 @@ struct ConnectionBase {
     // Nonzero while TLS overflow classification is deferred; also records the
     // copied prefix length. The high bit marks deferred classification.
     u32 tls_recv_overflow_prefix_len;
-    static constexpr u32 kTlsOverflowResumeBit = 1u << 31;
+    static constexpr u64 kTlsOverflowResumeBit = 1ull << 31u;
     bool tls_recv_overflow_resume_pending() const {
         return (tls_recv_overflow_prefix_len & kTlsOverflowResumeBit) != 0;
     }

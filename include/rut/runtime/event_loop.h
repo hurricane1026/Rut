@@ -1094,7 +1094,7 @@ public:
                         if (entry.shard >= 0 && range_int{entry.shard} != shard.value()) continue;
                         const auto admission = shard.at(timer_dispatch->targets).stage(message);
                         if (admission == BackgroundTimerDispatch::Admission::Queued)
-                            recipients |= u64{1} << shard.value();
+                            recipients |= u64{1} << shard.to_u64();
                         else if (admission == BackgroundTimerDispatch::Admission::Coalesced)
                             record_background_timer(BackgroundTimerEvent::Coalesced);
                         else if (admission == BackgroundTimerDispatch::Admission::Full)
@@ -1112,7 +1112,7 @@ public:
             range_int<0, kMaxShards> shard;
             if (!shard.try_set(__builtin_ctzll(recipients)))
                 RUT_TRAP("timer recipient exceeds mask");
-            recipients &= ~(u64{1} << shard.value());
+            recipients &= ~(u64{1} << shard.to_u64());
             shard.at(timer_dispatch->targets).flush();
         }
     }

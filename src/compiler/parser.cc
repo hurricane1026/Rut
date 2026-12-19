@@ -240,12 +240,12 @@ struct Parser {
         return expect(type);
     }
 
-    using ByteSizeMultiplier = range_int<0, (1LL << 30) + 1>;
+    using ByteSizeMultiplier = range_int<0, 0x40000000LL + 1>;
     [[nodiscard]] static ByteSizeMultiplier byte_size_multiplier(Str unit) {
         if (unit.eq(lit_str("b"))) return range_constant<1>();
         if (unit.eq(lit_str("kb"))) return range_constant<1024>();
         if (unit.eq(lit_str("mb"))) return range_constant<1024 * 1024>();
-        if (unit.eq(lit_str("gb"))) return range_constant<(1LL << 30)>();
+        if (unit.eq(lit_str("gb"))) return range_constant<0x40000000LL>();
         return range_constant<0>();
     }
 
@@ -1248,7 +1248,7 @@ struct Parser {
                   (tok.text.ptr[1] == 'b' || tok.text.ptr[1] == 'o' || tok.text.ptr[1] == 'x'));
             if (decimal_token && cur().type == TokenType::Ident && cur().start == tok.end) {
                 const Token& unit = cur();
-                range_int<1, (1LL << 30) + 1> mult;
+                range_int<1, 0x40000000LL + 1> mult;
                 if (mult.try_set(byte_size_multiplier(unit.text).value())) {
                     auto amount = parse_integer_literal(tok, 0x7fffffffffffffffull / mult.to_u64());
                     if (!amount) return core::make_unexpected(amount.error());
@@ -1742,7 +1742,7 @@ struct Parser {
     [[nodiscard]] static FrontendResult<AstExpr> integer_expression(const Token& token,
                                                                     bool negative,
                                                                     Span span) {
-        const auto sign_bit = __uint128_t{1} << 127;
+        const auto sign_bit = __uint128_t{1} << 127u;
         auto magnitude = parse_integer_literal(token, negative ? sign_bit : sign_bit - 1);
         if (!magnitude) return core::make_unexpected(magnitude.error());
         // Decode the magnitude modulo 2^128 so that the signed minimum is representable.
@@ -4062,7 +4062,7 @@ struct Parser {
                     FrontendError::InvalidInteger, span_from(*literal.value()), name);
             const auto ordinal = status - range_constant<200>();
             const auto bit = bounded_remainder<64>(ordinal.to_u64());
-            statuses[ordinal.divided_by<64>().index()] |= u64{1} << bit.value();
+            statuses[ordinal.divided_by<64>().index()] |= u64{1} << bit.to_u64();
             if (!take(TokenType::Comma)) break;
         }
         auto end = expect(TokenType::RBracket);
@@ -4225,7 +4225,7 @@ struct Parser {
                     }
                     auto end = expect(TokenType::RBrace);
                     if (!end) return core::make_unexpected(end.error());
-                    if ((seen & 3) != 3 || ((seen & 12) != 0 && (seen & 12) != 12))
+                    if ((seen & 3u) != 3u || ((seen & 12u) != 0 && (seen & 12u) != 12u))
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               span_from(*brace.value()));
                 } else if (field_name.eq({"host", 4})) {
@@ -4430,10 +4430,10 @@ struct Parser {
                         if (kName.eq({"successes", 9})) index = range_constant<3>();
                         if (kName.eq({"healthy_statuses", 16})) index = range_constant<4>();
                         if (kName.eq({"unhealthy_statuses", 18})) index = range_constant<5>();
-                        if (index == 6 || (seen & (1u << index.value())))
+                        if (index == 6 || (seen & (1u << index.to_u64())))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*key.value()), kName);
-                        seen |= 1u << index.value();
+                        seen |= 1u << index.to_u64();
                         auto colon = expect(TokenType::Colon);
                         if (!colon) return core::make_unexpected(colon.error());
                         if (index < 4) {
@@ -4933,7 +4933,7 @@ struct Parser {
             for (const auto* token : octets) {
                 auto octet = parse_bounded_decimal(*token, 255u, true);
                 if (!octet) return core::make_unexpected(octet.error());
-                range_int<0, 1LL << 24> prefix;
+                range_int<0, 0x1000000LL> prefix;
                 range_int<0, 256> byte;
                 if (!prefix.try_set(ipv4_host) || !byte.try_set(octet.value()))
                     return frontend_error(
@@ -6419,7 +6419,7 @@ struct Parser {
             auto unit = expect(TokenType::Ident);
             if (!unit) return core::make_unexpected(unit.error());
             const Str kUnit = unit.value()->text;
-            range_int<1, (1LL << 30) + 1> mult;
+            range_int<1, 0x40000000LL + 1> mult;
             const auto kAmount = parsed.value();
             if (!mult.try_set(byte_size_multiplier(kUnit).value()) || kAmount == 0 ||
                 kAmount.value() > UINT32_MAX / mult.value() || !expect(TokenType::RParen))
@@ -6450,7 +6450,7 @@ struct Parser {
             auto unit = expect(TokenType::Ident);
             if (!unit) return core::make_unexpected(unit.error());
             const Str kUnit2 = unit.value()->text;
-            range_int<1, (1LL << 30) + 1> mult;
+            range_int<1, 0x40000000LL + 1> mult;
             if (!mult.try_set(byte_size_multiplier(kUnit2).value()))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, kUnit2);
             const auto kBytes = (kAmount * mult).to_u64();
@@ -6669,7 +6669,7 @@ struct Parser {
             u32 bit = 0;
             const Str field = name.value()->text;
             if (field.eq({"version", 7})) {
-                bit = 1u << 0;
+                bit = 1u << 0u;
                 auto value = expect_policy_case(lit_str(".http11"));
                 if (!value) return core::make_unexpected(value.error());
                 if (!value.value()->text.eq({"http11", 6}))
@@ -6678,7 +6678,7 @@ struct Parser {
                                           value.value()->text);
                 policy.version = StrictLocalResponseVersion::Http11;
             } else if (field.eq({"status", 6})) {
-                bit = 1u << 1;
+                bit = 1u << 1u;
                 auto value = expect(TokenType::IntLit);
                 if (!value) return core::make_unexpected(value.error());
                 auto parsed_status = parse_integer_literal<UINT32_MAX>(*value.value());
@@ -6690,17 +6690,17 @@ struct Parser {
                                           span_from(*value.value()));
                 policy.status_code = status;
             } else if (field.eq({"reason", 6})) {
-                bit = 1u << 2;
+                bit = 1u << 2u;
                 auto value = expect(TokenType::StringLit);
                 if (!value) return core::make_unexpected(value.error());
                 policy.reason = value.value()->text;
             } else if (field.eq({"server", 6})) {
-                bit = 1u << 3;
+                bit = 1u << 3u;
                 auto value = expect(TokenType::StringLit);
                 if (!value) return core::make_unexpected(value.error());
                 policy.server = value.value()->text;
             } else if (field.eq({"date", 4})) {
-                bit = 1u << 4;
+                bit = 1u << 4u;
                 auto value = expect_policy_case(lit_str(".current"));
                 if (!value) return core::make_unexpected(value.error());
                 if (!value.value()->text.eq({"current", 7}))
@@ -6709,12 +6709,12 @@ struct Parser {
                                           value.value()->text);
                 policy.date = StrictLocalResponseDate::Current;
             } else if (field.eq({"content_type", 12})) {
-                bit = 1u << 5;
+                bit = 1u << 5u;
                 auto value = expect(TokenType::StringLit);
                 if (!value) return core::make_unexpected(value.error());
                 policy.content_type = value.value()->text;
             } else if (field.eq({"connection", 10})) {
-                bit = 1u << 6;
+                bit = 1u << 6u;
                 auto value = expect_policy_case(lit_str(".request"));
                 if (!value) return core::make_unexpected(value.error());
                 if (!value.value()->text.eq({"request", 7}))
@@ -6723,7 +6723,7 @@ struct Parser {
                                           value.value()->text);
                 policy.connection = StrictLocalResponseConnection::Request;
             } else if (field.eq({"head_mode", 9})) {
-                bit = 1u << 7;
+                bit = 1u << 7u;
                 auto value = expect_policy_case(lit_str(".reject .suppressBody"));
                 if (!value) return core::make_unexpected(value.error());
                 if (value.value()->text.eq({"reject", 6}))
@@ -6735,12 +6735,12 @@ struct Parser {
                                           span_from(*value.value()),
                                           value.value()->text);
             } else if (field.eq({"body", 4})) {
-                bit = 1u << 8;
+                bit = 1u << 8u;
                 auto value = parse_strict_local_response_body_literal();
                 if (!value) return core::make_unexpected(value.error());
                 policy.body = value.value();
             } else if (field.eq({"header_names", 12})) {
-                bit = 1u << 9;
+                bit = 1u << 9u;
                 auto value = expect_policy_case(lit_str(".lowercase"));
                 if (!value) return core::make_unexpected(value.error());
                 if (!value.value()->text.eq({"lowercase", 9}))
@@ -6748,7 +6748,7 @@ struct Parser {
                                           span_from(*value.value()),
                                           value.value()->text);
             } else if (field.eq({"connection_header", 17})) {
-                bit = 1u << 10;
+                bit = 1u << 10u;
                 auto value = expect_policy_case(lit_str(".closeOnly"));
                 if (!value) return core::make_unexpected(value.error());
                 if (!value.value()->text.eq({"closeOnly", 9}))
@@ -6756,7 +6756,7 @@ struct Parser {
                                           span_from(*value.value()),
                                           value.value()->text);
             } else if (field.eq({"header_order", 12})) {
-                bit = 1u << 11;
+                bit = 1u << 11u;
                 auto value = expect_policy_case(lit_str(".dateServerLength .lengthTypeDateServer"));
                 if (!value) return core::make_unexpected(value.error());
                 const Str v = value.value()->text;
@@ -6783,7 +6783,7 @@ struct Parser {
         // present requires all three. `content_type` (bit 5) is otherwise
         // always required, except the empty-body no-route layout
         // (`date_server_length`), which requires it to be absent instead.
-        static constexpr u16 kEnvoyGroupBits = (1u << 9) | (1u << 10) | (1u << 11);
+        static constexpr u16 kEnvoyGroupBits = (1u << 9u) | (1u << 10u) | (1u << 11u);
         if ((fields & kEnvoyGroupBits) != 0 && (fields & kEnvoyGroupBits) != kEnvoyGroupBits)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   span_from(cur()),
@@ -6793,7 +6793,7 @@ struct Parser {
         if ((fields & kEnvoyGroupBits) == kEnvoyGroupBits) {
             required = required | kEnvoyGroupBits;
             if (policy.header_order == StrictLocalResponseHeaderOrder::DateServerLength)
-                required = required & ~(1u << 5);
+                required = required & ~(1u << 5u);
         }
         if (fields != required)
             return frontend_error(

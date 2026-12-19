@@ -97,7 +97,7 @@ struct PassiveHealthPolicy {
         const auto offset = code - range_constant<200>();
         const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
-        return (statuses[word.index()] & (u64{1} << bit.value())) != 0;
+        return (statuses[word.index()] & (u64{1} << bit.to_u64())) != 0;
     }
     constexpr bool valid() const {
         if (!enabled) return true;
@@ -109,7 +109,7 @@ struct PassiveHealthPolicy {
             unhealthy |= unhealthy_statuses[i] != 0;
         }
         // The last word has only sixteen valid bits (HTTP 584..599).
-        if ((healthy_statuses[6] | unhealthy_statuses[6]) >> 16) return false;
+        if ((healthy_statuses[6] | unhealthy_statuses[6]) >> 16u) return false;
         return healthy && (!http_failures || unhealthy);
     }
 };
@@ -123,14 +123,14 @@ struct ActiveHealthStatuses {
         const auto offset = code - range_constant<200>();
         const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
-        return (word.at(words) & (u64{1} << bit.value())) != 0;
+        return (word.at(words) & (u64{1} << bit.to_u64())) != 0;
     }
     constexpr bool empty() const {
         for (u32 i = 0; i < kWords; ++i)
             if (words[i]) return false;
         return true;
     }
-    constexpr bool valid() const { return (words[6] >> 16) == 0; }
+    [[nodiscard]] constexpr bool valid() const { return (words[6] >> 16u) == 0; }
 };
 inline bool valid_active_health_check(ActiveHealthType type,
                                       const char* path,

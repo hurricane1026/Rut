@@ -49,10 +49,10 @@ i32 create_notification(i32& write_fd) {
 }
 
 constexpr u64 encode_fatal(SourceLiveAccessLogFatalKind kind, u8 ring_index, i32 system_error) {
-    const auto kErrorBits = bounded_remainder<u64{1} << 32>(
+    const auto kErrorBits = bounded_remainder<u64{1} << 32u>(
         (range_int{system_error} + range_constant<0x100000000LL>()).to_u64());
     return range_int{std::to_underlying(kind)}.to_u64() | (range_int{ring_index}.to_u64() << 8u) |
-           kErrorBits.scaled_by<u64{1} << 16>().to_u64();
+           kErrorBits.scaled_by<u64{1} << 16u>().to_u64();
 }
 
 SourceLiveAccessLogFatal decode_fatal(u64 encoded) {
@@ -60,7 +60,7 @@ SourceLiveAccessLogFatal decode_fatal(u64 encoded) {
     SourceLiveAccessLogFatal fatal{};
     fatal.kind = static_cast<SourceLiveAccessLogFatalKind>(encoded & 0xffu);
     fatal.ring_index = bounded_remainder<256>(encoded >> 8u).to<u8>();
-    const auto kErrorBits = bounded_remainder<u64{1} << 32>(encoded >> 16u);
+    const auto kErrorBits = bounded_remainder<u64{1} << 32u>(encoded >> 16u);
     fatal.system_error =
         kErrorBits.value() <= INT32_MAX
             ? kErrorBits.min(range_constant<INT32_MAX>()).to<int>()
@@ -68,6 +68,15 @@ SourceLiveAccessLogFatal decode_fatal(u64 encoded) {
                   .to<int>();
     return fatal;
 }
+
+[[nodiscard]] constexpr u64 poll_revents_bits(short revents) {
+    return bounded_remainder<0x10000u>((range_int{revents} + range_constant<0x10000>()).to_u64())
+        .to_u64();
+}
+
+constexpr u64 kPollErrorMask = range_constant<POLLERR>().to_u64() |
+                               range_constant<POLLHUP>().to_u64() |
+                               range_constant<POLLNVAL>().to_u64();
 
 }  // namespace
 
@@ -360,14 +369,18 @@ void SourceLiveAccessLogSession::writer_run() {
         }
         if (poll_result == 0) continue;
         for (const struct pollfd& event : events) {
-            if ((event.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            if ((poll_revents_bits(event.revents) & kPollErrorMask) != 0u) {
                 publish_writer_fatal(
                     SourceLiveAccessLogFatalKind::Poll, kSourceLiveAccessLogNoRing, 0);
                 return;
             }
         }
-        if ((events[0].revents & POLLIN) != 0 && !drain_event_counter(data_event_fd_)) return;
-        if ((events[1].revents & POLLIN) != 0 && !drain_event_counter(stop_event_fd_)) return;
+        if ((poll_revents_bits(events[0].revents) & range_constant<POLLIN>().to_u64()) != 0u &&
+            !drain_event_counter(data_event_fd_))
+            return;
+        if ((poll_revents_bits(events[1].revents) & range_constant<POLLIN>().to_u64()) != 0u &&
+            !drain_event_counter(stop_event_fd_))
+            return;
         if (writer_terminal_.load(std::memory_order_acquire)) return;
 
         for (;;) {
@@ -511,12 +524,13 @@ bool SourceLiveAccessLogSession::wait_output_writable(u32 ring_index) {
             return false;
         }
         if (result == 0) continue;
-        if ((output_event.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        if ((poll_revents_bits(output_event.revents) & kPollErrorMask) != 0u) {
             publish_writer_fatal(
                 SourceLiveAccessLogFatalKind::Poll, bounded_remainder<256>(ring_index).to<u8>(), 0);
             return false;
         }
-        if ((output_event.revents & POLLOUT) != 0) return true;
+        if ((poll_revents_bits(output_event.revents) & range_constant<POLLOUT>().to_u64()) != 0u)
+            return true;
     }
 }
 

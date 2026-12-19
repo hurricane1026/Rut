@@ -80,16 +80,16 @@ namespace {
 [[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
     if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
     const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
-    return (u64{1} << 63) | offset.to_u64();
+    return (u64{1} << 63u) | offset.to_u64();
 }
 
 [[nodiscard]] constexpr unsigned low32_bits(i64 value) {
-    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+    return bounded_remainder<(u64{1} << 32u)>(unsigned_bits(value)).to<unsigned>();
 }
 
 [[nodiscard]] constexpr int low32_signed(i64 value) {
-    const auto bits = bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to_u64();
-    constexpr u64 kSignBit = u64{1} << 31;
+    const auto bits = bounded_remainder<(u64{1} << 32u)>(unsigned_bits(value)).to_u64();
+    constexpr u64 kSignBit = u64{1} << 31u;
     const auto low = bounded_remainder<kSignBit>(bits);
     return bits < kSignBit ? low.to<int>()
                            : (range_int<INT32_MIN, INT32_MIN + 1>{} + low).to<int>();

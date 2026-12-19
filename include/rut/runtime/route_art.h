@@ -82,7 +82,7 @@ using ArtChildRef = u16;
 constexpr ArtChildRef kArtInvalidChildRef = 0xffffu;
 
 constexpr u32 kArtTypeBits = 2;
-constexpr i64 kArtIdxBits = (range_constant<16>() - range_constant<kArtTypeBits>()).value();
+constexpr u32 kArtIdxBits = (range_constant<16>() - range_constant<kArtTypeBits>()).to<u32>();
 constexpr ArtChildRef kArtIdxMask =
     (range_constant<(1u << kArtIdxBits)>() - range_constant<1>()).to<ArtChildRef>();
 
@@ -94,12 +94,22 @@ enum ArtNodeType : u8 {
 };
 
 constexpr ArtChildRef art_pack(ArtNodeType t, u16 idx) {
-    return (bounded_remainder<4>(std::to_underlying(t)).scaled_by<1 << kArtIdxBits>() +
+    return (bounded_remainder<4>(std::to_underlying(t)).scaled_by<(1u << kArtIdxBits)>() +
             bounded_remainder<__int128_t{kArtIdxMask} + 1>(idx))
         .to<ArtChildRef>();
 }
 constexpr ArtNodeType art_type(ArtChildRef ref) {
-    return static_cast<ArtNodeType>(ref >> kArtIdxBits);
+    const u32 bits = ref;
+    switch (bounded_remainder<4>(bits >> kArtIdxBits).value()) {
+        case 0:
+            return kArtN4;
+        case 1:
+            return kArtN16;
+        case 2:
+            return kArtN48;
+        default:
+            return kArtN256;
+    }
 }
 constexpr u16 art_idx(ArtChildRef ref) {
     return ref & kArtIdxMask;

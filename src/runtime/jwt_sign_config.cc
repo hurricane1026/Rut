@@ -42,7 +42,7 @@ bool JwtSignConfig::parse(Str configuration, bool reissue, bool validate_source)
             if (doc.nodes[n].kind != json::Kind::Number || !json::integer(doc.raw(n), ttl) ||
                 ttl <= 0 || ttl > 86400)
                 return false;
-            seen |= 16;
+            seen |= 16u;
             continue;
         } else if (key.eq(lit_str("source")) && reissue) {
             if (doc.nodes[n].kind != json::Kind::Object) return false;
@@ -51,7 +51,7 @@ bool JwtSignConfig::parse(Str configuration, bool reissue, bool validate_source)
             if (!size.try_set(raw.len.value())) return false;
             source_len = size.value();
             __builtin_memcpy(source, raw.ptr, size.to_u64());
-            seen |= 32;
+            seen |= 32u;
             continue;
         } else
             return false;

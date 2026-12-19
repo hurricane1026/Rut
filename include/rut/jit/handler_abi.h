@@ -74,21 +74,21 @@ struct HandlerResult {
     u64 pack() const {
         u64 v = 0;
         v |= std::to_underlying(action);
-        v |= range_int{status_code}.to_u64() << 8;
-        v |= range_int{upstream_id}.to_u64() << 24;
-        v |= range_int{next_state}.to_u64() << 40;
-        v |= range_int{std::to_underlying(yield_kind)}.to_u64() << 56;
+        v |= range_int{status_code}.to_u64() << 8u;
+        v |= range_int{upstream_id}.to_u64() << 24u;
+        v |= range_int{next_state}.to_u64() << 40u;
+        v |= range_int{std::to_underlying(yield_kind)}.to_u64() << 56u;
         return v;
     }
 
     // Unpack from u64 returned by JIT.
     static HandlerResult unpack(u64 v) {
         HandlerResult r;
-        r.action = static_cast<HandlerAction>(v & 0xFF);
-        r.status_code = bounded_remainder<u64{1} << 16>(v >> 8).to<u16>();
-        r.upstream_id = bounded_remainder<u64{1} << 16>(v >> 24).to<u16>();
-        r.next_state = bounded_remainder<u64{1} << 16>(v >> 40).to<u16>();
-        r.yield_kind = static_cast<YieldKind>((v >> 56) & 0xFF);
+        r.action = HandlerAction{bounded_remainder<256>(v).to<u8>()};
+        r.status_code = bounded_remainder<u64{1} << 16u>(v >> 8u).to<u16>();
+        r.upstream_id = bounded_remainder<u64{1} << 16u>(v >> 24u).to<u16>();
+        r.next_state = bounded_remainder<u64{1} << 16u>(v >> 40u).to<u16>();
+        r.yield_kind = YieldKind{bounded_remainder<256>(v >> 56u).to<u8>()};
         return r;
     }
 
@@ -131,8 +131,8 @@ struct HandlerResult {
     // and upstream_id are unused for Yield actions so we co-opt them.
     static HandlerResult make_yield_payload(u16 state, YieldKind kind, u32 payload) {
         return {HandlerAction::Yield,
-                bounded_remainder<u64{1} << 16>(payload).to<u16>(),
-                bounded_remainder<u64{1} << 16>(payload >> 16).to<u16>(),
+                bounded_remainder<u64{1} << 16u>(payload).to<u16>(),
+                bounded_remainder<u64{1} << 16u>(payload >> 16u).to<u16>(),
                 state,
                 kind};
     }
