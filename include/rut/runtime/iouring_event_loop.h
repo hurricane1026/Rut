@@ -3684,6 +3684,13 @@ public:
             c.upstream_close_episode = c.upstream_episode;
             c.upstream_close_pause_cancel_owned = true;
         }
+        // Direct free can bypass close_conn_impl. Keep the actual submitted
+        // send identity across reset even if the aggregate count is already zero.
+        if (c.send_armed && c.response_read_deadline_send_close_generation == 0 &&
+            backend.send_state[cid].generation != 0) {
+            c.response_read_deadline_send_close_generation = backend.send_state[cid].generation;
+            c.response_read_deadline_send_close_target_owned = true;
+        }
         // Reclaim immediately only when FlightLedger proves every ordinary op,
         // independent kernel owner, deadline send close ledger, and batch reuse
         // pin have drained and accounting is not quarantined.

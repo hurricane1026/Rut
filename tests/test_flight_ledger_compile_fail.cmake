@@ -305,12 +305,28 @@ void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
 #endif
 }
 
+namespace rut {
+struct FlightLedgerFixture {
+    [[nodiscard]] static QuiescentProof prove(const FlightQuiescenceInput& input) {
+        return FlightLedger::try_prove_quiescent(0, input);
+    }
+};
+}
+
+#if defined(BAD_RAW_RECLAMATION)
+void bypass_ledger(CountedSlot& conn) {
+    auto proof = FlightLedger::try_prove_quiescent(0, FlightQuiescenceInput{});
+    if (proof) proof.dismiss();
+    (void)FlightLedger::consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined);
+}
+#endif
+
 static i64 sink(RUT_CONSUME_PARAM QuiescentProof&& proof) {
     return proof.consume();
 }
 
 void valid_paths(const FlightQuiescenceInput& input, bool branch) {
-    QuiescentProof proof = FlightLedger::try_prove_quiescent(0, input);
+    QuiescentProof proof = FlightLedgerFixture::prove(input);
     if (!proof) return;
     if (branch) {
         (void)sink(proof.transfer());
@@ -326,19 +342,19 @@ void bad_case() {
 }
 #elif defined(BAD_LEAK_QUIESCENT_PROOF_BRANCH)
 void bad_case(const FlightQuiescenceInput& input, bool branch) {
-    QuiescentProof proof = FlightLedger::try_prove_quiescent(0, input);
+    QuiescentProof proof = FlightLedgerFixture::prove(input);
     if (!proof) return;
     if (branch) return;
     (void)sink(proof.transfer());
 }
 #elif defined(BAD_USE_UNCHECKED_QUIESCENT_PROOF)
 void bad_case(const FlightQuiescenceInput& input) {
-    QuiescentProof proof = FlightLedger::try_prove_quiescent(0, input);
+    QuiescentProof proof = FlightLedgerFixture::prove(input);
     (void)sink(proof.transfer());
 }
 #elif defined(BAD_DOUBLE_CONSUME_QUIESCENT_PROOF)
 void bad_case(const FlightQuiescenceInput& input, bool branch) {
-    QuiescentProof proof = FlightLedger::try_prove_quiescent(0, input);
+    QuiescentProof proof = FlightLedgerFixture::prove(input);
     if (!proof) return;
     if (branch) (void)sink(proof.transfer());
     (void)sink(proof.transfer());
@@ -392,7 +408,7 @@ set(negative_cases
     BAD_DIRECT_RECORD BAD_MISSING_OWNER BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_FORGE_DISPATCH BAD_DIRECT_CLAIM
     BAD_DIRECT_CONNECT_RETIRE BAD_DIRECT_SEND_ADVANCE
     BAD_FORGE_COMPLETION BAD_DROP_COMPLETION BAD_LEAK_COMPLETION_BRANCH BAD_DOUBLE_COMPLETION
-    BAD_FORGE_QUIESCENT_PROOF
+    BAD_RAW_RECLAMATION BAD_FORGE_QUIESCENT_PROOF
     BAD_LEAK_QUIESCENT_PROOF_BRANCH
     BAD_USE_UNCHECKED_QUIESCENT_PROOF
     BAD_DOUBLE_CONSUME_QUIESCENT_PROOF
@@ -478,6 +494,20 @@ foreach(case_macro IN LISTS negative_cases)
                 message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
             endif()
         endforeach()
+    elseif(case_macro STREQUAL "BAD_RAW_RECLAMATION")
+        foreach(method IN ITEMS try_prove_quiescent consume_owned_op)
+            if(NOT case_err MATCHES "'${method}' is a private member")
+                message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
+            endif()
+        endforeach()
+    elseif(case_macro STREQUAL "BAD_FORGE_QUIESCENT_PROOF")
+        if(NOT case_err MATCHES "private constructor")
+            message(FATAL_ERROR "Expected private proof constructor: ${case_err}")
+        endif()
+    elseif(case_macro MATCHES "QUIESCENT_PROOF|BAD_DEFAULT_PROOF_INTO_SINK")
+        if(NOT case_err MATCHES "-Wconsumed")
+            message(FATAL_ERROR "Expected linear proof diagnostic for ${case_macro}: ${case_err}")
+        endif()
     elseif(case_macro STREQUAL "BAD_DIRECT_RECORD")
         if(NOT case_err MATCHES "'record_submission' is a private member" OR
            NOT case_err MATCHES "'record' is a private member")

@@ -208,7 +208,10 @@ keep the live snapshot and finalizer private. The finalizer consumes a
 `QuiescentProof` and uses its slot for both buffer release and free-list
 insertion. The loop checks connection identity at close time. Clang checks
 the proof's linear use, while the actual completion counts, cancellation
-state and slot identity remain runtime checks.
+state and slot identity remain runtime checks. Ordinary callers cannot mint a
+proof from a hand-built snapshot or decrement the count through the ledger's
+raw helper. The compile-failure suite checks both access restrictions and the
+linear proof diagnostics.
 
 The Clang CFG gate checks uses of `ConnectionBase::pending_ops` in
 `include/` and `src/`. Read the count by value. Use
@@ -313,7 +316,9 @@ Synchronous file sends queue no SQE and produce no receipt. Ordinary sends
 share the per-slot generation counter with TLS and deadline sends. The
 backend preserves the token on partial writes. Dispatch checks the armed
 target before accounting, and close tracks the target and its cancellation
-separately. Standalone backend calls can still use generation zero.
+separately. A direct free also preserves the armed backend send generation
+across reset. Neither a cancellation result nor a nonterminal event substitutes
+for the target completion. Standalone backend calls can still use generation zero.
 
 The io_uring event loop uses a linear `UpstreamSubmission` for upstream
 connects, sends and receives, including health probes, response deadlines and

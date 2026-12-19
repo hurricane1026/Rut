@@ -720,6 +720,7 @@ public:
         return true;
     }
 
+private:
     // Sole minter of QuiescentProof. Returns a valid (unconsumed) proof if and
     // only if every kernel-owned operation and reuse barrier is drained and the
     // slot is not under fail-closed accounting quarantine.

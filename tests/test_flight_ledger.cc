@@ -17,6 +17,13 @@
 
 namespace rut {
 struct FlightLedgerFixture {
+    [[nodiscard]] static QuiescentProof prove(i64 slot, const FlightQuiescenceInput& input) {
+        return FlightLedger::try_prove_quiescent(slot, input);
+    }
+    [[nodiscard]] static bool debit(decltype(Connection::pending_ops)& pending, bool& quarantined) {
+        return FlightLedger::consume_owned_op(&pending, &quarantined);
+    }
+
 #ifdef __linux__
     [[nodiscard]] static IoUringBackend::EventCount harvest(IoUringEventLoop& loop,
                                                             IoEvent* events,
@@ -109,7 +116,7 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
     CHECK(clean.is_quiescent());
 
     {
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(7, clean);
+        QuiescentProof proof = FlightLedgerFixture::prove(7, clean);
         if (!proof) {
             FAIL("expected clean snapshot to mint QuiescentProof");
         } else {
@@ -120,7 +127,7 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
 
     auto expect_blocked = [&](const FlightQuiescenceInput& input) {
         CHECK_FALSE(input.is_quiescent());
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(7, input);
+        QuiescentProof proof = FlightLedgerFixture::prove(7, input);
         if (proof) {
             proof.dismiss();
             FAIL("expected kernel-owned barrier to block QuiescentProof");
@@ -203,7 +210,7 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
         expect_blocked(in);
     }
     {
-        QuiescentProof negative = FlightLedger::try_prove_quiescent(-1, clean);
+        QuiescentProof negative = FlightLedgerFixture::prove(-1, clean);
         if (negative) {
             negative.dismiss();
             FAIL("expected negative slot index to fail QuiescentProof");
@@ -217,16 +224,16 @@ TEST(flight_ledger, consume_owned_op_quarantines_fail_closed_on_underflow) {
 
     constexpr i64 kZero = 0;
     constexpr i64 kOne = 1;
-    CHECK(FlightLedger::consume_owned_op(&pending, &quarantined));
+    CHECK(FlightLedgerFixture::debit(pending, quarantined));
     CHECK_EQ(range_int{pending}.value(), kOne);
     CHECK_FALSE(quarantined);
 
-    CHECK(FlightLedger::consume_owned_op(&pending, &quarantined));
+    CHECK(FlightLedgerFixture::debit(pending, quarantined));
     CHECK_EQ(range_int{pending}.value(), kZero);
     CHECK_FALSE(quarantined);
 
     // Underflow must not wrap and must fail-closed quarantine the slot.
-    CHECK_FALSE(FlightLedger::consume_owned_op(&pending, &quarantined));
+    CHECK_FALSE(FlightLedgerFixture::debit(pending, quarantined));
     CHECK_EQ(range_int{pending}.value(), kZero);
     CHECK(quarantined);
 }
@@ -2070,6 +2077,84 @@ TEST(flight_ledger, iouring_pause_cancel_blocks_reuse_on_underflow_or_nontermina
         CHECK_EQ(loop->backend.fatal_error.load(std::memory_order_acquire), EPROTO);
         CHECK_EQ(loop->free_top, free_before);
         CHECK(loop->conns[id].recv_slice.data() != nullptr);
+    }
+}
+
+TEST(flight_ledger, direct_free_preserves_tagged_send_even_with_zero_count) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    const auto id = conn->id;
+    const auto free_before = loop.free_top;
+    conn->send_armed = true;
+    loop.backend.send_state[id].generation = 42;
+    loop.free_conn(*conn);
+    loop.reclaim_slot(id);
+    loop.reclaim_pending();
+    REQUIRE_EQ(loop.pending_free_count, 1u);
+    CHECK_EQ(loop.free_top, free_before);
+    CHECK(conn->send_slice.data() != nullptr);
+    CHECK(conn->response_read_deadline_send_close_target_owned);
+    CHECK_EQ(conn->response_read_deadline_send_close_generation, 42u);
+
+    IoEvent target{.conn_id = id, .result = -ECANCELED, .type = IoEventType::Send};
+    target.non_upstream_generation = 42;
+    loop.dispatch(target);
+    CHECK_EQ(loop.backend.failure_code(), EPROTO);
+    CHECK(conn->flight_accounting_quarantined);
+    CHECK_EQ(loop.free_top, free_before);
+    CHECK(conn->send_slice.data() != nullptr);
+}
+
+TEST(flight_ledger, tagged_send_and_cancel_require_both_terminal_completions_in_either_order) {
+    constexpr bool orders[] = {false, true};
+    for (bool cancel_first : orders) {
+        ScopedIoUringLoop guard;
+        if (!guard.init()) SKIP("io_uring unavailable");
+        auto& loop = *guard.loop;
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        const auto id = conn->id;
+        const auto free_before = loop.free_top;
+        const auto in_use = loop.pool.in_use();
+        FlightLedgerFixture::record_submission(*conn, 2);
+        conn->response_read_deadline_send_close_generation = 42;
+        conn->response_read_deadline_send_close_target_owned = true;
+        conn->response_read_deadline_send_close_cancel_owned = true;
+        loop.free_conn(*conn);
+        REQUIRE_EQ(loop.pending_free_count, 1u);
+
+        IoEvent target{.conn_id = id, .result = -ECANCELED, .type = IoEventType::Send};
+        target.non_upstream_generation = 42;
+        IoEvent cancel = target;
+        cancel.result = cancel_first ? 0 : -ENOENT;
+        cancel.non_upstream_generation |= kNonUpstreamSendCancelBit;
+        auto first = cancel_first ? cancel : target;
+        first.more = true;
+        loop.dispatch(first);
+        CHECK_EQ(conn->pending_ops, 2u);
+        first.more = false;
+        loop.dispatch(first);
+        loop.dispatch(first);
+        loop.reclaim_slot(id);
+        loop.reclaim_pending();
+        CHECK_EQ(conn->pending_ops, 1u);
+        CHECK_EQ(conn->response_read_deadline_send_close_target_owned, cancel_first);
+        CHECK_EQ(conn->response_read_deadline_send_close_cancel_owned, !cancel_first);
+        CHECK_EQ(loop.pending_free_count, 1u);
+        CHECK_EQ(loop.free_top, free_before);
+        CHECK_EQ(loop.pool.in_use(), in_use);
+        CHECK(conn->send_slice.data() != nullptr);
+
+        loop.dispatch(cancel_first ? target : cancel);
+        CHECK_EQ(loop.backend.failure_code(), 0);
+        CHECK_EQ(conn->pending_ops, 0u);
+        CHECK_EQ(loop.pending_free_count, 0u);
+        CHECK(conn->recv_slice.data() == nullptr);
+        CHECK(conn->send_slice.data() == nullptr);
+        CHECK(loop.free_top > free_before);
     }
 }
 
