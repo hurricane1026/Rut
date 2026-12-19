@@ -4527,41 +4527,28 @@ public:
         if (!arm_response_splice_read(c)) handle_response_splice_poll_failure(c);
     }
 
-    bool has_ordinary_cq_work() {
+    [[nodiscard]] bool has_ordinary_cq_work() {
         TelemetryCounter<u64>::increment(&study_cq_probes);
-        if (!backend.cq_head || !backend.cq_tail) return false;
-        const IoUringPosition head{__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE)};
-        const u32 tail = __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE);
-        const u32 available = head.distance_to(tail);
-        if (available == 0) return false;
-        if (!backend.cq_entries || !backend.cq_ring_mask || available > backend.cq_ring_entries)
-            return true;
-        // Peek only; wait() retains sole ownership of CQ consumption and all
-        // cancellation/proactor accounting. Bound the scheduler hint's cost.
-        const u32 count = available < 32u ? available : 32u;
-        for (u32 i = 0; i < count; ++i) {
-            const auto& cqe = backend.cq_entries[head.advanced_by(i).slot(*backend.cq_ring_mask)];
-            TelemetryCounter<u64>::increment(&study_cq_entries);
-            const auto tag = bounded_remainder<256>(cqe.user_data).to<unsigned>();
-            const auto type_count =
-                range_int{std::to_underlying(IoEventType::Count)}.to<unsigned>();
-            const u32 type = tag < type_count ? tag : type_count;
-            UpstreamEventToken token{};
-            if (!decode_upstream_event_token(cqe.user_data, &token) ||
-                (token.type != IoEventType::RelayRead && token.type != IoEventType::RelayWrite) ||
-                token.aux != 0 || cqe.res < 0 || token.conn_id >= slots_initialized) {
-                TelemetryCounter<u64>::increment(&study_yield_types[type]);
-                return true;
-            }
-            const Connection& c = conns[token.conn_id];
-            const RelayOwner& r = c.relay_owner;
-            if (!r.active() || r.close_pending || token.episode != c.upstream_episode ||
-                token.episode != r.upstream_episode ||
-                (token.type == IoEventType::RelayRead ? !r.read_armed : !r.write_armed))
-                return true;
-        }
-        // Uninspected work is conservatively serviced before the extra quantum.
-        return available > count;
+        return IoUringBackend::SchedulerAccess::has_ordinary_work(
+            backend, [this](IoUringBackend::CompletionUserData user_data, bool failed) {
+                TelemetryCounter<u64>::increment(&study_cq_entries);
+                UpstreamEventToken token{};
+                if (!decode_upstream_event_token(user_data, &token) ||
+                    (token.type != IoEventType::RelayRead &&
+                     token.type != IoEventType::RelayWrite) ||
+                    token.aux != 0 || failed || token.conn_id >= slots_initialized) {
+                    const auto tag = bounded_remainder<256>(user_data).value();
+                    constexpr i64 unknown =
+                        sizeof(study_yield_types) / sizeof(study_yield_types[0]) - 1;
+                    TelemetryCounter<u64>::increment(&study_yield_types[tag < unknown ? tag : unknown]);
+                    return true;
+                }
+                const Connection& c = conns[token.conn_id];
+                const RelayOwner& r = c.relay_owner;
+                return !r.active() || r.close_pending || token.episode != c.upstream_episode ||
+                       token.episode != r.upstream_episode ||
+                       (token.type == IoEventType::RelayRead ? !r.read_armed : !r.write_armed);
+            });
     }
 
     void flush_deferred_relay_reads() {

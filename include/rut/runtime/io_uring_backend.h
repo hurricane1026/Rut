@@ -136,7 +136,6 @@ private:
     io_uring_sqe* sq_entries = nullptr;
     u32 sq_ring_entries = 0;
 
-public:
     // CQ ring mapped memory
     u32* cq_head = nullptr;
     u32* cq_tail = nullptr;
@@ -144,9 +143,6 @@ public:
     io_uring_cqe* cq_entries = nullptr;
     u32 cq_ring_entries = 0;
 
-#if !defined(RUT_TESTING) && !defined(RUT_TEST_RAW_URING) && !defined(RUT_TEST_URING_DISPATCH)
-private:
-#endif
     // Test seam (zero = flush, as the storage is mmap-zeroed): fixtures that fake a
     // full SQ by moving sq_tail and pending past what the kernel was given model a
     // flush that frees nothing; this keeps get_sqe_flushing() out of the kernel.
@@ -678,12 +674,37 @@ public:
 
     i32 failure_code() const { return fatal_error.load(std::memory_order_acquire); }
 
+    // The scheduler may inspect a bounded prefix. Only copied values leave
+    // the backend, never mapped CQEs or a cursor that can advance the queue.
+    class SchedulerAccess {
+        friend struct IoUringEventLoop;
+
+        template <typename IsOrdinary>
+        [[nodiscard]] static bool has_ordinary_work(const IoUringBackend& ring,
+                                                    IsOrdinary&& is_ordinary) {
+            if (!ring.cq_head || !ring.cq_tail) return false;
+            IoUringPosition head{__atomic_load_n(ring.cq_head, __ATOMIC_ACQUIRE)};
+            const auto tail = __atomic_load_n(ring.cq_tail, __ATOMIC_ACQUIRE);
+            const auto available = head.distance_to(tail);
+            if (!available) return false;
+            if (!ring.cq_entries || !ring.cq_ring_mask || available > ring.cq_ring_entries)
+                return true;
+            constexpr EventCount limit = 32;
+            const auto count = available < limit ? available : limit;
+            for (EventCount i = 0; i < count; ++i, ++head) {
+                const auto& cqe = ring.cq_entries[head.slot(*ring.cq_ring_mask)];
+                if (is_ordinary(CompletionUserData{cqe.user_data}, cqe.res < 0)) return true;
+            }
+            return available > count;
+        }
+    };
+
     // Completions the kernel has posted that wait() has not harvested yet. Each
     // positive recv among them still holds its provided buffer, so this bounds
     // how many buffers are missing from the ring right now. CQEs parked on the
     // kernel overflow list also hold buffers and are not counted (only reachable
     // with more than cq_ring_entries outstanding CQEs).
-    u32 cq_unharvested() const {
+    [[nodiscard]] EventCount cq_unharvested() const {
         if (cq_head == nullptr || cq_tail == nullptr) return 0;
         const u32 tail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
         const IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_ACQUIRE)};
@@ -951,6 +972,9 @@ private:
     using EnterFlags = decltype(io_uring_params::flags);  // RUT_32BIT: ABI io_uring_enter flags.
     using EnterResult = core::Expected<decltype(io_uring_cqe::res), Error>;
     void publish_sqe();
+    void publish_cq_head(IoUringPosition head) {
+        __atomic_store_n(cq_head, head.value, __ATOMIC_RELEASE);
+    }
     [[nodiscard]] EnterResult account_enter_result(EnterResult submitted);
     [[nodiscard]] EnterResult enter_pending(EventCount minimum,
                                             EnterFlags flags,

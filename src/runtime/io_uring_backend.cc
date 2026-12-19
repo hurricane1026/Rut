@@ -1543,9 +1543,8 @@ void IoUringBackend::probe_nop_inject_result() {
         rc = enter_pending(1, IORING_ENTER_GETEVENTS);
         if (!rc && rc.error().code != EINTR) return;  // wait() drops the sentinel completion
     }
-    nop_inject_result =
-        cq_entries[head.slot(*cq_ring_mask)].res == range_constant<kProbeResult>().value();
-    __atomic_store_n(cq_head, head.advanced_by(1).value, __ATOMIC_RELEASE);
+    nop_inject_result = cq_entries[head.slot(*cq_ring_mask)].res == range_constant<kProbeResult>().value();
+    publish_cq_head(head.advanced_by(1));
 }
 
 [[nodiscard]] bool IoUringBackend::add_send_after_direct_write(decltype(io_uring_sqe::fd) fd,
@@ -2275,7 +2274,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
 
     while (failure_code() == 0 && head != end && count < max_events) {
         if (!expire_terminal_windows()) break;
-        io_uring_cqe* cqe = &cq_entries[head.slot(mask)];
+        const auto* cqe = &cq_entries[head.slot(mask)];
 
         range_int<0, UINT32_MAX> event_slot;
         if (!event_slot.try_set(count.value())) {
@@ -3321,7 +3320,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             break;
     }
 
-    __atomic_store_n(cq_head, head.value, __ATOMIC_RELEASE);
+    publish_cq_head(head);
     if (deferred_downstream_recv.active || downstream_recv_terminal_window_count != 0) {
         downstream_recv_progress_head = head.value;
         downstream_recv_progress_valid = true;
@@ -3389,7 +3388,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             }
             ++head;
         }
-        __atomic_store_n(cq_head, head.value, __ATOMIC_RELEASE);
+        publish_cq_head(head);
         if (drained) {
             needs_drain = false;
             return true;
@@ -3439,6 +3438,13 @@ void IoUringBackend::release_drained_storage(RUT_CONSUME_PARAM ShutdownDrain&& p
         downstream_recv_terminal_slots = nullptr;
         downstream_recv_terminal_slot_capacity = 0;
     }
+    // Invalidate derived views before unmapping, including partial init.
+    cq_head = cq_tail = cq_ring_mask = nullptr;
+    cq_entries = nullptr;
+    cq_ring_entries = 0;
+    sq_head = sq_tail = sq_flags = sq_ring_mask = sq_array = nullptr;
+    sq_entries = nullptr;
+    sq_ring_entries = 0;
     if (sqes_ptr != nullptr) {
         munmap(sqes_ptr, sqes_sz);
         sqes_ptr = nullptr;

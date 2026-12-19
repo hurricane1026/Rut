@@ -269,6 +269,15 @@ deducts only the number of SQEs accepted by the kernel. A short submission
 leaves the suffix pending. Connection ownership remains live until terminal
 completion. The compile-failure suite checks both raw fields and helpers.
 
+The backend also owns the mapped completion queue and publishes its head
+only through `publish_cq_head()`. The relay scheduler inspects at most 32
+entries without consuming them. It receives copies of the event token and
+failure flag. If any entries remain unexamined, the scheduler assumes
+ordinary work may be pending. After shutdown the queue depth and available
+submission capacity both read as zero. The flight ledger tests exercise
+cursor wraparound and reject direct access to the mapping, cursors and
+scheduler helper in production builds.
+
 The production io_uring loop reuses a noncopyable `CompletionBatch` bound
 to that loop. A batch reserves the loop's completion queue from construction
 through destruction, including callbacks and gaps between waits. Reuse that

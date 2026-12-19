@@ -634,12 +634,61 @@ static void check_storage_trap(rut::test::TestCase* _tc,
     CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
 }
 
+TEST(flight_ledger, scheduler_inspects_a_bounded_cq_prefix_without_consuming_it) {
+    IoUringPosition head{UINT32_MAX};
+    auto tail = head.advanced_by(32);
+    IoUringBackend::EventCount mask = 63;
+    io_uring_cqe entries[64]{};
+    auto mapped = make_mapped<IoUringEventLoop>();
+    REQUIRE(mapped != nullptr);
+    auto& loop = *mapped;
+    CHECK_FALSE(loop.has_ordinary_cq_work());
+    REQUIRE(IoUringStorageFixture::init_slots(loop, 32).has_value());
+    loop.initialize_slots_to(1);
+    auto& conn = loop.conns[0];
+    conn.upstream_episode = 7;
+    conn.relay_owner.upstream_episode = 7;
+    conn.relay_owner.phase = RelayPhase::Reading;
+    conn.relay_owner.read_armed = true;
+    const auto token = encode_upstream_event_token({0, IoEventType::RelayRead, 7, 0});
+    for (auto& entry : entries) entry.user_data = token;
+    auto& backend = loop.backend;
+    backend.cq_head = &head.value;
+    backend.cq_tail = &tail.value;
+    backend.cq_ring_mask = &mask;
+    backend.cq_ring_entries = 64;
+    backend.cq_entries = entries;
+
+    CHECK_FALSE(loop.has_ordinary_cq_work());
+    CHECK_EQ(loop.study_cq_entries, 32u);
+    CHECK_EQ(backend.cq_unharvested(), 32u);
+    tail = head.advanced_by(33);
+    CHECK(loop.has_ordinary_cq_work());
+    CHECK_EQ(loop.study_cq_entries, 64u);
+    tail = head.advanced_by(65);
+    CHECK(loop.has_ordinary_cq_work());
+    CHECK_EQ(loop.study_cq_entries, 64u);
+    tail = head.advanced_by(2);
+    entries[0].res = -ECANCELED;
+    CHECK(loop.has_ordinary_cq_work());
+    CHECK_EQ(loop.study_cq_entries, 66u);
+    CHECK_EQ(entries[0].res, -ECANCELED);
+    CHECK_EQ(entries[0].user_data, token);
+    CHECK_EQ(head.value, UINT32_MAX);
+    CHECK_EQ(backend.cq_unharvested(), 2u);
+    IoUringStorageFixture::destroy_slots(loop);
+}
+
 TEST(flight_ledger, live_ring_owns_storage_between_completion_readers) {
     ScopedIoUringLoop guard;
     if (!guard.init()) SKIP("io_uring unavailable");
     auto& loop = *guard.loop;
     for (auto conflict : storage_conflicts) check_storage_trap(_tc, loop, conflict);
     loop.shutdown();
+    CHECK_EQ(loop.backend.cq_unharvested(), 0u);
+    CHECK_FALSE(loop.has_ordinary_cq_work());
+    CHECK_EQ(loop.backend.sq_available(), 0u);
+    CHECK_FALSE(loop.backend.sq_has_room());
     REQUIRE(IoUringStorageFixture::init_slots(loop, 32).has_value());
     IoUringStorageFixture::destroy_slots(loop);
 }
