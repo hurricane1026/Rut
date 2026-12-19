@@ -1025,6 +1025,10 @@ def main():
         for variant, *profile in profiles:
             path = ROOT / 'src/runtime/simd' / f'{variant}.cc'
             commands.add((ROOT, path, (*common, *profile, str(path)), True))
+        for header in ('include/rut/common/ebpf_bytecode.h', 'include/rut/runtime/parse_integer.h'):
+            path = ROOT / header
+            commands.add((ROOT, path, (*common, '--target=aarch64_be-linux-gnu', '-x', 'c++-header',
+                                       str(path)), True))
     if args.scan_ebpf_plan and not any(
         path == ROOT / 'src/compiler/ebpf_plan.cc' for _, path, _, _ in commands
     ):
@@ -1053,6 +1057,11 @@ def main():
         compiler = [args.clang, *flags, '-Wno-error', '-Werror=format',
                     '-Wno-error=format-security', '-fno-color-diagnostics', '-fno-caret-diagnostics',
                     '-fdiagnostics-print-source-range-info']
+        if production and '-ffreestanding' in flags:
+            compiler += ['-Wconversion', '-Wsign-conversion', '-Wno-float-conversion',
+                         '-Wno-implicit-int-float-conversion', '-Werror=shorten-64-to-32',
+                         '-Werror=implicit-int-conversion', '-Werror=sign-conversion',
+                         '-Werror=constant-conversion', '-Werror=bitfield-constant-conversion']
         if production:
             compiler += [*check, *str_bound_check, *numeric_accumulator_check, *signed_buffer_check,
                          *mixed_sign_compare_check, *uaf_pointer_check, *uaf_allocator_check,
