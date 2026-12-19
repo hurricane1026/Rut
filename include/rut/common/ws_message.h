@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include <utility>
 
 namespace rut {
 
@@ -28,7 +29,7 @@ enum class WsMessageFieldId : u8 {
 };
 
 constexpr bool ws_message_field_valid(u32 field) {
-    return field <= static_cast<u32>(WsMessageFieldId::CloseWasClean);
+    return field <= std::to_underlying(WsMessageFieldId::CloseWasClean);
 }
 
 constexpr bool ws_message_field_is_string(WsMessageFieldId field) {

@@ -58,6 +58,7 @@
 #include "rut/runtime/webhook.h"
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
+#include <utility>
 
 #include <openssl/crypto.h>
 #include <sys/mman.h>
@@ -415,10 +416,10 @@ void rut_helper_req_http_version(const u8* req_data,
 
 [[nodiscard]] u8 rut_helper_req_method(const u8* req_data, JitRequestLength req_len) {
     const ParseCache& pc = parse_cached(req_data, req_len);
-    if (pc.ok) return static_cast<u8>(pc.req.method);
+    if (pc.ok) return std::to_underlying(pc.req.method);
 
     // Fallback: return Unknown
-    return static_cast<u8>(HttpMethod::Unknown);
+    return std::to_underlying(HttpMethod::Unknown);
 }
 
 [[nodiscard]] static bool lookup_req_header(const u8* req_data,
@@ -628,7 +629,7 @@ extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
     *scalar = 0;
     *out = nullptr;
     *length = 0;
-    if (!connection || operation > static_cast<u32>(NetOp::Release)) return 0;
+    if (!connection || operation > std::to_underlying(NetOp::Release)) return 0;
     if (data_length < 0 || (data_length != 0 && !data)) {
         net_set_error_for_request(connection, -4);
         return 0;
@@ -711,8 +712,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
         if (http_call_policy({policy, policy_len}, endpoint))
             reply = http_call_for_request(connection, endpoint, {request, request_len}, timeout);
     }
-    if (reply.status == static_cast<i32>(0x80000000u))
-        return (range_int{reply.retry_ms}.to_u64() << 32) | 0x80000000u;
+    if (reply.status == INT32_MIN) return (range_int{reply.retry_ms}.to_u64() << 32) | 0x80000000u;
     Str result{reply.document, reply.length};
     if (reply.status != 0) {
         result = reply.status == -2 ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"timeout\"}")
@@ -1273,8 +1273,10 @@ void rut_helper_req_set_hash(void* conn,
     if (seed_len >= 0 && (!seed_len || seed) && consistent_hash_seed({seed, seed_len}, decoded)) {
         if (!key || len <= 0 || len > 4096)
             spec.hash_status = 400;
-        else if (consistent_hash_digest(
-                     {key, len}, static_cast<u8>(type), {seed, seed_len}, spec.hash_digest))
+        else if (consistent_hash_digest({key, len},
+                                        bounded_remainder<256>(type).to<u8>(),
+                                        {seed, seed_len},
+                                        spec.hash_digest))
             spec.hash_status = 1;
     }
     // Transparent upgrades are not part of the initial consistent-hash contract.
@@ -1292,11 +1294,11 @@ void rut_helper_req_set_hash(void* conn,
 
 u32 rut_helper_req_set_load_balance(void* conn, u32 encoded) {
     if (!conn)
-        return (encoded & 255) == static_cast<u32>(LoadBalancePolicy::ConsistentHash) ? 503 : 0;
+        return (encoded & 255) == std::to_underlying(LoadBalancePolicy::ConsistentHash) ? 503 : 0;
     auto& spec = static_cast<ConnectionBase*>(conn)->forward_load_balance;
     const auto policy = static_cast<LoadBalancePolicy>(encoded & 255);
     if (policy != LoadBalancePolicy::ConsistentHash) spec = {};
-    spec.site = static_cast<u16>(encoded >> 8);
+    spec.site = bounded_remainder<65536>(encoded >> 8).to<u16>();
     spec.policy = policy;
     if ((encoded >> 8) > kMaxForwardSites || !forward_load_balance_valid(spec)) {
         spec = {0, LoadBalancePolicy::Invalid};
@@ -1314,9 +1316,10 @@ void rut_helper_req_set_target_transform(void* conn, u32 transform_id) {
         return;
     }
     c->target_transform_recorded = true;
-    c->target_transform_id = (transform_id == 0 || transform_id > kMaxForwardTargetTransforms)
-                                 ? kInvalidForwardTargetTransformId
-                                 : static_cast<u16>(transform_id);
+    range_int<1, kMaxForwardTargetTransforms + 1> checked_transform;
+    c->target_transform_id = checked_transform.try_set(transform_id)
+                                 ? checked_transform.to<u16>()
+                                 : kInvalidForwardTargetTransformId;
 }
 
 static void record_req_header(
@@ -1337,11 +1340,12 @@ static void record_req_header(
     o.name = Str{name, nlen};
     o.value = Str{val, vlen};
     const auto bit = bounded_remainder<65536>(1u << index.index()).to<u16>();
-    c->req_header_remove_mask &= static_cast<u16>(~bit);
+    const auto clear_mask = (~ModularBits<u16>{bit}).bits();
+    c->req_header_remove_mask &= clear_mask;
     if (append)
         c->req_header_append_mask |= bit;
     else
-        c->req_header_append_mask &= static_cast<u16>(~bit);
+        c->req_header_append_mask &= clear_mask;
 }
 
 void rut_helper_req_set_header(
@@ -1444,8 +1448,8 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
 [[nodiscard]] static bool ascii_header_name_eq(Str h, const char* name, i64 name_len) {
     if (h.len.value() != name_len) return false;
     for (i64 j = 0; j < name_len; j++) {
-        u8 a = static_cast<u8>(h.ptr[j]);
-        u8 b = static_cast<u8>(name[j]);
+        u8 a = byte_value(h.ptr[j]);
+        u8 b = byte_value(name[j]);
         if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
         if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
         if (a != b) return false;
@@ -2421,7 +2425,7 @@ extern "C" void rut_helper_hash(void* conn,
     *out_len = 0;
     const bool kKeyed = (operation & kHashHmacFlag) != 0;
     const u32 kAlgorithm = operation & ~kHashHmacFlag;
-    if (kAlgorithm > static_cast<u32>(HashAlgorithm::Sha512)) return;
+    if (kAlgorithm > std::to_underlying(HashAlgorithm::Sha512)) return;
     auto* storage = static_cast<SliceArena*>(arena);
     if (storage == nullptr && conn != nullptr)
         storage = &static_cast<ConnectionBase*>(conn)->json_arena;
@@ -2689,7 +2693,9 @@ extern "C" void rut_helper_uuid(
     char text[kUuidTextLength];
     if (!generate_uuid(text, [](u8* bytes, u32 size) -> i32 {
 #ifdef __linux__
-            return static_cast<i32>(getrandom(bytes, size, GRND_NONBLOCK));
+            const ssize_t got = getrandom(bytes, size, GRND_NONBLOCK);
+            int result = -1;
+            return range_int{got}.to(&result) ? result : -1;
 #else
         return getentropy(bytes, size) == 0 ? static_cast<i32>(size) : -1;
 #endif
@@ -2987,8 +2993,8 @@ extern "C" void rut_helper_random_bytes(
     if (!valid_helper_span(a, a_len) || !valid_helper_span(b, b_len)) return 0;
     const i64 n = a_len < b_len ? a_len : b_len;
     for (i64 i = 0; i < n; i++) {
-        unsigned char ac = static_cast<unsigned char>(a[i]);
-        unsigned char bc = static_cast<unsigned char>(b[i]);
+        unsigned char ac = byte_value(a[i]);
+        unsigned char bc = byte_value(b[i]);
         if (ac < bc) return -1;
         if (ac > bc) return 1;
     }
@@ -4018,7 +4024,7 @@ namespace {
     range_int<0, __int128_t{INT32_MAX} + 1> secret_size;
     if (!secret_size.try_set(secret.len.value()) || token.len.value() > 0x7fffffff) return false;
     const u32 signing_len = second_offset.to<u32>();
-    if (!rut_crypto_hmac_long_key_v1(static_cast<u32>(digest_kind),
+    if (!rut_crypto_hmac_long_key_v1(std::to_underlying(digest_kind),
                                      reinterpret_cast<const u8*>(token.ptr),
                                      signing_len,
                                      reinterpret_cast<const u8*>(secret.ptr),
@@ -4113,9 +4119,9 @@ extern "C" void rut_helper_ws_close_reason(void* conn,
     Str reason{};
     if (conn) {
         const auto kContext = static_cast<const ConnectionBase*>(conn)->ws_session_close_context();
-        if (field == static_cast<u32>(WsMessageFieldId::CloseReason))
+        if (field == std::to_underlying(WsMessageFieldId::CloseReason))
             reason = kContext.client.reason;
-        if (field == static_cast<u32>(WsMessageFieldId::CloseUpstreamReason))
+        if (field == std::to_underlying(WsMessageFieldId::CloseUpstreamReason))
             reason = kContext.upstream.reason;
     }
     if (!valid_helper_span(reason.ptr, reason.len.value())) return;
@@ -4450,20 +4456,20 @@ extern "C" void rut_helper_json(void* conn,
             json::Op(op), conn, arena, {a, a_len}, {b, b_len}, has_value, out_ptr, out_len);
         return;
     }
-    if (op > static_cast<u32>(json::Op::Sha256HexValid) &&
-        op != static_cast<u32>(json::Op::JwtVerifyEs256) &&
-        op != static_cast<u32>(json::Op::OauthIntrospectionRequest) &&
-        op != static_cast<u32>(json::Op::OauthIntrospectionValid) &&
-        op != static_cast<u32>(json::Op::OauthClientCredentialsRequest) &&
-        op != static_cast<u32>(json::Op::OauthClientCredentialsResourceRequest) &&
-        op != static_cast<u32>(json::Op::OauthTokenExchangeRequest) &&
-        op != static_cast<u32>(json::Op::JwtCertificateBound) &&
-        op != static_cast<u32>(json::Op::JwtHasAllScopes) &&
-        op != static_cast<u32>(json::Op::JwtHasAnyScope) &&
-        op != static_cast<u32>(json::Op::ConsumerAuthenticate) &&
-        op != static_cast<u32>(json::Op::ConsumerAuthenticateQuery) &&
-        op != static_cast<u32>(json::Op::ConsumerAuthenticateForm) &&
-        op != static_cast<u32>(json::Op::ConsumerAuthenticateMtls))
+    if (op > std::to_underlying(json::Op::Sha256HexValid) &&
+        op != std::to_underlying(json::Op::JwtVerifyEs256) &&
+        op != std::to_underlying(json::Op::OauthIntrospectionRequest) &&
+        op != std::to_underlying(json::Op::OauthIntrospectionValid) &&
+        op != std::to_underlying(json::Op::OauthClientCredentialsRequest) &&
+        op != std::to_underlying(json::Op::OauthClientCredentialsResourceRequest) &&
+        op != std::to_underlying(json::Op::OauthTokenExchangeRequest) &&
+        op != std::to_underlying(json::Op::JwtCertificateBound) &&
+        op != std::to_underlying(json::Op::JwtHasAllScopes) &&
+        op != std::to_underlying(json::Op::JwtHasAnyScope) &&
+        op != std::to_underlying(json::Op::ConsumerAuthenticate) &&
+        op != std::to_underlying(json::Op::ConsumerAuthenticateQuery) &&
+        op != std::to_underlying(json::Op::ConsumerAuthenticateForm) &&
+        op != std::to_underlying(json::Op::ConsumerAuthenticateMtls))
         return;
     const json::Limits limits = json::global_limits();
     thread_local json::Document document;

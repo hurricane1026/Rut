@@ -1477,9 +1477,9 @@ int credential_window_command(const char* source,
         if (!base.write(n, object)) return failure("cannot encode credential\n");
     }
     object.text(lit_str(",\"notBefore\":"));
-    object.text({start_text, static_cast<u32>(strlen(start_text))});
+    object.text({start_text, strlen(start_text)});
     object.text(lit_str(",\"expiresAt\":"));
-    object.text({end_text, static_cast<u32>(strlen(end_text))});
+    object.text({end_text, strlen(end_text)});
     object.put('}');
     Buffer result;
     json::Writer output{result.data, json::kMaxBytes};

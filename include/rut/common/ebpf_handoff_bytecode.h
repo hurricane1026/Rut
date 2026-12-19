@@ -51,8 +51,15 @@ constexpr u32 kHandoffFrameBytes = 65536;
 constexpr u32 kHandoffOwned = 0x80000000u;
 constexpr u32 kHandoffPending = 0x40000000u;
 constexpr u32 kHandoffBudgetMask = 0x3fffffffu;
+static_assert(kHandoffOwned >= 0x80000000u && (~kHandoffBudgetMask) >= 0x80000000u);
+constexpr int kHandoffOwnedImm =
+    (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31>(kHandoffOwned))
+        .to<int>();
+constexpr int kHandoffNotBudgetImm =
+    (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31>(~kHandoffBudgetMask))
+        .to<int>();
 inline u32 handoff_budget(u64 control) {
-    return static_cast<u32>(control >> 32u) & kHandoffBudgetMask;
+    return bounded_remainder<u64{kHandoffBudgetMask} + 1>(control >> 32u).to<unsigned>();
 }
 namespace handoff_detail {
 struct Builder {
@@ -112,7 +119,7 @@ inline void emit_handoff_bytecode(HandoffCode& out) {
         parser.add(0xbf, 8, 0);
         parser.add(0xbf, 1, 0);
         parser.add(0x77, 1, 0, 0, 32);
-        owned[attempt] = parser.add(0x45, 1, 0, 0, static_cast<i32>(kHandoffOwned));
+        owned[attempt] = parser.add(0x45, 1, 0, 0, kHandoffOwnedImm);
         pending[attempt] = parser.add(0x45, 1, 0, 0, kHandoffPending);
         // Until userspace publishes the validated response boundary, pass
         // one-byte frames. Afterwards clamp bulk pass frames to that boundary.
@@ -324,8 +331,8 @@ inline void emit_packet_handoff_bytecode(HandoffCode& out) {
         verdict.jump(kCrossing, verdict.count);
         verdict.add(0x63, 7, 1, 28);  // body prefix that userspace must still send
         verdict.add(0xbc, 3, 8);
-        verdict.add(0xb4, 2, 0, 0, static_cast<i32>(kHandoffOwned));
-        verdict.add(0x57, 2, 0, 0, static_cast<i32>(~kHandoffBudgetMask));
+        verdict.add(0xb4, 2, 0, 0, kHandoffOwnedImm);
+        verdict.add(0x57, 2, 0, 0, kHandoffNotBudgetImm);
         verdict.add(0x67, 2, 0, 0, 32);
         verdict.add(0x4f, 3, 2);
         verdict.add(0xb7, 1, 0, 0, 0);

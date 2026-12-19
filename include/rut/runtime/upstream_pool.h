@@ -172,6 +172,10 @@ struct UpstreamPool {
                             completed);
     }
 
+    [[nodiscard]] static bool checked_elapsed_us(u64 now_us, u64 parked_time, u64* out) {
+        return !sub_overflow(now_us, parked_time, out);
+    }
+
     i32 take_idle_at(u16 upstream_id, u8 backend_idx, u64 now_us, i32* completed = nullptr) {
         if (upstream_id >= RouteConfig::kMaxUpstreams || disabled_upstreams[upstream_id]) return -1;
         for (u32 i = idle_head; i != kNoSlot;) {
@@ -184,9 +188,10 @@ struct UpstreamPool {
             const i32 fd = c.fd;
             const i32 prior_completed = c.completed_requests;
             u64 idle_us = 0;
-            const bool expired = idle_timeout_configured && idle_timeout_sec != 0 &&
-                                 !sub_overflow(now_us, c.parked_time, &idle_us) &&
-                                 idle_us >= static_cast<u64>(idle_timeout_sec) * 1000000u;
+            const bool expired =
+                idle_timeout_configured && idle_timeout_sec != 0 &&
+                checked_elapsed_us(now_us, c.parked_time, &idle_us) &&
+                idle_us >= range_int{idle_timeout_sec}.scaled_by<1'000'000>().to_u64();
             release_slot(i);
             if (expired) {
                 ::close(fd);

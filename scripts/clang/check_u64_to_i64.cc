@@ -3286,9 +3286,11 @@ class SignedBufferArithmeticAction : public PluginASTAction {
 
 class ExplicitCastStyleVisitor : public RecursiveASTVisitor<ExplicitCastStyleVisitor> {
     ASTContext& context;
+    bool report_integer_static_cast = false;
 
 public:
-    explicit ExplicitCastStyleVisitor(ASTContext& context) : context(context) {}
+    explicit ExplicitCastStyleVisitor(ASTContext& context, bool report_integer_static_cast = false)
+        : context(context), report_integer_static_cast(report_integer_static_cast) {}
 
     bool VisitExplicitCastExpr(const ExplicitCastExpr* cast) {
         const auto* functional = dyn_cast<CXXFunctionalCastExpr>(cast);
@@ -3352,9 +3354,15 @@ public:
             message = "narrowing numeric functional casts are prohibited";
         else if (runtime_integer_conversion)
             message = "widening runtime integer functional casts are prohibited";
-        else if (isa<CXXStaticCastExpr>(cast))
-            message = "static_cast is prohibited";
-        else if (isa<CStyleCastExpr>(cast))
+        else if (isa<CXXStaticCastExpr>(cast)) {
+            const QualType target_type = cast->getType().getCanonicalType();
+            const bool integer_target = !cast->isTypeDependent() && target_type->isIntegerType() &&
+                                        !target_type->isBooleanType() &&
+                                        !target_type->isEnumeralType();
+            message = (report_integer_static_cast && integer_target)
+                          ? "integer static_cast is prohibited"
+                          : "static_cast is prohibited";
+        } else if (isa<CStyleCastExpr>(cast))
             message = "C-style casts are prohibited";
         else
             return true;
@@ -3377,17 +3385,29 @@ public:
 };
 
 class ExplicitCastStyleConsumer : public ASTConsumer {
+    bool report_integer_static_cast = false;
+
+public:
+    explicit ExplicitCastStyleConsumer(bool report_integer_static_cast = false)
+        : report_integer_static_cast(report_integer_static_cast) {}
+
     void HandleTranslationUnit(ASTContext& context) override {
-        ExplicitCastStyleVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+        ExplicitCastStyleVisitor(context, report_integer_static_cast)
+            .TraverseDecl(context.getTranslationUnitDecl());
     }
 };
 
 class ExplicitCastStyleAction : public PluginASTAction {
+    bool report_integer_static_cast = false;
+
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<ExplicitCastStyleConsumer>();
+        return std::make_unique<ExplicitCastStyleConsumer>(report_integer_static_cast);
     }
 
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        for (const auto& arg : args) {
+            if (arg == "integer-static-cast") report_integer_static_cast = true;
+        }
         return true;
     }
 };

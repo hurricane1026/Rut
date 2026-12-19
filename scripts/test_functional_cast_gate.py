@@ -107,6 +107,54 @@ def check_native_parameter_coverage(root, clang, plugin):
         raise RuntimeError('native uncovered header was accepted:\n' + missing.stdout + missing.stderr)
 
 
+def check_strict_prod_integer_static_casts(root, clang, plugin):
+    (root / 'src').mkdir(parents=True)
+    (root / 'tests').mkdir()
+    (root / 'build').mkdir()
+    (root / 'scripts').mkdir()
+    script = root / 'scripts/check_u64_to_i64.py'
+    shutil.copyfile(ROOT / 'scripts/check_u64_to_i64.py', script)
+    prod = root / 'src/prod.cc'
+    test = root / 'tests/probe_test.cc'
+    allowed_src = (
+        'enum class Kind : unsigned char { A = 1 };\n'
+        'bool to_bool(int v) { return static_cast<bool>(v); }\n'
+        'void* to_void(int* p) { return static_cast<void*>(p); }\n'
+        'Kind to_enum(unsigned char v) { return static_cast<Kind>(v); }\n'
+    )
+    prod.write_text(allowed_src)
+    test.write_text('int in_test(long long v) { return static_cast<int>(v); }\n')
+    (root / 'build/compile_commands.json').write_text(json.dumps([
+        dict(directory=str(root), file=str(source),
+             arguments=[clang, '-std=c++23', '-c', str(source), '-o', f'{source.stem}.o'])
+        for source in (prod, test)
+    ]))
+    for command in (['git', 'init', '-q'],
+                    ['git', 'add', 'src', 'tests'],
+                    ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Gate Probe',
+                     '-c', 'user.email=gate@invalid', 'commit', '-qm', 'baseline']):
+        result = run(command, root)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+    driver = [sys.executable, str(script), str(root / 'build'), str(plugin), '--clang', clang,
+              '--skip-self-tests', '--cast-base', 'HEAD', '--strict-prod-integer-static-casts']
+    accepted = run(driver, root)
+    if accepted.returncode:
+        raise RuntimeError('non-integer prod static_cast or test static_cast was rejected:\n' +
+                           accepted.stdout + accepted.stderr)
+    prod.write_text(allowed_src + 'int bad_int(long long v) { return static_cast<int>(v); }\n')
+    for command in (['git', 'add', 'src'],
+                    ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Gate Probe',
+                     '-c', 'user.email=gate@invalid', 'commit', '-qm', 'unchanged bad cast']):
+        result = run(command, root)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+    rejected = run(driver, root)
+    if rejected.returncode != 1 or 'integer static_cast is prohibited' not in rejected.stdout:
+        raise RuntimeError('unchanged prod integer static_cast was not rejected:\n' +
+                           rejected.stdout + rejected.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plugin', type=Path)
@@ -450,6 +498,8 @@ def main():
                                missed_baseline.stdout + missed_baseline.stderr)
         check_native_parameter_coverage(root / 'native-parameter-coverage', args.clang,
                                         args.plugin.resolve())
+        check_strict_prod_integer_static_casts(root / 'strict-integer-static-cast', args.clang,
+                                               args.plugin.resolve())
     print('Numeric gate selftest passed: changed casts, arithmetic, parameters, fields, and strict coverage')
 
 

@@ -151,7 +151,11 @@ static_assert(
     }(),
     "Pinned receive commit violates buffered response suffix contract");
 
-consteval bool direct_write_extent_contract() {
+[[nodiscard]] consteval bool checked_add_u64(u64 a, u64 b, u64* out) {
+    return !add_overflow(a, b, out);
+}
+
+[[nodiscard]] consteval bool direct_write_extent_contract() {
     constexpr u64 kBegin = 32;
     constexpr u32 kCapacity = 8;
     // Compare to an end-position oracle in a wider integer domain. Include
@@ -172,7 +176,8 @@ consteval bool direct_write_extent_contract() {
                     kBegin, kAddress, kCapacity, kCount, &tail_dirty, &node_dirty) != kValid)
                 return false;
             u64 kEnd = 0;
-            if (kValid && add_overflow(kOffset, static_cast<u64>(kCount), &kEnd)) return false;
+            if (kValid && !checked_add_u64(kOffset, range_int{kCount}.to_u64(), &kEnd))
+                return false;
             if (tail_dirty != (kEnd > 2 ? kEnd : 2) || node_dirty != (kEnd > 6 ? kEnd : 6))
                 return false;
         }

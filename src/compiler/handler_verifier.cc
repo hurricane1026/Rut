@@ -3,6 +3,7 @@
 #include "rut/compiler/concurrency_verifier.h"
 #include "rut/compiler/verifier.h"
 #include "rut/runtime/arena.h"
+#include <utility>
 
 namespace rut::rir {
 namespace {
@@ -33,7 +34,7 @@ static_assert(
     [] {
         for (u32 byte = 0; byte < 256; ++byte) {
             for (u32 payload = 0; payload <= 1; ++payload) {
-                const auto kind = static_cast<u8>(byte);
+                const auto kind = bounded_remainder<256>(byte).to<u8>();
                 const auto contract =
                     jit::yield_contract(static_cast<jit::YieldKind>(kind), payload);
                 const auto primary = verify_runtime_pending_op_arm_mask(contract.primary);
@@ -88,7 +89,7 @@ VerifyResult failure(const verify::Result& checked,
                               checked.witness.locations[0],
                               0,
                               checked.action,
-                              static_cast<u32>(checked.issue));
+                              std::to_underlying(checked.issue));
     result.issue.trace_truncated = checked.trace_truncated;
     result.issue.trace_has_actors = model.actor_count > 1;
     const auto requested = range_int{checked.trace_count};

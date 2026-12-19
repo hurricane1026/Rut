@@ -3,6 +3,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <type_traits>
+#include <utility>
 
 namespace rut {
 
@@ -21,11 +22,11 @@ enum class AccessLogPublicationProfile : u8 {
 
 static_assert(std::is_same_v<std::underlying_type_t<AccessLogFormatProfile>, u8>);
 static_assert(std::is_same_v<std::underlying_type_t<AccessLogPublicationProfile>, u8>);
-static_assert(static_cast<u8>(AccessLogFormatProfile::None) == 0u);
-static_assert(static_cast<u8>(AccessLogFormatProfile::DownstreamRequestBytesLine) == 1u);
-static_assert(static_cast<u8>(AccessLogFormatProfile::DownstreamHost) == 2u);
-static_assert(static_cast<u8>(AccessLogPublicationProfile::None) == 0u);
-static_assert(static_cast<u8>(AccessLogPublicationProfile::LiveEachRecord) == 1u);
+static_assert(std::to_underlying(AccessLogFormatProfile::None) == 0u);
+static_assert(std::to_underlying(AccessLogFormatProfile::DownstreamRequestBytesLine) == 1u);
+static_assert(std::to_underlying(AccessLogFormatProfile::DownstreamHost) == 2u);
+static_assert(std::to_underlying(AccessLogPublicationProfile::None) == 0u);
+static_assert(std::to_underlying(AccessLogPublicationProfile::LiveEachRecord) == 1u);
 
 // Owned process-start metadata. This declaration remains inert until the sink opener and
 // reliable publisher are connected by later capability increments.

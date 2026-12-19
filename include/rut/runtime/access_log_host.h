@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/http_parser.h"
 #include <cstddef>
+#include <utility>
 
 namespace rut {
 
@@ -22,13 +23,13 @@ enum class AccessLogDownstreamHostState : u8 {
     Invalid = 6,
 };
 
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::Unavailable) == 0u);
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::Complete) == 1u);
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::Empty) == 2u);
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::Absent) == 3u);
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::Duplicate) == 4u);
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::OverLimit) == 5u);
-static_assert(static_cast<u8>(AccessLogDownstreamHostState::Invalid) == 6u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::Unavailable) == 0u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::Complete) == 1u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::Empty) == 2u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::Absent) == 3u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::Duplicate) == 4u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::OverLimit) == 5u);
+static_assert(std::to_underlying(AccessLogDownstreamHostState::Invalid) == 6u);
 
 // Owned, versioned sidecar value. A zero schema is deliberately invalid until
 // the canonical publisher copies a validated Connection snapshot into it.

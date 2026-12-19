@@ -36,6 +36,7 @@
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // ws_inspect for terminate-mode tunnels
 #include <ctime>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -369,6 +370,13 @@ using BackendCount = range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1>;
 using BackendWeightTotal = range_int<0, __int128_t{UpstreamTarget::kMaxBackends} * UINT16_MAX + 1>;
 static_assert(UpstreamTarget::kMaxBackends == 8);
 
+template <typename T>
+[[nodiscard]] inline decltype(IoEvent::result) checked_io_result(T value) {
+    range_int<0, __int128_t{INT32_MAX} + 1> checked;
+    if (!checked.try_set(value)) RUT_TRAP("synthetic IoEvent length exceeds INT32_MAX");
+    return checked.to<decltype(IoEvent::result)>();
+}
+
 [[nodiscard]] constexpr u8 backend_bit(BackendSlot slot) {
     constexpr u8 kBits[] = {1, 2, 4, 8, 16, 32, 64, 128};
     return slot.at(kBits);
@@ -517,7 +525,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     const bool strict = target.minimum_healthy_weight_percent != 0 || target.failover_mask != 0;
     if (target.failover_mask != 0) {
         if (spec.policy == LoadBalancePolicy::ConsistentHash) return count;
-        excluded_backends |= static_cast<u8>(~failover_eligible(target, uid, now));
+        excluded_backends |= (~ModularBits{failover_eligible(target, uid, now)}).bits();
     }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {
@@ -847,7 +855,9 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     conn.set_metrics_client(false);
     conn.fd = -1;
     conn.upstream_idx = upstream_idx;
-    conn.upstream_backend_idx = static_cast<u8>(backend_idx);
+    detail::BackendSlot backend_slot;
+    if (!backend_slot.try_set(backend_idx)) return false;
+    conn.upstream_backend_idx = backend_slot.to<u8>();
     // Capture identity without retaining pointers into configuration storage.
     // A replacement at the same address must not accept this probe's verdict.
     conn.request_config.set_borrowed(config);
@@ -961,7 +971,7 @@ void on_probe_sent(void* lp, Connection& conn, IoEvent ev) {
     conn.set_slots(nullptr, nullptr, &on_probe_response<Loop>, nullptr);
     if (conn.upstream_recv_buf.len() > 0) {
         IoEvent synth = {conn.id,
-                         static_cast<i32>(conn.upstream_recv_buf.len()),
+                         detail::checked_io_result(conn.upstream_recv_buf.len()),
                          0,
                          0,
                          IoEventType::UpstreamRecv,
@@ -1109,8 +1119,8 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         conn.req_initial_send_len > range_int{conn.recv_buf.len()}.value())
         return false;
 
-    const bool is_h10 = conn.req_http_version == static_cast<u8>(HttpVersion::Http10);
-    const bool is_h11 = conn.req_http_version == static_cast<u8>(HttpVersion::Http11);
+    const bool is_h10 = conn.req_http_version == std::to_underlying(HttpVersion::Http10);
+    const bool is_h11 = conn.req_http_version == std::to_underlying(HttpVersion::Http11);
     if (!is_h10 && !is_h11) return false;
 
     const auto te = conn.req_client_transfer_encoding;
@@ -1177,7 +1187,7 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
             ParseStatus::Complete ||
         parser.header_end != conn.req_header_end ||
         (request.version != HttpVersion::Http10 && request.version != HttpVersion::Http11) ||
-        static_cast<u8>(request.version) != conn.req_http_version || request.upgrade ||
+        std::to_underlying(request.version) != conn.req_http_version || request.upgrade ||
         request.has_upgrade_header || request.target_has_fragment ||
         request.method == HttpMethod::Unknown || map_log_method(request.method) != conn.req_method)
         return false;
@@ -1248,8 +1258,10 @@ inline bool ordinary_local_response_may_persist(Loop* loop,
 
 inline HttpVersion ordinary_local_response_version(const Connection& conn) {
     if (conn.protocol != ConnProtocol::Http11) return HttpVersion::Http11;
-    if (conn.req_http_version == static_cast<u8>(HttpVersion::Http10)) return HttpVersion::Http10;
-    if (conn.req_http_version == static_cast<u8>(HttpVersion::Http11)) return HttpVersion::Http11;
+    if (conn.req_http_version == std::to_underlying(HttpVersion::Http10))
+        return HttpVersion::Http10;
+    if (conn.req_http_version == std::to_underlying(HttpVersion::Http11))
+        return HttpVersion::Http11;
     return HttpVersion::Http11;
 }
 
@@ -1261,7 +1273,7 @@ inline bool exact_strict_local_response_base_request_shape_is_admitted(const Con
         !conn.tls_active || (conn.uses_iouring_tls() && conn.tls_handshake_complete);
     return conn.protocol == ConnProtocol::Http11 && transport_ready && conn.h2.empty() &&
            conn.req_strict_h1_complete &&
-           conn.req_http_version == static_cast<u8>(HttpVersion::Http11) &&
+           conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
            conn.req_path_canon.ptr != nullptr && !conn.req_target_has_fragment &&
            !conn.req_malformed && !conn.req_wants_upgrade &&
            !conn.req_client_has_transfer_encoding && !conn.req_client_has_te &&
@@ -1428,7 +1440,7 @@ inline bool exact_strict_local_response_single_cl0_post_request_is_admitted(
         !conn.req_keep_alive && !conn.req_client_keep_alive && conn.req_client_connection_close &&
         conn.req_client_connection_close_exact && conn.req_client_connection_count == 1;
     return exact_strict_local_response_common_request_shape_is_admitted(conn) &&
-           conn.req_method == static_cast<u8>(LogHttpMethod::Post) &&
+           conn.req_method == std::to_underlying(LogHttpMethod::Post) &&
            conn.req_client_has_content_length && conn.req_client_content_length_count == 1 &&
            conn.req_content_length == 0 && exact_close && http1_pipeline_request_is_legacy(conn);
 }
@@ -1498,7 +1510,7 @@ inline bool exact_strict_local_response_fresh_method_request_is_admitted(
         !conn.req_keep_alive && !conn.req_client_keep_alive && conn.req_client_connection_close &&
         conn.req_client_connection_close_exact && conn.req_client_connection_count == 1;
     return exact_strict_local_response_base_request_shape_is_admitted(conn) &&
-           conn.req_method == static_cast<u8>(expected_metadata_method) &&
+           conn.req_method == std::to_underlying(expected_metadata_method) &&
            exact_strict_local_response_header_absent_framing_is_admitted(conn) && exact_close &&
            conn.req_client_transfer_encoding == RequestTransferEncoding::None &&
            http1_pipeline_request_is_legacy(conn) && conn.downstream_completed_request_count == 0 &&
@@ -1556,7 +1568,7 @@ inline bool exact_strict_local_response_request_is_admitted(const Connection& co
                                  conn.req_client_connection_close_exact &&
                                  conn.req_client_connection_count == 1;
         return http1_pipeline_request_is_current_successor(conn) &&
-               conn.req_method == static_cast<u8>(LogHttpMethod::Get) && exact_close &&
+               conn.req_method == std::to_underlying(LogHttpMethod::Get) && exact_close &&
                conn.http1_pipeline_boundary_owners_settled &&
                range_int{conn.recv_buf.len()}.value() == conn.req_initial_send_len &&
                conn.pipeline_stash_len == 0 && conn.send_buf.len() == 0 &&
@@ -1600,7 +1612,7 @@ void format_static_response(Connection& conn,
                             bool headers_only = false,
                             HttpVersion response_version = HttpVersion::Http11);
 inline bool http1_request_is_head(const Connection& conn) {
-    return conn.req_method == static_cast<u8>(LogHttpMethod::Head);
+    return conn.req_method == std::to_underlying(LogHttpMethod::Head);
 }
 // Custom-body variant: writes status line + Content-Length matching
 // body_len + default Content-Type (text/plain; charset=utf-8) + body
@@ -1738,7 +1750,7 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
         conn.protocol != ConnProtocol::Http11 ||
         (conn.tls_active && !response_read_deadline_tls_http11_engine_is_stable(conn)) ||
         !conn.h2.empty() || conn.req_method != u8(LogHttpMethod::Get) ||
-        conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+        conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
         !response_read_deadline_default_persistence_is_stable(conn) ||
         conn.req_client_has_content_length || conn.req_client_has_transfer_encoding ||
         conn.req_client_has_te || conn.req_client_has_expect ||
@@ -1816,7 +1828,7 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
     decltype(request.header_count) host_count = 0;
     decltype(request.header_count) content_length_count = 0;
     decltype(request.header_count) connection_count = 0;
-    const bool options = conn.req_method == static_cast<u8>(LogHttpMethod::Options);
+    const bool options = conn.req_method == std::to_underlying(LogHttpMethod::Options);
     for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
         const Header& header = request.headers[i];
         const Str name = header.name;
@@ -1869,7 +1881,9 @@ inline bool response_read_deadline_route_index(const RouteConfig& config,
     if (route == nullptr || out == nullptr) return false;
     for (u32 i = 0; i < config.route_count; ++i) {
         if (&config.routes[i] != route) continue;
-        *out = static_cast<u16>(i);
+        range_int<0, RouteConfig::kMaxRoutes> route_index;
+        if (!route_index.try_set(i)) return false;
+        *out = route_index.to<u16>();
         return true;
     }
     return false;
@@ -2011,7 +2025,7 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
         const bool header_only_head_explicit_close =
             profile == ResponseReadDeadlineProfile::HeaderOnlyHead &&
             bundle.response_buffering == ForwardResponseBufferingMode::None &&
-            conn.req_method == static_cast<u8>(LogHttpMethod::Head) &&
+            conn.req_method == std::to_underlying(LogHttpMethod::Head) &&
             !conn.req_client_keep_alive && conn.req_client_connection_close &&
             conn.req_client_connection_close_exact && conn.req_client_connection_count == 1 &&
             conn.pipeline_depth == 0 && conn.http1_pipeline_request_generation == 0;
@@ -2024,7 +2038,7 @@ bool prepare_response_read_deadline_preflight_for_mode(Loop* loop,
         const bool exact_bodyless_get_precise_preflight =
             profile == ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
             forward_response_buffering_uses_content_length_machinery(bundle.response_buffering) &&
-            conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+            conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
             route->method == kRouteMethodGet && !conn.req_client_has_content_length &&
             conn.req_client_content_length_count == 0 &&
             (response_read_deadline_default_persistence_is_stable(conn) ||
@@ -2247,7 +2261,7 @@ bool ws_prepare_handshake_before_forward(Loop* loop, Connection& conn) {
             format_static_response(conn,
                                    status,
                                    false,
-                                   conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                                   conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                    ordinary_local_response_version(conn));
         }
         conn.transition_to_sending(&on_response_sent<Loop>);
@@ -2464,14 +2478,16 @@ inline bool deferred_request_framing_selection_outcome_is_valid(const Connection
                                                                 const JitDispatchOutcome& outcome) {
     if (outcome.kind != JitDispatchOutcome::Kind::Forward ||
         outcome.policy_bundle_id != route.preflight_forward_policy_bundle_id ||
-        (conn.req_method != static_cast<u8>(LogHttpMethod::Head) &&
-         conn.req_method != static_cast<u8>(LogHttpMethod::Get)) ||
+        (conn.req_method != std::to_underlying(LogHttpMethod::Head) &&
+         conn.req_method != std::to_underlying(LogHttpMethod::Get)) ||
         conn.req_malformed || conn.req_client_has_transfer_encoding || conn.req_client_has_te ||
         conn.req_client_has_expect || conn.req_client_has_upgrade_header || conn.req_wants_upgrade)
         return false;
-    if (route.method == kRouteMethodHead && conn.req_method != static_cast<u8>(LogHttpMethod::Head))
+    if (route.method == kRouteMethodHead &&
+        conn.req_method != std::to_underlying(LogHttpMethod::Head))
         return false;
-    if (route.method == kRouteMethodGet && conn.req_method != static_cast<u8>(LogHttpMethod::Get))
+    if (route.method == kRouteMethodGet &&
+        conn.req_method != std::to_underlying(LogHttpMethod::Get))
         return false;
     const bool has_content_length = conn.req_client_has_content_length;
     if ((has_content_length && conn.req_client_content_length_count != 1) ||
@@ -2481,11 +2497,11 @@ inline bool deferred_request_framing_selection_outcome_is_valid(const Connection
     const u16 expected_policy =
         route.method == kRouteMethodGet
             ? (has_content_length
-                   ? static_cast<u16>(RequestPolicyId::Http11FixedStrip)
-                   : static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab))
+                   ? std::to_underlying(RequestPolicyId::Http11FixedStrip)
+                   : std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab))
             : (has_content_length
-                   ? static_cast<u16>(RequestPolicyId::Http11FixedStripContentLengthAfterHost)
-                   : static_cast<u16>(RequestPolicyId::Http11FixedStrip));
+                   ? std::to_underlying(RequestPolicyId::Http11FixedStripContentLengthAfterHost)
+                   : std::to_underlying(RequestPolicyId::Http11FixedStrip));
     return outcome.request_policy_id == expected_policy;
 }
 
@@ -2541,6 +2557,10 @@ bool prepare_clean_strict_upstream_retirement(Loop* loop, Connection& conn);
 // not enforce the configured rate).
 using ThrottleBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
+[[nodiscard]] inline bool checked_add_u64(u64 a, u64 b, u64* out) {
+    return !add_overflow(a, b, out);
+}
+
 inline void throttle_advance(Connection& conn, ThrottleBytes len) {
     range_int<1, __int128_t{UINT32_MAX} + 1> rate;
     if (!rate.try_set(conn.throttle_down_bps)) return;
@@ -2549,7 +2569,8 @@ inline void throttle_advance(Connection& conn, ThrottleBytes len) {
     // The bounded byte count keeps the product within i64.
     const i64 delta_ns = len.scaled_by<1'000'000'000>().value() / rate.value();
     u64 next_tat = 0;
-    if (add_overflow(kBase, static_cast<u64>(delta_ns), &next_tat)) next_tat = UINT64_MAX;
+    if (!checked_add_u64(kBase, range_int{delta_ns}.max(range_constant<0>()).to_u64(), &next_tat))
+        next_tat = UINT64_MAX;
     conn.throttle_tat_ns = next_tat;
 }
 
@@ -2601,7 +2622,7 @@ void proxy_tls_parked_drained(Loop* loop, Connection& conn, i64 newly) {
         // configured rate; they stay in upstream_recv_buf and replay on the timer.
         if (throttle_pause_before_pump<Loop>(loop, conn, kRemaining)) return;
         IoEvent synth = {conn.id,
-                         static_cast<i32>(kRemaining),
+                         detail::checked_io_result(kRemaining),
                          0,
                          0,
                          IoEventType::UpstreamRecv,
@@ -2756,7 +2777,7 @@ void throttle_resume(Loop* loop, Connection& conn) {
     conn.throttle_pending_len = 0;
     if (kRemaining > 0) {
         IoEvent synth = {conn.id,
-                         static_cast<i32>(kRemaining),
+                         detail::checked_io_result(kRemaining),
                          0,
                          0,
                          IoEventType::UpstreamRecv,
@@ -3168,10 +3189,12 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
     // session state, so replaying it could create a duplicate session — never retry.
     if (conn.req_wants_upgrade) return false;
     const u8 m = conn.req_method;
-    const bool kIdempotent =
-        m == static_cast<u8>(LogHttpMethod::Get) || m == static_cast<u8>(LogHttpMethod::Head) ||
-        m == static_cast<u8>(LogHttpMethod::Put) || m == static_cast<u8>(LogHttpMethod::Delete) ||
-        m == static_cast<u8>(LogHttpMethod::Options) || m == static_cast<u8>(LogHttpMethod::Trace);
+    const bool kIdempotent = m == std::to_underlying(LogHttpMethod::Get) ||
+                             m == std::to_underlying(LogHttpMethod::Head) ||
+                             m == std::to_underlying(LogHttpMethod::Put) ||
+                             m == std::to_underlying(LogHttpMethod::Delete) ||
+                             m == std::to_underlying(LogHttpMethod::Options) ||
+                             m == std::to_underlying(LogHttpMethod::Trace);
     if (!kIdempotent) return false;
     // The full request must still be resendable from recv_buf: a body upload that
     // began streaming has already overwritten recv_buf with body chunks, so
@@ -3232,7 +3255,9 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
     if (!owns_completion) return 0;
     u64 duration_us = 0;
     if (sub_overflow(now_us, start_us, &duration_us)) return 0;
-    return duration_us > UINT32_MAX ? UINT32_MAX : static_cast<u32>(duration_us);
+    range_int<0, __int128_t{UINT32_MAX} + 1> bounded;
+    if (!bounded.try_set(duration_us)) return UINT32_MAX;
+    return bounded.to<unsigned>();
 }
 
 template <typename Loop>
@@ -3397,7 +3422,7 @@ void pipeline_dispatch(Loop* loop, Connection& conn) {
     // EventLoop::dispatch() which calls timer.refresh().
     loop->timer.refresh(&conn, loop->keepalive_timeout);
     const IoEvent kSynth = {
-        conn.id, static_cast<i32>(conn.recv_buf.len()), 0, 0, IoEventType::Recv, 0};
+        conn.id, detail::checked_io_result(conn.recv_buf.len()), 0, 0, IoEventType::Recv, 0};
     on_header_received<Loop>(static_cast<void*>(loop), conn, kSynth);
 }
 
@@ -3755,7 +3780,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         pre_route_policy_id = entry_view.pre_route_policy_id(request_method_key);
     }
     if (has_exact_inventory && (!conn.req_strict_h1_complete ||
-                                conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+                                conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
                                 conn.req_path_canon.ptr == nullptr ||
                                 conn.req_target_has_fragment || conn.req_malformed)) {
         // The request timestamp is provisionally captured before config pin,
@@ -3775,7 +3800,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         format_static_response(conn,
                                400,
                                /*keep_alive=*/false,
-                               conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                               conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                ordinary_local_response_version(conn));
         conn.keep_alive = false;
         conn.transition_to_sending(&on_response_sent<Loop>);
@@ -3824,7 +3849,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         format_static_response(conn,
                                400,
                                /*keep_alive=*/false,
-                               conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                               conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                ordinary_local_response_version(conn));
         conn.keep_alive = false;
         conn.transition_to_sending(&on_response_sent<Loop>);
@@ -3837,7 +3862,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         format_static_response(conn,
                                403,
                                /*keep_alive=*/false,
-                               conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                               conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                ordinary_local_response_version(conn));
         conn.keep_alive = false;
         conn.transition_to_sending(&on_response_sent<Loop>);
@@ -3860,7 +3885,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // metrics body, keeping the behavior consistent with "Prometheus endpoint").
     if constexpr (requires { loop->all_shard_metrics; }) {
         if (loop->all_shard_metrics != nullptr &&
-            conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+            conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
             conn.req_path_canon.eq(Str{"metrics", 7})) {
             // Fixed 8 KiB exposition buffer. The current metric set (counters +
             // gauges + the 11-bucket latency histogram + _sum/_count) renders in
@@ -4035,7 +4060,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         }
         if (!rate_limit.allowed) {
             conn.resp_status = 429;
-            const bool headers_only = conn.req_method == static_cast<u8>(LogHttpMethod::Head);
+            const bool headers_only = conn.req_method == std::to_underlying(LogHttpMethod::Head);
             if (rate_limit.retry_known) {
                 char retry_after[20];
                 const i64 retry_len =
@@ -4225,9 +4250,9 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         // byte fall back to a fresh connect (idempotent methods only).
         if constexpr (requires {
                           loop->reuse_idle_upstream(
-                              conn, route->upstream_id, static_cast<u8>(kBackend));
+                              conn, route->upstream_id, selected_backend.to<u8>());
                       }) {
-            if (loop->reuse_idle_upstream(conn, route->upstream_id, static_cast<u8>(kBackend))) {
+            if (loop->reuse_idle_upstream(conn, route->upstream_id, selected_backend.to<u8>())) {
                 conn.upstream_reused = true;
                 // Driving on_upstream_connected inline skips the UpstreamConnect
                 // dispatch that refreshes the wheel to upstream_timeout, so refresh
@@ -4280,7 +4305,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         format_static_response(conn,
                                route->status_code,
                                conn.keep_alive,
-                               conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                               conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                ordinary_local_response_version(conn));
         conn.transition_to_sending(&on_response_sent<Loop>);
         send_terminal_response(loop, conn);
@@ -4291,7 +4316,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                 format_static_response(conn,
                                        400,
                                        /*keep_alive=*/false,
-                                       conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                                       conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                        ordinary_local_response_version(conn));
                 conn.keep_alive = false;
                 conn.transition_to_sending(&on_response_sent<Loop>);
@@ -4308,7 +4333,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         conn.transition_to_exec_handler_wait();
         auto* ctx = conn.reset_jit_ctx();
         ctx->state = 0;
-        ctx->resume_event_kind = static_cast<u32>(jit::YieldKind::Timer);
+        ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
         ctx->resume_event_result = 0;
         ctx->route_param_count = route_param_count;
         for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
@@ -4330,7 +4355,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         conn.resp_status = kStatusOK;
         conn.keep_alive =
             ordinary_local_response_may_persist(loop, conn, /*terminal_baseline=*/kKeepAlive);
-        const bool headers_only = conn.req_method == static_cast<u8>(LogHttpMethod::Head);
+        const bool headers_only = conn.req_method == std::to_underlying(LogHttpMethod::Head);
         const HttpVersion response_version = ordinary_local_response_version(conn);
         if (response_version == HttpVersion::Http11 && !headers_only) {
             conn.send_buf.reset();
@@ -4430,7 +4455,7 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     conn.transition_to_exec_handler_wait();
     auto* ctx = conn.reset_jit_ctx();
     ctx->state = 0;
-    ctx->resume_event_kind = static_cast<u32>(jit::YieldKind::Timer);
+    ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
     ctx->resume_event_result = 0;
     ctx->route_param_count = route_param_count;
     for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
@@ -4616,7 +4641,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
                     IoEvent synthetic{};
                     synthetic.conn_id = conn.id;
                     synthetic.type = IoEventType::Send;
-                    synthetic.result = static_cast<i32>(n);
+                    synthetic.result = detail::checked_io_result(n);
                     // Bound the recursion this synchronous dispatch can cause
                     // (it may complete the whole response and pipeline_dispatch
                     // the next pipelined request, whose handler can reach this
@@ -4823,12 +4848,12 @@ inline bool response_mutation_survives(const Connection& conn, u32 index) {
 
 inline bool request_policy_downstream_close_shape(const Connection& conn) {
     return conn.response_policy_id == 0 &&
-           conn.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+           conn.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
            conn.pending_forward_request_policy_id == 0 && !conn.request_policy_body_pending &&
-           conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+           conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
            conn.req_body_mode == BodyMode::None && conn.req_body_remaining == 0 &&
            !conn.request_body_fully_buffered && !conn.req_body_streamed && conn.req_keep_alive &&
-           conn.req_http_version == static_cast<u8>(HttpVersion::Http11) &&
+           conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
            conn.protocol == ConnProtocol::Http11 && !conn.tls_active && !conn.req_wants_upgrade &&
            !conn.req_client_keep_alive && conn.req_client_connection_close &&
            conn.req_client_connection_close_exact && conn.req_client_connection_count == 1 &&
@@ -5206,7 +5231,7 @@ void handle_jit_outcome(Loop* loop,
         case JitDispatchOutcome::Kind::ReturnStatus: {
             conn.pending_handler_fn = nullptr;
             conn.resp_status = outcome.status_code;
-            const bool is_head = conn.req_method == static_cast<u8>(LogHttpMethod::Head);
+            const bool is_head = conn.req_method == std::to_underlying(LogHttpMethod::Head);
             const bool effective_keep_alive =
                 ordinary_local_response_may_persist(loop, conn, keep_alive);
             conn.keep_alive = effective_keep_alive;
@@ -5445,7 +5470,7 @@ void handle_jit_outcome(Loop* loop,
             format_static_response(conn,
                                    500,
                                    /*keep_alive=*/false,
-                                   conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                                   conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                    ordinary_local_response_version(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
@@ -5470,7 +5495,7 @@ void handle_jit_outcome(Loop* loop,
                 format_static_response(conn,
                                        502,
                                        /*keep_alive=*/false,
-                                       conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                                       conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                        ordinary_local_error ? ordinary_local_response_version(conn)
                                                             : HttpVersion::Http11);
                 conn.keep_alive = false;
@@ -5487,7 +5512,7 @@ void handle_jit_outcome(Loop* loop,
                 format_static_response(conn,
                                        500,
                                        /*keep_alive=*/false,
-                                       conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                                       conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                        ordinary_local_response_version(conn));
                 conn.keep_alive = false;
                 conn.transition_to_sending(&on_response_sent<Loop>);
@@ -5549,11 +5574,14 @@ void handle_jit_outcome(Loop* loop,
                 const auto upstream_id = (range_int{outcome.timer_ms} - range_constant<1>())
                                              .max(range_constant<0>())
                                              .to<decltype(config->upstream_count)>();
-                if (!config || upstream_id >= config->upstream_count) {
+                range_int<0, RouteConfig::kMaxUpstreams> checked_upstream_id;
+                if (!config || upstream_id >= config->upstream_count ||
+                    !checked_upstream_id.try_set(upstream_id)) {
                     send_bad_gateway(/*ordinary_local_error=*/true);
                     return;
                 }
-                const auto& target = config->upstreams[upstream_id];
+                const u16 kUpstreamId = checked_upstream_id.to<u16>();
+                const auto& target = config->upstreams[kUpstreamId];
                 bool live_dns_wait = false;
                 if constexpr (requires { loop->live_dns_target(config, upstream_id); })
                     live_dns_wait = loop->live_dns_target(config, upstream_id);
@@ -5569,20 +5597,21 @@ void handle_jit_outcome(Loop* loop,
                     : target.failover_mask != 0
                         ? select_strict_backend(
                               target,
-                              static_cast<u16>(upstream_id),
+                              kUpstreamId,
                               kStartUs,
-                              static_cast<u8>(~failover_eligible(
-                                  target, static_cast<u16>(upstream_id), kStartUs)))
+                              (~ModularBits{failover_eligible(target, kUpstreamId, kStartUs)})
+                                  .bits())
                     : target.minimum_healthy_weight_percent != 0
-                        ? select_strict_backend(target, static_cast<u16>(upstream_id), kStartUs, 0)
-                        : select_backend(static_cast<u16>(upstream_id),
+                        ? select_strict_backend(target, kUpstreamId, kStartUs, 0)
+                        : select_backend(kUpstreamId,
                                          target.addr_count,
                                          kStartUs,
                                          target.weights,
                                          false,
                                          0,
                                          &target);
-                if (kBackend >= target.addr_count) {
+                detail::BackendSlot selected_backend;
+                if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
                     conn.pending_handler_fn = nullptr;
                     conn.resp_status = 503;
                     format_static_response(conn,
@@ -5606,9 +5635,9 @@ void handle_jit_outcome(Loop* loop,
                     conn.upstream_idx = 0;
                 }
                 conn.upstream_fd = kUpstreamFd;
-                conn.upstream_idx = static_cast<u16>(upstream_id);
+                conn.upstream_idx = kUpstreamId;
                 conn.upstream_start_us = kStartUs;
-                conn.upstream_backend_idx = static_cast<u8>(kBackend);
+                conn.upstream_backend_idx = selected_backend.to<u8>();
                 if (!loop->submit_connect(
                         conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
                     detach_upstream_close(loop, conn);
@@ -5847,11 +5876,11 @@ void handle_jit_outcome(Loop* loop,
                         forward_response_buffering) &&
                     forward_response_buffering_uses_content_length_machinery(
                         conn.response_read_deadline_buffering) &&
-                    conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+                    conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
                     conn.response_read_deadline_route_method == kRouteMethodGet &&
                     outcome.policy_bundle_id == conn.response_read_deadline_bundle_id &&
                     outcome.request_policy_id ==
-                        static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+                        std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
                     response_read_deadline_fixed_upload_route_stable(conn, true);
                 if (staged_fixed_upload_continuation) {
                     outcome_profile = conn.response_read_deadline_profile;
@@ -5861,7 +5890,7 @@ void handle_jit_outcome(Loop* loop,
                 const bool header_only_head_explicit_close =
                     outcome_profile == ResponseReadDeadlineProfile::HeaderOnlyHead &&
                     forward_response_buffering == ForwardResponseBufferingMode::None &&
-                    conn.req_method == static_cast<u8>(LogHttpMethod::Head) &&
+                    conn.req_method == std::to_underlying(LogHttpMethod::Head) &&
                     conn.response_read_deadline_upload.downstream_close &&
                     !conn.req_client_keep_alive && conn.req_client_connection_close &&
                     conn.req_client_connection_close_exact &&
@@ -5870,9 +5899,9 @@ void handle_jit_outcome(Loop* loop,
                 const bool header_only_head_keep_alive =
                     outcome_profile == ResponseReadDeadlineProfile::HeaderOnlyHead &&
                     forward_response_buffering == ForwardResponseBufferingMode::None &&
-                    conn.req_method == static_cast<u8>(LogHttpMethod::Head) &&
+                    conn.req_method == std::to_underlying(LogHttpMethod::Head) &&
                     outcome.request_policy_id ==
-                        static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+                        std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
                     !conn.response_read_deadline_upload.downstream_close &&
                     response_read_deadline_default_persistence_is_stable(conn) &&
                     conn.handler_gen != 0 && conn.pipeline_depth == 0 &&
@@ -5895,7 +5924,7 @@ void handle_jit_outcome(Loop* loop,
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
                     forward_response_buffering_uses_content_length_machinery(
                         forward_response_buffering) &&
-                    conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+                    conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
                     conn.response_read_deadline_route_method == kRouteMethodGet &&
                     !conn.req_client_has_content_length &&
                     conn.req_client_content_length_count == 0 &&
@@ -5938,7 +5967,7 @@ void handle_jit_outcome(Loop* loop,
                 const bool request_policy_valid =
                     header_only_head_materialization
                         ? outcome.request_policy_id ==
-                                  static_cast<u16>(RequestPolicyId::Http11FixedStrip) &&
+                                  std::to_underlying(RequestPolicyId::Http11FixedStrip) &&
                               request_body_state == RequestPolicyBodyState::Complete
                     : fixed_upload
                         ? (outcome_profile == ResponseReadDeadlineProfile::
@@ -5946,14 +5975,14 @@ void handle_jit_outcome(Loop* loop,
                                ? fixed_upload_head_request_policy_is_admitted(
                                      outcome.request_policy_id)
                                : outcome.request_policy_id ==
-                                     static_cast<u16>(RequestPolicyId::Http11FixedStrip)) &&
+                                     std::to_underlying(RequestPolicyId::Http11FixedStrip)) &&
                               request_body_state != RequestPolicyBodyState::Invalid
                     : complete_content_length_buffering
                         ? (complete_content_length_request_policy_is_admitted(
                                outcome.request_policy_id) ||
                            (outcome_profile ==
                                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-                            conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+                            conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
                             conn.response_read_deadline_route_method == kRouteMethodGet &&
                             bodyless_get_complete_content_length_request_policy_is_admitted(
                                 outcome.request_policy_id))) &&
@@ -6050,7 +6079,7 @@ void handle_jit_outcome(Loop* loop,
                          proof.upstream_id != outcome.upstream_id) ||
                         proof.request_policy_id != 0 ||
                         outcome.request_policy_id !=
-                            static_cast<u16>(RequestPolicyId::Http11FixedStrip)) {
+                            std::to_underlying(RequestPolicyId::Http11FixedStrip)) {
                         loop->close_conn(conn);
                         return;
                     }
@@ -6065,7 +6094,7 @@ void handle_jit_outcome(Loop* loop,
                     conn.response_read_deadline_state == ResponseReadDeadlineState::Preflight &&
                     forward_response_buffering == ForwardResponseBufferingMode::None &&
                     conn.response_read_deadline_buffering == ForwardResponseBufferingMode::None &&
-                    conn.req_method == static_cast<u8>(LogHttpMethod::Head) &&
+                    conn.req_method == std::to_underlying(LogHttpMethod::Head) &&
                     conn.response_read_deadline_method == conn.req_method && fn != nullptr &&
                     fn == conn.response_read_deadline_upload.route_fn;
                 conn.response_read_deadline_state = ResponseReadDeadlineState::Validated;
@@ -6193,11 +6222,11 @@ void handle_jit_outcome(Loop* loop,
                 }
                 if (!general_target &&
                     (target.addr_count != 1 || target.addrs[0].sin_family != AF_INET ||
-                     conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
-                     conn.req_method == static_cast<u8>(LogHttpMethod::Head) || conn.tls_active ||
-                     conn.req_path_canon.ptr == nullptr || conn.req_wants_upgrade ||
-                     conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0 ||
-                     conn.request_body_fully_buffered ||
+                     conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+                     conn.req_method == std::to_underlying(LogHttpMethod::Head) ||
+                     conn.tls_active || conn.req_path_canon.ptr == nullptr ||
+                     conn.req_wants_upgrade || conn.req_body_mode != BodyMode::None ||
+                     conn.req_body_remaining != 0 || conn.request_body_fully_buffered ||
                      (target_response_policy_id != 0 && !response_policy_request_connection &&
                       !conn.req_keep_alive) ||
                      conn.req_header_override_count != 0 || conn.req_header_override_overflow ||
@@ -6216,7 +6245,9 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
             }
-            if (!config || outcome.upstream_id >= config->upstream_count) {
+            range_int<0, RouteConfig::kMaxUpstreams> checked_upstream_id;
+            if (!config || outcome.upstream_id >= config->upstream_count ||
+                !checked_upstream_id.try_set(outcome.upstream_id)) {
                 // Unresolvable upstream id — handler returned a value
                 // the config doesn't know. Fail closed with 502 rather
                 // than hanging or silently discarding the request.
@@ -6228,11 +6259,12 @@ void handle_jit_outcome(Loop* loop,
                 send_terminal_response(loop, conn);
                 return;
             }
+            const u16 kUpstreamId = checked_upstream_id.to<u16>();
             if (!live_dns_target && outcome.request_policy_id == 0 &&
                 outcome.policy_bundle_id == 0 && forward_response_policy_id == 0 &&
                 forward_failure_policy_id == 0 && forward_timeout_failure_policy_id == 0 &&
                 !config->upstreams[outcome.upstream_id].http2 &&
-                try_http_cache_response(loop, conn, static_cast<u16>(outcome.upstream_id)))
+                try_http_cache_response(loop, conn, kUpstreamId))
                 return;
             if (outcome.policy_bundle_id == 0) {
                 if ((forward_failure_policy_id != 0 &&
@@ -6388,14 +6420,14 @@ void handle_jit_outcome(Loop* loop,
                 complete_content_length_buffering && outcome.response_read_timeout_seconds != 0 &&
                 conn.response_read_deadline_profile ==
                     ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-                conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+                conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
                 conn.response_read_deadline_route_method == kRouteMethodGet &&
                 ((!strict_pipeline_successor && http1_pipeline_request_is_legacy(conn) &&
                   bodyless_get_complete_content_length_request_policy_is_admitted(
                       outcome.request_policy_id)) ||
                  (strict_pipeline_successor &&
                   outcome.request_policy_id ==
-                      static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
+                      std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab) &&
                   http1_pipeline_successor_materialization_is_stable(conn,
                                                                      outcome.request_policy_id)));
             if (outcome.request_policy_id != 0 &&
@@ -6445,7 +6477,7 @@ void handle_jit_outcome(Loop* loop,
                     : select_forward_backend(config,
                                              conn.shard_id,
                                              conn.forward_load_balance,
-                                             static_cast<u16>(outcome.upstream_id),
+                                             kUpstreamId,
                                              target.addr_count,
                                              monotonic_us());
             detail::BackendSlot selected_backend;
@@ -6513,11 +6545,12 @@ void handle_jit_outcome(Loop* loop,
                             conn.response_read_deadline_buffering) &&
                         conn.response_read_deadline_route_method == kRouteMethodGet &&
                         conn.request_policy_id ==
-                            static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
+                            std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab);
                     if (!(conn.request_policy_id ==
-                              static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
-                          (retained_bodyless_policy && conn.response_read_deadline_method ==
-                                                           static_cast<u8>(LogHttpMethod::Get))) ||
+                              std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
+                          (retained_bodyless_policy &&
+                           conn.response_read_deadline_method ==
+                               std::to_underlying(LogHttpMethod::Get))) ||
                         conn.req_initial_send_len == 0 ||
                         conn.req_initial_send_len != range_int{conn.req_header_end}.value() ||
                         conn.req_initial_send_len > range_int{conn.recv_buf.len()}.value() ||
@@ -6566,11 +6599,11 @@ void handle_jit_outcome(Loop* loop,
                       conn.response_read_deadline_upload.handler_generation != 0 &&
                       conn.response_read_deadline_upload.route_fn != nullptr &&
                       conn.response_read_deadline_upload.request_policy_id ==
-                          static_cast<u16>(RequestPolicyId::Http11FixedStrip))) &&
+                          std::to_underlying(RequestPolicyId::Http11FixedStrip))) &&
                     conn.pipeline_depth == 0 && conn.http1_pipeline_request_generation == 0) {
                     auto& proof = conn.response_read_deadline_upload;
                     if (conn.request_policy_id !=
-                            static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+                            std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
                         proof.handler_generation == 0 ||
                         proof.handler_generation != conn.handler_gen || proof.route_fn == nullptr ||
                         proof.upstream_id != outcome.upstream_id || conn.req_header_end == 0 ||
@@ -6610,10 +6643,11 @@ void handle_jit_outcome(Loop* loop,
                   !config->failure_policy_id_is_valid(forward_failure_policy_id)) ||
                  (has_timeout_failure_policy &&
                   !config->timeout_failure_policy_id_is_valid(forward_timeout_failure_policy_id)) ||
-                 conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+                 conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
                  (forward_response_policy_id != 0 && !response_policy_request_connection &&
                   !conn.req_keep_alive) ||
-                 (!suppress_body_head && conn.req_method == static_cast<u8>(LogHttpMethod::Head)) ||
+                 (!suppress_body_head &&
+                  conn.req_method == std::to_underlying(LogHttpMethod::Head)) ||
                  (conn.tls_active &&
                   (!tls_complete_get_deadline_outcome_valid ||
                    !response_read_deadline_tls_complete_get_profile_is_stable(conn))) ||
@@ -6710,10 +6744,10 @@ void handle_jit_outcome(Loop* loop,
                 detach_upstream_close(loop, conn);
                 conn.upstream_idx = 0;
             }
-            conn.upstream_idx = static_cast<u16>(outcome.upstream_id);
+            conn.upstream_idx = kUpstreamId;
             conn.upstream_attempts = 1;  // initial attempt; on_upstream_connected retries
             conn.upstream_start_us = monotonic_us();
-            conn.upstream_backend_idx = static_cast<u8>(kBackend);
+            conn.upstream_backend_idx = selected_backend.to<u8>();
             if (!live_dns_target) hold_backend_active(conn);
 
             conn.request_policy_id = outcome.request_policy_id;
@@ -6767,9 +6801,8 @@ void handle_jit_outcome(Loop* loop,
             // bodyless plaintext GET exception retains the exact request write
             // and deadline ownership proofs while borrowing a settled idle fd.
             if constexpr (requires {
-                              loop->reuse_idle_upstream(conn,
-                                                        static_cast<u16>(outcome.upstream_id),
-                                                        static_cast<u8>(kBackend));
+                              loop->reuse_idle_upstream(
+                                  conn, kUpstreamId, selected_backend.to<u8>());
                           }) {
                 if (!live_dns_target &&
                     (conn.response_read_deadline_state == ResponseReadDeadlineState::None ||
@@ -6778,8 +6811,7 @@ void handle_jit_outcome(Loop* loop,
                     !conn.failure_policy_suppress_body &&
                     !(conn.response_policy_id != 0 && request_policy_body_response_domain(conn) &&
                       !bounded_get_upstream_reuse_is_admitted(conn)) &&
-                    loop->reuse_idle_upstream(
-                        conn, static_cast<u16>(outcome.upstream_id), static_cast<u8>(kBackend))) {
+                    loop->reuse_idle_upstream(conn, kUpstreamId, selected_backend.to<u8>())) {
                     conn.upstream_reused = true;
                     conn.set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
                     if constexpr (requires {
@@ -6852,7 +6884,7 @@ void handle_jit_outcome(Loop* loop,
             format_static_response(conn,
                                    500,
                                    /*keep_alive=*/false,
-                                   conn.req_method == static_cast<u8>(LogHttpMethod::Head),
+                                   conn.req_method == std::to_underlying(LogHttpMethod::Head),
                                    ordinary_local_response_version(conn));
             conn.keep_alive = false;
             conn.transition_to_sending(&on_response_sent<Loop>);
@@ -6879,7 +6911,7 @@ void resume_jit_handler(Loop* loop, Connection& conn) {
     auto* fn = conn.pending_handler_fn;
     auto* ctx = conn.jit_ctx();
     ctx->state = conn.handler_state;
-    ctx->resume_event_kind = static_cast<u32>(conn.resume_event_kind);
+    ctx->resume_event_kind = std::to_underlying(conn.resume_event_kind);
     ctx->resume_event_result = conn.resume_event_result;
     auto outcome = invoke_jit_handler(fn,
                                       static_cast<void*>(&conn),
@@ -7353,9 +7385,9 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             !conn.tls_active || (response_read_deadline_tls_output_is_settled(conn) &&
                                  tls_recv_callback_is_current<Loop>(conn));
         if (conn.protocol != ConnProtocol::Http11 || !tls_timeout_transport ||
-            conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+            conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
             ((response_read_deadline_profile_suppresses_head(profile) &&
-              conn.req_method != static_cast<u8>(LogHttpMethod::Head)) ||
+              conn.req_method != std::to_underlying(LogHttpMethod::Head)) ||
              (profile == ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
               (!response_read_deadline_non_head_method_admitted(conn.req_method) ||
                conn.response_read_deadline_method != conn.req_method ||
@@ -7750,7 +7782,7 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
             if (header > probe_len.value()) break;
             const auto remaining = (probe_len - header).max(range_constant<0>());
             const bool response_bodyless =
-                conn.req_method == static_cast<u8>(LogHttpMethod::Head) ||
+                conn.req_method == std::to_underlying(LogHttpMethod::Head) ||
                 response.status_code == 204 || response.status_code == 205 ||
                 response.status_code == 304;
             if (response.status_code >= 200 && response.has_content_length && !response_bodyless &&
@@ -8327,8 +8359,8 @@ inline void strip_ws_extensions(Connection& conn) {
                                          .index()]);
     if (!config.target_transform_id_is_valid(conn.target_transform_id) ||
         conn.protocol == ConnProtocol::Http2 || conn.tls_active || conn.req_path_overridden ||
-        conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
-        conn.req_method == static_cast<u8>(LogHttpMethod::Head) ||
+        conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+        conn.req_method == std::to_underlying(LogHttpMethod::Head) ||
         conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0 ||
         conn.request_body_fully_buffered || conn.req_malformed || conn.req_wants_upgrade ||
         conn.req_header_override_count != 0 || conn.req_header_override_overflow ||
@@ -8804,8 +8836,11 @@ inline constexpr u32 kInlineRequestHeaderTableSize =
 inline i32 request_policy_inline_request_header_index(const u8* p, u32 n) {
     for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
         if (request_policy_name_eq(
-                p, n, kInlineRequestHeaders[i].name, kInlineRequestHeaders[i].len))
-            return static_cast<i32>(i);
+                p, n, kInlineRequestHeaders[i].name, kInlineRequestHeaders[i].len)) {
+            range_int<0, __int128_t{INT32_MAX} + 1> idx;
+            if (!idx.try_set(i)) return -1;
+            return idx.to<int>();
+        }
     }
     return -1;
 }
@@ -8834,7 +8869,7 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
     // determination below, means the response is sent as soon as the
     // headers admit the request, with no dependence on the client ever
     // finishing the body.
-    if (policy_id == static_cast<u16>(RequestPolicyId::Http11PreserveHostLowercase) &&
+    if (policy_id == std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase) &&
         conn.tls_active)
         return RequestPolicyBodyState::Invalid;
     const u8* data = conn.recv_buf.data();
@@ -9263,7 +9298,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // TLS/ID4 request with an incomplete body fails closed immediately
     // rather than waiting for the rest of the body to arrive; the check
     // here is retained too, since this function can be reached directly.
-    if (policy_id == static_cast<u16>(RequestPolicyId::Http11PreserveHostLowercase) &&
+    if (policy_id == std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase) &&
         conn.tls_active)
         return false;
     if (inspect_request_policy_body(conn, policy_id) != RequestPolicyBodyState::Complete)
@@ -9732,7 +9767,7 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
                     is_xfp &&
                     (!xfp_scheme_valid ||
                      policy_id ==
-                         static_cast<u16>(RequestPolicyId::Http11PreserveHostConnectionProto));
+                         std::to_underlying(RequestPolicyId::Http11PreserveHostConnectionProto));
                 if (!drop_fixed && !drop_te && !drop_nominated) {
                     if (is_cl) {
                         // Envoy's HTTP/1 codec forwards every header's
@@ -9836,7 +9871,7 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
                 conn.response_read_deadline_buffering) ||
             conn.response_read_deadline_state == ResponseReadDeadlineState::None ||
             !response_read_timeout_seconds_valid(conn.response_read_deadline_seconds) ||
-            conn.req_method != static_cast<u8>(LogHttpMethod::Get) ||
+            conn.req_method != std::to_underlying(LogHttpMethod::Get) ||
             conn.response_read_deadline_route_method != kRouteMethodGet ||
             (http1_pipeline_request_is_legacy(conn) && conn.pipeline_stash_len != 0))
             return false;
@@ -10451,7 +10486,8 @@ void continue_request_body(Loop* loop, Connection& conn, i64 sent) {
         return;
     }
     if (kBuffered > 0) {
-        IoEvent synth = {conn.id, static_cast<i32>(kBuffered), 0, 0, IoEventType::Recv, 0, 0, 0};
+        IoEvent synth = {
+            conn.id, detail::checked_io_result(kBuffered), 0, 0, IoEventType::Recv, 0, 0, 0};
         on_request_body_recvd<Loop>(loop, conn, synth);
         return;
     }
@@ -10514,8 +10550,9 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
         }
         if (ev.type != IoEventType::UpstreamSend || ev.aux != 0 || ev.more != 0 ||
             ev.upstream_episode != proof.upload_episode ||
-            ev.result != static_cast<i32>(proof.expected_upload_length) || !send_owner_stable ||
-            conn.upstream_send_armed || conn.on_upstream_send != &on_upstream_request_sent<Loop> ||
+            range_int{ev.result}.value() != range_int{proof.expected_upload_length}.value() ||
+            !send_owner_stable || conn.upstream_send_armed ||
+            conn.on_upstream_send != &on_upstream_request_sent<Loop> ||
             conn.request_upload_complete || conn.upstream_recv_buf.len() != 0 ||
             conn.upstream_recv_armed ||
             (fixed_upload ? !response_read_deadline_fixed_upload_materialization_is_stable(
@@ -10553,7 +10590,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
             prepare_early_response_state(conn);
             conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
             IoEvent synth = {conn.id,
-                             static_cast<i32>(conn.upstream_recv_buf.len()),
+                             detail::checked_io_result(conn.upstream_recv_buf.len()),
                              0,
                              0,
                              IoEventType::UpstreamRecv,
@@ -10582,7 +10619,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
                     prepare_early_response_state(conn);
                     conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
                     IoEvent synth = {conn.id,
-                                     static_cast<i32>(nr),
+                                     detail::checked_io_result(nr),
                                      0,
                                      0,
                                      IoEventType::UpstreamRecv,
@@ -10643,7 +10680,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
               ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
           forward_response_buffering_uses_content_length_machinery(
               conn.response_read_deadline_buffering) &&
-          conn.req_method == static_cast<u8>(LogHttpMethod::Get) &&
+          conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
           conn.response_read_deadline_route_method == kRouteMethodGet &&
           conn.response_read_deadline_upload.raw_header_end != 0 &&
           conn.response_read_deadline_upload.raw_content_length == 0 &&
@@ -10747,7 +10784,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
     }
     if (conn.upstream_recv_buf.len() > 0) {
         IoEvent synth = {conn.id,
-                         static_cast<i32>(conn.upstream_recv_buf.len()),
+                         detail::checked_io_result(conn.upstream_recv_buf.len()),
                          0,
                          0,
                          IoEventType::UpstreamRecv,
@@ -11327,13 +11364,13 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    u32 next_sent = 0;
-    if (add_overflow(h2->async_synth_sent, static_cast<u32>(ev.result), &next_sent) ||
-        next_sent > h2->async_synth_len) {
+    const auto next_sent =
+        range_int{h2->async_synth_sent} + range_int{ev.result}.max(range_constant<0>());
+    if (next_sent.value() > range_int{h2->async_synth_len}.value()) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    h2->async_synth_sent = next_sent;
+    h2->async_synth_sent = next_sent.min(range_constant<UINT32_MAX>()).to<unsigned>();
     if (h2->async_synth_sent < h2->async_synth_len) {
         // Slot is still h2_on_upstream_request_sent, so the next send CQE re-enters.
         const auto kRemaining = range_int{h2->async_synth_len} - range_int{h2->async_synth_sent};
@@ -11360,7 +11397,7 @@ void h2_on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
     // the backend sends nothing further).
     if (conn.upstream_recv_buf.len() > 0) {
         IoEvent synth{conn.id,
-                      static_cast<i32>(conn.upstream_recv_buf.len()),
+                      detail::checked_io_result(conn.upstream_recv_buf.len()),
                       0,
                       0,
                       IoEventType::UpstreamRecv,
@@ -11583,7 +11620,7 @@ void on_response_header_sent(void* lp, Connection& conn, IoEvent ev) {
             return false;
         }();
         if (!send_owner_valid || ev.result <= 0 ||
-            static_cast<u32>(ev.result) != conn.response_header_buf.len() ||
+            range_int{ev.result}.value() != range_int{conn.response_header_buf.len()}.value() ||
             conn.response_read_deadline_post_commit_phase !=
                 ResponseReadDeadlinePostCommitPhase::HeaderSend ||
             !response_read_deadline_post_commit_is_stable(conn) ||
@@ -11622,7 +11659,7 @@ void on_response_header_sent(void* lp, Connection& conn, IoEvent ev) {
     if (throttle_pause_before_pump(loop, conn, kRemaining)) return;
     if (kRemaining > 0) {
         IoEvent synth = {conn.id,
-                         static_cast<i32>(kRemaining),
+                         detail::checked_io_result(kRemaining),
                          0,
                          0,
                          IoEventType::UpstreamRecv,
@@ -12204,7 +12241,7 @@ void on_response_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                 // Not throttled: encrypt now (memory safety — the watermark only
                 // gates *new* reads; one recv's worth fits under kTlsRecordMax).
                 IoEvent synth = {conn.id,
-                                 static_cast<i32>(kRemaining),
+                                 detail::checked_io_result(kRemaining),
                                  0,
                                  0,
                                  IoEventType::UpstreamRecv,
@@ -12481,7 +12518,7 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
     if (conn.upstream_relay_send_len != 0) {
         // The relayed slice is free again. The next upstream recv is either
         // still armed or has already buffered bytes in the current slice.
-        if (static_cast<u32>(ev.result) != conn.upstream_relay_send_len) {
+        if (range_int{ev.result}.value() != range_int{conn.upstream_relay_send_len}.value()) {
             loop->close_conn(conn);
             return;
         }
@@ -12493,7 +12530,7 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
         const u32 kBuffered = conn.upstream_recv_buf.len();
         if (kBuffered > 0) {
             IoEvent synth = {conn.id,
-                             static_cast<i32>(kBuffered),
+                             detail::checked_io_result(kBuffered),
                              0,
                              0,
                              IoEventType::UpstreamRecv,
@@ -12544,7 +12581,7 @@ void on_response_body_sent(void* lp, Connection& conn, IoEvent ev) {
     if (throttle_pause_before_pump(loop, conn, kRemaining)) return;
     if (kRemaining > 0) {
         IoEvent synth = {conn.id,
-                         static_cast<i32>(kRemaining),
+                         detail::checked_io_result(kRemaining),
                          0,
                          0,
                          IoEventType::UpstreamRecv,
@@ -12672,7 +12709,7 @@ void on_body_send_with_early_response(void* lp, Connection& conn, IoEvent ev) {
         probe.parse(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &probe_resp);
     const i32 kSynthResult = (kParseStatus == ParseStatus::Incomplete)
                                  ? 0
-                                 : static_cast<i32>(conn.upstream_recv_buf.len());
+                                 : detail::checked_io_result(conn.upstream_recv_buf.len());
     IoEvent synth = {
         conn.id, kSynthResult, 0, 0, IoEventType::UpstreamRecv, 0, 0, conn.upstream_episode};
     on_upstream_response<Loop>(lp, conn, synth);
@@ -12694,7 +12731,7 @@ void on_request_body_sent(void* lp, Connection& conn, IoEvent ev) {
             prepare_early_response_state(conn);
             conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
             IoEvent synth = {conn.id,
-                             static_cast<i32>(conn.upstream_recv_buf.len()),
+                             detail::checked_io_result(conn.upstream_recv_buf.len()),
                              0,
                              0,
                              IoEventType::UpstreamRecv,
@@ -12723,7 +12760,7 @@ void on_request_body_sent(void* lp, Connection& conn, IoEvent ev) {
                     prepare_early_response_state(conn);
                     conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
                     IoEvent synth = {conn.id,
-                                     static_cast<i32>(nr),
+                                     detail::checked_io_result(nr),
                                      0,
                                      0,
                                      IoEventType::UpstreamRecv,
@@ -12786,7 +12823,7 @@ void on_request_body_sent(void* lp, Connection& conn, IoEvent ev) {
         conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
         if (conn.upstream_recv_buf.len() > 0) {
             IoEvent synth = {conn.id,
-                             static_cast<i32>(conn.upstream_recv_buf.len()),
+                             detail::checked_io_result(conn.upstream_recv_buf.len()),
                              0,
                              0,
                              IoEventType::UpstreamRecv,
@@ -13931,7 +13968,7 @@ inline bool request_policy_body_response_admitted(const Connection& conn) {
     return conn.response_read_deadline_profile ==
                    ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead
                ? fixed_upload_head_request_policy_is_admitted(conn.request_policy_id)
-               : conn.request_policy_id == static_cast<u16>(RequestPolicyId::Http11FixedStrip) ||
+               : conn.request_policy_id == std::to_underlying(RequestPolicyId::Http11FixedStrip) ||
                      request_policy_preserves_host(conn.request_policy_id);
 }
 
@@ -14354,8 +14391,8 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     const bool id4_default_keep_alive_with_te_shape =
         id4_route && paired_failure && connection_count != 0 && !connection_close_token_seen;
     return policy.connection == ResponsePolicyConnection::Request &&
-           conn.req_method == static_cast<u8>(LogHttpMethod::Head) &&
-           conn.req_http_version == static_cast<u8>(HttpVersion::Http11) &&
+           conn.req_method == std::to_underlying(LogHttpMethod::Head) &&
+           conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
            (explicit_close_shape || default_keep_alive_shape || id4_close_with_te_shape ||
             id4_default_keep_alive_with_te_shape) &&
            !conn.req_client_has_content_length && !conn.tls_active &&
@@ -14418,7 +14455,7 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
             ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead,
             conn.req_method,
             buffering) &&
-        conn.req_http_version == static_cast<u8>(HttpVersion::Http11) && conn.keep_alive &&
+        conn.req_http_version == std::to_underlying(HttpVersion::Http11) && conn.keep_alive &&
         conn.req_client_keep_alive && !conn.req_client_connection_close &&
         !conn.req_client_connection_close_exact &&
         request_connection_restates_default_persistence(conn) &&
@@ -14445,9 +14482,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload_head.header_end == conn.req_header_end &&
         range_int{fixed_upload_head.content_length}.value() == conn.req_content_length &&
         conn.req_initial_send_len == range_int{conn.recv_buf.len()}.value() &&
-        static_cast<i64>(conn.req_body_remaining) ==
-            range_int{fixed_upload_head.total_length}.template to<i64>() -
-                range_int{conn.recv_buf.len()}.template to<i64>())
+        conn.req_body_remaining == range_int{fixed_upload_head.total_length}.template to<i64>() -
+                                       range_int{conn.recv_buf.len()}.template to<i64>())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead;
 
     // A bounded fixed-upload profile keeps the complete request private until
@@ -14460,7 +14496,7 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         failure.head_mode == FailurePolicyHeadMode::Reject &&
         timeout.head_mode == FailurePolicyHeadMode::Reject &&
         response_read_deadline_fixed_upload_method_admitted(conn.req_method, buffering) &&
-        conn.req_http_version == static_cast<u8>(HttpVersion::Http11) && conn.keep_alive &&
+        conn.req_http_version == std::to_underlying(HttpVersion::Http11) && conn.keep_alive &&
         conn.req_client_keep_alive && !conn.req_client_connection_close &&
         !conn.req_client_connection_close_exact &&
         request_connection_restates_default_persistence(conn) &&
@@ -14478,9 +14514,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload.header_end == conn.req_header_end &&
         range_int{fixed_upload.content_length}.value() == conn.req_content_length &&
         conn.req_initial_send_len == range_int{conn.recv_buf.len()}.value() &&
-        static_cast<i64>(conn.req_body_remaining) ==
-            range_int{fixed_upload.total_length}.template to<i64>() -
-                range_int{conn.recv_buf.len()}.template to<i64>())
+        conn.req_body_remaining == range_int{fixed_upload.total_length}.template to<i64>() -
+                                       range_int{conn.recv_buf.len()}.template to<i64>())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadNonHeadContentLengthZero;
 
     // The second admitted profile is deliberately a raw, bodyless HTTP/1.1
@@ -14495,7 +14530,7 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         failure.head_mode != FailurePolicyHeadMode::Reject ||
         timeout.head_mode != FailurePolicyHeadMode::Reject ||
         !response_read_deadline_non_head_method_admitted(conn.req_method) ||
-        conn.req_http_version != static_cast<u8>(HttpVersion::Http11) || !conn.keep_alive ||
+        conn.req_http_version != std::to_underlying(HttpVersion::Http11) || !conn.keep_alive ||
         (!default_persistence && !exact_close) || conn.req_client_has_content_length ||
         conn.req_client_has_transfer_encoding || conn.req_client_has_te ||
         conn.req_client_has_expect || conn.req_client_has_upgrade_header || conn.req_malformed ||
@@ -14509,9 +14544,10 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         (conn.tls_active &&
          (!response_read_deadline_tls_http11_engine_is_stable(conn) ||
           !forward_response_buffering_uses_content_length_machinery(buffering) ||
-          conn.req_method != static_cast<u8>(LogHttpMethod::Get) || conn.request_policy_id != 0 ||
-          conn.request_policy_body_pending || conn.pending_forward_request_policy_id != 0 ||
-          conn.pipeline_depth != 0 || conn.http1_pipeline_request_generation != 0)))
+          conn.req_method != std::to_underlying(LogHttpMethod::Get) ||
+          conn.request_policy_id != 0 || conn.request_policy_body_pending ||
+          conn.pending_forward_request_policy_id != 0 || conn.pipeline_depth != 0 ||
+          conn.http1_pipeline_request_generation != 0)))
         return ResponseReadDeadlineProfile::None;
     if (conn.recv_buf.data() == nullptr || conn.recv_buf.len() == 0)
         return ResponseReadDeadlineProfile::None;
@@ -14716,7 +14752,7 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
     if (out_len == nullptr) return false;
     *out_len = 0;
     if (strict_local_response_policy_profile(policy) != StrictLocalResponseProfile::NoContent204 ||
-        suppress_body != (conn.req_method == static_cast<u8>(LogHttpMethod::Head)) ||
+        suppress_body != (conn.req_method == std::to_underlying(LogHttpMethod::Head)) ||
         out == nullptr)
         return false;
 
@@ -14749,7 +14785,9 @@ inline bool build_no_content204_response_bytes(const Connection& conn,
         return true;
     };
     auto put_lit = [&](const char* text) {
-        return put(text, static_cast<u32>(__builtin_strlen(text)));
+        Extent text_len;
+        if (!text_len.try_set(__builtin_strlen(text))) return false;
+        return put(text, text_len.to<unsigned>());
     };
     if (!put_lit("HTTP/1.1 204 No Content\r\nServer: ") ||
         !put(policy.server.ptr, server_len.to<u32>()) || !put_lit("\r\nDate: ") ||
@@ -14772,9 +14810,9 @@ inline bool build_strict_local_response(const Connection& conn,
                                         u32* out_len) {
     if (out_len != nullptr) *out_len = 0;
     if (!strict_local_response_policy_spec_valid(policy) ||
-        suppress_body != (conn.req_method == static_cast<u8>(LogHttpMethod::Head)) ||
+        suppress_body != (conn.req_method == std::to_underlying(LogHttpMethod::Head)) ||
         (suppress_body && policy.head_mode != StrictLocalResponseHeadMode::SuppressBody) ||
-        (!suppress_body && conn.req_method == static_cast<u8>(LogHttpMethod::Head)))
+        (!suppress_body && conn.req_method == std::to_underlying(LogHttpMethod::Head)))
         return false;
     if (strict_local_response_policy_profile(policy) == StrictLocalResponseProfile::NoContent204)
         return detail::build_no_content204_response_bytes(
@@ -14817,7 +14855,7 @@ bool handle_configured_strict_local_response_in_scope(
     };
     if (!view.valid_for(config) || !config->strict_local_response_policy_id_is_owned(policy_id) ||
         !conn.req_strict_h1_complete ||
-        conn.req_http_version != static_cast<u8>(HttpVersion::Http11) || conn.req_malformed ||
+        conn.req_http_version != std::to_underlying(HttpVersion::Http11) || conn.req_malformed ||
         conn.req_header_end == 0 || conn.req_header_end > conn.recv_buf.len())
         return fail_closed();
 
@@ -15019,7 +15057,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
             conn.state != ConnState::Proxying || conn.protocol != ConnProtocol::Http11 ||
             !tls_complete_get_owner || !conn.h2.empty() || conn.req_start_us == 0 ||
             conn.epoch_held || conn.is_health_probe ||
-            conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+            conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
             !conn.req_strict_h1_complete || conn.req_client_has_transfer_encoding ||
             conn.req_client_has_te || conn.req_client_has_expect ||
             conn.req_client_has_upgrade_header || conn.req_malformed || conn.req_wants_upgrade ||
@@ -15180,7 +15218,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 (fixed_upload_head
                      ? !fixed_upload_head_request_policy_is_admitted(conn.request_policy_id)
                      : conn.request_policy_id !=
-                           static_cast<u16>(RequestPolicyId::Http11FixedStrip)) ||
+                           std::to_underlying(RequestPolicyId::Http11FixedStrip)) ||
                 !inspect_response_read_deadline_fixed_upload_request(
                     conn,
                     conn.response_read_deadline_profile,
@@ -15197,7 +15235,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 !conn.request_body_fully_buffered || conn.req_body_streamed ||
                 (fixed_upload_head
                      ? (complete_buffering ||
-                        conn.req_method != static_cast<u8>(LogHttpMethod::Head) ||
+                        conn.req_method != std::to_underlying(LogHttpMethod::Head) ||
                         !conn.response_policy_suppress_body || !conn.failure_policy_suppress_body ||
                         response.head_mode != ResponsePolicyHeadMode::SuppressBody ||
                         failure.head_mode != FailurePolicyHeadMode::SuppressBody ||
@@ -15210,7 +15248,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 return false;
         } else if (response_read_deadline_profile_suppresses_head(
                        conn.response_read_deadline_profile)) {
-            if (conn.req_method != static_cast<u8>(LogHttpMethod::Head) ||
+            if (conn.req_method != std::to_underlying(LogHttpMethod::Head) ||
                 conn.req_client_has_content_length || conn.req_body_mode != BodyMode::None ||
                 conn.req_body_remaining != 0 || conn.request_body_fully_buffered ||
                 conn.req_body_streamed || !conn.response_policy_suppress_body ||
@@ -15487,7 +15525,7 @@ void on_validated_preconnect_failure_sent(void* lp, Connection& conn, IoEvent ev
     auto* loop = static_cast<Loop*>(lp);
     const u32 response_len = conn.response_header_buf.len();
     if (ev.type != IoEventType::Send || ev.result <= 0 ||
-        static_cast<u32>(ev.result) != response_len || response_len == 0 ||
+        range_int{ev.result}.value() != range_int{response_len}.value() || response_len == 0 ||
         conn.response_read_deadline_state != ResponseReadDeadlineState::None ||
         conn.upstream_fd >= 0 || conn.on_send != &on_validated_preconnect_failure_sent<Loop>) {
         loop->close_conn(conn);
@@ -16643,14 +16681,14 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
         if (loop == nullptr || config == nullptr ||
             profile != ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead ||
             buffering != ForwardResponseBufferingMode::None ||
-            method != static_cast<u8>(LogHttpMethod::Head) || route_method == kRouteMethodInvalid ||
-            generation == 0 || bundle_id == 0 || !config->policy_bundle_id_is_valid(bundle_id) ||
-            ev.type != IoEventType::UpstreamRecv || ev.conn_id != conn.id || ev.aux != 0 ||
-            ev.result == -ENOBUFS || ev.result == -ECANCELED ||
-            ev.upstream_episode != upload.upload_episode ||
+            method != std::to_underlying(LogHttpMethod::Head) ||
+            route_method == kRouteMethodInvalid || generation == 0 || bundle_id == 0 ||
+            !config->policy_bundle_id_is_valid(bundle_id) || ev.type != IoEventType::UpstreamRecv ||
+            ev.conn_id != conn.id || ev.aux != 0 || ev.result == -ENOBUFS ||
+            ev.result == -ECANCELED || ev.upstream_episode != upload.upload_episode ||
             ev.copy_witness != IoEventCopyWitness::Full ||
             ev.copy_deadline_generation != generation ||
-            ev.copy_deadline_profile != static_cast<u8>(profile) ||
+            ev.copy_deadline_profile != std::to_underlying(profile) ||
             ev.copy_deadline_method != method || !copy_begin.try_set(ev.copy_begin) ||
             !copy_end.try_set(ev.copy_end) || copy_end < copy_begin.value() ||
             copy_end - copy_begin != ev.result || copy_end != conn.upstream_recv_buf.len() ||
@@ -16799,7 +16837,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
         } else {
             return false;
         }
-        const u8 selected_targets = terminal_event ? static_cast<u8>(0) : kUpstreamOpRecv;
+        const u8 selected_targets = terminal_event ? u8{} : kUpstreamOpRecv;
         if (!loop->begin_prebuilt_http1_response(conn,
                                                  selected_targets,
                                                  Http1RequestBufferDisposition::ExistingPipeline,
@@ -16832,8 +16870,8 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
             !conn.request_config.config_ptr()->failure_policy_id_is_valid(conn.failure_policy_id) ||
             !conn.response_policy_suppress_body || !conn.failure_policy_suppress_body ||
             conn.protocol != ConnProtocol::Http11 || conn.tls_active ||
-            conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
-            conn.req_method != static_cast<u8>(LogHttpMethod::Head) || !conn.keep_alive ||
+            conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+            conn.req_method != std::to_underlying(LogHttpMethod::Head) || !conn.keep_alive ||
             !conn.req_client_keep_alive || conn.req_client_connection_close ||
             conn.req_client_connection_close_exact ||
             !request_connection_restates_default_persistence(conn) ||
@@ -16892,7 +16930,7 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
         conn.resp_body_sent = 0;
         conn.upstream_send_len = 0;
 
-        const u8 selected_targets = conn.upstream_recv_armed ? kUpstreamOpRecv : static_cast<u8>(0);
+        const u8 selected_targets = conn.upstream_recv_armed ? kUpstreamOpRecv : u8{};
         if (!loop->begin_prebuilt_http1_response(conn,
                                                  selected_targets,
                                                  Http1RequestBufferDisposition::ExistingPipeline,
@@ -17286,10 +17324,10 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
              (complete_content_length_route_method_is_admitted(explicit_route_method) &&
               (complete_content_length_request_policy_is_admitted(conn.request_policy_id) ||
                (explicit_profile == ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
-                explicit_method == static_cast<u8>(LogHttpMethod::Get) &&
+                explicit_method == std::to_underlying(LogHttpMethod::Get) &&
                 explicit_route_method == kRouteMethodGet &&
                 conn.request_policy_id ==
-                    static_cast<u16>(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
+                    std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
               explicit_upload.request_policy_id == conn.request_policy_id)) &&
             response_read_timeout_seconds_valid(
                 config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
@@ -17333,7 +17371,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             owner_exact && resp.version == HttpVersion::Http11 && resp.content_length_count == 1 &&
             resp.has_content_length && !resp.chunked && !resp.headers_truncated &&
             resp_parser.header_end <= conn.upstream_recv_buf.len() &&
-            conn.req_http_version == static_cast<u8>(HttpVersion::Http11) &&
+            conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
             (fixed_upload ? conn.req_body_mode == BodyMode::ContentLength &&
                                 conn.req_body_remaining == 0 && conn.request_body_fully_buffered
                           : conn.req_body_mode == BodyMode::None && conn.req_body_remaining == 0 &&
@@ -17381,7 +17419,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         const bool strict_positive_streaming_get =
             strict_common && resp.status_code == 200 && !fixed_upload &&
             explicit_buffering == ForwardResponseBufferingMode::None &&
-            explicit_method == static_cast<u8>(LogHttpMethod::Get) && resp.content_length > 0 &&
+            explicit_method == std::to_underlying(LogHttpMethod::Get) && resp.content_length > 0 &&
             range_int{raw_header_end}.value() <= conn.upstream_recv_buf.capacity() &&
             raw_body_len >= 0 && raw_body_len <= (resp.content_length);
         const bool strict_positive_head =
@@ -17396,7 +17434,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             strict_common && !fixed_upload && resp.status_code == 304 &&
             explicit_profile == ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
             forward_response_buffering_uses_content_length_machinery(explicit_buffering) &&
-            explicit_method == static_cast<u8>(LogHttpMethod::Get) &&
+            explicit_method == std::to_underlying(LogHttpMethod::Get) &&
             explicit_route_method == kRouteMethodGet && resp.content_length > 0 &&
             range_int{raw_header_end}.value() == raw_total && conn.pipeline_depth == 0 &&
             conn.http1_pipeline_request_generation == 0 && conn.pipeline_stash_len == 0 &&
@@ -17568,7 +17606,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         conn.resp_body_sent = 0;
         conn.upstream_send_len = 0;
         disarm_explicit_deadline();
-        const u8 selected_targets = conn.upstream_recv_armed ? kUpstreamOpRecv : static_cast<u8>(0);
+        const u8 selected_targets = conn.upstream_recv_armed ? kUpstreamOpRecv : u8{};
         if constexpr (requires(Loop* candidate, Connection& c) {
                           candidate->begin_prebuilt_http1_response(
                               c, u8{}, Http1RequestBufferDisposition::ExistingPipeline, u32{});
@@ -17779,11 +17817,11 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         // response must be a strict self-framed HTTP/1.1 response. SuppressBody
         // is the one bounded HEAD exception; it commits headers only and
         // abandons the representation stream immediately after validation.
-        if (conn.req_http_version != static_cast<u8>(HttpVersion::Http11) ||
+        if (conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
             (!conn.response_policy_suppress_body &&
-             conn.req_method == static_cast<u8>(LogHttpMethod::Head)) ||
+             conn.req_method == std::to_underlying(LogHttpMethod::Head)) ||
             (conn.response_policy_suppress_body &&
-             conn.req_method != static_cast<u8>(LogHttpMethod::Head)) ||
+             conn.req_method != std::to_underlying(LogHttpMethod::Head)) ||
             resp.status_code == 101 || (resp.status_code >= 100 && resp.status_code < 200) ||
             conn.resp_header_mutation_count != 0 || conn.resp_header_mutation_pending_count != 0 ||
             conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
@@ -17791,7 +17829,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             (conn.upstream_recv_buf.len() > resp_parser.header_end &&
              range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
                      range_int{resp_parser.header_end}.template to<i64>() >
-                 static_cast<i64>(resp.content_length)) ||
+                 resp.content_length) ||
             !build_strict_response_headers(conn,
                                            *conn.request_config.config_ptr(),
                                            resp,
@@ -17804,7 +17842,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             (conn.upstream_recv_buf.len() < resp_parser.header_end ||
              range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
                      range_int{resp_parser.header_end}.template to<i64>() >
-                 static_cast<i64>(resp.content_length))) {
+                 resp.content_length)) {
             // A coalesced body may be absent or shorter than the advertised
             // representation; it is discarded below. Bytes beyond the exact
             // Content-Length are ambiguous and must fail before any header is
@@ -17856,7 +17894,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     if (conn.req_client_connection_close) conn.keep_alive = false;
 
-    const bool kIsHead = (conn.req_method == static_cast<u8>(LogHttpMethod::Head));
+    const bool kIsHead = (conn.req_method == std::to_underlying(LogHttpMethod::Head));
     const bool kNoBodyStatus =
         resp.status_code == 204 || resp.status_code == 205 || resp.status_code == 304;
 

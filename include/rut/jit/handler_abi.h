@@ -3,6 +3,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/route_params.h"
+#include <utility>
 
 namespace rut {
 namespace jit {
@@ -72,11 +73,11 @@ struct HandlerResult {
     // Pack into u64 for return from JIT.
     u64 pack() const {
         u64 v = 0;
-        v |= static_cast<u64>(action);
+        v |= std::to_underlying(action);
         v |= range_int{status_code}.to_u64() << 8;
         v |= range_int{upstream_id}.to_u64() << 24;
         v |= range_int{next_state}.to_u64() << 40;
-        v |= static_cast<u64>(yield_kind) << 56;
+        v |= range_int{std::to_underlying(yield_kind)}.to_u64() << 56;
         return v;
     }
 
@@ -84,9 +85,9 @@ struct HandlerResult {
     static HandlerResult unpack(u64 v) {
         HandlerResult r;
         r.action = static_cast<HandlerAction>(v & 0xFF);
-        r.status_code = static_cast<u16>((v >> 8) & 0xFFFF);
-        r.upstream_id = static_cast<u16>((v >> 24) & 0xFFFF);
-        r.next_state = static_cast<u16>((v >> 40) & 0xFFFF);
+        r.status_code = bounded_remainder<u64{1} << 16>(v >> 8).to<u16>();
+        r.upstream_id = bounded_remainder<u64{1} << 16>(v >> 24).to<u16>();
+        r.next_state = bounded_remainder<u64{1} << 16>(v >> 40).to<u16>();
         r.yield_kind = static_cast<YieldKind>((v >> 56) & 0xFF);
         return r;
     }
@@ -130,8 +131,8 @@ struct HandlerResult {
     // and upstream_id are unused for Yield actions so we co-opt them.
     static HandlerResult make_yield_payload(u16 state, YieldKind kind, u32 payload) {
         return {HandlerAction::Yield,
-                static_cast<u16>(payload & 0xFFFFu),
-                static_cast<u16>((payload >> 16) & 0xFFFFu),
+                bounded_remainder<u64{1} << 16>(payload).to<u16>(),
+                bounded_remainder<u64{1} << 16>(payload >> 16).to<u16>(),
                 state,
                 kind};
     }
@@ -139,7 +140,7 @@ struct HandlerResult {
     // Decode the 32-bit yield payload from a Yield HandlerResult. Caller
     // must have already checked action == Yield.
     u32 yield_payload_u32() const {
-        return static_cast<u32>(status_code) | (static_cast<u32>(upstream_id) << 16);
+        return (range_int{status_code} + range_int{upstream_id}.scaled_by<65536>()).to<unsigned>();
     }
 };
 

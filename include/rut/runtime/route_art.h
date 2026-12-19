@@ -71,6 +71,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/route_trie.h"  // for kMethodSlots, method_slot, TrieNode::kInvalidRoute
+#include <utility>
 
 namespace rut {
 
@@ -93,7 +94,9 @@ enum ArtNodeType : u8 {
 };
 
 constexpr ArtChildRef art_pack(ArtNodeType t, u16 idx) {
-    return static_cast<ArtChildRef>((static_cast<u16>(t) << kArtIdxBits) | (idx & kArtIdxMask));
+    return (bounded_remainder<4>(std::to_underlying(t)).scaled_by<1 << kArtIdxBits>() +
+            bounded_remainder<__int128_t{kArtIdxMask} + 1>(idx))
+        .to<ArtChildRef>();
 }
 constexpr ArtNodeType art_type(ArtChildRef ref) {
     return static_cast<ArtNodeType>(ref >> kArtIdxBits);

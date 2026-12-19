@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rut/common/range_int.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,13 +32,11 @@ inline bool ignore_sigpipe() {
 
 inline bool prepare_socket(int fd) {
     const int flags = fcntl(fd, F_GETFL);
-    if (flags < 0 ||
-        fcntl(fd,
-              F_SETFL,
-              static_cast<int>(static_cast<unsigned>(flags) | static_cast<unsigned>(O_NONBLOCK))) <
-            0 ||
-        fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
-        return false;
+    if (flags < 0) return false;
+    const u64 kNonblockingFlags = range_int{flags}.max(range_constant<0>()).to_u64() |
+                                  range_int{O_NONBLOCK}.max(range_constant<0>()).to_u64();
+    const int kNextFlags = bounded_remainder<u64{INT_MAX} + 1>(kNonblockingFlags).to<int>();
+    if (fcntl(fd, F_SETFL, kNextFlags) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return false;
 #ifdef __APPLE__
     const int one = 1;
     if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) < 0) return false;

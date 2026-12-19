@@ -162,7 +162,7 @@ inline bool valid_active_health_check(ActiveHealthType type,
         return false;
     const i64 path_length = range_int{path_len}.value();
     for (i64 i = 0; i < path_length; ++i) {
-        const auto kCh = static_cast<unsigned char>(path[i]);
+        const auto kCh = byte_value(path[i]);
         if (kCh <= 0x20 || kCh == 0x7f) return false;
     }
     return true;

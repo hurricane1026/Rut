@@ -227,7 +227,7 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                     if (kDigit == '_') {
                         if (pos == kDigitsStart) valid = false;
                     } else {
-                        const auto kByte = range_int(static_cast<u8>(kDigit));
+                        const auto kByte = range_int(byte_value(kDigit));
                         constexpr auto kHexOffset = range_int<10, 11>{};
                         const i64 kValue =
                             is_digit(kDigit) ? (kByte - range_int<'0', '1'>{}).value()
@@ -474,11 +474,10 @@ FrontendResult<void> lex_into(Str source, LexedTokens& out) {
                 const bool last_is_quoted =
                     last != nullptr &&
                     (last->type == TokenType::StringLit || last->type == TokenType::RegexLit);
-                const i64 last_end =
-                    last == nullptr
-                        ? 0
-                        : (range_int(last->end) + range_int(static_cast<u8>(last_is_quoted)))
-                              .value();
+                const i64 last_end = last == nullptr ? 0
+                                     : last_is_quoted
+                                         ? (range_int(last->end) + range_constant<1>()).value()
+                                         : range_int(last->end).value();
                 const bool after_value_token =
                     last != nullptr && last_end == range_int{tok.start}.value() &&
                     (last->type == TokenType::Ident || last->type == TokenType::IntLit ||

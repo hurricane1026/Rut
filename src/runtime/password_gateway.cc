@@ -221,7 +221,7 @@ u32 PasswordGateway::active_requests() const {
     if (kStatus == PasswordRequestStatus::Pending) {
         u64 kRemaining = 0;
         if (sub_overflow(found->request.deadline_ms(), now_ms.to_u64(), &kRemaining)) return {};
-        return {kStatus, static_cast<u32>(kRemaining < 10 ? kRemaining : 10)};
+        return {kStatus, bounded_remainder<11>(kRemaining < 10 ? kRemaining : 10).to<unsigned>()};
     }
     const auto kResult = found->request.take();
     found->active = false;

@@ -89,7 +89,9 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     if (!ok || remaining != 0 || length < sizeof(kBegin) - 1 ||
         memcmp(pem, kBegin, sizeof(kBegin) - 1) != 0)
         return false;
-    BIO* input = BIO_new_mem_buf(pem, static_cast<int>(length));
+    int pem_length = 0;
+    if (!range_int{length}.to(&pem_length)) return false;
+    BIO* input = BIO_new_mem_buf(pem, pem_length);
     if (!input) return false;
     BIO_set_mem_eof_return(input, 0);
     X509_CRL* crl = PEM_read_bio_X509_CRL(input, nullptr, nullptr, nullptr);
@@ -144,7 +146,9 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
 // (MSG_NOSIGNAL; macOS sockets set SO_NOSIGPIPE instead), so a disconnect
 // surfaces as EPIPE on its own connection. It never owns the descriptor.
 int nosigpipe_socket_fd(BIO* bio) {
-    return static_cast<int>(reinterpret_cast<intptr_t>(BIO_get_data(bio)));
+    int fd = -1;
+    if (!range_int{reinterpret_cast<intptr_t>(BIO_get_data(bio))}.to(&fd)) return -1;
+    return fd;
 }
 
 bool nosigpipe_socket_should_retry() {
@@ -154,19 +158,26 @@ bool nosigpipe_socket_should_retry() {
 int nosigpipe_socket_write(BIO* bio, const char* in, int len) {
     BIO_clear_retry_flags(bio);
     if (len <= 0) return 0;
-    const ssize_t n =
-        ::send(nosigpipe_socket_fd(bio), in, static_cast<size_t>(len), platform::kSendFlags);
+    const ssize_t n = ::send(nosigpipe_socket_fd(bio),
+                             in,
+                             range_int{len}.max(range_constant<0>()).to_u64(),
+                             platform::kSendFlags);
     if (n < 0 && nosigpipe_socket_should_retry()) BIO_set_retry_write(bio);
-    return static_cast<int>(n);
+    int result = -1;
+    if (!range_int{n}.to(&result)) return -1;
+    return result;
 }
 
 int nosigpipe_socket_read(BIO* bio, char* out, int len) {
     BIO_clear_retry_flags(bio);
     if (len <= 0) return 0;
-    const ssize_t n = ::recv(nosigpipe_socket_fd(bio), out, static_cast<size_t>(len), 0);
+    const ssize_t n =
+        ::recv(nosigpipe_socket_fd(bio), out, range_int{len}.max(range_constant<0>()).to_u64(), 0);
     if (n < 0 && nosigpipe_socket_should_retry()) BIO_set_retry_read(bio);
     if (n == 0) BIO_set_flags(bio, BIO_FLAGS_IN_EOF);
-    return static_cast<int>(n);
+    int result = -1;
+    if (!range_int{n}.to(&result)) return -1;
+    return result;
 }
 
 long nosigpipe_socket_ctrl(BIO* bio, int cmd, long /*num*/, void* /*ptr*/) {

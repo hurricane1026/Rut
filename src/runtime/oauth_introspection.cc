@@ -168,7 +168,7 @@ void form_value(Str value, json::Writer& form) {
     for (i64 i = 0; i < value.len.value(); ++i) {
         const auto kByte = byte_value(value.ptr[i]);
         if (unreserved(kByte)) {
-            form.put(static_cast<char>(kByte));
+            form.put(value.ptr[i]);
         } else {
             form.put('%');
             form.put(kHex[kByte >> 4]);
@@ -249,7 +249,7 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
             if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
                 (kByte >= '0' && kByte <= '9') || kByte == '*' || kByte == '-' || kByte == '.' ||
                 kByte == '_') {
-                form.put(static_cast<char>(kByte));
+                form.put(value.ptr[i]);
             } else if (kByte == ' ') {
                 form.put('+');
             } else {
@@ -405,7 +405,7 @@ bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i6
         json::Writer value{doc.scratch};
         if (!string_value(doc, kSubject, value) || !value.len) return false;
         for (i64 i = 0; i < value.len; ++i) {
-            const auto kByte = static_cast<u8>(doc.scratch[i]);
+            const auto kByte = byte_value(doc.scratch[i]);
             if (kByte < 0x20 || kByte == 0x7f) return false;
         }
     }
