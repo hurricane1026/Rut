@@ -1176,6 +1176,25 @@ TEST(https_fetch, callout_profile_admits_http_errors_but_not_ambiguous_or_partia
           BoundedJsonResponse::Result::Error);
 }
 
+TEST(https_fetch, callout_304_accepts_content_length_exceeding_u32_without_body) {
+    BoundedJsonResponse response;
+    response.reset_callout();
+    CHECK(response.append(
+              lit_str("HTTP/1.1 304 Not Modified\r\nContent-Length: 4294967296\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Complete);
+    CHECK_EQ(response.status(), 304u);
+    CHECK(response.body().empty());
+    response.reset_callout();
+    CHECK(response.append(
+              lit_str("HTTP/1.1 304 Not Modified\r\nContent-Length: 4294967296\r\n\r\nx")) ==
+          BoundedJsonResponse::Result::Error);
+    // Non-304 bodyless callout responses still reject non-zero Content-Length.
+    response.reset_callout();
+    CHECK(
+        response.append(lit_str("HTTP/1.1 204 No Content\r\nContent-Length: 4294967296\r\n\r\n")) ==
+        BoundedJsonResponse::Result::Error);
+}
+
 TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_results) {
     TlsOrigin origin;
     origin.responses[0] = lit_str(
