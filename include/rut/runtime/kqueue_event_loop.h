@@ -500,8 +500,11 @@ public:
         i32 fd = -1;
         if (!detach_upstream_for_pool(c, fd)) return false;
         if (fd >= 0 &&
-            !upstream->put_idle(
-                fd, upstream_id, backend_idx, monotonic_secs(), c.upstream_completed_requests))
+            !upstream->put_idle(fd,
+                                upstream_id,
+                                backend_idx,
+                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                                c.upstream_completed_requests))
             ::close(fd);
         return true;
     }
@@ -518,7 +521,7 @@ public:
     void discard_upstream_send(Connection& c) {
         if (c.id < KqueueBackend::kMaxFdMap)
             backend.upstream_send_state[c.id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+                {}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
     }
 
     // Remove the upstream read filter after EOF, preserving any pending write.

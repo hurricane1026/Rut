@@ -1203,14 +1203,14 @@ jobs:
           ARITHMETIC_PROOF_MIGRATION_BASE: 213e3a766d8029e3baf2ff4ae2f6dd00dbeec4f5
         run: |
           set -euo pipefail
+          # Resolve the plugin's frontend registry in the loading Clang executable.
           "$RUT_LLVM_PREFIX/bin/clang++" \
             $("$RUT_LLVM_PREFIX/bin/llvm-config" --cxxflags) \
-            -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
-            -L"$RUT_LLVM_PREFIX/lib" -Wl,-rpath,"$RUT_LLVM_PREFIX/lib" \
-            -lclang-cpp $("$RUT_LLVM_PREFIX/bin/llvm-config" --ldflags --libs --system-libs) \
-            -o build/check_u64_to_i64.dylib
+            -std=c++17 -fPIC -bundle -Wl,-undefined,dynamic_lookup \
+            scripts/clang/check_u64_to_i64.cc \
+            -o build/check_u64_to_i64.so
           DIFF_BASE="${BASE_SHA:-$ARITHMETIC_PROOF_MIGRATION_BASE}"
-          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.dylib \
+          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
             --clang "$RUT_LLVM_PREFIX/bin/clang" \
             --jobs "$(sysctl -n hw.ncpu)" \
             --skip-self-tests \
