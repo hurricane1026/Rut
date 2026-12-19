@@ -986,9 +986,11 @@ IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_send(Connecti
                                                                         const u8* buf,
                                                                         i64 len) {
     const auto sequence = conn.send_flight.next();
-    if (!sequence || conn.upstream_send_armed || conn.pending_ops == UINT32_MAX ||
+    if (!sequence || conn.upstream_send_armed || conn.request_slice_sends.upstream ||
+        conn.pending_ops == UINT32_MAX ||
         !add_send_upstream(conn.upstream_fd, conn.id, buf, len, conn.upstream_episode, sequence))
         return UpstreamSubmission{};
+    conn.request_slice_sends.upstream = conn.request_slice_contains(buf);
     return UpstreamSubmission{conn, IoEventType::UpstreamSend, false, sequence};
 }
 
@@ -1376,8 +1378,9 @@ IoUringBackend::SendSubmission IoUringBackend::submit_send(Connection& conn,
                                                            bool more_follows,
                                                            BufferedSendVector* vector,
                                                            i64 written) {
-    if (conn.id >= connection_capacity || conn.send_armed || conn.pending_ops == UINT32_MAX ||
-        generation == 0 || generation != conn.response_read_deadline_send_generation)
+    if (conn.id >= connection_capacity || conn.send_armed || conn.request_slice_sends.downstream ||
+        conn.pending_ops == UINT32_MAX || generation == 0 ||
+        generation != conn.response_read_deadline_send_generation)
         return SendSubmission{-1};
     const bool queued =
         written != 0 ? add_send_after_direct_write(conn.fd,
@@ -1390,6 +1393,11 @@ IoUringBackend::SendSubmission IoUringBackend::submit_send(Connection& conn,
                                                    more_follows ? MSG_MORE : 0)
                      : add_send(conn.fd, conn.id, buf, len, generation, more_follows, vector);
     if (!queued) return SendSubmission{-1};
+    // The SQE now owns its source, even before the caller records the receipt.
+    // Sendmsg may borrow the request only through its second span.
+    conn.request_slice_sends.downstream =
+        conn.request_slice_contains(buf) ||
+        (vector && conn.request_slice_contains(vector->second_source));
     return SendSubmission{range_int{conn.id}.value(), generation};
 }
 
@@ -1403,8 +1411,8 @@ IoUringBackend::SendSubmission IoUringBackend::submit_file(Connection& conn,
     *completed_sync = false;
     SendGeneration generation = 0;
     bool wrote_all = false;
-    if (conn.id >= connection_capacity || conn.send_armed || conn.pending_ops == UINT32_MAX ||
-        !conn.next_non_upstream_send_generation(generation) ||
+    if (conn.id >= connection_capacity || conn.send_armed || conn.request_slice_sends.downstream ||
+        conn.pending_ops == UINT32_MAX || !conn.next_non_upstream_send_generation(generation) ||
         !add_send_file(
             conn.fd, conn.id, file_fd, file_off, len, generation, final, &wrote_all, allow_sync))
         return SendSubmission{-1};

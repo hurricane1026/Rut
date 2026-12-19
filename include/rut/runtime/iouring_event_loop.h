@@ -3465,6 +3465,7 @@ private:
         input.handler_timer_owned = !c.yield_timer_owners.empty();
         input.upstream_flight_owned =
             c.connect_flight.pending() || c.send_flight.pending() || c.recv_flight.pending();
+        input.request_slice_borrowed = c.request_slice_sends.pending();
         input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
@@ -4088,8 +4089,8 @@ public:
                                        const u8* buf RUT_ASYNC_RETAINED,
                                        IoUringBackend::SqeLength len) {
         // The direct-write paths below can put bytes on the wire before submitting an SQE.
-        if (!send_result_fits(len) || c.send_armed || c.id >= connection_capacity ||
-            c.pending_ops == UINT32_MAX)
+        if (!send_result_fits(len) || c.send_armed || c.request_slice_sends.downstream_pending() ||
+            c.id >= connection_capacity || c.pending_ops == UINT32_MAX)
             return false;
         const auto phase = c.response_read_deadline_post_commit_phase;
         const bool deadline_send = phase == ResponseReadDeadlinePostCommitPhase::HeaderSend ||

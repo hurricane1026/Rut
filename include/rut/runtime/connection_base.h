@@ -300,6 +300,25 @@ struct RelayOwner {
     bool active() const { return phase != RelayPhase::Idle; }
 };
 
+// Both directions can send from the same request allocation. These pins
+// survive ConnectionBase::reset() during deferred close. A cancellation
+// completion owns a separate operation and cannot release the send source.
+class RequestSliceSends {
+    friend struct IoUringBackend;
+    friend struct FlightLedger;
+    friend struct ConnectionBase;
+    bool downstream = false;
+    bool upstream = false;
+    [[nodiscard]] RequestSliceSends& operator=(const RequestSliceSends&) = default;
+
+public:
+    [[nodiscard]] bool pending() const { return downstream || upstream; }
+    [[nodiscard]] bool downstream_pending() const { return downstream; }
+    void require_unborrowed() const {
+        if (pending()) RUT_TRAP("rebinding a borrowed request slice");
+    }
+};
+
 struct ConnectionBase {
     static constexpr u16 kMetricsClientFlag = 1u;
     static constexpr u16 kLiveDnsPinnedFlag = 2u;
@@ -1995,6 +2014,7 @@ struct ConnectionBase {
     // successor episode binds the marker to this exact live slot generation.
     bool http1_boundary_deferred;
     bool http1_boundary_ready;
+    RequestSliceSends request_slice_sends;
     u32 http1_boundary_successor_episode;
     // Internal, policy-agnostic prebuilt-header rendezvous. HeaderSend and
     // UpstreamRetirement are independently owned wait bits; request 2 is
@@ -2279,7 +2299,14 @@ struct ConnectionBase {
         if (!recv_pause_must_survive_send()) recv_paused_for_send = false;
     }
 
+    [[nodiscard]] bool request_slice_contains(const u8* source) const {
+        i64 offset = 0;
+        return byte_span_offset_within(
+            recv_slice.data(), recv_slice.capacity(), source, 1, &offset);
+    }
+
     void bind_request_receive_buffer(RUT_CONSUME_PARAM SliceLease&& storage) {
+        request_slice_sends.require_unborrowed();
         recv_slice.store_into_empty(storage.transfer());
         range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
         if (!capacity.try_set(recv_slice.capacity())) RUT_TRAP("invalid receive slice capacity");

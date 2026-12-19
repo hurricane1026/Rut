@@ -141,6 +141,11 @@ TEST(flight_ledger, every_single_kernel_ownership_barrier_blocks_quiescence) {
     }
     {
         FlightQuiescenceInput in = clean;
+        in.request_slice_borrowed = true;
+        expect_blocked(in);
+    }
+    {
+        FlightQuiescenceInput in = clean;
         in.upstream_flight_owned = true;
         expect_blocked(in);
     }
@@ -1638,6 +1643,62 @@ TEST(flight_ledger, upstream_recv_cancels_match_target_and_drain_in_either_order
     }
 }
 
+TEST(flight_ledger, request_slice_growth_waits_for_both_send_targets) {
+    ScopedIoUringLoop guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto& loop = *guard.loop;
+    auto& backend = loop.backend;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->upstream_episode = 17;
+    auto* original = conn->recv_slice.data();
+    __builtin_memset(original, 'a', 8);
+    conn->recv_buf.commit(8);
+    const auto pending = backend.pending;
+    const auto tail = __atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE);
+    constexpr i64 grow = SlicePool::kSliceSize;
+    auto& parts = conn->response_send_vector;
+    REQUIRE(parts.bind(conn->send_buf.data(), 3, original + 1, 4));
+    IoUringBackend::SendGeneration generation = 0;
+    REQUIRE(conn->next_non_upstream_send_generation(generation));
+    auto send = backend.submit_send(*conn, conn->send_buf.data(), 7, generation, false, &parts);
+    if (!send) {
+        FAIL("vector send not queued");
+        return;
+    }
+    CHECK(conn->request_slice_sends.pending());
+    CHECK_FALSE(reserve_request_receive_headroom(loop.pool, *conn, grow));
+    send.record(*conn);
+    REQUIRE(loop.submit_send_upstream_impl(*conn, original + 2, 4));
+    // Withdraw the synthetic SQEs before injecting terminal completions.
+    __atomic_store_n(backend.sq_tail, tail, __ATOMIC_RELEASE);
+    backend.pending = pending;
+    CHECK(reserve_request_receive_headroom(loop.pool, *conn, 1));
+    CHECK_FALSE(reserve_request_receive_headroom(loop.pool, *conn, grow));
+    CHECK_EQ(conn->recv_slice.data(), original);
+    IoEvent down{conn->id, 7, 0, 0, IoEventType::Send, 0};
+    down.non_upstream_generation = generation;
+    CompletionDispatchFixture down_proof(down);
+    REQUIRE(FlightLedger::consume_completion(*conn, down_proof.claim(*conn)));
+    CHECK_FALSE(conn->request_slice_sends.downstream_pending());
+    CHECK_FALSE(reserve_request_receive_headroom(loop.pool, *conn, grow));
+    IoEvent up{conn->id, -ECANCELED, 0, 0, IoEventType::UpstreamSend, 0, 0, 17};
+    up.upstream_generation = conn->send_flight.generation();
+    up.upstream_send_ticket = true;
+    CompletionDispatchFixture up_proof(up);
+    REQUIRE(FlightLedger::consume_completion(*conn, up_proof.claim(*conn)));
+    conn->upstream_send_armed = false;
+    CHECK_FALSE(conn->request_slice_sends.pending());
+    conn->tls_send_src = View::Borrowed::from(original + 3, 2);
+    CHECK_FALSE(reserve_request_receive_headroom(loop.pool, *conn, grow));
+    conn->tls_send_src = {};
+    REQUIRE(reserve_request_receive_headroom(loop.pool, *conn, grow));
+    CHECK_NE(conn->recv_slice.data(), original);
+    CHECK_EQ(conn->recv_buf.len(), 8);
+    CHECK_EQ(conn->recv_buf.data()[0], 'a');
+    loop.free_conn(*conn);
+}
+
 TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_write) {
     enum class Finish { Success, Close, Retirement };
     for (auto finish : {Finish::Success, Finish::Close, Finish::Retirement}) {
@@ -1669,11 +1730,11 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
             cqe.flags = 0;
             __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
         };
-        REQUIRE(loop->submit_send_upstream_impl(*conn, conn->send_buf.data(), 8));
+        REQUIRE(loop->submit_send_upstream_impl(*conn, conn->recv_buf.data(), 8));
         const auto original = take_sqe();
         const auto initial = backend.upstream_send_state.progress(conn->id);
-        CHECK(initial.src.matches(conn->send_buf.data()));
-        CHECK_FALSE(initial.src.matches(conn->recv_buf.data()));
+        CHECK(initial.src.matches(conn->recv_buf.data()));
+        CHECK_FALSE(initial.src.matches(conn->send_buf.data()));
         CHECK_EQ(initial.remaining, 8u);
         IoEvent old{conn->id, 8, 0, 0, IoEventType::UpstreamSend, 0, 0, 17};
         old.upstream_generation = 1;
@@ -1693,6 +1754,7 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         CHECK_NE(partial.generation, initial.generation);
         CHECK_EQ(partial.offset, 3u);
         CHECK_EQ(partial.remaining, 5u);
+        CHECK(conn->request_slice_sends.pending());
         CHECK_EQ(initial.remaining, 8u);
         CHECK_EQ(conn->pending_ops, 1u);
         if (finish == Finish::Success) {
@@ -1757,6 +1819,7 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
             CHECK_EQ(event.upstream_generation, 2u);
             CompletionDispatchFixture proof(event);
             CHECK(FlightLedger::consume_completion(*conn, proof.claim(*conn)));
+            CHECK_EQ(conn->request_slice_sends.pending(), event.aux != 0);
         }
         CHECK_EQ(conn->pending_ops, 0u);
         CHECK_FALSE(conn->send_flight.pending());
@@ -1861,18 +1924,19 @@ TEST(flight_ledger, ordinary_send_close_and_reuse_reject_stale_completions) {
         conn->fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
         REQUIRE(conn->fd >= 0);
         const IoUringPosition first{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
-        REQUIRE(loop->submit_send_raw(*conn, conn->send_buf.data(), 2));
+        REQUIRE(loop->submit_send_raw(*conn, conn->recv_buf.data(), 2));
         const auto token = backend.sq_entries[first.slot(*backend.sq_ring_mask)].user_data;
         const auto generation = backend.send_state.progress(id).generation;
         REQUIRE_NE(generation, 0u);
-        CHECK_FALSE(loop->submit_send_raw(*conn, conn->recv_buf.data(), 2));
+        CHECK_FALSE(loop->submit_send_raw(*conn, conn->send_buf.data(), 2));
         const auto retained = backend.send_state.progress(id);
-        CHECK(retained.src.matches(conn->send_buf.data()));
+        CHECK(retained.src.matches(conn->recv_buf.data()));
         CHECK_EQ(retained.generation, generation);
         CHECK_EQ(retained.remaining, 2u);
         CHECK_EQ(conn->pending_ops, 1u);
         const IoUringPosition cancel_pos{__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE)};
         loop->close_conn(*conn);
+        CHECK(conn->request_slice_sends.pending());
         backend.pending = 0;
         CHECK_EQ(backend.sq_entries[cancel_pos.slot(*backend.sq_ring_mask)].addr, token);
         REQUIRE_EQ(conn->pending_ops, 2u);
@@ -1895,6 +1959,7 @@ TEST(flight_ledger, ordinary_send_close_and_reuse_reject_stale_completions) {
         loop->dispatch(cancel_first ? cancel : target);
         CHECK_EQ(conn->pending_ops, 1u);
         CHECK_EQ(loop->pending_free_count, 1u);
+        CHECK_EQ(conn->request_slice_sends.pending(), cancel_first);
         loop->dispatch(cancel_first ? target : cancel);
         REQUIRE_EQ(loop->pending_free_count, 0u);
         auto* reused = loop->alloc_conn();

@@ -1787,6 +1787,7 @@ private:
         const Connection& c = conns[cid];
         FlightQuiescenceInput input{};
         input.pending_ops = range_int{c.pending_ops}.value();
+        input.request_slice_borrowed = c.request_slice_sends.pending();
         input.response_read_timer_neutral = c.response_read_timer_owner_is_neutral();
         input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
                                               c.response_read_deadline_send_close_cancel_owned;

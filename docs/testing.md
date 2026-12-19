@@ -278,6 +278,16 @@ The flight ledger suite checks that partial sends keep their source while
 changing tickets and that a second submission cannot replace an armed send.
 A progress snapshot does not extend the lifetime of the source buffer.
 
+A queued io_uring send that starts inside the request receive slice pins
+that slice before the submission receipt is returned. Both vector spans
+participate. The two directions hold independent pins across partial writes
+and deferred close. Only a matching terminal target can retire its pin
+through `FlightLedger`. Cancel completions do not release send sources.
+Request buffer growth refuses to relocate a pinned slice, and a slot cannot
+be reclaimed while either pin remains. Sufficient existing headroom still
+works without relocation. The growth check also covers a retained TLS
+plaintext source. These checks cover the connection's own request slice.
+
 The backend also owns the mapped completion queue and publishes its head
 only through `publish_cq_head()`. The relay scheduler inspects at most 32
 entries without consuming them. It receives copies of the event token and
