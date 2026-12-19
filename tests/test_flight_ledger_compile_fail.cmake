@@ -383,13 +383,17 @@ void bad_case() {
 ]=])
 
 # Check every raw entry point in a single production-mode compilation.
-set(raw_io_methods
+set(raw_io_members
     add_recv add_recv_once add_recv_upstream add_recv_upstream_once
     add_recv_upstream_direct add_first_response_recv cancel_retiring_upstream
     cancel_retiring_upstream_recv add_send add_send_file add_send_after_direct_write
-    add_send_upstream add_connect cancel wait harvest)
+    add_send_upstream add_connect cancel wait harvest
+    ring_fd sq_head sq_tail sq_flags sq_ring_mask sq_array sq_entries sq_ring_entries
+    sq_ring_ptr sq_ring_sz sqes_ptr sqes_sz disable_full_sq_flush pending needs_drain
+    get_sqe get_sqe_flushing publish_sqe account_enter_result enter_pending
+    probe_nop_inject_result submit_timer_read submit_background_timer_poll)
 file(APPEND "${src_file}" "\n#if defined(BAD_RAW_IO)\nvoid raw_io() {\n")
-foreach(method IN LISTS raw_io_methods)
+foreach(method IN LISTS raw_io_members)
     file(APPEND "${src_file}" "    (void)&IoUringBackend::${method};\n")
 endforeach()
 file(APPEND "${src_file}" "}\n#endif\n")
@@ -453,6 +457,9 @@ foreach(case_macro IN LISTS negative_cases)
     set(extra_flags)
     if(case_macro MATCHES "^BAD_BATCH_")
         set(extra_flags -DCHECK_BATCH)
+    elseif(case_macro STREQUAL "BAD_RAW_IO")
+        # Require a diagnostic for every member, beyond Clang's default limit.
+        set(extra_flags -ferror-limit=0)
     endif()
     execute_process(
         COMMAND "${CXX_COMPILER}" ${common_flags} ${extra_flags} "-D${case_macro}"
@@ -506,7 +513,7 @@ foreach(case_macro IN LISTS negative_cases)
             message(FATAL_ERROR "Expected a linear batch diagnostic for ${case_macro}: ${case_err}")
         endif()
     elseif(case_macro STREQUAL "BAD_RAW_IO")
-        foreach(method IN LISTS raw_io_methods)
+        foreach(method IN LISTS raw_io_members)
             if(NOT case_err MATCHES "'${method}' is a private member")
                 message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
             endif()

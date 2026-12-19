@@ -137,11 +137,6 @@ using IoUringEnterResult = core::Expected<decltype(io_uring_sqe::fd), Error>;
 using IoUringEnterCount = u32;  // RUT_32BIT: ABI Linux io_uring_enter submission/completion counts.
 using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
 
-[[nodiscard]] static bool consume_submissions(u32* pending, i32 submitted) {
-    range_int<0, __int128_t{INT32_MAX} + 1> completed;
-    return completed.try_set(submitted) && (range_int{*pending} - completed).to(pending);
-}
-
 [[nodiscard]] static IoUringEnterResult io_uring_setup(IoUringEnterCount entries,
                                                        struct io_uring_params* p) {
     const long result = syscall(__NR_io_uring_setup, range_int{entries}.template to<long>(), p);
@@ -152,47 +147,50 @@ using IoUringEnterFlags = u32;  // RUT_32BIT: ABI Linux io_uring_enter flags.
     return fd;
 }
 
-[[nodiscard]] static IoUringEnterResult io_uring_enter(IoUringEnterFd fd,
-                                                       IoUringEnterCount to_submit,
-                                                       IoUringEnterCount min_complete,
-                                                       IoUringEnterFlags flags) {
-    int ret = -1;
-    if (!range_int{syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, nullptr, 0)}.to(
-            &ret))
-        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
-    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
-    return ret;
+// The syscall result counts accepted SQEs, including short submissions.
+[[nodiscard]] IoUringBackend::EnterResult IoUringBackend::account_enter_result(
+    EnterResult submitted) {
+    if (!submitted) return submitted;
+    range_int<0, __int128_t{INT32_MAX} + 1> completed;
+    if (!completed.try_set(submitted.value()) || !(range_int{pending} - completed).to(&pending))
+        return core::make_unexpected(Error::make(EPROTO, Error::Source::IoUring));
+    return submitted;
 }
 
-// Extended enter arguments are supported on kernels with the ring features
-// required by this backend. This deadline adds no SQE or CQE.
-[[nodiscard]] static IoUringEnterResult io_uring_enter_until(IoUringEnterFd fd,
-                                                             IoUringEnterCount to_submit,
-                                                             IoUringEnterFlags flags,
-                                                             u64 deadline_ns) {
-    const u64 now = monotonic_ns();
-    if (deadline_ns <= now) return io_uring_enter(fd, to_submit, 0, flags);
-    u64 ns = 0;
-    if (sub_overflow(deadline_ns, now, &ns)) return io_uring_enter(fd, to_submit, 0, flags);
+// One entry point for runtime work, the initialization NOP and shutdown.
+// Mark potential kernel ownership before entering, even on an error path.
+[[nodiscard]] IoUringBackend::EnterResult IoUringBackend::enter_pending(EventCount minimum,
+                                                                        EnterFlags flags,
+                                                                        u64 deadline_ns) {
+    if (pending && ring_fd >= 0) needs_drain = true;
     IoTimespec timeout{};
-    const auto seconds = bounded_quotient<1'000'000'000>(ns);
-    const auto nanoseconds = bounded_remainder<1'000'000'000>(ns);
-    timeout.tv_sec = seconds.template to<decltype(IoTimespec::tv_sec)>();
-    timeout.tv_nsec = nanoseconds.template to<decltype(IoTimespec::tv_nsec)>();
     io_uring_getevents_arg args{};
-    args.ts = reinterpret_cast<uintptr_t>(&timeout);
-    int ret = -1;
-    if (!range_int{syscall(__NR_io_uring_enter,
-                           fd,
-                           to_submit,
-                           1u,
-                           flags | IORING_ENTER_EXT_ARG,
-                           &args,
-                           sizeof(args))}
-             .to(&ret))
-        return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
-    if (ret < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
-    return ret;
+    if (deadline_ns) {
+        const auto now = monotonic_ns();
+        u64 ns = 0;
+        if (deadline_ns > now) {
+            if (sub_overflow(deadline_ns, now, &ns)) return core::make_unexpected(Error::make(EOVERFLOW, Error::Source::IoUring));
+            timeout.tv_sec = bounded_quotient<1'000'000'000>(ns).value();
+            timeout.tv_nsec = bounded_remainder<1'000'000'000>(ns).value();
+            args.ts = reinterpret_cast<uintptr_t>(&timeout);
+            flags |= IORING_ENTER_EXT_ARG;
+            minimum = 1;
+        } else {
+            minimum = 0;
+        }
+    }
+    const bool timed = (flags & IORING_ENTER_EXT_ARG) != 0;
+    const auto rc = syscall(__NR_io_uring_enter,
+                            ring_fd,
+                            pending,
+                            minimum,
+                            flags,
+                            timed ? &args : nullptr,
+                            timed ? sizeof(args) : 0);
+    if (rc < 0) return core::make_unexpected(Error::from_errno(Error::Source::IoUring));
+    decltype(io_uring_cqe::res) submitted = 0;
+    if (!range_int{rc}.to(&submitted)) return core::make_unexpected(Error::make(EPROTO, Error::Source::IoUring));
+    return account_enter_result(submitted);
 }
 
 [[nodiscard]] static IoUringEnterResult io_uring_register(IoUringEnterFd fd,
@@ -284,13 +282,7 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
     if (ring_fd >= 0 && pending > 0) {
         for (;;) {
             const auto flushed = enter_pending(0, IORING_ENTER_SQ_WAKEUP);
-            if (flushed) {
-                if (!consume_submissions(&pending, flushed.value())) {
-                    record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
-                    return nullptr;
-                }
-                break;
-            }
+            if (flushed) break;
             if (flushed.error().code == EINTR) continue;
             record_enter_error(flushed.error());
             break;
@@ -299,7 +291,10 @@ io_uring_sqe* IoUringBackend::get_sqe_flushing() {
     return get_sqe();
 }
 
-static void sqe_advance_tail(u32* sq_tail) {
+// Every SQE, including internal retries, is counted at publication.
+void IoUringBackend::publish_sqe() {
+    if (pending >= sq_ring_entries) RUT_TRAP("io_uring pending count exceeds SQ capacity");
+    ++pending;
     const IoUringPosition tail{__atomic_load_n(sq_tail, __ATOMIC_RELAXED)};
     __atomic_store_n(sq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
 }
@@ -546,6 +541,8 @@ void IoUringBackend::destroy_send_state_storage() {
     // Setup provided buffer ring for zero-copy recv
     TRY_VOID(setup_buf_ring());
     probe_nop_inject_result();
+    // This first and only probe is a NOP with no references to user storage.
+    needs_drain = false;
 
     // Create timerfd for 1-second ticks (drives timer wheel)
     timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
@@ -762,7 +759,7 @@ void IoUringBackend::submit_timer_read() {
     sqe->len = sizeof(timer_ticks_buf);
     sqe->user_data = encode_user_data(kTimerConnId, IoEventType::Timeout);
 
-    commit_sqe();
+    publish_sqe();
     timer_read_armed = true;
 }
 
@@ -785,7 +782,7 @@ void IoUringBackend::submit_background_timer_poll() {
     sqe->fd = background_timer_wake_fd;
     sqe->poll32_events = POLLIN;
     sqe->user_data = encode_user_data(kBackgroundTimerWakeId, IoEventType::Timeout);
-    commit_sqe();
+    publish_sqe();
     background_timer_poll_armed = true;
 }
 
@@ -805,7 +802,7 @@ bool IoUringBackend::add_accept() {
     sqe->ioprio = IORING_ACCEPT_MULTISHOT;  // multishot: one SQE, continuous accept
     sqe->user_data = encode_user_data(0, IoEventType::Accept);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -858,8 +855,7 @@ bool IoUringBackend::queue_recv(decltype(io_uring_sqe::fd) fd,
     sqe->flags = IOSQE_BUFFER_SELECT;
     if (!bounded) sqe->ioprio = IORING_RECV_MULTISHOT;
     sqe->user_data = encode_user_data(conn_id, IoEventType::Recv, recv_target_tag(generation));
-    commit_sqe();
-    pending++;
+    publish_sqe();
     return true;
 }
 
@@ -975,7 +971,7 @@ IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_send(Connecti
     sqe->ioprio = IORING_RECV_MULTISHOT;
     sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -998,7 +994,7 @@ IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_send(Connecti
     sqe->flags = IOSQE_BUFFER_SELECT;
     sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1025,7 +1021,7 @@ bool IoUringBackend::add_recv_upstream_direct(decltype(io_uring_sqe::fd) fd,
     // it by Connection::upstream_recv_direct_armed rather than by opcode.
     sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1070,7 +1066,7 @@ IoUringBackend::WaitSubmission IoUringBackend::submit_relay_poll(Connection& con
     sqe->fd = fd;
     sqe->poll32_events = type == IoEventType::RelayRead ? POLLIN : POLLOUT;
     sqe->user_data = encode_upstream_user_data(conn_id, type, upstream_episode);
-    commit_sqe();
+    publish_sqe();
     return WaitSubmission{conn_id, upstream_episode, fd, type};
 }
 
@@ -1095,7 +1091,7 @@ IoUringBackend::WaitSubmission IoUringBackend::submit_relay_poll(Connection& con
     if (!one_shot) sqe->ioprio = IORING_RECV_MULTISHOT;
     sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1436,7 +1432,7 @@ void IoUringBackend::SendSubmission::record(Connection& conn) {
     sqe->len = vector ? 1u : len;
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1512,7 +1508,7 @@ void IoUringBackend::SendSubmission::record(Connection& conn) {
         sqe->poll32_events = POLLOUT;
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1529,21 +1525,22 @@ void IoUringBackend::probe_nop_inject_result() {
     sqe->rw_flags = range_constant<IORING_NOP_INJECT_RESULT>().to<decltype(sqe->rw_flags)>();
     sqe->len = kProbeResult;
     sqe->user_data = encode_user_data(kCancelConnId, IoEventType::Send);
-    sqe_advance_tail(sq_tail);
+    publish_sqe();
     // -EINTR means nothing was submitted. A probe the kernel did not accept
     // is withdrawn, so the next submission starts with the runtime's own SQEs.
     IoUringEnterResult rc;
     do {
-        rc = io_uring_enter(ring_fd, 1, 1, IORING_ENTER_GETEVENTS);
+        rc = enter_pending(1, IORING_ENTER_GETEVENTS);
     } while (!rc && rc.error().code == EINTR);
     if (!rc || rc.value() < 1) {
+        pending = 0;
         __atomic_store_n(sq_tail, tail_before, __ATOMIC_RELEASE);
         return;
     }
     // Accepted: consume its completion here rather than in the first wait().
     const IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_RELAXED)};
     while (head.value == __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE)) {
-        rc = io_uring_enter(ring_fd, 0, 1, IORING_ENTER_GETEVENTS);
+        rc = enter_pending(1, IORING_ENTER_GETEVENTS);
         if (!rc && rc.error().code != EINTR) return;  // wait() drops the sentinel completion
     }
     nop_inject_result =
@@ -1605,23 +1602,13 @@ void IoUringBackend::probe_nop_inject_result() {
         sqe->len = vector ? 1u : remaining.to<decltype(sqe->len)>();
     }
     sqe->user_data = encode_user_data(conn_id, IoEventType::Send, generation);
-    commit_sqe();
+    publish_sqe();
     return true;
-}
-
-// The initialization probe uses only a NOP and never references user storage.
-// Every submission of runtime SQEs goes through this boundary, including retries.
-IoUringBackend::EnterResult IoUringBackend::enter_pending(EventCount minimum,
-                                                          EnterFlags flags,
-                                                          u64 deadline_ns) {
-    if (pending && ring_fd >= 0) needs_drain = true;
-    return deadline_ns ? io_uring_enter_until(ring_fd, pending, flags, deadline_ns)
-                       : io_uring_enter(ring_fd, pending, minimum, flags);
 }
 
 bool IoUringBackend::flush_pending_nonblocking() {
     return flush_pending_nonblocking_impl(
-        [this](auto, auto, auto minimum, auto flags) { return enter_pending(minimum, flags); });
+        [this] { return enter_pending(0, IORING_ENTER_SQ_WAKEUP); });
 }
 
 [[nodiscard]] bool IoUringBackend::add_send_upstream(decltype(io_uring_sqe::fd) fd,
@@ -1664,7 +1651,7 @@ bool IoUringBackend::flush_pending_nonblocking() {
             ? encode_user_data(conn_id, IoEventType::UpstreamSend, UpstreamFlight::tag(sequence, 0))
             : encode_upstream_user_data(conn_id, IoEventType::UpstreamSend, upstream_episode);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1697,7 +1684,7 @@ bool IoUringBackend::flush_pending_nonblocking() {
                   IoEventType::UpstreamConnect,
                   bounded_episode.to<decltype(UpstreamEventToken::episode)>());
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1735,7 +1722,7 @@ IoUringBackend::WaitSubmission IoUringBackend::submit_yield_timeout(Connection& 
         return WaitSubmission{};
     sqe->user_data = encode_user_data(conn_id, IoEventType::HandlerTimer, generation);
 
-    commit_sqe();
+    publish_sqe();
     return WaitSubmission{conn_id, conn.yield_timer_gen, conn.fd, IoEventType::HandlerTimer};
 }
 
@@ -1772,7 +1759,7 @@ bool IoUringBackend::add_response_read_timer(u32 conn_id,
     sqe->off = 0;
     sqe->user_data = encode_user_data(
         conn_id, IoEventType::ResponseReadTimer, conn.response_read_timer_owner_generation);
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1800,7 +1787,7 @@ bool IoUringBackend::cancel_response_read_timer(u32 conn_id, Connection& conn) {
     // immutable identity key changes while the two owners drain independently.
     conn.response_read_timer_phase = ResponseReadTimerPhase::CancelPending;
     conn.response_read_timer_cancel_owned = true;
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -1817,18 +1804,14 @@ void IoUringBackend::cancel_accept() {
     sqe->cancel_flags = IORING_ASYNC_CANCEL_ALL;
     sqe->user_data = encode_user_data(kCancelConnId, IoEventType::Accept);
 
-    commit_sqe();
+    publish_sqe();
 
     // Submit immediately so the cancel takes effect before close_listen()
     // closes the fd. Without this, the cancel SQE sits in the SQ until
     // the next wait(), by which time the fd may already be closed/reused.
     if (pending > 0) {
         const auto ret = enter_pending(0, IORING_ENTER_SQ_WAKEUP);
-        if (ret && ret.value() > 0) {
-            if (!consume_submissions(&pending, ret.value()))
-                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
-        } else if (!ret)
-            record_enter_error(ret.error());
+        if (!ret) record_enter_error(ret.error());
     }
 }
 
@@ -1860,7 +1843,7 @@ bool IoUringBackend::cancel_by_user_data(
                   conn_id, type, upstream_episode, bounded_remainder<256>(aux).to<u8>())
             : encode_user_data(conn_id, type, aux);
 
-    commit_sqe();
+    publish_sqe();
     return true;
 }
 
@@ -2001,11 +1984,7 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     // closes the fd. Retry on EINTR; subtract actually submitted count.
     for (;;) {
         const auto ret = enter_pending(0, IORING_ENTER_SQ_WAKEUP);
-        if (ret) {
-            if (!consume_submissions(&pending, ret.value()))
-                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
-            break;
-        }
+        if (ret) break;
         if (ret.error().code == EINTR) continue;
         record_enter_error(ret.error());
         break;  // other error — event loop will stop instead of retrying forever
@@ -2043,13 +2022,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
     while (pending != 0 || (wait_for_event && !ready) || kernel_work) {
         const auto ret =
             enter_pending(wait_for_event ? 1u : 0u, flags, timed_wait ? deadline_ns : 0);
-        if (ret) {
-            if (!consume_submissions(&pending, ret.value())) {
-                record_enter_error(Error::make(EPROTO, Error::Source::IoUring));
-                return 0;
-            }
-            break;
-        }
+        if (ret) break;
         if (ret.error().code == ETIME && timed_wait) break;
         if (ret.error().code == EINTR) continue;
         record_enter_error(ret.error());
@@ -3165,7 +3138,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                         sqe->fd = ss.fd;
                         sqe->poll32_events = POLLOUT;
                         sqe->user_data = encode_user_data(conn_id, type, ss.generation);
-                        commit_sqe();
+                        publish_sqe();
                         ++head;
                         continue;  // don't emit event yet
                     }
@@ -3257,7 +3230,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                                        : encode_upstream_user_data(
                                              conn_id, type, ss.upstream_episode))
                                 : encode_user_data(conn_id, type, ss.generation);
-                        commit_sqe();
+                        publish_sqe();
                         ++head;
                         continue;  // don't emit event yet
                     }
@@ -3381,29 +3354,24 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
     cancel->fd = -1;
     cancel->cancel_flags = IORING_ASYNC_CANCEL_ANY;
     cancel->user_data = cancel_tag;
-    sqe_advance_tail(sq_tail);
+    publish_sqe();
     auto* drain = get_sqe();
     if (!drain) RUT_TRAP("no SQ entry for shutdown drain");
     *drain = {};
     drain->opcode = IORING_OP_NOP;
     drain->flags = IOSQE_IO_DRAIN;
     drain->user_data = drain_tag;
-    sqe_advance_tail(sq_tail);
+    publish_sqe();
 
     // Cancellation alone does not establish completion. Wait for the drain
     // CQE, making room for overflow and running cooperative kernel task work.
-    IoUringEnterCount remaining = 2;
     u64 deadline = 0;
     constexpr u64 timeout_ns = 10'000'000'000ULL;
     if (add_overflow(monotonic_ns(), timeout_ns, &deadline)) return false;
     for (;;) {
         if (monotonic_ns() >= deadline) RUT_TRAP("io_uring shutdown drain timed out");
-        const auto rc = remaining
-                            ? io_uring_enter(ring_fd, remaining, 0, IORING_ENTER_GETEVENTS)
-                            : io_uring_enter_until(ring_fd, 0, IORING_ENTER_GETEVENTS, deadline);
-        if (rc >= 0) {
-            if (!consume_submissions(&remaining, rc)) RUT_TRAP("invalid shutdown submission count");
-        } else if (rc != -EINTR && rc != -EBUSY && rc != -ETIME) {
+        const auto rc = enter_pending(0, IORING_ENTER_GETEVENTS, pending ? 0 : deadline);
+        if (rc < 0 && rc != -EINTR && rc != -EBUSY && rc != -ETIME) {
             RUT_TRAP("io_uring shutdown enter failed: %d", rc);
         }
         IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_RELAXED)};
@@ -3413,7 +3381,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         while (head.value != tail) {
             const auto& cqe = cq_entries[head.slot(*cq_ring_mask)];
             if (cqe.user_data == drain_tag) {
-                if (remaining || cqe.res != 0 || cqe.flags != 0)
+                if (pending || cqe.res != 0 || cqe.flags != 0)
                     RUT_TRAP("invalid io_uring shutdown drain completion");
                 drained = true;
             } else if (cqe.user_data == encode_user_data(0, IoEventType::Accept) && cqe.res >= 0) {

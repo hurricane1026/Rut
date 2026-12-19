@@ -8,6 +8,10 @@ namespace rut {
 struct IoUringStorageFixture {
     using Count = IoUringBackend::TokenSlot;
 
+    [[nodiscard]] static auto submission_tail(const IoUringBackend& backend) {
+        return backend.sq_tail ? __atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE) : 0u;
+    }
+
     [[nodiscard]] static auto init_slots(IoUringEventLoop& loop, Count capacity) {
         return loop.init_slot_storage(capacity);
     }

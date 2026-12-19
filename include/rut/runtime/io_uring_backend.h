@@ -104,8 +104,10 @@ public:
     ~IoUringBackend() RUT_UNBORROWED(this) { require_detached_storage(); }
 
     using CompletionUserData = decltype(io_uring_cqe::user_data);
-    using SqeLength = decltype(io_uring_sqe::len);              // RUT_32BIT: ABI SQE length.
-    using CancelCount = decltype(io_uring_params::sq_entries);  // RUT_32BIT: ABI SQ entry count.
+    using SqeLength = decltype(io_uring_sqe::len);  // RUT_32BIT: ABI SQE length.
+    using SubmissionCount =
+        decltype(io_uring_params::sq_entries);  // RUT_32BIT: ABI SQ entry count.
+    using CancelCount = SubmissionCount;
     using YieldTimerGeneration =
         decltype(IoEvent::non_upstream_generation);  // RUT_32BIT: PROTOCOL timer token.
     using ShardId = u32;  // RUT_32BIT: PROTOCOL runtime shard routing identifier.
@@ -119,6 +121,9 @@ public:
     // enable CQE-driven deferred slice reclamation (pending_ops tracking).
     static constexpr bool kAsyncIo = true;
 
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_RAW_URING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     // Ring file descriptor
     i32 ring_fd = -1;
 
@@ -131,12 +136,17 @@ public:
     io_uring_sqe* sq_entries = nullptr;
     u32 sq_ring_entries = 0;
 
+public:
     // CQ ring mapped memory
     u32* cq_head = nullptr;
     u32* cq_tail = nullptr;
     u32* cq_ring_mask = nullptr;
     io_uring_cqe* cq_entries = nullptr;
     u32 cq_ring_entries = 0;
+
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_RAW_URING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     // Test seam (zero = flush, as the storage is mmap-zeroed): fixtures that fake a
     // full SQ by moving sq_tail and pending past what the kernel was given model a
     // flush that frees nothing; this keeps get_sqe_flushing() out of the kernel.
@@ -150,6 +160,7 @@ public:
     io_uring_sqe* sqes_ptr = nullptr;
     u64 sqes_sz = 0;
 
+public:
     // Kernel supports IORING_NOP_INJECT_RESULT (probed at init); required to
     // complete a send that was written directly in full.
     bool nop_inject_result = false;
@@ -216,9 +227,13 @@ public:
         static void destroy(IoUringBackend& backend) { backend.destroy_send_state_storage(); }
     };
 
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_RAW_URING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     // Pending SQE count (for submission)
     u32 pending = 0;
 
+public:
     // Sticky fatal error from io_uring_enter. A zero-event wait is otherwise a
     // legitimate result, so the event loop/control plane must inspect this
     // separately. The worker writes it; the control thread polls it.
@@ -569,11 +584,12 @@ public:
     // supplies only the simulated io_uring_enter result; positive, in-range
     // results also advance the synthetic kernel SQ head by the consumed count.
     // All pending/error decisions remain in the production implementation.
-    template <typename EnterResult>
-    [[nodiscard]] bool test_flush_pending_nonblocking(EnterResult&& enter_result) {
+    template <typename EnterCallback>
+    [[nodiscard]] bool test_flush_pending_nonblocking(EnterCallback&& enter_result) {
         return flush_pending_nonblocking_impl(
-            [&](auto, auto to_submit, auto, auto)
+            [&]()
                 -> core::Expected<decltype(io_uring_sqe::fd), Error> {
+                const auto to_submit = pending;
                 const decltype(io_uring_sqe::fd) result = enter_result();
                 range_int<1, __int128_t{INT32_MAX} + 1> submitted;
                 if (submitted.try_set(result) && submitted <= to_submit) {
@@ -585,17 +601,20 @@ public:
                 if (result < 0)
                     return core::make_unexpected(
                         Error::from_negative_result(result, Error::Source::IoUring));
-                return result;
+                return account_enter_result(result);
             });
     }
 #endif
 
-    // True when get_sqe() can hand out at least one more SQE.
-    bool sq_has_room() const {
-        const u32 tail = __atomic_load_n(sq_tail, __ATOMIC_RELAXED);
+    [[nodiscard]] SubmissionCount sq_available() const {
+        if (!sq_head || !sq_tail) return 0;
+        const auto tail = __atomic_load_n(sq_tail, __ATOMIC_RELAXED);
         const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_ACQUIRE)};
-        return head.distance_to(tail) < sq_ring_entries;
+        const auto used = head.distance_to(tail);
+        return used < sq_ring_entries ? wrapping_sub(sq_ring_entries, used) : 0;
     }
+
+    [[nodiscard]] bool sq_has_room() const { return sq_available() != 0; }
 
     // Submit IORING_OP_TIMEOUT for a JIT handler yield. ms granularity —
     // the timespec storage lives on the Connection because the kernel
@@ -930,7 +949,9 @@ private:
 
 private:
     using EnterFlags = decltype(io_uring_params::flags);  // RUT_32BIT: ABI io_uring_enter flags.
-    using EnterResult = decltype(io_uring_cqe::res);      // RUT_32BIT: ABI io_uring_enter result.
+    using EnterResult = core::Expected<decltype(io_uring_cqe::res), Error>;
+    void publish_sqe();
+    [[nodiscard]] EnterResult account_enter_result(EnterResult submitted);
     [[nodiscard]] EnterResult enter_pending(EventCount minimum,
                                             EnterFlags flags,
                                             u64 deadline_ns = 0);
@@ -975,15 +996,9 @@ private:
         if (failure_code() != 0) return false;
         if (pending == 0) return true;
 
-        const auto flushed = enter(ring_fd, pending, 0, IORING_ENTER_SQ_WAKEUP);
+        const auto flushed = enter();
         if (!flushed) {
             record_enter_error(flushed.error());
-            return false;
-        }
-        range_int<0, __int128_t{INT32_MAX} + 1> completed;
-        if (!completed.try_set(flushed.value()) || completed > pending ||
-            !(range_int{pending} - completed).to(&pending)) {
-            fatal_error.store(EPROTO, std::memory_order_release);
             return false;
         }
         return true;
@@ -1008,7 +1023,6 @@ private:
     // suffix. get_sqe() proves the SQ occupancy is below the runtime entry
     // count, and with SQPOLL disabled the pending suffix is no larger than
     // that occupancy. If SQPOLL is enabled later, this invariant needs review.
-    void commit_sqe();
     // get_sqe(), flushing the queued SQEs and retrying once when the SQ is full.
     io_uring_sqe* get_sqe_flushing();
 

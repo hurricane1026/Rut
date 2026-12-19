@@ -837,13 +837,13 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     u8 transport_plaintext[SlicePool::kSliceSize]{};
     transport->recv_buf.bind(transport_plaintext, sizeof(transport_plaintext));
     g_h1_tls_plaintext_len = 0;
-    const u32 sq_tail_before = loop.backend.sq_tail ? *loop.backend.sq_tail : 0;
+    const auto sq_tail_before = IoUringStorageFixture::submission_tail(loop.backend);
     REQUIRE(h1_tls_recv(&loop, *owner));
     CHECK_EQ(g_h1_tls_plaintext_len, 100u);
     CHECK_EQ(memcmp(g_h1_tls_plaintext, source + kFirstReadLen, 100), 0);
     CHECK_EQ(transport->tls_in_buf.len(), 0u);
     CHECK_FALSE(transport->recv_armed);
-    if (loop.backend.sq_tail) CHECK_EQ(*loop.backend.sq_tail, sq_tail_before);
+    CHECK_EQ(IoUringStorageFixture::submission_tail(loop.backend), sq_tail_before);
 
     // Delivery stops at owner capacity and leaves the remaining plaintext with
     // the transport for a later receive; the event reports only copied bytes.

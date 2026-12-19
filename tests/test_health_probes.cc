@@ -1017,6 +1017,46 @@ TEST(health_probe, iouring_same_address_reload) {
     same_address_reload<IoUringEventLoop>(_tc);
 }
 
+TEST(health_probe, iouring_queue_capacity_tracks_only_accepted_submissions) {
+    IoUringBackend backend{};
+    CHECK_EQ(backend.sq_available(), 0u);
+    using Count = IoUringBackend::SubmissionCount;
+    Count head = UINT32_MAX;
+    Count tail = head;
+    Count mask = 3;
+    Count indices[4]{};
+    io_uring_sqe entries[4]{};
+    backend.sq_head = &head;
+    backend.sq_tail = &tail;
+    backend.sq_ring_mask = &mask;
+    backend.sq_ring_entries = 4;
+    backend.sq_array = indices;
+    backend.sq_entries = entries;
+    backend.connection_capacity = 2;
+
+    // Cross the cursor wrap with two staged operations and no kernel ring.
+    REQUIRE(backend.add_recv(10, 0));
+    REQUIRE(backend.add_recv(11, 1));
+    CHECK_FALSE(backend.add_recv(12, 2));
+    CHECK_EQ(tail, 1u);
+    CHECK_EQ(backend.pending, 2u);
+    CHECK_EQ(backend.sq_available(), 2u);
+    CHECK(backend.test_flush_pending_nonblocking([] { return 0; }));
+    CHECK_EQ(backend.pending, 2u);
+    CHECK(backend.test_flush_pending_nonblocking([] { return 1; }));
+    CHECK_EQ(head, 0u);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK_EQ(backend.sq_available(), 3u);
+    CHECK_FALSE(backend.test_flush_pending_nonblocking([] { return -EINTR; }));
+    CHECK_EQ(backend.failure_code(), 0);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK_FALSE(backend.test_flush_pending_nonblocking([] { return 2; }));
+    CHECK_EQ(backend.failure_code(), EPROTO);
+    CHECK_EQ(head, 0u);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK_EQ(backend.sq_available(), 3u);
+}
+
 TEST(health_probe, iouring_submit_failure_and_queue_budget) {
     ProbeRig<IoUringEventLoop> rig;
     REQUIRE(rig.init());

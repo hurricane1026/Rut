@@ -8102,14 +8102,10 @@ public:
     }
 
     // Leave SQ headroom for ordinary traffic and close-path cancellation.
-    u32 health_probe_issue_budget() const {
-        if (!backend.sq_head || !backend.sq_tail) return 0;
-        const u32 tail = __atomic_load_n(backend.sq_tail, __ATOMIC_RELAXED);
-        const IoUringPosition head{__atomic_load_n(backend.sq_head, __ATOMIC_ACQUIRE)};
-        const u32 used = head.distance_to(tail);
-        return (range_int{backend.sq_ring_entries} - range_int{used} - range_constant<16>())
-            .max(range_constant<0>())
-            .to<decltype(backend.sq_ring_entries)>();
+    [[nodiscard]] IoUringBackend::SubmissionCount health_probe_issue_budget() const {
+        constexpr IoUringBackend::SubmissionCount reserve = 16;
+        const auto available = backend.sq_available();
+        return available > reserve ? wrapping_sub(available, reserve) : 0;
     }
 
     void free_health_probe(Connection& c) {

@@ -260,6 +260,15 @@ CQE owns a count. Keep stale-event filters in dispatch. Untagged receive
 targets and other operation types still rely on
 their own dispatch checks for operation identity.
 
+Production callers cannot write the submission queue or its pending count
+directly. The loop reads available capacity through `sq_available()`.
+Every SQE goes through `publish_sqe()`, including partial-send retries, the
+initialization NOP and shutdown requests. Only `enter_pending()` invokes
+`io_uring_enter`. It marks the ring for draining before submission and
+deducts only the number of SQEs accepted by the kernel. A short submission
+leaves the suffix pending. Connection ownership remains live until terminal
+completion. The compile-failure suite checks both raw fields and helpers.
+
 The production io_uring loop reuses a noncopyable `CompletionBatch` bound
 to that loop. A batch reserves the loop's completion queue from construction
 through destruction, including callbacks and gaps between waits. Reuse that
