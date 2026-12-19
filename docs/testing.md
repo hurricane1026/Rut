@@ -214,9 +214,13 @@ The Clang CFG gate checks uses of `ConnectionBase::pending_ops` in
 `include/` and `src/`. Read the count by value. Use
 `FlightLedger::record_submission` for newly queued operations or counts
 preserved across reset, and check `FlightLedger::consume_completion` for
-a terminal event whose ownership has been established. Share one
-`CompletionDispatch` across the handlers of each event. Claim a
-`CompletionProof` only after validating ownership. Clang checks for
+a terminal event whose ownership has been established. In production,
+only `EventLoop<Backend>` and `IoUringEventLoop` can construct a
+`CompletionDispatch` or claim a `CompletionProof` from it. They share one
+dispatch across the handlers of each event and must check ownership
+before claiming. The compile-failure suite rejects direct construction,
+copying and claims by ordinary callers. Synthetic events in tests use
+`CompletionDispatchFixture` to exercise the same checks. Clang checks for
 dropped or reused proofs within a function. A second claim on the same
 dispatch, an ineligible event or a slot mismatch quarantines the
 connection without decrementing the count.
