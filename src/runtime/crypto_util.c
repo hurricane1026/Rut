@@ -20,25 +20,23 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
     if (!rut_crypto_digest_v1(
             algorithm, data, data_len, key, key_len, keyed, digest, sizeof(digest), &length))
         return 0;
-    if (length > sizeof(digest)) {
-        OPENSSL_cleanse(digest, sizeof(digest));
-        return 0;
-    }
     const unsigned digest_len = length;
-    const rut_crypto_size_v1 encoded_len = digest_len * 2u;
-    if (!output || capacity < encoded_len) {
-        OPENSSL_cleanse(digest, sizeof(digest));
-        return 0;
-    }
-    static const uint8_t hex[] = "0123456789abcdef";
-    const int64_t digest_length = digest_len;
-    for (int64_t i = 0; i < digest_length; ++i) {
-        *output++ = hex[digest[i] >> 4];
-        *output++ = hex[digest[i] & 15];
+    if (digest_len <= sizeof(digest)) {
+        const rut_crypto_size_v1 encoded_len = digest_len + digest_len;
+        if (output && capacity >= encoded_len) {
+            static const uint8_t hex[] = "0123456789abcdef";
+            const int64_t digest_length = digest_len;
+            for (int64_t i = 0; i < digest_length; ++i) {
+                *output++ = hex[digest[i] >> 4];
+                *output++ = hex[digest[i] & 15];
+            }
+            OPENSSL_cleanse(digest, sizeof(digest));
+            *output_len = encoded_len;
+            return 1;
+        }
     }
     OPENSSL_cleanse(digest, sizeof(digest));
-    *output_len = encoded_len;
-    return 1;
+    return 0;
 }
 
 rut_crypto_flag_v1 rut_crypto_equal_v1(const uint8_t* a,
