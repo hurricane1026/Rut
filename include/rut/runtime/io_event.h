@@ -274,7 +274,7 @@ inline constexpr u8 kDownstreamCloseCancelAux = 5;
 // contract remains one event per fully drained buffer.
 inline constexpr u8 kEpollSendProgressAux = 6;
 
-// io_uring connect and send requests use a persistent per-slot sequence. The top
+// io_uring upstream requests use a persistent per-slot sequence. The top
 // bit distinguishes the tagged wire format from ordinary episode tokens.
 using UpstreamGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring upstream user_data high word.
 class UpstreamFlight {
@@ -284,11 +284,14 @@ class UpstreamFlight {
     UpstreamGeneration state = 0;
     friend struct FlightLedger;
     friend struct IoUringBackend;
-    // A partial write replaces the target without changing pending_ops.
-    [[nodiscard]] constexpr bool advance_send(UpstreamGeneration current) {
+    // Partial writes and empty-ring retries replace a target without changing pending_ops.
+    [[nodiscard]] constexpr bool advance_target(UpstreamGeneration current) {
         if (state != (current | kTarget) || current == kMax) return false;
         state = kTarget | (current + 1u);
         return true;
+    }
+    [[nodiscard]] constexpr UpstreamGeneration replacement() const {
+        return state == (generation() | kTarget) && generation() < kMax ? generation() + 1u : 0;
     }
     constexpr void retire(u8 aux) { state &= ~owner(aux); }
 
@@ -325,6 +328,21 @@ public:
     }
     [[nodiscard]] static constexpr UpstreamGeneration tag(UpstreamGeneration sequence, u8 aux) {
         return sequence | kTarget | owner(aux);
+    }
+    // Upstream receive pauses use bit 31 and legacy episodes use bits 0..23
+    // plus a small aux byte. Keep all three wire formats disjoint.
+    [[nodiscard]] static constexpr UpstreamGeneration recv_tag(UpstreamGeneration sequence,
+                                                               u8 aux) {
+        return sequence | (aux == 0                         ? kRetire
+                           : aux == kUpstreamCloseCancelAux ? kClose
+                                                            : kClose | kRetire);
+    }
+    [[nodiscard]] static constexpr bool recv_tagged(UpstreamGeneration word) {
+        return !(word & kTarget) && (word & (kClose | kRetire));
+    }
+    [[nodiscard]] static constexpr u8 recv_role(UpstreamGeneration word) {
+        if (!(word & kClose)) return 0;
+        return word & kRetire ? kUpstreamRetirementCancelAux : kUpstreamCloseCancelAux;
     }
     [[nodiscard]] static constexpr bool tagged(UpstreamGeneration word) {
         return (word & kTarget) != 0;
@@ -373,6 +391,7 @@ struct IoEvent {
     u8 copy_deadline_method = 0xffu;
     // Retain the submitted direction independently of the dispatch type.
     bool upstream_send_ticket = false;
+    bool upstream_recv_ticket = false;
     UpstreamGeneration upstream_generation = 0;
     i64 copy_begin = 0;
     i64 copy_end = 0;
@@ -407,7 +426,7 @@ inline constexpr bool valid_response_read_timer_transport_event(const IoEvent& e
            event.copy_deadline_profile == 0 && event.copy_deadline_method == 0xffu &&
            event.copy_begin == 0 && event.copy_end == 0 && event.provided_ring_empty == 0 &&
            event.pause_generation == 0 && event.upstream_generation == 0 &&
-           !event.upstream_send_ticket;
+           !event.upstream_send_ticket && !event.upstream_recv_ticket;
 }
 
 inline constexpr bool io_event_is_tagged_stale(const IoEvent& event, u32 current_episode) {

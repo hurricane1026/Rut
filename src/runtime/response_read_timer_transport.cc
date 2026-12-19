@@ -49,6 +49,7 @@ using ResponseTimerResult = decltype(IoEvent::result);
            profile,
            method,
            send_ticket,
+           recv_ticket,
            upstream_generation,
            begin,
            end,
@@ -85,8 +86,8 @@ using ResponseTimerResult = decltype(IoEvent::result);
            rejects_field(witness, IoEventCopyWitness::Invalid) &&
            rejects_int(deadline_generation, range_constant<1>()) && rejects_int(profile, range_constant<1>()) &&
            rejects_int(method, range_constant<0>()) && rejects_field(send_ticket, true) &&
-           rejects_int(upstream_generation, range_constant<1>()) && rejects_int(begin, range_constant<1>()) &&
-           rejects_int(end, range_constant<1>()) && rejects_int(ring_empty, range_constant<1>()) &&
+           rejects_field(recv_ticket, true) && rejects_int(upstream_generation, range_constant<1>()) &&
+           rejects_int(begin, range_constant<1>()) && rejects_int(end, range_constant<1>()) && rejects_int(ring_empty, range_constant<1>()) &&
            rejects_int(pause_generation, range_constant<1>());
 }
 

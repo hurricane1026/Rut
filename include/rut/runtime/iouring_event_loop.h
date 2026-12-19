@@ -3405,7 +3405,8 @@ private:
         input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
         input.recv_close_cancel_owned = c.recv_close_cancel_owned;
         input.handler_timer_owned = !c.yield_timer_owners.empty();
-        input.upstream_flight_owned = c.connect_flight.pending() || c.send_flight.pending();
+        input.upstream_flight_owned =
+            c.connect_flight.pending() || c.send_flight.pending() || c.recv_flight.pending();
         input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
@@ -5742,6 +5743,34 @@ public:
         return publish_response_read_batch_owner();
     }
 
+    [[nodiscard]] static bool matches_recv_flight(const Connection& conn, const IoEvent& ev) {
+        if (ev.type != IoEventType::UpstreamRecv || ev.aux == kPauseCancelAux)
+            return !ev.upstream_recv_ticket;
+        if (ev.upstream_generation != conn.recv_flight.generation()) return false;
+        if (!ev.upstream_generation) return !ev.upstream_recv_ticket;
+        return ev.upstream_recv_ticket && !ev.upstream_send_ticket && !ev.has_buf &&
+               (!ev.aux || !ev.more) && ev.upstream_episode == conn.recv_flight_episode &&
+               conn.recv_flight.owns(ev.upstream_generation, ev.aux);
+    }
+
+    // EOF can be accounted before an already copied fragment in the same
+    // deadline batch. Only the exact fragment admitted at batch entry can
+    // still participate in the parser's cumulative delivery.
+    [[nodiscard]] bool admitted_before_eof(const Connection& conn, const IoEvent& ev) const {
+        if (!ev.upstream_recv_ticket || !ev.more || ev.result <= 0 ||
+            ev.copy_witness != IoEventCopyWitness::Full || ev.aux ||
+            ev.upstream_generation != conn.recv_flight.generation() ||
+            ev.upstream_episode != conn.recv_flight_episode || !response_read_batch_events ||
+            response_read_batch_event_index >= response_read_batch_event_count ||
+            &ev != &response_read_batch_events[response_read_batch_event_index])
+            return false;
+        const auto index = response_read_batch_event_owner[response_read_batch_event_index];
+        if (!index || index > response_read_batch_owner_count) return false;
+        const auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+        return owner.valid && owner.clean_eof && owner.conn_id == conn.id &&
+               owner.upstream_episode == ev.upstream_episode;
+    }
+
     void prepare_bounded_terminal_timer_eof_pairs(const IoEvent* events, u32 count) {
         for (u32 recv_index = 0; recv_index < count; ++recv_index) {
             const IoEvent& recv = events[recv_index];
@@ -5750,6 +5779,7 @@ public:
                 recv.conn_id >= slots_initialized)
                 continue;
             const Connection& c = conns[recv.conn_id];
+            if (!matches_recv_flight(c, recv)) continue;
             if (c.fd < 0 ||
                 c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
                 c.response_read_deadline_post_commit_phase ==
@@ -5776,7 +5806,8 @@ public:
             u32 timer_index = count;
             bool duplicate = false;
             for (u32 i = 0; i < count; ++i) {
-                if (events[i].conn_id != recv.conn_id) continue;
+                if (events[i].conn_id != recv.conn_id || !matches_recv_flight(c, events[i]))
+                    continue;
                 if (i != recv_index && events[i].type == IoEventType::UpstreamRecv &&
                     events[i].upstream_episode == recv.upstream_episode && events[i].result <= 0)
                     duplicate = true;
@@ -5847,6 +5878,10 @@ public:
             const IoEvent& ev = events[i];
             if (ev.conn_id >= slots_initialized) continue;
             const Connection& c = conns[ev.conn_id];
+            if (!matches_recv_flight(c, ev)) {
+                response_read_batch_event_owner[i] = 0xffffu;
+                continue;
+            }
             const bool current_upstream =
                 ev.type == IoEventType::UpstreamRecv && ev.upstream_episode == c.upstream_episode;
             const bool downstream_terminal = ev.type == IoEventType::Recv && ev.result <= 0;
@@ -8827,10 +8862,22 @@ public:
     void dispatch(const IoEvent& ev) {
         // A retry can reuse the episode. Check the submission before any
         // callback, including when a harvested event outlives that retry.
+        if (ev.upstream_recv_ticket || ev.type == IoEventType::UpstreamRecv) {
+            if (ev.conn_id >= slots_initialized) return;
+            auto& conn = conns[ev.conn_id];
+            if (!matches_recv_flight(conn, ev) && !admitted_before_eof(conn, ev)) {
+                // A live target disguised as a pause cannot debit either owner.
+                if (ev.upstream_recv_ticket && ev.type == IoEventType::UpstreamRecv &&
+                    ev.aux == kPauseCancelAux && ev.upstream_episode == conn.recv_flight_episode &&
+                    conn.recv_flight.owns(ev.upstream_generation, 0) && conn.fd >= 0)
+                    close_conn(conn);
+                return;
+            }
+        }
         const bool upstream_send =
             ev.upstream_generation ? ev.upstream_send_ticket : ev.type == IoEventType::UpstreamSend;
-        if (ev.upstream_generation != 0 || ev.type == IoEventType::UpstreamConnect ||
-            upstream_send) {
+        if ((!ev.upstream_recv_ticket && ev.upstream_generation != 0) ||
+            ev.type == IoEventType::UpstreamConnect || upstream_send) {
             if (ev.conn_id >= slots_initialized) return;
             auto& conn = conns[ev.conn_id];
             const auto& flight = upstream_send ? conn.send_flight : conn.connect_flight;

@@ -887,6 +887,10 @@ void IoUringBackend::UpstreamSubmission::record(Connection& conn) {
     }
     armed = true;
     if (recv) {
+        if (!conn.recv_flight.record(operation_generation, 0))
+            RUT_TRAP("invalid upstream receive generation");
+        conn.recv_flight_episode = episode;
+        conn.recv_terminal_harvested = false;
         conn.upstream_recv_direct_armed = direct;
         conn.upstream_recv_pause_rearm_pending = false;
     }
@@ -907,7 +911,8 @@ IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_recv(Connecti
                                                                         UpstreamRecvMode mode,
                                                                         SqeLength len,
                                                                         u8* dst) {
-    if (conn.upstream_recv_armed || conn.upstream_recv_pause_cancel_pending ||
+    const auto sequence = conn.recv_flight.next();
+    if (!sequence || conn.upstream_recv_armed || conn.upstream_recv_pause_cancel_pending ||
         conn.upstream_recv_cancel_inflight || conn.pending_ops == UINT32_MAX)
         return UpstreamSubmission{};
     const auto fd = conn.upstream_fd;
@@ -916,23 +921,24 @@ IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_recv(Connecti
     bool queued = false;
     switch (mode) {
         case UpstreamRecvMode::Multishot:
-            queued = add_recv_upstream(fd, id, episode);
+            queued = add_recv_upstream(fd, id, episode, sequence);
             break;
         case UpstreamRecvMode::Bounded:
-            queued = add_recv_upstream_once(fd, id, episode, len);
+            queued = add_recv_upstream_once(fd, id, episode, len, sequence);
             break;
         case UpstreamRecvMode::Direct:
-            queued = add_recv_upstream_direct(fd, id, episode, dst, len);
+            queued = add_recv_upstream_direct(fd, id, episode, dst, len, sequence);
             break;
         case UpstreamRecvMode::FirstResponse:
         case UpstreamRecvMode::BufferedResponse: {
             const bool buffered = mode == UpstreamRecvMode::BufferedResponse;
-            queued = add_first_response_recv(fd, id, episode, buffered, buffered);
+            queued = add_first_response_recv(fd, id, episode, buffered, buffered, sequence);
             break;
         }
     }
     if (!queued) return UpstreamSubmission{};
-    return UpstreamSubmission{conn, IoEventType::UpstreamRecv, mode == UpstreamRecvMode::Direct};
+    return UpstreamSubmission{
+        conn, IoEventType::UpstreamRecv, mode == UpstreamRecvMode::Direct, sequence};
 }
 
 IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_send(Connection& conn,
@@ -945,7 +951,10 @@ IoUringBackend::UpstreamSubmission IoUringBackend::submit_upstream_send(Connecti
     return UpstreamSubmission{conn, IoEventType::UpstreamSend, false, sequence};
 }
 
-bool IoUringBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode) {
+[[nodiscard]] bool IoUringBackend::add_recv_upstream(decltype(io_uring_sqe::fd) fd,
+                                                     TokenSlot conn_id,
+                                                     IoUpstreamEpisode upstream_episode,
+                                                     UpstreamGeneration sequence) {
     if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode)) return false;
     io_uring_sqe* sqe = get_sqe_flushing();
     if (!sqe) return false;
@@ -957,17 +966,17 @@ bool IoUringBackend::add_recv_upstream(i32 fd, u32 conn_id, u32 upstream_episode
     sqe->buf_group = kBufGroupId;
     sqe->flags = IOSQE_BUFFER_SELECT;
     sqe->ioprio = IORING_RECV_MULTISHOT;
-    sqe->user_data =
-        encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
+    sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
     commit_sqe();
     return true;
 }
 
-bool IoUringBackend::add_recv_upstream_once(i32 fd,
-                                            u32 conn_id,
-                                            u32 upstream_episode,
-                                            u32 max_len) {
+[[nodiscard]] bool IoUringBackend::add_recv_upstream_once(decltype(io_uring_sqe::fd) fd,
+                                                          TokenSlot conn_id,
+                                                          IoUpstreamEpisode upstream_episode,
+                                                          SqeLength max_len,
+                                                          UpstreamGeneration sequence) {
     if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode) ||
         max_len == 0 || max_len > upstream_once_max_len())
         return false;
@@ -980,15 +989,18 @@ bool IoUringBackend::add_recv_upstream_once(i32 fd,
     sqe->len = max_len;
     sqe->buf_group = large_buf_ring != nullptr ? kLargeBufGroupId : kBufGroupId;
     sqe->flags = IOSQE_BUFFER_SELECT;
-    sqe->user_data =
-        encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
+    sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
     commit_sqe();
     return true;
 }
 
-bool IoUringBackend::add_recv_upstream_direct(
-    i32 fd, u32 conn_id, u32 upstream_episode, u8* dst, u32 len) {
+bool IoUringBackend::add_recv_upstream_direct(decltype(io_uring_sqe::fd) fd,
+                                              TokenSlot conn_id,
+                                              IoUpstreamEpisode upstream_episode,
+                                              u8* dst,
+                                              SqeLength len,
+                                              UpstreamGeneration sequence) {
     if (conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode) ||
         dst == nullptr || len == 0)
         return false;
@@ -1004,8 +1016,7 @@ bool IoUringBackend::add_recv_upstream_direct(
     // No IOSQE_BUFFER_SELECT / buf_group: the kernel writes straight into
     // dst, so this CQE never carries IORING_CQE_F_BUFFER. wait() recognizes
     // it by Connection::upstream_recv_direct_armed rather than by opcode.
-    sqe->user_data =
-        encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
+    sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
     commit_sqe();
     return true;
@@ -1056,8 +1067,12 @@ IoUringBackend::WaitSubmission IoUringBackend::submit_relay_poll(Connection& con
     return WaitSubmission{conn_id, upstream_episode, fd, type};
 }
 
-bool IoUringBackend::add_first_response_recv(
-    i32 fd, u32 conn_id, u32 upstream_episode, bool separate_body_ring, bool one_shot) {
+[[nodiscard]] bool IoUringBackend::add_first_response_recv(decltype(io_uring_sqe::fd) fd,
+                                                           TokenSlot conn_id,
+                                                           IoUpstreamEpisode upstream_episode,
+                                                           bool separate_body_ring,
+                                                           bool one_shot,
+                                                           UpstreamGeneration sequence) {
     if (fd < 0 || conn_id >= connection_capacity || !valid_upstream_episode(upstream_episode))
         return false;
     io_uring_sqe* sqe = get_sqe_flushing();
@@ -1071,8 +1086,7 @@ bool IoUringBackend::add_first_response_recv(
     sqe->buf_group = large ? kLargeBufGroupId : kBufGroupId;
     sqe->flags = IOSQE_BUFFER_SELECT;
     if (!one_shot) sqe->ioprio = IORING_RECV_MULTISHOT;
-    sqe->user_data =
-        encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode);
+    sqe->user_data = recv_user_data(conn_id, upstream_episode, sequence);
 
     commit_sqe();
     return true;
@@ -1123,7 +1137,7 @@ IoUringBackend::RecvPauseSubmission IoUringBackend::submit_upstream_recv_pause(C
         !valid_upstream_episode(episode) || conn.upstream_recv_pause_cancel_pending ||
         conn.pending_ops == UINT32_MAX ||
         !allocate_io_generation(conn.upstream_recv_pause_generation, generation, kRecvPauseMask) ||
-        !cancel_by_user_data(encode_upstream_user_data(conn.id, IoEventType::UpstreamRecv, episode),
+        !cancel_by_user_data(recv_user_data(conn.id, episode, conn.recv_flight.generation()),
                              conn.id,
                              IoEventType::UpstreamRecv,
                              kRecvPauseBit | generation,
@@ -1170,6 +1184,12 @@ void IoUringBackend::CancelSubmission::record(Connection& conn) {
             break;
         }
     }
+    if ((mask & kUpstreamOpRecv) && upstream_recv_generation != 0 &&
+        (episode != conn.recv_flight_episode ||
+         !conn.recv_flight.record(
+             upstream_recv_generation,
+             kind == Kind::Close ? kUpstreamCloseCancelAux : kUpstreamRetirementCancelAux)))
+        RUT_TRAP("invalid upstream receive cancellation owner");
     if ((mask & kUpstreamOpSend) && send_generation != 0 &&
         (episode != conn.send_flight_episode ||
          !conn.send_flight.record(
@@ -1199,7 +1219,7 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_retirement_cancel(Connec
     const auto episode = conn.upstream_retiring_episode;
     const auto sequence = op == kUpstreamOpConnect ? conn.connect_flight.generation()
                           : op == kUpstreamOpSend  ? conn.send_flight.generation()
-                                                   : UpstreamGeneration{0};
+                                                   : conn.recv_flight.generation();
     if (!conn.upstream_retirement_active || !(conn.upstream_retirement_target_owned & op) ||
         (conn.upstream_retirement_cancel_owned & op) || conn.pending_ops == UINT32_MAX ||
         !cancel_retiring_upstream(conn.id, type, episode, sequence))
@@ -1214,7 +1234,8 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_retirement_cancel(Connec
                             0,
                             0,
                             op == kUpstreamOpConnect ? sequence : 0,
-                            op == kUpstreamOpSend ? sequence : 0};
+                            op == kUpstreamOpSend ? sequence : 0,
+                            op == kUpstreamOpRecv ? sequence : 0};
 }
 
 IoUringBackend::CancelSubmission IoUringBackend::submit_relay_cancel(Connection& conn,
@@ -1262,7 +1283,8 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                               &downstream,
                               &timer_cancel,
                               conn.connect_flight.generation(),
-                              conn.send_flight.generation());
+                              conn.send_flight.generation(),
+                              conn.recv_flight.generation());
     if (count == 0) return CancelSubmission{};
     return CancelSubmission{range_int{conn.id}.value(),
                             conn.upstream_episode,
@@ -1274,7 +1296,8 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
                             conn.recv_generation,
                             timer_cancel,
                             conn.connect_flight.generation(),
-                            conn.send_flight.generation()};
+                            conn.send_flight.generation(),
+                            conn.recv_flight.generation()};
 }
 
 [[nodiscard]] bool IoUringBackend::cancel_retiring_upstream(TokenSlot conn_id,
@@ -1284,6 +1307,12 @@ IoUringBackend::CancelSubmission IoUringBackend::submit_close_cancels(
     if (conn_id >= connection_capacity || !io_event_uses_upstream_episode(type) ||
         !valid_upstream_episode(upstream_episode))
         return false;
+    if (type == IoEventType::UpstreamRecv && sequence)
+        return cancel_by_user_data(recv_user_data(conn_id, upstream_episode, sequence),
+                                   conn_id,
+                                   type,
+                                   UpstreamFlight::recv_tag(sequence, kUpstreamRetirementCancelAux),
+                                   upstream_episode);
     if ((type == IoEventType::UpstreamConnect || type == IoEventType::UpstreamSend) &&
         sequence != 0)
         return cancel_by_user_data(
@@ -1809,10 +1838,10 @@ bool IoUringBackend::cancel_by_user_data(
     // Encode the caller-provided conn_id/type/aux in the cancel CQE. Close-path
     // cancels use the real conn_id so dispatch can account pending_ops; mid-wait
     // timeout disarms use kCancelConnId so the cancel CQE is consumed silently.
-    // Tagged connect and pause cancellations use the full high word.
+    // Tagged targets and pause cancellations use the full high word.
     // Other upstream records carry an episode and a one-byte control tag.
     sqe->user_data =
-        io_event_uses_upstream_episode(type) && (aux & kRecvPauseBit) == 0
+        io_event_uses_upstream_episode(type) && aux <= 0xffu
             ? encode_upstream_user_data(
                   conn_id, type, upstream_episode, bounded_remainder<256>(aux).to<u8>())
             : encode_user_data(conn_id, type, aux);
@@ -1848,7 +1877,8 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     bool* recv_cancel_owned,
     YieldTimerGeneration* timer_cancel,
     UpstreamGeneration connect_generation,
-    UpstreamGeneration send_generation) {
+    UpstreamGeneration send_generation,
+    UpstreamGeneration upstream_recv_generation) {
     if (timer_cancel) *timer_cancel = 0;
     if (recv_cancel_owned) *recv_cancel_owned = false;
     if (upstream_cancel_mask) *upstream_cancel_mask = 0;
@@ -1895,10 +1925,12 @@ bool IoUringBackend::cancel_yield_timeout(u32 conn_id, u32 yield_timer_gen) {
     if (has_upstream) {
         if (upstream_recv_armed) {
             if (cancel_by_user_data(
-                    encode_upstream_user_data(conn_id, IoEventType::UpstreamRecv, upstream_episode),
+                    recv_user_data(conn_id, upstream_episode, upstream_recv_generation),
                     conn_id,
                     IoEventType::UpstreamRecv,
-                    kUpstreamCloseCancelAux,
+                    upstream_recv_generation ? UpstreamFlight::recv_tag(upstream_recv_generation,
+                                                                        kUpstreamCloseCancelAux)
+                                             : kUpstreamCloseCancelAux,
                     upstream_episode)) {
                 record_submission();
                 if (upstream_cancel_mask) *upstream_cancel_mask |= kUpstreamOpRecv;
@@ -2336,8 +2368,62 @@ u32 IoUringBackend::wait(IoEvent* events,
             events[count].upstream_generation = sequence;
             upstream_episode = send ? conn.send_flight_episode : conn.connect_flight_episode;
             aux = role;
+        } else if (type == IoEventType::UpstreamRecv && UpstreamFlight::recv_tagged(aux)) {
+            if (!conns || conn_id >= max_conns) {
+                protocol_failure();
+                break;
+            }
+            const auto sequence = aux & UpstreamFlight::kMax;
+            const auto role = UpstreamFlight::recv_role(aux);
+            auto& conn = conns[conn_id];
+            if (!sequence) {
+                protocol_failure();
+                break;
+            }
+            events[count].upstream_recv_ticket = true;
+            events[count].upstream_generation = sequence;
+            upstream_episode = conn.recv_flight_episode;
+            events[count].aux = role;
+            aux = role;
         } else if (io_event_uses_upstream_episode(type)) {
             decode_user_data(cqe->user_data, conn_id, type, aux, upstream_episode);
+        }
+
+        // Fence the copy itself, including direct receives. Terminal harvest
+        // closes the copy window even before the batch reaches dispatch.
+        if (type == IoEventType::UpstreamRecv && !events[count].pause_generation && conns &&
+            conn_id < max_conns &&
+            (events[count].upstream_recv_ticket || conns[conn_id].recv_flight.generation())) {
+            auto& conn = conns[conn_id];
+            if (!events[count].upstream_recv_ticket ||
+                !conn.recv_flight.owns(events[count].upstream_generation, events[count].aux) ||
+                (aux == 0 && conn.recv_terminal_harvested)) {
+                if (cqe->flags & IORING_CQE_F_BUFFER) {
+                    decltype(IoEvent::buf_id) id = 0;
+                    if (!range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id))
+                        RUT_TRAP("invalid buffer id");
+                    if (provided_buffer_id_valid(id)) return_buffer(id);
+                }
+                ++head;
+                continue;
+            }
+            if (aux && (cqe->flags & (IORING_CQE_F_MORE | IORING_CQE_F_BUFFER))) {
+                protocol_failure();
+                break;
+            }
+            if (!aux && !(cqe->flags & IORING_CQE_F_MORE)) {
+                // A retry must not invalidate earlier fragments in this batch.
+                if (cqe->res == -ENOBUFS && !(cqe->flags & IORING_CQE_F_BUFFER)) {
+                    bool prior_fragment = false;
+                    for (i64 i = 0; i < range_int{count}.value(); ++i)
+                        prior_fragment |=
+                            events[i].conn_id == conn_id && events[i].upstream_recv_ticket &&
+                            events[i].more &&
+                            events[i].upstream_generation == events[count].upstream_generation;
+                    if (prior_fragment) break;
+                }
+                conn.recv_terminal_harvested = true;
+            }
         }
 
         // Dispatch an already completed downstream send before copying
@@ -2910,11 +2996,19 @@ u32 IoUringBackend::wait(IoEvent* events,
             forward_response_buffering_uses_content_length_machinery(
                 conns[conn_id].response_read_deadline_buffering) &&
             response_deadline_copy_owner(conns[conn_id], upstream_episode, aux) &&
+            (!events[count].upstream_generation || conns[conn_id].recv_flight.replacement()) &&
             add_first_response_recv(conns[conn_id].upstream_fd,
                                     conn_id,
                                     upstream_episode,
                                     /*separate_body_ring=*/true,
-                                    /*one_shot=*/true)) {
+                                    /*one_shot=*/true,
+                                    conns[conn_id].recv_flight.replacement())) {
+            if (events[count].upstream_generation) {
+                auto& conn = conns[conn_id];
+                if (!conn.recv_flight.advance_target(events[count].upstream_generation))
+                    RUT_TRAP("invalid receive replacement");
+                conn.recv_terminal_harvested = false;
+            }
             ++head;
             continue;
         }
@@ -3096,7 +3190,7 @@ u32 IoUringBackend::wait(IoEvent* events,
                     io_uring_sqe* sqe = get_sqe_flushing();
                     if (sqe && events[count].upstream_generation != 0) {
                         auto& flight = conns[conn_id].send_flight;
-                        if (flight.advance_send(events[count].upstream_generation))
+                        if (flight.advance_target(events[count].upstream_generation))
                             ss.generation = flight.generation();
                         else
                             sqe = nullptr;
