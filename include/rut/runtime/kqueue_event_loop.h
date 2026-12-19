@@ -368,8 +368,8 @@ public:
         if (cfg && config_ptr) {
             const RouteConfig* prev = config_ptr->config_ptr();
             if (prev && prev != cfg) prev->cancel_jwks(shard_id);
-            (void)cfg->activate_rs256(shard_id);
-            (void)cfg->activate_es256(shard_id);
+            cfg->activate_rs256(shard_id);
+            cfg->activate_es256(shard_id);
             config_ptr->set_borrowed(cfg);
             // A reload may repoint an upstream endpoint under the same
             // (upstream_id, backend_idx); drop idle sockets parked under the old
@@ -500,8 +500,11 @@ public:
         i32 fd = -1;
         if (!detach_upstream_for_pool(c, fd)) return false;
         if (fd >= 0 &&
-            !upstream->put_idle(
-                fd, upstream_id, backend_idx, monotonic_secs(), c.upstream_completed_requests))
+            !upstream->put_idle(fd,
+                                upstream_id,
+                                backend_idx,
+                                bounded_remainder<u64{1} << 32>(monotonic_secs()).to<unsigned>(),
+                                c.upstream_completed_requests))
             ::close(fd);
         return true;
     }
@@ -518,7 +521,7 @@ public:
     void discard_upstream_send(Connection& c) {
         if (c.id < KqueueBackend::kMaxFdMap)
             backend.upstream_send_state[c.id] = {
-                nullptr, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+                {}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
     }
 
     // Remove the upstream read filter after EOF, preserving any pending write.
@@ -679,7 +682,7 @@ public:
     void free_health_probe(Connection& c) {
         if (c.h1_tls_upstream) h1_tls_detach(this, c);
         release_health_probe_guard(c);
-        (void)backend.detach_upstream(c);
+        backend.detach_upstream(c);
         if (c.id < KqueueBackend::kMaxFdMap) {
             backend.downstream_fd_map[c.id] = -1;
         }
@@ -726,7 +729,7 @@ public:
             c.tls_active = false;
             c.tls_handshake_complete = false;
         }
-        (void)backend.detach_upstream(c);
+        backend.detach_upstream(c);
         // Clear downstream fd map to prevent stale fd matching after reuse.
         if (c.id < KqueueBackend::kMaxFdMap) backend.downstream_fd_map[c.id] = -1;
         // Drop any in-flight partial-send bookkeeping so a reused conn_id+fd

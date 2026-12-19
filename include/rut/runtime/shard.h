@@ -435,7 +435,8 @@ struct Shard {
             // If CPU not in allowed set or getaffinity failed, spawn unpinned
         }
 #else
-        (void)pin_cpu;  // macOS development shards run without CPU affinity.
+        [[maybe_unused]] const auto kUnusedPinCpu =
+            pin_cpu;  // macOS development shards run without CPU affinity.
 #endif
 
         const RouteConfig* const active = active_config.config_ptr();
