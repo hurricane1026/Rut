@@ -41,7 +41,7 @@ core::Expected<i32, Error> create_listen_socket(const ListenerSpec& declared,
         return core::make_unexpected(err);
     }
 #else
-    (void)reuse_port;
+    [[maybe_unused]] const bool kUnusedReusePort = reuse_port;
 #endif
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 

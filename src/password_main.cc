@@ -82,11 +82,12 @@ struct Terminal {
     struct termios saved{};
     bool active = false;
     bool init() {
+        tcflag_t hidden_flags = 0;
+        if (!range_constant<ECHO | ECHONL | ICANON>().try_to_unsigned(&hidden_flags)) return false;
         if (tcgetattr(STDIN_FILENO, &saved) != 0) return false;
         active = true;
         auto hidden = saved;
-        constexpr auto kHiddenFlags = range_constant<ECHO | ECHONL | ICANON>().to<tcflag_t>();
-        hidden.c_lflag &= ~kHiddenFlags;
+        hidden.c_lflag &= ~hidden_flags;
         hidden.c_cc[VMIN] = 1;
         hidden.c_cc[VTIME] = 0;
         return tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden) == 0;

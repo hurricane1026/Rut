@@ -45,6 +45,7 @@
 #include <string>
 #include <vector>
 
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -57017,7 +57018,7 @@ route POST "/" {
         auto ast = parse_file_heap(tokens.value());
         if (!ast) {
             fprintf(stderr,
-                    "range_int kInvalidSources[%ld] ast error at %u:%u: ",
+                    "range_int kInvalidSources[%" PRId64 "] ast error at %u:%u: ",
                     idx,
                     ast.error().span.line,
                     ast.error().span.col);
@@ -57029,7 +57030,10 @@ route POST "/" {
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
         if (hir.has_value()) {
-            fprintf(stderr, "range_int kInvalidSources[%ld] unexpectedly passed: %s\n", idx, bad);
+            fprintf(stderr,
+                    "range_int kInvalidSources[%" PRId64 "] unexpectedly passed: %s\n",
+                    idx,
+                    bad);
         }
         CHECK_FALSE(hir);
         ++idx;
