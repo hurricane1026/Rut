@@ -220,7 +220,12 @@ only `EventLoop<Backend>` and `IoUringEventLoop` can construct a
 dispatch across the handlers of each event. Both `claim(conn)` and
 consumption check the slot, outstanding count and available operation
 identity. A failed claim stays invalid even if a later submission matches.
-Untagged operations still require handler-specific validation. The
+A downstream send must match an armed target or the corresponding close
+target or cancel. Upstream pause cancellation checks the pause generation
+and live or closing episode. Relay polls check direction, phase, episode
+and separate target and cancellation flags. The ledger clears these
+owners only after a successful debit. Unknown event kinds cannot debit
+a slot. Untagged operations still require handler-specific validation. The
 compile-failure suite rejects claims without a connection, direct
 construction, copying and claims by ordinary callers. Synthetic events in tests use
 `CompletionDispatchFixture` to exercise the same checks. Clang checks for

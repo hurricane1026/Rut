@@ -2034,7 +2034,11 @@ public:
             const SliceSlot us = c.upstream_recv_slice;
             const SliceSlot hs = c.response_header_slice;
             u32 ops = c.pending_ops;
+            const bool send_owned = c.send_armed;
+            const bool send_cancel_owned = c.response_read_deadline_send_close_cancel_owned;
             c.reset();
+            c.send_armed = send_owned;
+            c.response_read_deadline_send_close_cancel_owned = send_cancel_owned;
             conns[cid].id = cid;
             conns[cid].ws_c2u_out = ws_c2u_out;
             conns[cid].ws_u2c_out = ws_u2c_out;
@@ -2221,6 +2225,10 @@ public:
                                               c.upstream_fd >= 0);
                     }
                 }();
+                // An aggregate cancellation count identifies the send only when
+                // it was the sole outstanding target on this untagged backend.
+                if (cancelled == 1 && c.pending_ops == 1 && c.send_armed)
+                    c.response_read_deadline_send_close_cancel_owned = true;
                 FlightLedger::record_submission(c, cancelled);
             }
         }
@@ -2318,7 +2326,6 @@ public:
                             // Multishot recv ended — clear the armed flag using
                             // event type (not state) to distinguish client vs upstream.
                             if (ev.type == IoEventType::Recv) conn.recv_armed = false;
-                            if (ev.type == IoEventType::Send) conn.send_armed = false;
                             if (ev.type == IoEventType::UpstreamSend && !stale_tagged_upstream)
                                 conn.upstream_send_armed = false;
                             if (ev.type == IoEventType::UpstreamRecv && !stale_tagged_upstream)

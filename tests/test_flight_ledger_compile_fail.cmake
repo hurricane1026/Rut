@@ -19,6 +19,7 @@ set(src_file "${test_dir}/cases.cc")
 
 file(WRITE "${src_file}" [=[
 #include "rut/runtime/flight_ledger.h"
+#include "rut/runtime/connection_base.h"
 #include "completion_dispatch_fixture.h"
 
 #ifdef __linux__
@@ -183,24 +184,7 @@ void record_pause(IoUringBackend& backend, Connection& conn, bool branch) {
 }
 #endif
 
-struct CountedSlot {
-    decltype(IoEvent::conn_id) id = 0;
-    u32 pending_ops = 1;
-    HandlerTimerGeneration yield_timer_gen = 0;
-    HandlerTimerOwners yield_timer_owners;
-    UpstreamFlight recv_flight;
-    IoUpstreamEpisode recv_flight_episode = 0;
-    UpstreamFlight send_flight;
-    IoUpstreamEpisode send_flight_episode = 0;
-    UpstreamFlight connect_flight;
-    IoUpstreamEpisode connect_flight_episode = 0;
-    IoRecvGeneration recv_generation = 0;
-    IoPauseGeneration recv_pause_generation = 0;
-    bool recv_armed = false;
-    bool recv_pause_cancel_pending = false;
-    bool recv_close_cancel_owned = false;
-    bool flight_accounting_quarantined = false;
-};
+using CountedSlot = ConnectionBase;
 
 #if defined(BAD_FORGE_DISPATCH)
 void forge(const IoEvent& ev) { CompletionDispatch forged(ev); }

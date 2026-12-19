@@ -432,7 +432,12 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
     friend struct FlightLedger;
     static constexpr i64 kConsumed = -2;
     enum class Owner : u8 {
-        Other,
+        Invalid,
+        Send,
+        SendCancel,
+        UpstreamPause,
+        RelayRead,
+        RelayWrite,
         RecvTarget,
         RecvPause,
         RecvClose,
@@ -445,7 +450,7 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
     struct Identity {
         i64 slot = -1;
         IoRecvGeneration generation = 0;
-        Owner owner = Owner::Other;
+        Owner owner = Owner::Invalid;
         u8 aux = 0;
         IoUpstreamEpisode episode = 0;
 
@@ -479,8 +484,40 @@ class RUT_CONSUMABLE(unconsumed) CompletionProof {
                            conn.recv_pause_cancel_pending;
                 case Owner::RecvClose:
                     return generation == conn.recv_generation && conn.recv_close_cancel_owned;
-                case Owner::Other:
-                    return true;
+                case Owner::Send:
+                case Owner::SendCancel:
+                    if (owner == Owner::SendCancel)
+                        return !aux &&
+                               generation == conn.response_read_deadline_send_close_generation &&
+                               conn.response_read_deadline_send_close_cancel_owned;
+                    if (generation != 0 &&
+                        generation == conn.response_read_deadline_send_close_generation)
+                        return !aux && conn.response_read_deadline_send_close_target_owned;
+                    if (!conn.send_armed) return false;
+                    // The logical TLS send may have advanced the shared allocator.
+                    // Even malformed terminal metadata drains the matching raw target.
+                    if (conn.tls_out_inflight)
+                        return generation != 0 && generation == conn.tls_out_inflight_generation;
+                    return !aux && generation == conn.response_read_deadline_send_generation;
+                case Owner::UpstreamPause:
+                    if (generation != conn.upstream_recv_pause_generation) return false;
+                    if (episode == conn.upstream_close_episode)
+                        return conn.upstream_close_pause_cancel_owned;
+                    return episode == conn.upstream_episode &&
+                           conn.upstream_recv_pause_cancel_pending;
+                case Owner::RelayRead:
+                case Owner::RelayWrite: {
+                    const auto& relay = conn.relay_owner;
+                    using Phase = decltype(relay.phase);
+                    if (episode != relay.upstream_episode) return false;
+                    if (owner == Owner::RelayRead)
+                        return relay.phase == Phase::Reading &&
+                               (aux ? relay.read_cancel_owned : relay.read_armed);
+                    return relay.phase == Phase::Writing &&
+                           (aux ? relay.write_cancel_owned : relay.write_armed);
+                }
+                case Owner::Invalid:
+                    return false;
             }
             return false;
         }
@@ -569,7 +606,29 @@ class CompletionDispatch {
                 return;
             identity.owner = ev.aux == 0 ? CompletionProof::Owner::TimerTarget
                                          : CompletionProof::Owner::TimerClose;
-        } else if (ev.type != IoEventType::Send && !io_event_uses_upstream_episode(ev.type)) {
+        } else if (ev.type == IoEventType::Send) {
+            if (ev.pause_generation || ev.has_buf || ev.upstream_episode) return;
+            const bool cancel = (ev.non_upstream_generation & kNonUpstreamSendCancelBit) != 0;
+            identity.generation = ev.non_upstream_generation & kNonUpstreamSendGenerationMask;
+            identity.aux = ev.aux;
+            identity.owner =
+                cancel ? CompletionProof::Owner::SendCancel : CompletionProof::Owner::Send;
+        } else if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
+            if (!valid_upstream_episode(ev.upstream_episode) || ev.upstream_generation ||
+                ev.non_upstream_generation || ev.has_buf)
+                return;
+            identity.owner = CompletionProof::Owner::UpstreamPause;
+            identity.episode = ev.upstream_episode;
+            identity.generation = ev.pause_generation;
+        } else if (ev.type == IoEventType::RelayRead || ev.type == IoEventType::RelayWrite) {
+            if (!valid_upstream_episode(ev.upstream_episode) || ev.non_upstream_generation ||
+                ev.pause_generation || (ev.aux && ev.aux != kUpstreamRetirementCancelAux))
+                return;
+            identity.owner = ev.type == IoEventType::RelayRead ? CompletionProof::Owner::RelayRead
+                                                               : CompletionProof::Owner::RelayWrite;
+            identity.episode = ev.upstream_episode;
+            identity.aux = ev.aux;
+        } else {
             return;
         }
         identity.slot = range_int{ev.conn_id}.value();
@@ -629,6 +688,33 @@ public:
         if (id.owner == Owner::TimerTarget || id.owner == Owner::TimerClose)
             conn.yield_timer_owners.retire(
                 conn.yield_timer_gen, id.generation, id.owner == Owner::TimerClose);
+        if (id.owner == Owner::SendCancel)
+            conn.response_read_deadline_send_close_cancel_owned = false;
+        if (id.owner == Owner::Send) {
+            if (id.generation != 0 &&
+                id.generation == conn.response_read_deadline_send_close_generation)
+                conn.response_read_deadline_send_close_target_owned = false;
+            else
+                conn.send_armed = false;
+        }
+        if (id.owner == Owner::UpstreamPause) {
+            if (id.episode == conn.upstream_close_episode)
+                conn.upstream_close_pause_cancel_owned = false;
+            else
+                conn.upstream_recv_pause_cancel_pending = false;
+        }
+        if (id.owner == Owner::RelayRead) {
+            if (id.aux)
+                conn.relay_owner.read_cancel_owned = false;
+            else
+                conn.relay_owner.read_armed = false;
+        }
+        if (id.owner == Owner::RelayWrite) {
+            if (id.aux)
+                conn.relay_owner.write_cancel_owned = false;
+            else
+                conn.relay_owner.write_armed = false;
+        }
         if (id.owner == Owner::RecvPause) conn.recv_pause_cancel_pending = false;
         if (id.owner == Owner::RecvClose) conn.recv_close_cancel_owned = false;
         return true;

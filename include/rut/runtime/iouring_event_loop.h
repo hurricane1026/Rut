@@ -2454,7 +2454,6 @@ public:
             bool* owned = close_cancel ? &c.response_read_deadline_send_close_cancel_owned
                                        : &c.response_read_deadline_send_close_target_owned;
             if (*owned && !ev.more) {
-                *owned = false;
                 if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                     c.upstream_episode = kInvalidUpstreamEventEpisode;
                     c.upstream_episode_quarantined = true;
@@ -2998,7 +2997,6 @@ public:
                 if (owned && !ev.more) c.upstream_close_cancel_owned &= (~ModularBits{op}).bits();
             } else if (ev.aux == kPauseCancelAux && op == kUpstreamOpRecv) {
                 owned = c.upstream_close_pause_cancel_owned;
-                if (owned && !ev.more) c.upstream_close_pause_cancel_owned = false;
             }
             if (!owned || ev.more) return true;
             if (!FlightLedger::consume_completion(c, flight.claim(c))) {
@@ -9275,7 +9273,6 @@ public:
                             running_.store(false, std::memory_order_release);
                             break;
                         }
-                        conn.upstream_recv_pause_cancel_pending = false;
                         if (conn.fd < 0) {
                             // Connection already closed — this is a stale/close-path cancel
                             // completion. The early break below skips the generic
@@ -9765,10 +9762,7 @@ public:
                             study_record_wait(wait_kind, wait_ns);
                     }
                     if (ev.type == IoEventType::RelayRead) {
-                        if (cancel)
-                            relay.read_cancel_owned = false;
-                        else {
-                            relay.read_armed = false;
+                        if (!cancel) {
                             if (relay.read_cancel_retry) {
                                 relay.read_cancel_retry = false;
                                 RelayCancelRetryCount remaining_retries;
@@ -9785,10 +9779,7 @@ public:
                             }
                         }
                     } else {
-                        if (cancel)
-                            relay.write_cancel_owned = false;
-                        else {
-                            relay.write_armed = false;
+                        if (!cancel) {
                             if (relay.write_cancel_retry) {
                                 relay.write_cancel_retry = false;
                                 RelayCancelRetryCount remaining_retries;

@@ -947,7 +947,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_flight_ledger_compile_fail.cmake)
-    set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" TIMEOUT 30)
+    set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()
 
 add_executable(test_expected test_expected.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)

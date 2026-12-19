@@ -238,11 +238,91 @@ TEST(flight_ledger, connection_accounting_conserves_batches_and_quarantines_unde
 TEST(flight_ledger, same_dispatch_cannot_retire_two_operations) {
     Connection conn{};
     FlightLedgerFixture::record_submission(conn, 2);
+    conn.send_armed = true;
     CompletionDispatchFixture flight(IoEvent{.conn_id = conn.id, .type = IoEventType::Send});
     CHECK(FlightLedger::consume_completion(conn, flight.claim(conn)));
     CHECK_FALSE(FlightLedger::consume_completion(conn, flight.claim(conn)));
     CHECK_EQ(conn.pending_ops, 1u);
     CHECK(conn.flight_accounting_quarantined);
+}
+
+TEST(flight_ledger, send_proofs_distinguish_live_target_close_target_and_cancel) {
+    constexpr bool cases[] = {false, true};
+    for (const bool closing : cases) {
+        Connection conn{};
+        conn.response_read_deadline_send_generation = 7;
+        conn.send_armed = !closing;
+        conn.response_read_deadline_send_close_generation = closing ? 7 : 0;
+        conn.response_read_deadline_send_close_target_owned = closing;
+        conn.response_read_deadline_send_close_cancel_owned = closing;
+        FlightLedgerFixture::record_submission(conn, 3);
+        IoEvent event{.conn_id = conn.id, .type = IoEventType::Send};
+        event.non_upstream_generation = 7;
+        CompletionDispatchFixture target(event);
+        CompletionDispatchFixture replay(event);
+        auto duplicate = replay.claim(conn);
+        CHECK(FlightLedger::consume_completion(conn, target.claim(conn)));
+        CHECK_FALSE(conn.send_armed);
+        CHECK_FALSE(conn.response_read_deadline_send_close_target_owned);
+        CHECK_EQ(conn.response_read_deadline_send_close_cancel_owned, closing);
+        CHECK_FALSE(FlightLedger::consume_completion(conn, duplicate.transfer()));
+        CHECK_EQ(conn.pending_ops, 2u);
+        CHECK(conn.flight_accounting_quarantined);
+    }
+}
+
+TEST(flight_ledger, upstream_pause_cannot_debit_a_different_episode_or_generation) {
+    constexpr bool cases[] = {false, true};
+    for (const bool closing : cases) {
+        Connection conn{};
+        conn.upstream_episode = 8;
+        conn.upstream_close_episode = closing ? 7 : 0;
+        conn.upstream_recv_pause_generation = 3;
+        conn.upstream_recv_pause_cancel_pending = !closing;
+        conn.upstream_close_pause_cancel_owned = closing;
+        FlightLedgerFixture::record_submission(conn, 2);
+        IoEvent event{
+            .conn_id = conn.id, .type = IoEventType::UpstreamRecv, .aux = kPauseCancelAux};
+        event.upstream_episode = closing ? 7 : 8;
+        event.pause_generation = 3;
+        CompletionDispatchFixture flight(event);
+        auto proof = flight.claim(conn);
+        if (closing)
+            conn.upstream_close_episode = 9;
+        else
+            conn.upstream_recv_pause_generation = 4;
+        CHECK_FALSE(FlightLedger::consume_completion(conn, proof.transfer()));
+        CHECK_EQ(conn.pending_ops, 2u);
+        CHECK_EQ(conn.upstream_close_pause_cancel_owned, closing);
+        CHECK_EQ(conn.upstream_recv_pause_cancel_pending, !closing);
+        CHECK(conn.flight_accounting_quarantined);
+    }
+}
+
+TEST(flight_ledger, relay_cancel_cannot_retire_a_target_or_replay) {
+    constexpr bool cases[] = {false, true};
+    for (const bool read : cases) {
+        Connection conn{};
+        auto& relay = conn.relay_owner;
+        relay.phase = read ? RelayPhase::Reading : RelayPhase::Writing;
+        relay.upstream_episode = 7;
+        relay.read_armed = relay.read_cancel_owned = read;
+        relay.write_armed = relay.write_cancel_owned = !read;
+        FlightLedgerFixture::record_submission(conn, 2);
+        IoEvent event{.conn_id = conn.id,
+                      .type = read ? IoEventType::RelayRead : IoEventType::RelayWrite,
+                      .aux = kUpstreamRetirementCancelAux,
+                      .upstream_episode = 7};
+        CompletionDispatchFixture cancel(event);
+        REQUIRE(FlightLedger::consume_completion(conn, cancel.claim(conn)));
+        CHECK_FALSE(relay.read_cancel_owned || relay.write_cancel_owned);
+        CompletionDispatchFixture replay(event);
+        CHECK_FALSE(FlightLedger::consume_completion(conn, replay.claim(conn)));
+        CHECK_EQ(conn.pending_ops, 1u);
+        CHECK_EQ(relay.read_armed, read);
+        CHECK_EQ(relay.write_armed, !read);
+        CHECK(conn.flight_accounting_quarantined);
+    }
 }
 
 TEST(flight_ledger, invalid_completion_preserves_count) {
@@ -1941,8 +2021,11 @@ TEST(flight_ledger, iouring_tagged_send_close_underflow_quarantines_without_recl
     CHECK(loop->conns[cid].recv_slice.data() != nullptr);
     CHECK(loop->conns[cid].send_slice.data() != nullptr);
 
+    CHECK(loop->conns[cid].response_read_deadline_send_close_target_owned);
+    CHECK(loop->conns[cid].response_read_deadline_send_close_cancel_owned);
     // Even if all remaining flags clear later, quarantine permanently keeps
     // slices out of SlicePool and slot out of free_stack (zero DMA UAF).
+    loop->conns[cid].response_read_deadline_send_close_target_owned = false;
     loop->conns[cid].response_read_deadline_send_close_cancel_owned = false;
     loop->conns[cid].response_read_deadline_send_close_generation = 0;
     loop->reclaim_slot(cid);
