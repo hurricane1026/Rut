@@ -1038,7 +1038,7 @@ target_include_directories(test_http2_conn PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 add_test(NAME test_http2_conn COMMAND test_http2_conn)
-set_tests_properties(test_http2_conn PROPERTIES LABELS "unit")
+set_tests_properties(test_http2_conn PROPERTIES LABELS "unit" TIMEOUT 300)
 
 add_executable(test_chunked_parser test_chunked_parser.cc)
 target_link_libraries(test_chunked_parser rut_runtime)
