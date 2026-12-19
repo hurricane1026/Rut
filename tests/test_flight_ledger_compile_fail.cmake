@@ -209,6 +209,9 @@ void complete(CountedSlot& conn, const IoEvent& ev, bool branch) {
     (void)FlightLedger::consume_completion(conn);
 #elif defined(BAD_DIRECT_SEND_ADVANCE)
     (void)conn.send_flight.advance_target(1);
+#elif defined(BAD_DIRECT_RECORD)
+    FlightLedger::record_submission(conn);
+    (void)conn.connect_flight.record(1, 0);
 #elif defined(BAD_DIRECT_CONNECT_RETIRE)
     conn.connect_flight.retire(0);
 #elif defined(BAD_COPY_DISPATCH)
@@ -274,6 +277,18 @@ void bad_case() {
 #endif
 ]=])
 
+# Check every raw entry point in a single production-mode compilation.
+set(raw_io_methods
+    add_recv add_recv_once add_recv_upstream add_recv_upstream_once
+    add_recv_upstream_direct add_first_response_recv cancel_retiring_upstream
+    cancel_retiring_upstream_recv add_send add_send_file add_send_after_direct_write
+    add_send_upstream add_connect cancel)
+file(APPEND "${src_file}" "\n#if defined(BAD_RAW_IO)\nvoid raw_io() {\n")
+foreach(method IN LISTS raw_io_methods)
+    file(APPEND "${src_file}" "    (void)&IoUringBackend::${method};\n")
+endforeach()
+file(APPEND "${src_file}" "}\n#endif\n")
+
 set(common_flags
     -std=c++23
     -fno-exceptions
@@ -299,7 +314,7 @@ if(NOT baseline_rc EQUAL 0)
 endif()
 
 set(negative_cases
-    BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_DIRECT_CONNECT_RETIRE BAD_DIRECT_SEND_ADVANCE
+    BAD_DIRECT_RECORD BAD_MISSING_PROOF BAD_COPY_DISPATCH BAD_DIRECT_CONNECT_RETIRE BAD_DIRECT_SEND_ADVANCE
     BAD_FORGE_COMPLETION BAD_DROP_COMPLETION BAD_LEAK_COMPLETION_BRANCH BAD_DOUBLE_COMPLETION
     BAD_FORGE_QUIESCENT_PROOF
     BAD_LEAK_QUIESCENT_PROOF_BRANCH
@@ -309,7 +324,7 @@ set(negative_cases
 )
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND negative_cases BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
+    list(APPEND negative_cases BAD_RAW_IO BAD_FORGE_WAIT BAD_DROP_WAIT BAD_UNCHECKED_WAIT
          BAD_LEAK_WAIT_BRANCH BAD_DOUBLE_WAIT BAD_DROP_WAIT_RELAY
          BAD_FORGE_CANCEL BAD_DROP_CANCEL BAD_UNCHECKED_CANCEL
          BAD_LEAK_CANCEL_BRANCH BAD_DOUBLE_CANCEL BAD_DROP_CANCEL_RETIREMENT BAD_DROP_CANCEL_RELAY
@@ -334,7 +349,18 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro STREQUAL "BAD_MISSING_PROOF")
+    if(case_macro STREQUAL "BAD_RAW_IO")
+        foreach(method IN LISTS raw_io_methods)
+            if(NOT case_err MATCHES "'${method}' is a private member")
+                message(FATAL_ERROR "Missing private access error for ${method}: ${case_err}")
+            endif()
+        endforeach()
+    elseif(case_macro STREQUAL "BAD_DIRECT_RECORD")
+        if(NOT case_err MATCHES "'record_submission' is a private member" OR
+           NOT case_err MATCHES "'record' is a private member")
+            message(FATAL_ERROR "Expected both private recording diagnostics: ${case_err}")
+        endif()
+    elseif(case_macro STREQUAL "BAD_MISSING_PROOF")
         if(NOT case_err MATCHES "no matching function for call to 'consume_completion'")
             message(FATAL_ERROR "Unexpected failure for ${case_macro}: ${case_err}")
         endif()

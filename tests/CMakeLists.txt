@@ -824,6 +824,7 @@ target_include_directories(test_integration PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_compile_definitions(test_integration PRIVATE
+    RUT_TEST_RAW_URING=1
     RUT_TESTDATA_DIR="${RUT_TLS_TESTDATA_DIR}"
 )
 if(RUT_ENABLE_JIT)

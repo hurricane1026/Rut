@@ -279,7 +279,15 @@ from the slot after checking the sequence and operation kind. Dispatch
 and the ledger recheck both values so a harvested event cannot consume
 a retry in the same episode. Outstanding owners block reuse. Exhaustion
 rejects submission without wrapping. The compile-failure suite checks that
-callers cannot invoke `UpstreamFlight::retire` or `advance_target` directly.
+ordinary callers cannot invoke `UpstreamFlight::record`, `retire`,
+`advance_target` or `FlightLedger::record_submission` directly.
+
+On Linux the same suite checks private access diagnostics for each raw
+connection receive, send, connect and cancellation helper. Production
+callers use the typed submission receipts. Low-level ring tests retain
+access through `RUT_TESTING` or the integration target's narrower
+`RUT_TEST_RAW_URING` definition. Accept and response-read timers have
+separate ownership rules.
 
 Each partial upstream write consumes its SQE sequence before applying the
 byte count. A continuation takes a fresh sequence while keeping the same

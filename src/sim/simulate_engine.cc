@@ -32,6 +32,12 @@
 
 namespace rut::sim {
 
+struct FlightSnapshot {
+    static void restore(Connection& dst, const Connection& src) {
+        FlightLedger::record_submission(dst, src.pending_ops);
+    }
+};
+
 namespace {
 
 static void reset_module(rir::Module& module) {
@@ -936,7 +942,7 @@ static void copy_sim_connection_state(Connection& dst, const Connection& src) {
     // The source loop owns the staged header bytes.
     dst.capture_header_len = 0;
     dst.req_start_us = src.req_start_us;
-    FlightLedger::record_submission(dst, src.pending_ops);
+    FlightSnapshot::restore(dst, src);
 }
 
 static SimulateResult simulate_resume_candidate(const Engine& engine,

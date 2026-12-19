@@ -11,6 +11,9 @@
 namespace rut {
 
 struct FlightLedger;
+namespace sim {
+struct FlightSnapshot;
+}
 
 // Complete snapshot of kernel-owned operations and reuse barriers that must be
 // drained before a closed connection slot's kernel-referenced slices may be
@@ -543,6 +546,14 @@ public:
 };
 
 struct FlightLedger {
+private:
+    friend struct IoUringBackend;
+    friend struct IoUringEventLoop;
+    template <typename Backend>
+    friend struct EventLoop;
+    friend struct sim::FlightSnapshot;
+    friend struct FlightLedgerFixture;
+
     // Successful submissions and the counts preserved across a slot reset
     // must fit before the connection can participate in another wait.
     template <typename Conn>
@@ -551,6 +562,7 @@ struct FlightLedger {
             RUT_TRAP("invalid pending operation count");
     }
 
+public:
     template <typename Conn>
     [[nodiscard]] static bool consume_completion(Conn& conn,
                                                  RUT_CONSUME_PARAM CompletionProof&& proof) {
