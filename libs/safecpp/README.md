@@ -13,7 +13,8 @@ Zero C++ standard library runtime dependencies, no exceptions, no RTTI, no heap 
 - `integer_conversion_base.h` / `integer_conversion.h`: `try_u64_to_i64`, `try_signed_magnitude`.
 - `modular_int.h`: Typed wrapping domains (`ModularBits`, `WrapSeq<Tag, T>`, `TelemetryCounter`) isolated from lengths and buffer offsets.
 - `checked_index_range.h`: Checked half-open `[0, Cap)` loop iterator.
-- `linear_type.h`: Clang `-Wconsumed` linear typestate and lifetime annotations (`SAFECPP_CONSUMABLE`, `SAFECPP_CONSUME_PARAM`, `SAFECPP_LIFETIMEBOUND`, ...).
+- `linear_type.h`: Clang `-Wconsumed` linear typestate, capability, and escape annotations (`SAFECPP_CONSUMABLE`, `SAFECPP_CONSUME_PARAM`, `SAFECPP_LIFETIMEBOUND`, `SAFECPP_NOESCAPE`, `SAFECPP_ASYNC_RETAINED`, `SAFECPP_BORROW_*`, `SAFECPP_UNBORROWED`, `SAFECPP_EXCLUSIVE_*`).
+- `unique_ptr.h`: Pointer-sized single-object owner `UniquePtr<T, Dispose>`, opt-in `BorrowablePtr<T, Dispose>`, and compile-time + runtime checked scoped read-only `Borrow<T>`.
 - `byte_span.h`: Overflow-safe byte-span containment and interval helpers.
 
 ### 2. Clang AST & UAF Policy Plugin (`clang/safecpp_plugin.cc` & `scripts/`)

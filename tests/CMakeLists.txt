@@ -918,7 +918,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION
     set(borrow_compiler ${CMAKE_CXX_COMPILER} -std=c++23 -nostdinc++ -fno-exceptions -fno-rtti
         -I${PROJECT_SOURCE_DIR}/libs/safecpp/include
         -I${PROJECT_SOURCE_DIR}/include ${RUT_BORROW_FLAGS} -fsyntax-only -Xclang -verify
-        ${PROJECT_SOURCE_DIR}/scripts/clang/borrow_cases.cc)
+        ${PROJECT_SOURCE_DIR}/libs/safecpp/clang/fixtures/borrow_cases.cc)
     set(BORROW_COMPILE_COMMAND COMMAND ${borrow_compiler})
     add_test(NAME test_borrow_compile COMMAND ${borrow_compiler})
     set_tests_properties(test_borrow_compile PROPERTIES LABELS "unit" TIMEOUT 30)
