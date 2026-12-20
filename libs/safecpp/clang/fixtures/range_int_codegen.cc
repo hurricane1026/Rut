@@ -1,7 +1,7 @@
-#include "rut/common/checked_arithmetic.h"
-#include "rut/common/range_int.h"
+#include "safecpp/checked_arithmetic.h"
+#include "safecpp/range_int.h"
 
-using namespace rut;
+using namespace safecpp;
 
 #ifdef RUT_USE_RANGE_INT
 using Signed = range_int<-100, 100>;

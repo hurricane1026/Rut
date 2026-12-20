@@ -27,28 +27,28 @@ jobs:
           mkdir -p build-policy
           # Resolve the plugin's frontend registry in the loading Clang executable.
           "$llvm_prefix/bin/clang++" $("$llvm_config" --cxxflags) -std=c++17 -fPIC -bundle \
-            -Wl,-undefined,dynamic_lookup scripts/clang/check_u64_to_i64.cc \
+            -Wl,-undefined,dynamic_lookup libs/safecpp/clang/safecpp_plugin.cc \
             -o build-policy/check_u64_to_i64.so
-          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include -isystem libs/safecpp/include \
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-u32-parameters -Xclang -verify \
-            scripts/clang/u32_parameter_cases.cc
-          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            libs/safecpp/clang/fixtures/u32_parameter_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include -isystem libs/safecpp/include \
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-pointer-gate -Xclang -verify \
-            scripts/clang/uaf_pointer_gate_cases.cc
-          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            libs/safecpp/clang/fixtures/uaf_pointer_gate_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include -isystem libs/safecpp/include \
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-allocator-gate -Xclang -verify \
-            scripts/clang/uaf_allocator_gate_cases.cc
-          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            libs/safecpp/clang/fixtures/uaf_allocator_gate_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include -isystem libs/safecpp/include \
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-heap-gate -Xclang -verify \
-            scripts/clang/uaf_heap_gate_cases.cc
-          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include \
+            libs/safecpp/clang/fixtures/uaf_heap_gate_cases.cc
+          "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -isystem include -isystem libs/safecpp/include \
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-cfg-gate -Xclang -verify \
-            scripts/clang/uaf_cfg_gate_cases.cc
+            libs/safecpp/clang/fixtures/uaf_cfg_gate_cases.cc
       - name: Build and test native developer environment
         env:
           CMAKE_EXPORT_COMPILE_COMMANDS: "ON"

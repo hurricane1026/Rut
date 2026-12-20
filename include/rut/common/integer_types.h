@@ -1,17 +1,16 @@
 #pragma once
 
-#include <stddef.h>
-#include <stdint.h>
+#include "safecpp/integer_types.h"
 
 namespace rut {
 
-using u8 = uint8_t;
-using u16 = uint16_t;
-using u32 = uint32_t;
-using u64 = uint64_t;
-using i8 = int8_t;
-using i16 = int16_t;
-using i32 = int32_t;
-using i64 = int64_t;
+using ::safecpp::i16;
+using i32 = ::safecpp::i32;  // RUT_32BIT: ABI fixed-width 32-bit signed integer alias
+using ::safecpp::i64;
+using ::safecpp::i8;
+using ::safecpp::u16;
+using u32 = ::safecpp::u32;  // RUT_32BIT: ABI fixed-width 32-bit unsigned integer alias
+using ::safecpp::u64;
+using ::safecpp::u8;
 
 }  // namespace rut

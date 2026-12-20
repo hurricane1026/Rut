@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 output=${1:-build/parse-integer-arch}
 mkdir -p "$output"
 compiler=${CXX:-clang++}
-common=(-O3 -DNDEBUG -std=c++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Iinclude)
+common=(-O3 -DNDEBUG -std=c++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Iinclude -Ilibs/safecpp/include)
 {
   uname -a
   "$compiler" --version

@@ -1,11 +1,11 @@
-#include "rut/common/types.h"
+#include "safecpp/integer_types.h"
 
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
-using namespace rut;
+using namespace safecpp;
 
 extern "C" u64 raw_loop(const u32*, u32);
 extern "C" u64 wrapped_loop(const u32*, u32);

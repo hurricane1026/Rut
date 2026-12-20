@@ -466,7 +466,7 @@ public:
         const auto name = callee->getName();
         const auto namespace_decl =
             dyn_cast<NamespaceDecl>(callee->getDeclContext()->getRedeclContext());
-        if (!namespace_decl || namespace_decl->getName() != "rut" ||
+        if (!namespace_decl || (namespace_decl->getName() != "rut" && namespace_decl->getName() != "safecpp") ||
             (name != "add_overflow" && name != "sub_overflow" && name != "mul_overflow"))
             return true;
         if (function && returns_status(*call)) {
@@ -601,7 +601,7 @@ public:
         if (name != "add_overflow" && name != "wrapping_add" && !builtin) return true;
         if (!is_address(call->getArg(0)) && !is_address(call->getArg(1))) return true;
         if (const auto* function = enclosing_function(context, *call);
-            function && function->getQualifiedNameAsString() == "rut::raw_byte_span_address_end")
+            function && (function->getQualifiedNameAsString() == "rut::raw_byte_span_address_end" || function->getQualifiedNameAsString() == "safecpp::raw_byte_span_address_end"))
             return true;
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(
@@ -875,7 +875,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         if (!method || !method->getIdentifier() || method->getName() != "value") return false;
         const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
         return spec &&
-               spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int";
+               (spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int" || spec->getSpecializedTemplate()->getQualifiedNameAsString() == "safecpp::range_int");
     }
 
     void check_index(const Expr& index) const {
@@ -891,7 +891,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
 
     bool range_record_bounds(const CXXRecordDecl* record, Range* out) const {
         const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
-        if (!spec || spec->getSpecializedTemplate()->getQualifiedNameAsString() != "rut::range_int")
+        if (!spec || (spec->getSpecializedTemplate()->getQualifiedNameAsString() != "rut::range_int" && spec->getSpecializedTemplate()->getQualifiedNameAsString() != "safecpp::range_int"))
             return false;
         const auto& arguments = spec->getTemplateArgs();
         if (arguments.size() != 2 || arguments[0].getKind() != TemplateArgument::Integral ||
@@ -2218,7 +2218,7 @@ class StrBoundVisitor : public RecursiveASTVisitor<StrBoundVisitor> {
         const auto* record = type->getAsCXXRecordDecl();
         const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
         return spec &&
-               spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int";
+               (spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int" || spec->getSpecializedTemplate()->getQualifiedNameAsString() == "safecpp::range_int");
     }
 
     bool is_str_length_type(QualType type) const {
@@ -2444,7 +2444,7 @@ class StrBoundAction : public PluginASTAction {
 bool is_range_int_method(const CXXMethodDecl* method) {
     if (!method) return false;
     const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(method->getParent());
-    return spec && spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int";
+    return spec && (spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int" || spec->getSpecializedTemplate()->getQualifiedNameAsString() == "safecpp::range_int");
 }
 
 struct NumericStorage {
@@ -2749,7 +2749,7 @@ public:
     bool VisitCXXConstructExpr(const CXXConstructExpr* expr) {
         const auto* record = expr->getType()->getAsCXXRecordDecl();
         const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
-        if (spec && spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int")
+        if (spec && (spec->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int" || spec->getSpecializedTemplate()->getQualifiedNameAsString() == "safecpp::range_int"))
             range = true;
         return true;
     }
@@ -2909,7 +2909,7 @@ class SignedBufferArithmeticVisitor : public RecursiveASTVisitor<SignedBufferAri
             const auto* range = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
                 op->getType()->getAsCXXRecordDecl());
             if (range &&
-                range->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int")
+                (range->getSpecializedTemplate()->getQualifiedNameAsString() == "rut::range_int" || range->getSpecializedTemplate()->getQualifiedNameAsString() == "safecpp::range_int"))
                 return op->getOperator() == OO_Plus || op->getOperator() == OO_Minus ||
                        op->getOperator() == OO_Star;
         }
@@ -3719,7 +3719,7 @@ class IntegerWidthVisitor : public RecursiveASTVisitor<IntegerWidthVisitor> {
         if (suffix.consume_front(";")) suffix = suffix.ltrim();
         if (!suffix.consume_front("//")) return false;
         suffix = suffix.ltrim();
-        if (!suffix.consume_front("RUT_32BIT:")) return false;
+        if (!suffix.consume_front("RUT_32BIT:") && !suffix.consume_front("SAFECPP_32BIT:")) return false;
         suffix = suffix.ltrim();
         const auto separator = suffix.find_first_of(" \t");
         const auto category = suffix.take_front(separator);
@@ -7238,3 +7238,40 @@ static FrontendPluginRegistry::Add<UafCfgGateAction> uaf_cfg_gate_registration(
     "rut-uaf-cfg-gate",
     "Detect intraprocedural use-after-release of lease/slot aliases and use-after-close/free of "
     "connections via Clang CFG");
+
+// Canonical safecpp-* plugin registrations (aliases of the rut-* plugins above).
+static FrontendPluginRegistry::Add<SignedConversionAction> safecpp_u64_to_i64_registration(
+    "safecpp-u64-to-i64",
+    "Require range proofs for conversions from unsigned to signed 64-bit integers");
+static FrontendPluginRegistry::Add<OverflowResultAction> safecpp_overflow_registration(
+    "safecpp-overflow-result", "Require explicit error returns for checked arithmetic");
+static FrontendPluginRegistry::Add<IntegerArithmeticAction> safecpp_arithmetic_registration(
+    "safecpp-integer-arithmetic", "Find native integer operations without a type-range proof");
+static FrontendPluginRegistry::Add<NodiscardAction> safecpp_nodiscard_registration(
+    "safecpp-nodiscard", "Require [[nodiscard]] on non-void functions");
+static FrontendPluginRegistry::Add<AddressAdditionAction> safecpp_address_addition_registration(
+    "safecpp-address-addition", "Require bounded offsets or explicit raw-span address validation");
+static FrontendPluginRegistry::Add<ExplicitCastStyleAction> safecpp_cast_style_registration(
+    "safecpp-explicit-cast-style", "Prohibit explicit and narrowing numeric casts");
+static FrontendPluginRegistry::Add<StrBoundAction> safecpp_str_bound_registration(
+    "safecpp-str-bound", "Require signed or checked Str length bounds");
+static FrontendPluginRegistry::Add<NumericAccumulatorAction> safecpp_numeric_accumulator_registration(
+    "safecpp-numeric-accumulator", "Detect narrow checked radix state");
+static FrontendPluginRegistry::Add<SignedBufferArithmeticAction> safecpp_signed_buffer_registration(
+    "safecpp-signed-buffer-arithmetic", "Use signed bounded buffer lengths and offsets");
+static FrontendPluginRegistry::Add<UnsignedParameterWidthAction> safecpp_parameter_width_registration(
+    "safecpp-u32-parameters", "Audit unsigned 32-bit parameters and 32-bit aggregate fields");
+static FrontendPluginRegistry::Add<MixedSignCompareAction> safecpp_mixed_sign_compare_registration(
+    "safecpp-mixed-sign-compare",
+    "Disallow mixed signed and unsigned integer comparisons without explicit widening");
+static FrontendPluginRegistry::Add<UafPointerGateAction> safecpp_uaf_pointer_gate_registration(
+    "safecpp-uaf-pointer-gate",
+    "Disallow new raw UAF-prone pointer fields in persistent runtime structs outside TCB");
+static FrontendPluginRegistry::Add<UafAllocatorGateAction> safecpp_uaf_allocator_gate_registration(
+    "safecpp-uaf-allocator-gate",
+    "Disallow raw pool allocator calls and ungated linear-lease escape hatches outside TCB");
+static FrontendPluginRegistry::Add<UafHeapGateAction> safecpp_uaf_heap_gate_registration(
+    "safecpp-uaf-heap-gate", "Disallow raw heap malloc/free/new/delete calls in runtime code");
+static FrontendPluginRegistry::Add<UafCfgGateAction> safecpp_uaf_cfg_gate_registration(
+    "safecpp-uaf-cfg-gate",
+    "Detect intraprocedural use-after-release of lease/slot aliases and use-after-close/free via Clang CFG");

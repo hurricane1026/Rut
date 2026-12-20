@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(safecpp
+    VERSION 0.1.0
+    DESCRIPTION "Freestanding C++23 safety primitives, Clang AST/UAF policy gates, and TLA+ verification tooling"
+    LANGUAGES CXX C
+)
+
+if(PROJECT_IS_TOP_LEVEL)
+    enable_testing()
+    set(CMAKE_CXX_STANDARD 23)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+endif()
+
+option(SAFECPP_BUILD_TESTS "Build and register safecpp standalone unit and tooling tests" ${PROJECT_IS_TOP_LEVEL})
+option(SAFECPP_BUILD_CLANG_PLUGIN "Build the safecpp Clang AST & UAF safety plugin (.so)" OFF)
+
+# Freestanding header-only C++23 safety primitives (zero C++ stdlib, no exceptions, no RTTI)
+add_library(safecpp_headers INTERFACE)
+add_library(safecpp::headers ALIAS safecpp_headers)
+target_include_directories(safecpp_headers INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_compile_features(safecpp_headers INTERFACE cxx_std_23)
+
+if(SAFECPP_BUILD_CLANG_PLUGIN)
+    find_package(LLVM REQUIRED CONFIG)
+    find_package(Clang REQUIRED CONFIG)
+    add_library(safecpp_clang_plugin MODULE clang/safecpp_plugin.cc)
+    set_target_properties(safecpp_clang_plugin PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "safecpp_plugin"
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+    )
+    target_include_directories(safecpp_clang_plugin PRIVATE
+        ${LLVM_INCLUDE_DIRS}
+        ${CLANG_INCLUDE_DIRS}
+    )
+    separate_arguments(_SAFECPP_LLVM_DEFS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
+    target_compile_definitions(safecpp_clang_plugin PRIVATE ${_SAFECPP_LLVM_DEFS})
+    target_compile_options(safecpp_clang_plugin PRIVATE -fno-exceptions -fno-rtti)
+    if(APPLE)
+        target_link_options(safecpp_clang_plugin PRIVATE -Wl,-undefined,dynamic_lookup)
+    else()
+        target_link_libraries(safecpp_clang_plugin PRIVATE clang-cpp LLVM)
+    endif()
+endif()
+
+if(SAFECPP_BUILD_TESTS)
+    add_executable(test_safecpp_headers tests/test_safecpp_headers.cc)
+    target_link_libraries(test_safecpp_headers PRIVATE safecpp::headers)
+    target_compile_options(test_safecpp_headers PRIVATE
+        -fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic
+        $<$<CXX_COMPILER_ID:Clang>:-Wconsumed;-Werror=consumed>
+    )
+    add_test(NAME test_safecpp_headers COMMAND test_safecpp_headers)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_test(NAME test_safecpp_linear_compile_fail
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=${CMAKE_CXX_COMPILER}
+                -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safecpp_linear_compile_fail.cmake
+        )
+    endif()
+
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME test_safecpp_tlc_runner
+            COMMAND ${Python3_EXECUTABLE} -m unittest discover
+                -s ${CMAKE_CURRENT_SOURCE_DIR}/tests
+                -p "test_tlc_runner.py"
+        )
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            add_test(NAME test_safecpp_range_int_codegen
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_range_int_codegen.py
+                    --compiler ${CMAKE_CXX_COMPILER}
+            )
+        endif()
+    endif()
+endif()

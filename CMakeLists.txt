@@ -127,8 +127,11 @@ else()
     message(STATUS "JIT targets disabled; skipping LLVM and Vectorscan")
 endif()
 
+# Standalone safety primitives & verification toolkit
+add_subdirectory(libs/safecpp)
+
 # Project include paths
-include_directories(include)
+include_directories(include libs/safecpp/include)
 
 add_subdirectory(src)
 add_subdirectory(helpers/envoy)
