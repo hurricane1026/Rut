@@ -1,6 +1,6 @@
 # On-Demand Integer Width Selection (`i64`-First Widening for `int`)
 
-> **Status: Proposed Design (awaiting review before implementation).**
+> **Status: Phase 1 (`src/jit/codegen.cc`) & Phase 2 (`src/compiler/lower_rir.cc`, `include/rut/compiler/verifier.h`, `src/jit/codegen.cc`) implemented; Phase 3 planned.**
 > Related specifications: [docs/range-integers.md](range-integers.md),
 > [docs/language-card.md](language-card.md#source-integer-literals), and
 > [DESIGN.md](../DESIGN.md).

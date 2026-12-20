@@ -84,12 +84,20 @@ enum class TypeKind : u8 {
     Array,     // element type follows
 };
 
-[[nodiscard]] constexpr bool persistent_scalar_fits(i64 slot, TypeKind kind) {
+[[nodiscard]] constexpr i64 persistent_scalar_slot_width(TypeKind kind,
+                                                         bool compact_i64_slot = false) {
+    return (kind == TypeKind::Int && !compact_i64_slot) ? 2 : 1;
+}
+
+[[nodiscard]] constexpr bool persistent_scalar_fits(i64 slot,
+                                                    TypeKind kind,
+                                                    bool compact_i64_slot = false) {
+    if (compact_i64_slot && kind != TypeKind::Int) return false;
+    const bool two_slots = persistent_scalar_slot_width(kind, compact_i64_slot) == 2;
     return (kind == TypeKind::Bool || integer_bits(kind)) &&
            slot >= range_constant<kPersistentLocalSlotBase>().value() &&
-           slot < (kind == TypeKind::Int
-                       ? (range_constant<kMaxJitHandlerSlots>() - range_constant<1>()).value()
-                       : range_constant<kMaxJitHandlerSlots>().value());
+           slot < (two_slots ? (range_constant<kMaxJitHandlerSlots>() - range_constant<1>()).value()
+                             : range_constant<kMaxJitHandlerSlots>().value());
 }
 
 // Type is arena-allocated and immutable once created.
@@ -524,6 +532,7 @@ struct Instruction {
     bool skip_lower_bound_check = false;
     bool skip_upper_bound_check = false;
     bool compute_in_i64 = false;
+    bool compact_i64_slot = false;
 
     // Access operand by index, handling inline vs overflow.
     ValueId operand(u32 i) const {

@@ -1431,11 +1431,11 @@ inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId
     return !first->has_int_range && !second->has_int_range;
 }
 
-inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst) {
+[[nodiscard]] inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst) {
     const bool count = inst.op == Opcode::CtxSlotCount;
     const bool load = inst.op == Opcode::CtxLoadSlotScalar;
     const bool store = inst.op == Opcode::CtxStoreSlotScalar;
-    if (!count && !load && !store) return true;
+    if (!count && !load && !store) return !inst.compact_i64_slot;
     if (!fn.values || (store && inst.result != kNoValue) || inst.extra_operands ||
         inst.operand_count != (store ? 1u : 0u))
         return false;
@@ -1443,8 +1443,51 @@ inline bool valid_persistent_scalar(const Function& fn, const Instruction& inst)
     if (value == kNoValue || value.id >= fn.value_count) return false;
     const auto* type = fn.values[value.id].type;
     if (!type || type->inner || type->struct_def) return false;
-    if (count) return type->kind == TypeKind::I32;
-    return persistent_scalar_fits(inst.imm.i32_val, type->kind);
+    if (count) return type->kind == TypeKind::I32 && !inst.compact_i64_slot;
+    return persistent_scalar_fits(inst.imm.i32_val, type->kind, inst.compact_i64_slot);
+}
+
+[[nodiscard]] inline bool valid_persistent_scalar_slots(const Function& fn) {
+    if (fn.block_count > 0 && fn.blocks == nullptr) return false;
+    // 0 = unused, 1 = 1-slot non-Int, 2 = 1-slot compact Int,
+    // 3 = 2-slot Int head, 4 = 2-slot Int tail.
+    u8 slot_state[kMaxJitHandlerSlots]{};
+    using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    for (U32Index bi; bi < fn.block_count;) {
+        const Block& blk = fn.blocks[bi.index()];
+        if (blk.inst_count > 0 && blk.insts == nullptr) return false;
+        for (U32Index ii; ii < blk.inst_count;) {
+            const Instruction& inst = blk.insts[ii.index()];
+            const bool load = inst.op == Opcode::CtxLoadSlotScalar;
+            const bool store = inst.op == Opcode::CtxStoreSlotScalar;
+            if (load || store) {
+                if (!valid_persistent_scalar(fn, inst)) return false;
+                const ValueId value = store ? inst.operands[0] : inst.result;
+                const auto* type = fn.values[value.id].type;
+                range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
+                if (!slot.try_set(inst.imm.i32_val)) return false;
+                if (persistent_scalar_slot_width(type->kind, inst.compact_i64_slot) == 2) {
+                    range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> tail;
+                    if (!tail.try_set((slot + range_constant<1>()).value())) return false;
+                    const u8 head_state = slot.at(slot_state);
+                    const u8 tail_state = tail.at(slot_state);
+                    if ((head_state != 0 && head_state != 3) ||
+                        (tail_state != 0 && tail_state != 4))
+                        return false;
+                    slot.at(slot_state) = 3;
+                    tail.at(slot_state) = 4;
+                } else {
+                    const u8 expected = type->kind == TypeKind::Int ? 2u : 1u;
+                    const u8 cur_state = slot.at(slot_state);
+                    if (cur_state != 0 && cur_state != expected) return false;
+                    slot.at(slot_state) = expected;
+                }
+            }
+            if (!ii.try_set((ii + range_constant<1>()).value())) break;
+        }
+        if (!bi.try_set((bi + range_constant<1>()).value())) break;
+    }
+    return true;
 }
 
 inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {

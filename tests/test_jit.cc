@@ -40625,3 +40625,949 @@ TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
     rir.destroy();
     pool.destroy();
 }
+
+TEST(jit, int_width_selection_phase1_ir_and_semantics) {
+    auto compile_source = [](const char* src, FrontendRirModule& out) -> bool {
+        auto tokens = lex(lit(src));
+        if (!tokens) return false;
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) return false;
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) return false;
+        auto mir = build_mir_heap(hir.value());
+        if (!mir) return false;
+        if (!lower_to_rir(mir.value(), out)) return false;
+        return rir::verify_module(out.module).ok;
+    };
+
+    // 1. Bounded loop with unannotated `int` counter & additive/subtractive
+    //    accumulators must lower to `phi i64` with zero `phi i128` and zero
+    //    wide-helper calls.
+    {
+        const char* source = R"rut(
+route GET "/loop" {
+    guard let n = parseInt(req.query("n").or("10")) else { return 400 }
+    guard n >= 0 && n <= 100 else { return 400 }
+    let limit = int(n)
+    var total = 0
+    var rem = 100
+    for i in 0..<limit {
+        let next = total + i
+        guard !next.overflow else { return 500 }
+        total = next.value
+        let next_rem = rem - i
+        guard !next_rem.overflow else { return 500 }
+        rem = next_rem.value
+    }
+    if total == 45 && rem == 55 { return 200 } else { return 204 }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "phi i64") != nullptr);
+        CHECK(strstr(ir, "phi i128") == nullptr);
+        CHECK(strstr(ir, "rut_helper_checked_wide") == nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto invoke = [&](Str req) -> u16 {
+            auto conn = std::make_unique<Connection>();
+            conn->reset();
+            auto* ctx = conn->reset_jit_ctx();
+            const auto res = HandlerResult::unpack(handler(
+                conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+            return res.status_code;
+        };
+        CHECK_EQ(invoke(lit_str("GET /loop?n=10 HTTP/1.1\r\nHost: x\r\n\r\n")), 200u);
+        CHECK_EQ(invoke(lit_str("GET /loop?n=5 HTTP/1.1\r\nHost: x\r\n\r\n")), 204u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 2. Soundness edge cases: INT64_MIN / -1, INT64_MIN % -1, INT64_MAX + 1,
+    //    INT64_MAX * INT64_MAX (Case B i64*i64->i128 without wide helper),
+    //    INT64_MIN + INT64_MIN with only `<= 1000`, and `int` `&+` (mod 2^128).
+    {
+        const char* source = R"rut(
+route GET "/edge" {
+    guard let a = parseInt64(req.query("a").or("-9223372036854775808")) else { return 400 }
+    guard let b = parseInt64(req.query("b").or("-1")) else { return 400 }
+    guard let mx = parseInt64(req.query("mx").or("9223372036854775807")) else { return 400 }
+    let q = int(a) / int(b)
+    guard !q.overflow else { return 401 }
+    let r = int(a) % int(b)
+    guard !r.overflow else { return 403 }
+    guard q.value == 9223372036854775808 && r.value == 0 else { return 404 }
+
+    let sum_lo = int(a) + int(a)
+    guard sum_lo <= 1000 else { return 422 }
+    let inc = int(mx) + 1
+    let prod = int(mx) * int(mx)
+    let mx_int: int = int(mx)
+    let wrapped = mx_int &+ 1
+    if sum_lo == -18446744073709551616 && inc == 9223372036854775808 && prod == 85070591730234615847396907784232501249 && wrapped == 9223372036854775808 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "rut_helper_checked_wide_mul") == nullptr);
+        CHECK(strstr(ir, "rut_helper_checked_wide_add") == nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto conn = std::make_unique<Connection>();
+        conn->reset();
+        auto* ctx = conn->reset_jit_ctx();
+        const auto req = lit_str("GET /edge HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto res = HandlerResult::unpack(handler(
+            conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 3. Width-safe range OOB check (`emit_i64_range_oob_check`):
+    //    casts from an i64-represented `int` to ranges whose endpoints exceed
+    //    `i64` (`hi = 2^100` or `lo = -2^100`).
+    {
+        const char* source = R"rut(
+route GET "/range" {
+    guard let x = parseInt64(req.query("x").or("10")) else { return 400 }
+    let v = int(x)
+    guard let hi_ok = Int<10...1267650600228229401496703205376>(v) else { return 422 }
+    if hi_ok >= 10 { return 200 } else { return 500 }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto invoke = [&](Str req) -> u16 {
+            auto conn = std::make_unique<Connection>();
+            conn->reset();
+            auto* ctx = conn->reset_jit_ctx();
+            const auto res = HandlerResult::unpack(handler(
+                conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+            return res.status_code;
+        };
+        CHECK_EQ(invoke(lit_str("GET /range?x=10 HTTP/1.1\r\nHost: x\r\n\r\n")), 200u);
+        CHECK_EQ(invoke(lit_str("GET /range?x=9223372036854775807 HTTP/1.1\r\nHost: x\r\n\r\n")),
+                 200u);
+        CHECK_EQ(invoke(lit_str("GET /range?x=9 HTTP/1.1\r\nHost: x\r\n\r\n")), 422u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 4. Recurrence dependency stabilization: `a_next = a * 2`, `b_next = b + a_next`
+    //    over 65 iterations must widen `b` to `i128` instead of freezing it at `[0, 2048]`.
+    {
+        const char* source = R"rut(
+route GET "/recurrence" {
+    var a = 1
+    var b = 0
+    for i in 0..<65 {
+        let next_a = a * 2
+        guard !next_a.overflow else { return 500 }
+        a = next_a.value
+        let next_b = b + a
+        guard !next_b.overflow else { return 500 }
+        b = next_b.value
+    }
+    if a == 36893488147419103232 && b == 73786976294838206462 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "phi i128") != nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto conn = std::make_unique<Connection>();
+        conn->reset();
+        auto* ctx = conn->reset_jit_ctx();
+        const auto req = lit_str("GET /recurrence HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto res = HandlerResult::unpack(handler(
+            conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 5. Transitive self-dependence in inductive step (`d = b + 1; b = b + d`)
+    //    over 65 iterations must widen `b` to `i128` and produce `2^65 - 1`.
+    {
+        const char* source = R"rut(
+route GET "/selfdep" {
+    var b = 0
+    for i in 0..<65 {
+        let d = b + 1
+        guard !d.overflow else { return 500 }
+        let next_b = b + d
+        guard !next_b.overflow else { return 500 }
+        b = next_b.value
+    }
+    if b == 36893488147419103231 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "phi i128") != nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto conn = std::make_unique<Connection>();
+        conn->reset();
+        auto* ctx = conn->reset_jit_ctx();
+        const auto req = lit_str("GET /selfdep HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto res = HandlerResult::unpack(handler(
+            conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 6. Pre-check custom-range arithmetic bounds: two i64-represented operands
+    //    in `[-2^32, 0]` multiplying into `Int<-2^100...10>` produce `[0, 2^64]`.
+    //    The planner must keep the pre-check interval (I128) so `(-2^32)*(-2^32)`
+    //    detects overflow instead of wrapping to 0 in i64 and passing the check.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        const IntRange src_range = make_int_range(-__int128{4294967296}, 0, IntStorage::I64);
+        const IntRange target_range = make_int_range(-(__int128{1} << 100), 10, IntStorage::Int);
+
+        auto add_custom_mul_fn =
+            [&](const char* name, __int128 lhs_val, __int128 rhs_val, bool checked) {
+                auto* fn = V(b.create_function(lit(name), lit("/"), 'G'));
+                auto entry = V(b.create_block(fn, lit("entry")));
+                b.set_insert_point(fn, entry);
+                auto cond = V(b.emit_const_bool(true, {}));
+                auto a_lo = V(b.emit_integer(src_range, lhs_val, {}));
+                auto a_hi = V(b.emit_integer(src_range, 0, {}));
+                auto a_src = V(b.emit_select(cond, a_lo, a_hi, {}));
+                auto b_lo = V(b.emit_integer(src_range, rhs_val, {}));
+                auto b_hi = V(b.emit_integer(src_range, 0, {}));
+                auto b_src = V(b.emit_select(cond, b_lo, b_hi, {}));
+                auto a = V(b.emit_integer_cast(target_range, a_src, {}));
+                auto c = V(b.emit_integer_cast(target_range, b_src, {}));
+                auto prod = V(b.emit_arith(Opcode::Mul, a, c, {}, checked, false, false));
+                if (checked) {
+                    auto ovf = V(b.emit_arithmetic_overflow(prod, {}));
+                    auto ovf_blk = V(b.create_block(fn, lit("ovf")));
+                    auto ok_blk = V(b.create_block(fn, lit("ok")));
+                    VOK(b.emit_br(ovf, ovf_blk, ok_blk, {}));
+                    b.set_insert_point(fn, ovf_blk);
+                    VOK(b.emit_ret_status(422));
+                    b.set_insert_point(fn, ok_blk);
+                    VOK(b.emit_ret_status(200));
+                } else {
+                    VOK(b.emit_ret_status(200));
+                }
+                REQUIRE(verify_function(fn).ok);
+            };
+        add_custom_mul_fn(
+            "mul_wrap_unchecked", -__int128{4294967296}, -__int128{4294967296}, false);
+        add_custom_mul_fn("mul_wrap_checked", -__int128{4294967296}, -__int128{4294967296}, true);
+        add_custom_mul_fn("mul_ok_unchecked", -1, -1, false);
+        add_custom_mul_fn("mul_ok_checked", -1, -1, true);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+        struct CustomMulCase {
+            const char* name;
+            u16 expected;
+        };
+        static constexpr CustomMulCase kCases[] = {
+            {"handler_mul_wrap_unchecked", 500},
+            {"handler_mul_wrap_checked", 422},
+            {"handler_mul_ok_unchecked", 200},
+            {"handler_mul_ok_checked", 200},
+        };
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.name));
+            REQUIRE(handler != nullptr);
+            const auto res =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetApiRequest),
+                                              sizeof(kGetApiRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(res.status_code, item.expected);
+        }
+        engine.shutdown();
+    }
+
+    // 7. Checked fixed-width arithmetic can produce a wrapped payload when a
+    //    direct RIR consumer reads it without guarding ArithmeticOverflow.
+    //    `i64(INT64_MAX) + i64(1)` stores `INT64_MIN`; casting to `Int` and
+    //    subtracting `2^63` must yield `-2^64` (I128), not truncated `0` (I64).
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(lit("checked_i64_wrap_to_int"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto max_i64 = V(b.emit_const_i64(INT64_MAX, {}));
+        auto one_i64 = V(b.emit_const_i64(1, {}));
+        auto wrapped = V(b.emit_arith(Opcode::Add, max_i64, one_i64, {}, true, false, false));
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto widened = V(b.emit_integer_cast(full_int, wrapped, {}));
+        auto bias = V(b.emit_integer(full_int, __int128{1} << 63, {}));
+        auto diff = V(b.emit_arith(Opcode::Sub, widened, bias, {}, false, false, false));
+        auto expected = V(b.emit_integer(full_int, -(__int128{1} << 64), {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, diff, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_checked_i64_wrap_to_int"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 8. Checked `Int` division whose divisor interval contains 0 (`[-2, 0]`)
+    //    can fall back to `a / 1 = a` at runtime on the `i64` fast path, which
+    //    falls outside the non-zero mathematical quotient range. `out.post`
+    //    must widen to `kFullI128` when `may_div_zero` is true so `q + 10`
+    //    selects `I128` instead of wrapping in `I64`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(lit("checked_int_div_zero_fallback"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto a = V(b.emit_integer(full_int, INT64_MAX, {}));
+        auto cond = V(b.emit_const_bool(true, {}));
+        auto b_zero = V(b.emit_integer(full_int, 0, {}));
+        auto b_neg2 = V(b.emit_integer(full_int, -2, {}));
+        auto b_val = V(b.emit_select(cond, b_zero, b_neg2, {}));
+        auto q = V(b.emit_arith(Opcode::Div, a, b_val, {}, true, false, false));
+        auto ten = V(b.emit_integer(full_int, 10, {}));
+        auto sum = V(b.emit_arith(Opcode::Add, q, ten, {}, false, false, false));
+        auto expected = V(b.emit_integer(full_int, __int128{INT64_MAX} + 10, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, sum, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_checked_int_div_zero_fallback"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 9. MinInt/MaxInt perform no runtime range check, so they must preserve
+    //    out-of-range payloads from unguarded checked arithmetic instead of
+    //    intersecting `post` with `ty_iv`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("checked_mul_minmax_preserves_wide_payload"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 100), 10, IntStorage::Int);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto cond = V(b.emit_const_bool(true, {}));
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto zero = V(b.emit_integer(custom, 0, {}));
+        auto a = V(b.emit_select(cond, neg_2p32, zero, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, a, a, {}, true, false, false));
+        auto m = V(b.emit_arith(Opcode::MinInt, p, p, {}, false, false, false));
+        auto widened = V(b.emit_integer_cast(full_int, m, {}));
+        auto expected = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, widened, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_checked_mul_minmax_preserves_wide_payload"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 10. Bounded-loop inductive seeding must read `def_intervals` (payload
+    //     bounds), not `raw_intervals`. An unguarded checked `Div` step
+    //     `Int(10) / select(true, 0, -2)` has `raw = [-10, -5]` but `post =
+    //     kFullI128` due to the div-by-zero fallback `10`; seeding from `raw`
+    //     would narrow `acc` to `I64` and wrap `INT64_MAX + 10`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("loop_checked_div_step_uses_payload_interval"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        auto header = V(b.create_block(fn, lit("header")));
+        auto latch = V(b.create_block(fn, lit("latch")));
+        auto exit_blk = V(b.create_block(fn, lit("exit")));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        b.set_insert_point(fn, entry);
+        auto zero = V(b.emit_integer(full_int, 0, {}));
+        auto one = V(b.emit_integer(full_int, 1, {}));
+        auto limit = V(b.emit_integer(full_int, 1, {}));
+        auto init_acc = V(b.emit_integer(full_int, INT64_MAX, {}));
+        VOK(b.emit_jmp(header, {}));
+
+        b.set_insert_point(fn, header);
+        auto i_phi = V(b.emit_phi(zero, entry, zero, latch, {}));
+        auto acc_phi = V(b.emit_phi(init_acc, entry, init_acc, latch, {}));
+        auto loop_cond = V(b.emit_cmp(Opcode::CmpLt, i_phi, limit, {}));
+        VOK(b.emit_br(loop_cond, latch, exit_blk, {}));
+
+        b.set_insert_point(fn, latch);
+        auto ten = V(b.emit_integer(full_int, 10, {}));
+        auto sel_cond = V(b.emit_const_bool(true, {}));
+        auto d_zero = V(b.emit_integer(full_int, 0, {}));
+        auto d_neg2 = V(b.emit_integer(full_int, -2, {}));
+        auto d_val = V(b.emit_select(sel_cond, d_zero, d_neg2, {}));
+        auto q = V(b.emit_arith(Opcode::Div, ten, d_val, {}, true, false, false));
+        auto acc_next = V(b.emit_arith(Opcode::Add, acc_phi, q, {}, false, false, false));
+        auto i_next = V(b.emit_arith(Opcode::Add, i_phi, one, {}, false, false, false));
+        fn->blocks[header.id].insts[0].operands[1] = i_next;
+        fn->blocks[header.id].insts[1].operands[1] = acc_next;
+        VOK(b.emit_jmp(header, {}));
+
+        b.set_insert_point(fn, exit_blk);
+        auto expected = V(b.emit_integer(full_int, __int128{INT64_MAX} + 10, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, acc_phi, expected, {}));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_loop_checked_div_step_uses_payload_interval"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 11. CtxLoadSlotScalar performs no runtime range check, so loading a
+    //     2-slot `Int<-2^63...10>` holding an unguarded checked `2^64` payload
+    //     must use the canonical `kFullI128` storage interval instead of the
+    //     declared `IntRange` (otherwise `I64` selection truncates `2^64`).
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(
+            lit("persistent_load_preserves_unchecked_wide_payload"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 63), 10, IntStorage::Int);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        const auto* custom_ty = V(b.make_range_type(custom));
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, neg_2p32, neg_2p32, {}, true, false, false));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, p, {}, false));
+        auto loaded = V(b.emit_ctx_load_scalar(kPersistentLocalSlotBase, custom_ty, {}, false));
+        auto widened = V(b.emit_integer_cast(full_int, loaded, {}));
+        auto expected = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, widened, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_persistent_load_preserves_unchecked_wide_payload"));
+        REQUIRE(handler != nullptr);
+        TestHandlerCtxFrame frame{};
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       &frame.ctx,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 12. IntegerCast to a fixed-width type truncates out-of-range checked
+    //     payloads on the subset fast path. Casting `2^64` in `Int<-2^63...10>`
+    //     to `i64` produces `0`, so widening back to `Int` and subtracting
+    //     `2^64` must select `I128` and yield `-2^64` rather than truncating
+    //     to `0`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("integer_cast_models_fixed_width_truncation"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 63), 10, IntStorage::Int);
+        const IntRange i64_range = canonical_int_range(IntStorage::I64);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, neg_2p32, neg_2p32, {}, true, false, false));
+        auto narrow = V(b.emit_integer_cast(i64_range, p, {}));
+        auto widened = V(b.emit_integer_cast(full_int, narrow, {}));
+        auto bias = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto diff = V(b.emit_arith(Opcode::Sub, widened, bias, {}, false, false, false));
+        auto expected = V(b.emit_integer(full_int, -(__int128{1} << 64), {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, diff, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_integer_cast_models_fixed_width_truncation"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 13. Div/Mod fast-path safety checks must read payload (`def`) intervals,
+    //     not pre-check `raw` intervals. Checked `Int(-1) / select(true, 0, -2)`
+    //     has `raw = [0, 1]` but returns `-1` via the zero-divisor fallback;
+    //     `Int(INT64_MIN) % q` must fall back to the wide helper instead of
+    //     emitting `srem i64 INT64_MIN, -1` poison/trap.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("checked_div_payload_into_min_rem_no_trap"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto neg_one = V(b.emit_integer(full_int, -1, {}));
+        auto cond = V(b.emit_const_bool(true, {}));
+        auto d_zero = V(b.emit_integer(full_int, 0, {}));
+        auto d_neg2 = V(b.emit_integer(full_int, -2, {}));
+        auto d_val = V(b.emit_select(cond, d_zero, d_neg2, {}));
+        auto q = V(b.emit_arith(Opcode::Div, neg_one, d_val, {}, true, false, false));
+        auto min_i64 = V(b.emit_integer(full_int, INT64_MIN, {}));
+        auto rem = V(b.emit_arith(Opcode::Mod, min_i64, q, {}, false, false, false));
+        auto zero = V(b.emit_integer(full_int, 0, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, rem, zero, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_checked_div_payload_into_min_rem_no_trap"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 14. Non-analyzable ops (such as OptUnwrap) perform no runtime range
+    //     check on their declared custom `IntRange`, so `compute_int_width_plan`
+    //     must initialize them to canonical storage bounds (`kFullI128` for
+    //     `TypeKind::Int`) rather than `ty_iv`. Unwrapping a checked `2^64`
+    //     payload in `Int<-2^63...10>` must stay `I128` and equal `2^64`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("opt_unwrap_preserves_unchecked_wide_payload"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 63), 10, IntStorage::Int);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        const auto* custom_ty = V(b.make_range_type(custom));
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, neg_2p32, neg_2p32, {}, true, false, false));
+        auto wrapped = V(b.emit_opt_wrap(p, {}));
+        auto unwrapped = V(b.emit_opt_unwrap(wrapped, custom_ty, {}));
+        auto widened = V(b.emit_integer_cast(full_int, unwrapped, {}));
+        auto expected = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, widened, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_opt_unwrap_preserves_unchecked_wide_payload"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+}
+
+TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {
+    using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    auto compile_source = [](const char* src, FrontendRirModule& out) -> bool {
+        auto tokens = lex(lit(src));
+        if (!tokens) return false;
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) return false;
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) return false;
+        auto mir = build_mir_heap(hir.value());
+        if (!mir) return false;
+        if (!lower_to_rir(mir.value(), out)) return false;
+        return rir::verify_module(out.module).ok;
+    };
+
+    // 1. Two persistent `int` locals proven to fit `i64` across `wait` must
+    //    each reserve 1 frame slot (compact_i64_slot == true) and preserve
+    //    INT64_MIN / INT64_MAX bit-exact across suspend/resume.
+    {
+        const char* source = R"rut(
+route GET "/compact-wait" {
+    let raw = parseInt64(req.query("x").or("-9223372036854775808")).or(i64(0))
+    let d = parseInt64(req.query("d").or("1")).or(i64(1))
+    let a: int = int(raw)
+    let b: int = 42
+    let chk = a / int(d)
+    wait(1000)
+    guard !chk.overflow else { return 500 }
+    guard a == int(raw) else { return 500 }
+    guard b == 42 else { return 500 }
+    if chk.value == a { return 200 } else { return 500 }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        REQUIRE(rir.module.func_count > 0);
+        const auto& fn = rir.module.functions[0];
+        i64 compact_store_slots[4]{};
+        range_int<0, 5> compact_store_count;
+        U32Index compact_load_count;
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& inst = blk.insts[ii.index()];
+                if (inst.op == rir::Opcode::CtxStoreSlotScalar && inst.compact_i64_slot) {
+                    range_int<0, 4> store_idx;
+                    if (store_idx.try_set(compact_store_count.value())) {
+                        store_idx.at(compact_store_slots) = inst.imm.i32_val;
+                    }
+                    REQUIRE(compact_store_count.try_set(
+                        (compact_store_count + range_constant<1>()).value()));
+                }
+                if (inst.op == rir::Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
+                    REQUIRE(compact_load_count.try_set(
+                        (compact_load_count + range_constant<1>()).value()));
+                }
+            }
+        }
+        // `a` and `b` are both compacted to 1 slot each, adjacent in the frame.
+        CHECK_EQ(compact_store_count.value(), 2);
+        CHECK(compact_load_count.value() >= 2);
+        CHECK_EQ(compact_store_slots[1], compact_store_slots[0] + 1);
+
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "load i64, ptr %frame.safe.ptr") != nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto run_wait = [&](Str req) -> u16 {
+            TestHandlerCtxFrame frame{};
+            HandlerCtx& ctx = frame.ctx;
+            ctx.state = 0;
+            ctx.handler_idx = 0;
+            const auto r0 = HandlerResult::unpack(handler(
+                nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+            CHECK(r0.action == HandlerAction::Yield);
+            CHECK_EQ(r0.next_state, 1u);
+            ctx.state = 1;
+            const auto r1 = HandlerResult::unpack(handler(
+                nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+            CHECK(r1.action == HandlerAction::ReturnStatus);
+            return r1.status_code;
+        };
+        CHECK_EQ(run_wait(lit_str(
+                     "GET /compact-wait?x=-9223372036854775808 HTTP/1.1\r\nHost: x\r\n\r\n")),
+                 200u);
+        CHECK_EQ(run_wait(lit_str(
+                     "GET /compact-wait?x=9223372036854775807 HTTP/1.1\r\nHost: x\r\n\r\n")),
+                 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 2. A persistent `int` local exceeding `i64` (`2^100`) must stay 2 slots
+    //    (compact_i64_slot == false), leaving a 2-slot gap before the next local,
+    //    and preserve its exact 128-bit value across suspend/resume.
+    {
+        const char* source = R"rut(
+route GET "/wide-wait" {
+    let d = parseInt64(req.query("d").or("1")).or(i64(1))
+    let big: int = 1267650600228229401496703205376
+    let after: int = 7
+    let chk = big / int(d)
+    wait(1000)
+    guard !chk.overflow else { return 500 }
+    guard big == 1267650600228229401496703205376 else { return 500 }
+    guard after == 7 else { return 500 }
+    if chk.value == big { return 200 } else { return 500 }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        REQUIRE(rir.module.func_count > 0);
+        const auto& fn = rir.module.functions[0];
+        i64 wide_big_slot = -1;
+        i64 compact_after_slot = -1;
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& inst = blk.insts[ii.index()];
+                if (inst.op != rir::Opcode::CtxStoreSlotScalar) continue;
+                const auto* ty = fn.values[inst.operands[0].id].type;
+                if (ty->kind != rir::TypeKind::Int) continue;
+                if (!inst.compact_i64_slot && wide_big_slot < 0) {
+                    wide_big_slot = inst.imm.i32_val;
+                } else if (inst.compact_i64_slot && compact_after_slot < 0) {
+                    compact_after_slot = inst.imm.i32_val;
+                }
+            }
+        }
+        CHECK(wide_big_slot >= kPersistentLocalSlotBase);
+        CHECK_EQ(compact_after_slot, wide_big_slot + 2);
+
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        TestHandlerCtxFrame frame{};
+        HandlerCtx& ctx = frame.ctx;
+        ctx.state = 0;
+        ctx.handler_idx = 0;
+        const auto req = lit_str("GET /wide-wait HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto r0 = HandlerResult::unpack(
+            handler(nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK(r0.action == HandlerAction::Yield);
+        CHECK_EQ(r0.next_state, 1u);
+        ctx.state = 1;
+        const auto r1 = HandlerResult::unpack(
+            handler(nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK(r1.action == HandlerAction::ReturnStatus);
+        CHECK_EQ(r1.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 3. Malformed RIR with inst_count > 0 and insts == nullptr must fail
+    //    codegen cleanly without crashing.
+    {
+        rir::Block blk{};
+        blk.inst_count = 1;
+        blk.insts = nullptr;
+        rir::Function fn{};
+        fn.block_count = 1;
+        fn.blocks = &blk;
+        rir::Module mod{};
+        mod.func_count = 1;
+        mod.functions = &fn;
+        const auto cg = jit::codegen(mod);
+        CHECK_FALSE(cg.ok);
+    }
+}

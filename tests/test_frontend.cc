@@ -955,13 +955,18 @@ TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
 }
 
 TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
-    constexpr i64 kBoolCounts[] = {11, 12};
-    for (const auto bool_count : kBoolCounts) {
+    // 1. i64-proven `wide: int` compacts to 1 slot (slot 8), allowing 12 extra
+    //    bool locals before overflowing the 24-slot handler frame.
+    constexpr i64 kCompactBoolCounts[] = {12, 13};
+    for (const auto bool_count : kCompactBoolCounts) {
         std::string source =
             "route GET \"/\" {\n"
             "let wide: int = int(parseInt(req.header(\"X-N\").or(\"0\")).or(0))\n"
             "let checked = wide / wide\n";
-        for (i64 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
+        bool more_bools = true;
+        for (range_int<0, 13> i; more_bools && i < bool_count;
+             more_bools = i.try_set((i + range_constant<1>()).value()))
+            source += "let b" + std::to_string(i.value()) + " = true\n";
         source += "wait(1)\nreturn 204\n}\n";
 
         auto tokens = lex(lit(source.c_str()));
@@ -991,10 +996,10 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
 
         FrontendRirModule rir{};
         const auto lowered = lower_to_rir(mir.value(), rir);
-        if (bool_count == 12) {
+        if (bool_count == 13) {
             REQUIRE_FALSE(lowered);
             CHECK(lowered.error().code == FrontendError::TooManyItems);
-            CHECK_EQ(lowered.error().span.line, 15u);
+            CHECK_EQ(lowered.error().span.line, 16u);
             CHECK_EQ(lowered.error().span.col, 1u);
             CHECK(lowered.error().detail.eq(lit_str("timer wait locals exceed the handler frame")));
             rir.destroy();
@@ -1003,10 +1008,16 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
         REQUIRE(lowered);
         CHECK(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
+        using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
         bool seen[kMaxJitHandlerSlots]{};
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-                const auto& instruction = fn.blocks[bi].insts[ii];
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& instruction = blk.insts[ii.index()];
                 if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
                 range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
                 REQUIRE(slot.try_set(instruction.imm.i32_val));
@@ -1015,8 +1026,82 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
                 REQUIRE_LT(value.id, fn.value_count);
                 const auto* type = fn.values[value.id].type;
                 REQUIRE(type != nullptr);
+                if (slot == 8) {
+                    CHECK(type->kind == rir::TypeKind::Int);
+                    CHECK(instruction.compact_i64_slot);
+                } else if (slot == 9) {
+                    CHECK(type->kind == rir::TypeKind::Int);
+                    CHECK_FALSE(instruction.compact_i64_slot);
+                } else {
+                    CHECK_GE(slot.value(), 11);
+                    CHECK(type->kind == rir::TypeKind::Bool);
+                }
+                slot.at(seen) = true;
+            }
+        }
+        CHECK(seen[8]);
+        CHECK(seen[9]);
+        CHECK_FALSE(seen[10]);
+        checked_index_range<kMaxJitHandlerSlots> slots;
+        REQUIRE(decltype(slots)::try_make(kMaxJitHandlerSlots, &slots));
+        for (const auto slot : slots)
+            if (slot >= 11) CHECK(slot.at(seen));
+        rir.destroy();
+    }
+
+    // 2. Truly 128-bit `wide: int` (`2^100`) keeps 2 slots (8..9), so 11 bool
+    //    locals fit and 12 overflow.
+    constexpr i64 kWideBoolCounts[] = {11, 12};
+    for (const auto bool_count : kWideBoolCounts) {
+        std::string source =
+            "route GET \"/\" {\n"
+            "let wide: int = 1267650600228229401496703205376\n"
+            "let checked = wide / wide\n";
+        bool more_bools = true;
+        for (range_int<0, 12> i; more_bools && i < bool_count;
+             more_bools = i.try_set((i + range_constant<1>()).value()))
+            source += "let b" + std::to_string(i.value()) + " = true\n";
+        source += "wait(1)\nreturn 204\n}\n";
+
+        auto tokens = lex(lit(source.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        const auto lowered = lower_to_rir(mir.value(), rir);
+        if (bool_count == 12) {
+            REQUIRE_FALSE(lowered);
+            CHECK(lowered.error().code == FrontendError::TooManyItems);
+            CHECK(lowered.error().detail.eq(lit_str("timer wait locals exceed the handler frame")));
+            rir.destroy();
+            continue;
+        }
+        REQUIRE(lowered);
+        CHECK(rir::verify_module(rir.module).ok);
+        const auto& fn = rir.module.functions[0];
+        using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        bool seen[kMaxJitHandlerSlots]{};
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& instruction = blk.insts[ii.index()];
+                if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
+                range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
+                REQUIRE(slot.try_set(instruction.imm.i32_val));
+                const auto value = instruction.operand(0);
+                const auto* type = fn.values[value.id].type;
+                REQUIRE(type != nullptr);
                 if (slot == 8 || slot == 10) {
                     CHECK(type->kind == rir::TypeKind::Int);
+                    CHECK_FALSE(instruction.compact_i64_slot);
                 } else {
                     CHECK_GE(slot.value(), 12);
                     CHECK(type->kind == rir::TypeKind::Bool);
@@ -1028,10 +1113,6 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
         CHECK_FALSE(seen[9]);
         CHECK(seen[10]);
         CHECK_FALSE(seen[11]);
-        checked_index_range<kMaxJitHandlerSlots> slots;
-        REQUIRE(decltype(slots)::try_make(kMaxJitHandlerSlots, &slots));
-        for (const auto slot : slots)
-            if (slot >= 12) CHECK(slot.at(seen));
         rir.destroy();
     }
 }

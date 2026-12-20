@@ -992,6 +992,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::CtxLoadSlotI32:
             buf.put(' ');
             buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
+            if (inst.op == Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
+                buf.put_cstr(" [i64]");
+            }
             break;
         case Opcode::ReqRemoteAddr:
         case Opcode::ReqContentLength:
@@ -1058,6 +1061,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
             buf.put_cstr(", ");
             print_value_ref(buf, inst.operands[0]);
+            if (inst.op == Opcode::CtxStoreSlotScalar && inst.compact_i64_slot) {
+                buf.put_cstr(" [i64]");
+            }
             break;
         case Opcode::StrPredicate:
             buf.put(' ');

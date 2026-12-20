@@ -886,19 +886,25 @@ struct Builder {
         return TRY(emit(Opcode::CtxSlotCount, ty, loc)).vid;
     }
 
-    Result<ValueId> emit_ctx_load_scalar(u32 slot, TypeKind kind, SourceLoc loc = {}) {
-        if (!persistent_scalar_fits(slot, kind)) return err(RirError::InvalidState);
+    [[nodiscard]] Result<ValueId> emit_ctx_load_scalar(i64 slot,
+                                                       TypeKind kind,
+                                                       SourceLoc loc = {},
+                                                       bool compact_i64_slot = false) {
+        if (!persistent_scalar_fits(slot, kind, compact_i64_slot))
+            return err(RirError::InvalidState);
         range_int<0, kMaxJitHandlerSlots> checked_slot;
         if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(kind));
         auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, ty, loc));
         inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
+        inst->compact_i64_slot = compact_i64_slot;
         return value;
     }
 
     [[nodiscard]] Result<ValueId> emit_ctx_load_scalar(i64 slot,
                                                        const Type* ty,
-                                                       SourceLoc loc = {}) {
+                                                       SourceLoc loc = {},
+                                                       bool compact_i64_slot = false) {
         if (!ty) return err(RirError::InvalidState);
         if (ty->kind == TypeKind::Bool) {
             if (ty->has_int_range || ty->inner || ty->struct_def)
@@ -906,24 +912,30 @@ struct Builder {
         } else if (!valid_int_range_for_type(ty)) {
             return err(RirError::InvalidState);
         }
-        if (!persistent_scalar_fits(slot, ty->kind)) return err(RirError::InvalidState);
+        if (!persistent_scalar_fits(slot, ty->kind, compact_i64_slot))
+            return err(RirError::InvalidState);
         range_int<0, kMaxJitHandlerSlots> checked_slot;
         if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         const Type* canonical =
             ty->has_int_range ? TRY(make_range_type(ty->range)) : TRY(make_type(ty->kind));
         auto [inst, value] = TRY(emit(Opcode::CtxLoadSlotScalar, canonical, loc));
         inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
+        inst->compact_i64_slot = compact_i64_slot;
         return value;
     }
 
-    VoidResult emit_ctx_store_scalar(u32 slot, ValueId value, SourceLoc loc = {}) {
+    [[nodiscard]] VoidResult emit_ctx_store_scalar(i64 slot,
+                                                   ValueId value,
+                                                   SourceLoc loc = {},
+                                                   bool compact_i64_slot = false) {
         if (!valid_val(value) || !cur_func->values[value.id].type ||
-            !persistent_scalar_fits(slot, cur_func->values[value.id].type->kind))
+            !persistent_scalar_fits(slot, cur_func->values[value.id].type->kind, compact_i64_slot))
             return err(RirError::InvalidState);
         range_int<0, kMaxJitHandlerSlots> checked_slot;
         if (!checked_slot.try_set(slot)) return err(RirError::InvalidState);
         auto result = TRY(emit(Opcode::CtxStoreSlotScalar, nullptr, loc));
         result.inst->imm.i32_val = checked_slot.to<Instruction::Immediate::RirImmediateI32>();
+        result.inst->compact_i64_slot = compact_i64_slot;
         result.inst->operand_count = 1;
         result.inst->operands[0] = value;
         return {};
