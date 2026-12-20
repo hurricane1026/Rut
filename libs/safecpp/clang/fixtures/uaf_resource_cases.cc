@@ -22,6 +22,7 @@ struct SAFECPP_SLOT Cell {
     }
     SAFECPP_VIEW const char* inspect() const;
     const char* get(const Cell& source SAFECPP_VIEW) const;
+    SAFECPP_VIEW const Cell& self() const { return *this; }
 };
 
 struct SAFECPP_POOLED_OBJECT Session {
@@ -63,6 +64,62 @@ const char* wrong_source(const Cell& declared SAFECPP_VIEW, const Cell& other, b
     if (flag) value = read_cell(declared, &other);
     // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
     return value;
+}
+
+const Cell& direct_declared(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
+    return declared;
+}
+
+const Cell& direct_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
+    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
+    return actual;
+}
+
+const Cell* direct_pointer(const Cell* declared SAFECPP_VIEW, const Cell* actual) {
+    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
+    return actual;
+}
+
+const Cell* direct_declared_pointer(const Cell* declared SAFECPP_VIEW, const Cell* actual) {
+    return declared;
+}
+
+struct PointerHolder {
+    Cell* pointer;
+};
+
+const Cell* unrelated_pointer_field(const Cell& declared SAFECPP_VIEW,
+                                    const PointerHolder& holder) {
+    return holder.pointer;
+}
+
+struct Aggregate {
+    Cell cell;
+};
+
+const Cell& aggregate_actual(const Cell& declared SAFECPP_VIEW, const Aggregate& actual) {
+    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
+    return actual.cell;
+}
+
+const Cell& comma_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
+    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
+    return (static_cast<void>(declared), actual);
+}
+
+const Cell& assignment_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
+    const Cell* pointer = nullptr;
+    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
+    return *(pointer = &actual);
+}
+
+const Cell& cast_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
+    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
+    return static_cast<const Cell&>(actual);
+}
+
+const char* wrapped_declared(const Cell& declared SAFECPP_VIEW) {
+    return static_cast<const char*>(declared.inspect());
 }
 
 const char& wrong_field(const Cell& declared SAFECPP_VIEW, const Cell& other) {

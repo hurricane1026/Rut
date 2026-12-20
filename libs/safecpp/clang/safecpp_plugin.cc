@@ -7225,13 +7225,75 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return false;
     }
 
+    static bool by_value_member_chain(const Expr* expr, unsigned depth = 0) {
+        if (!expr || depth > 8) return false;
+        expr = strip_wrappers(expr);
+        if (const auto* unary = dyn_cast_or_null<UnaryOperator>(expr);
+            unary && (unary->getOpcode() == UO_Deref || unary->getOpcode() == UO_AddrOf))
+            return by_value_member_chain(unary->getSubExpr(), depth + 1);
+        const auto* member = dyn_cast_or_null<MemberExpr>(expr);
+        if (!member) return true;
+        const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
+        if (!field || field->getType()->isPointerType() || field->getType()->isReferenceType())
+            return false;
+        return by_value_member_chain(member->getBase(), depth + 1);
+    }
+
+    static std::set<OwnerKey> direct_resource_owner_keys(const Expr* expr,
+                                                         const CfgState& state,
+                                                         unsigned depth = 0) {
+        if (!expr || depth > 8) return {};
+        expr = strip_syntax_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<CastExpr>(expr))
+            return direct_resource_owner_keys(cast->getSubExpr(), state, depth + 1);
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<OwnerKey> keys =
+                direct_resource_owner_keys(cond->getTrueExpr(), state, depth + 1);
+            const std::set<OwnerKey> false_keys =
+                direct_resource_owner_keys(cond->getFalseExpr(), state, depth + 1);
+            keys.insert(false_keys.begin(), false_keys.end());
+            return keys;
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr);
+            uop && (uop->getOpcode() == UO_AddrOf || uop->getOpcode() == UO_Deref)) {
+            if (uop->getOpcode() == UO_AddrOf && uop->getSubExpr()->getType()->isPointerType())
+                return {};
+            return direct_resource_owner_keys(uop->getSubExpr(), state, depth + 1);
+        }
+        if (const auto* binary = dyn_cast<BinaryOperator>(expr)) {
+            if (binary->getOpcode() == BO_Comma)
+                return direct_resource_owner_keys(binary->getRHS(), state, depth + 1);
+            if (binary->getOpcode() == BO_Assign)
+                return direct_resource_owner_keys(binary->getLHS()->getType()->isPointerType()
+                                                      ? binary->getRHS()
+                                                      : binary->getLHS(),
+                                                  state,
+                                                  depth + 1);
+        }
+        if (const auto* member = dyn_cast<MemberExpr>(expr)) {
+            const auto* field = dyn_cast<FieldDecl>(member->getMemberDecl());
+            if (!field || field->getType()->isPointerType() ||
+                field->getType()->isReferenceType() || !is_tracked_owner_type(field->getType()) ||
+                !by_value_member_chain(member->getBase()))
+                return {};
+            return extract_owner_keys(expr, state);
+        }
+        if (!isa<DeclRefExpr>(expr) && !isa<CXXThisExpr>(expr)) return {};
+        if (!is_tracked_owner_type(expr->getType())) return {};
+        return extract_owner_keys(expr, state);
+    }
+
     // Use the same joined alias sets as the lifetime check. An empty set can
     // denote a null result or an unknown origin, so diagnose only known roots.
     void check_returned_view(const FunctionDecl* fn, const ReturnStmt* ret, const CfgState& state) {
         const auto* value = ret->getRetValue();
         if (!value) return;
-        for (const auto& key :
-             derive_owners_from_expr(value, state, fn->getReturnType()->isPointerType())) {
+        std::set<OwnerKey> owners =
+            derive_owners_from_expr(value, state, fn->getReturnType()->isPointerType());
+        const std::set<OwnerKey> direct = direct_resource_owner_keys(value, state);
+        owners.insert(direct.begin(), direct.end());
+        for (const auto& key : owners) {
             if (!key.valid) continue;
             const auto* param = dyn_cast_or_null<ParmVarDecl>(key.base);
             if (param && (param->getDeclContext() != fn || annotated(param, "safecpp.view")))

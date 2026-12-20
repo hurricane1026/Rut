@@ -73,6 +73,22 @@ char use(Cell& source) {
                                              arguments=['clang++', '-c', 'other.cc'])]))
         self.assertIn('unexpected CFG completion', self.run_cli(2, '-p', database))
 
+    def test_save_temps_flags_are_filtered(self):
+        build = self.root / 'save-temps-build'
+        build.mkdir()
+        intermediate = build / 'source file.ii'
+        intermediate.write_text('preserve intermediate')
+        entry = {'file': '../source file.cc', 'directory': str(build)}
+        for flag in ('-save-temps', '-save-temps=obj', '--save-temps', '--save-temps=obj',
+                     '-save-temps=cwd', '--save-temps=cwd'):
+            with self.subTest(flag=flag):
+                database = build / 'compile_commands.json'
+                database.write_text(json.dumps([
+                    dict(entry, arguments=['clang++', '-std=c++23', flag, '../source file.cc'])
+                ]))
+                self.run_cli(0, '-p', database)
+                self.assertEqual(intermediate.read_text(), 'preserve intermediate')
+
 
 if __name__ == '__main__':
     unittest.main(argv=sys.argv[:1])

@@ -55,7 +55,9 @@ def compile_flags(entry):
                     '--serialize-diagnostics'):
             if next(args, None) is None:
                 raise ValueError(f'missing argument for {flag}')
-        elif flag in ('-c', '-w', '-MD', '-MMD', '-MP', '-MG'):
+        elif flag in ('-c', '-w', '-MD', '-MMD', '-MP', '-MG', '-save-temps', '--save-temps',
+                      '-save-temps=obj', '--save-temps=obj', '-save-temps=cwd',
+                      '--save-temps=cwd'):
             continue
         elif not flag.startswith(('-MF', '-MT', '-MQ', '-MJ')):
             flags.append(flag)
