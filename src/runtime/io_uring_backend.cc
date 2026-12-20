@@ -36,7 +36,7 @@
 #endif
 
 #ifndef IORING_ASYNC_CANCEL_ALL
-#define IORING_ASYNC_CANCEL_ALL (1U << 0)
+#define IORING_ASYNC_CANCEL_ALL (1U << 0U)
 #endif
 
 namespace rut {
@@ -118,7 +118,7 @@ static bool response_deadline_copy_owner(const Connection& conn, u32 upstream_ep
 // name and the nop_flags alias of the shared per-op flags word (rw_flags); the
 // ABI is fixed, and support is probed at runtime.
 #ifndef IORING_NOP_INJECT_RESULT
-#define IORING_NOP_INJECT_RESULT (1U << 0)
+#define IORING_NOP_INJECT_RESULT (1U << 0U)
 #endif
 
 // Sentinel conn_id for timer events (same value as epoll backend)

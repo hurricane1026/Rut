@@ -12,7 +12,8 @@ consteval bool removal_preserves_timers() {
     constexpr u64 kDue[] = {1, 4, 2, 9, 4, 3, 8};
     constexpr u32 kCount = sizeof(kDue) / sizeof(kDue[0]);
     for (range_int<0, __int128_t{kCount} + 2> count; count <= kCount; ++count) {
-        for (range_int<0, (1ull << kCount) + 1u> mask; mask < (1u << count.to_u64()); ++mask) {
+        for (range_int<0, __int128_t{1ULL << kCount} + 1> mask; mask < (1u << count.to_u64());
+             ++mask) {
             Entry entries[kCount]{};
             u32 expected_survivors = 0;
             for (range_int<0, __int128_t{kCount} + 1> i; i < count.value(); ++i) {

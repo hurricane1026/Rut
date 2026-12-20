@@ -211,7 +211,7 @@ def main():
             check(compiler, root, overlay, "Response copy violates positive span contract", source=source)
             probe.unlink()
         for before, after in [
-            ("token.aux) << 56", "token.aux) << 55"),
+            ("token.aux}.to_u64() << 56u", "token.aux}.to_u64() << 55u"),
             ("token.episode = kInvalidUpstreamEventEpisode;", "token.episode = 0;"),
             ("case IoEventType::RelayWrite:\n            return true;",
              "case IoEventType::RelayWrite:\n            return type != IoEventType::RelayWrite;"),

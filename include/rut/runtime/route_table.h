@@ -1941,8 +1941,11 @@ private:
         range_int<0, 33> prefix;
         if (!prefix.try_set(prefix_len)) return false;
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
+        range_int<1, 0x100000001LL> host_limit;
         range_int<0, 0x100000000LL> host_mask;
-        if (!host_mask.try_set((u64{1} << shift.to_u64()) - 1u)) return false;
+        if (!host_limit.try_set(u64{1} << shift.to_u64()) ||
+            !host_mask.try_set((host_limit - range_constant<1>()).value()))
+            return false;
         *mask = prefix == 0 ? 0u : ~host_mask.to<IPv4AddressBits>();
         return true;
     }

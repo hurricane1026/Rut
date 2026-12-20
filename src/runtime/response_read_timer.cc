@@ -94,7 +94,11 @@ static_assert(timer_ownership_conserved(),
 // second completion in either order and a replay after both have arrived.
 [[nodiscard]] consteval bool timer_batch_observation_contract() {
     constexpr u32 kGeneration = 7;
-    constexpr decltype(kGeneration) kIncoming[] = {0, kGeneration, kGeneration + (1u << 16u)};
+    constexpr decltype(IoEvent::non_upstream_generation) kIncoming[] = {
+        0,
+        kGeneration,
+        (range_constant<kGeneration>() + range_constant<(1u << 16u)>())
+            .to<decltype(IoEvent::non_upstream_generation)>()};
     for (unsigned prior = 0; prior < 4; ++prior) {
         for (unsigned kind = 1; kind <= 2; ++kind) {
             for (const u32 kId : kIncoming) {

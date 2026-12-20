@@ -35,7 +35,7 @@ def check_manifest() -> None:
         "include/rut/runtime/epoll_event_loop.h": ("schedule_yield_timer", "drain_yield_heap", "c.handler_gen != entry.handler_gen"),
         "include/rut/runtime/iouring_event_loop.h": ("schedule_yield_timer",
                                                      "const bool matching_generation =",
-                                                     "(range_int{ev.result} + range_constant<1LL << 32>()).value()",
+                                                     "(range_int{ev.result} + range_constant<u64{1} << 32u>()).value()",
                                                      "range_int{c.yield_timer_gen}.value()"),
         "src/runtime/timer_wheel.cc": ("slots[slot_after(seconds)]", "c->timer_node.detach()"),
         "tests/test_timer_model.cc": ("bounded_wheel_sequences", "heap_matches_deadline_oracle",

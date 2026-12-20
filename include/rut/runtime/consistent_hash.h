@@ -77,7 +77,9 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     Wide x = wide_hash << leading_zeros.to_u64();
     u64 fraction = 0;
     // Visit each fractional bit exactly once, from most to least significant.
-    for (u64 bit = u64{1} << (kFractionBits - 1u); bit != 0; bit >>= 1u) {
+    for (u64 bit = u64{1} << (range_constant<kFractionBits>() - range_constant<1>()).to_u64();
+         bit != 0;
+         bit >>= 1u) {
         if (x >= (Wide{1} << 64u)) return {};
         const u64 hi_bits = (x >> 32u) & 0xffffffffu;
         const u64 lo_bits = x & 0xffffffffu;
