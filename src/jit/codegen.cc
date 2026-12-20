@@ -1586,11 +1586,15 @@ static void compute_int_width_plan(const rir::Function& fn,
                 v.def_inst < fn.blocks[v.def_block.id].inst_count) {
                 const auto& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
                 if (range_int{inst.result.id}.value() == vi.value() &&
-                    inst.op == rir::Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
-                    const IntInterval compact_iv{INT64_MIN, INT64_MAX, true};
-                    raw_intervals[vi.index()] = compact_iv;
-                    const auto narrowed = interval_intersect(compact_iv, ty_iv);
-                    def_intervals[vi.index()] = narrowed.known ? narrowed : compact_iv;
+                    inst.op == rir::Opcode::CtxLoadSlotScalar) {
+                    const IntInterval storage_iv =
+                        inst.compact_i64_slot ? IntInterval{INT64_MIN, INT64_MAX, true}
+                                              : ((v.type && integer_bits(v.type->kind) > 0)
+                                                     ? interval_from_range(canonical_int_range(
+                                                           int_storage_from_kind(v.type->kind)))
+                                                     : ty_iv);
+                    raw_intervals[vi.index()] = storage_iv;
+                    def_intervals[vi.index()] = storage_iv;
                     pinned[vi.index()] = 1;
                     continue;
                 }
@@ -1646,6 +1650,14 @@ static void compute_int_width_plan(const rir::Function& fn,
                                 out.post.hi = dst_range.max.value();
                             }
                             if (out.post.lo > out.post.hi) out.post = out.raw;
+                        }
+                    }
+                    if (to_type && to_type->kind != rir::TypeKind::Int &&
+                        integer_bits(to_type->kind) > 0) {
+                        const auto dst_storage_iv = interval_from_range(
+                            canonical_int_range(int_storage_from_kind(to_type->kind)));
+                        if (out.post.lo < dst_storage_iv.lo || out.post.hi > dst_storage_iv.hi) {
+                            out.post = dst_storage_iv;
                         }
                     }
                     return out;
@@ -1721,7 +1733,12 @@ static void compute_int_width_plan(const rir::Function& fn,
                 if (field_src != rir::kNoValue && field_src.id < fn.value_count) {
                     return {raw_intervals[field_src.id], def_intervals[field_src.id]};
                 }
-                return {ty_iv, ty_iv};
+                const auto* field_ty = fn.values[id].type;
+                const IntInterval storage_iv = (field_ty && integer_bits(field_ty->kind) > 0)
+                                                   ? interval_from_range(canonical_int_range(
+                                                         int_storage_from_kind(field_ty->kind)))
+                                                   : ty_iv;
+                return {storage_iv, storage_iv};
             }
             case rir::Opcode::Select:
                 if (inst.operand_count == 3 && inst.operands[1].id < fn.value_count &&

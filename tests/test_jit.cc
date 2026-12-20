@@ -41176,6 +41176,107 @@ route GET "/selfdep" {
         CHECK_EQ(res.status_code, 200u);
         engine.shutdown();
     }
+
+    // 11. CtxLoadSlotScalar performs no runtime range check, so loading a
+    //     2-slot `Int<-2^63...10>` holding an unguarded checked `2^64` payload
+    //     must use the canonical `kFullI128` storage interval instead of the
+    //     declared `IntRange` (otherwise `I64` selection truncates `2^64`).
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(
+            lit("persistent_load_preserves_unchecked_wide_payload"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 63), 10, IntStorage::Int);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        const auto* custom_ty = V(b.make_range_type(custom));
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, neg_2p32, neg_2p32, {}, true, false, false));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, p, {}, false));
+        auto loaded = V(b.emit_ctx_load_scalar(kPersistentLocalSlotBase, custom_ty, {}, false));
+        auto widened = V(b.emit_integer_cast(full_int, loaded, {}));
+        auto expected = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, widened, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_persistent_load_preserves_unchecked_wide_payload"));
+        REQUIRE(handler != nullptr);
+        TestHandlerCtxFrame frame{};
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       &frame.ctx,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 12. IntegerCast to a fixed-width type truncates out-of-range checked
+    //     payloads on the subset fast path. Casting `2^64` in `Int<-2^63...10>`
+    //     to `i64` produces `0`, so widening back to `Int` and subtracting
+    //     `2^64` must select `I128` and yield `-2^64` rather than truncating
+    //     to `0`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("integer_cast_models_fixed_width_truncation"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 63), 10, IntStorage::Int);
+        const IntRange i64_range = canonical_int_range(IntStorage::I64);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, neg_2p32, neg_2p32, {}, true, false, false));
+        auto narrow = V(b.emit_integer_cast(i64_range, p, {}));
+        auto widened = V(b.emit_integer_cast(full_int, narrow, {}));
+        auto bias = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto diff = V(b.emit_arith(Opcode::Sub, widened, bias, {}, false, false, false));
+        auto expected = V(b.emit_integer(full_int, -(__int128{1} << 64), {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, diff, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_integer_cast_models_fixed_width_truncation"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
 }
 
 TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {
