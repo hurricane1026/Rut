@@ -117,13 +117,17 @@ static void erase_response_field(decltype(HirExpr::field_inits)& fields, i64 fir
         *out = expr.str_value;
         return true;
     }
-    if (expr.kind != AstExprKind::VariantCase || expr.args.len != 0) return false;
+    if (expr.kind != AstExprKind::VariantCase || expr.lhs != nullptr || expr.args.len != 0)
+        return false;
     return resolve_http_response_header_case(expr.str_value, out);
 }
 
 // Resolve a typed Content-Type MIME dot-enum (.json, .text, .html, ...).
 [[nodiscard]] static bool resolve_typed_content_type_value(const AstExpr& expr, Str* out) noexcept {
-    if (!out || expr.kind != AstExprKind::VariantCase || expr.args.len != 0) return false;
+    if (!out || expr.kind != AstExprKind::VariantCase || expr.lhs != nullptr ||
+        expr.args.len != 0) {
+        return false;
+    }
     return resolve_http_content_type_case(expr.str_value, out);
 }
 
@@ -33713,7 +33717,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                 value.span = stmt.expr.args[1]->span;
                                 value.str_value = typed_mime;
                             } else {
-                                const u32 guard_count = route.guards.len;
+                                const auto guard_count = checked_guard_count(route.guards.len);
                                 auto analyzed = analyze_expr(*stmt.expr.args[1],
                                                              &route,
                                                              mod,
@@ -33721,7 +33725,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                                              route.locals.len,
                                                              nullptr);
                                 if (!analyzed) return core::make_unexpected(analyzed.error());
-                                if (route.guards.len != guard_count)
+                                if (checked_guard_count(route.guards.len) != guard_count.value())
                                     return frontend_error(
                                         FrontendError::UnsupportedSyntax,
                                         stmt.expr.args[1]->span,

@@ -470,7 +470,7 @@ route GET "/mixed-compat" {
     return response(200, body: "ok", headers: {"Content-Type": .html, "X-Custom": "1"})
 }
 )";
-    auto tokens = lex(Str(kSource, static_cast<i64>(strlen(kSource))));
+    auto tokens = lex(Str(kSource, to_i64_extent(strlen(kSource))));
     REQUIRE(tokens.has_value());
     auto ast = parse_file(tokens.value());
     REQUIRE(ast.has_value());
@@ -543,7 +543,7 @@ route GET "/mixed-compat" {
         "\"content-type\": \"text/plain\"}) }\n",
     };
     for (const char* src : kBadParseCases) {
-        auto t = lex(Str(src, static_cast<i64>(strlen(src))));
+        auto t = lex(Str(src, to_i64_extent(strlen(src))));
         REQUIRE(t.has_value());
         auto a = parse_file(t.value());
         REQUIRE(!a.has_value());
@@ -560,9 +560,15 @@ route GET "/mixed-compat" {
         // unknown MIME dot-enum
         "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n r.set(.contentType, .bogus)\n "
         "return r\n}\n",
+        // associated-value payload on Content-Type MIME dot-enum
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n "
+        "r.set(.contentType, .json(undefinedName))\n return r\n}\n",
+        // associated-value payload on header dot-enum
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n "
+        "r.remove(.server(undefinedName))\n return r\n}\n",
     };
     for (const char* src : kBadAnalyzeCases) {
-        auto t = lex(Str(src, static_cast<i64>(strlen(src))));
+        auto t = lex(Str(src, to_i64_extent(strlen(src))));
         REQUIRE(t.has_value());
         auto a = parse_file(t.value());
         REQUIRE(a.has_value());
