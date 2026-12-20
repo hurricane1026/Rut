@@ -6381,7 +6381,7 @@ struct Parser {
                             if (bit == 0 || (list_mask & bit) != 0)
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax, deco.span, kDetail);
-                            list_mask = static_cast<u8>(list_mask | bit);
+                            list_mask |= bit;
                             if (cur().type == TokenType::Comma) {
                                 advance();
                                 if (cur().type == TokenType::RBracket)
