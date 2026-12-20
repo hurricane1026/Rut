@@ -959,7 +959,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
             -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_flight_ledger_compile_fail.cmake)
-    set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" TIMEOUT 60)
+    # The compiler runs once per ownership probe. Linux adds io_uring cases.
+    set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" TIMEOUT 120)
 endif()
 
 add_executable(test_expected test_expected.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
