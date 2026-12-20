@@ -103,8 +103,8 @@ inline bool forward_target_transform_spec_valid(const ForwardTargetTransformSpec
                 range_constant<kMaxForwardTargetTransformPrefixLen>().value() ||
             !forward_target_valid(spec.strip_prefix) || !forward_target_valid(spec.replace_prefix))
             return false;
-        if (__builtin_memchr(spec.strip_prefix.ptr, '?', spec.strip_prefix.len.to_u64()))
-            return false;
+        const Str prefix = spec.strip_prefix;
+        if (__builtin_memchr(prefix.ptr, '?', prefix.len.to_u64())) return false;
         if (spec.mode == ForwardTargetTransformMode::NormalizedPrefix) {
             char normalized[kMaxForwardTargetTransformPrefixLen];
             i64 length = 0;

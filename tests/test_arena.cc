@@ -1720,7 +1720,7 @@ TEST(response_body_chain, consume_rejects_invalid_current_node_accounting_withou
     const u8 suffix[] = {7, 8, 9};
     REQUIRE(chain.append(pool, prefix, sizeof(prefix)));
     REQUIRE(chain.append(pool, suffix, sizeof(suffix)));
-    auto* const head = chain.head;
+    auto* const head = chain.head.get();
     auto* const tail = chain.tail;
     REQUIRE_NE(head, tail);
     const auto valid_size = chain.size;
@@ -1813,7 +1813,7 @@ TEST(response_body_chain, append_rejects_invalid_sizes_without_mutation) {
     ResponseBodyChain chain;
     const u8 byte = 0x5a;
     REQUIRE(chain.append(pool, &byte, 1));
-    auto* const head = chain.head;
+    auto* const head = chain.head.get();
     auto* const tail = chain.tail;
     const auto available = pool.available();
     auto* const owner = chain.owner;
@@ -1858,7 +1858,7 @@ TEST(response_body_chain, append_exact_remaining_and_one_over_is_atomic) {
     ResponseBodyChain chain;
     REQUIRE(chain.append(pool, body, ResponseBodyChain::kMaxBody - 1));
     REQUIRE(chain.append(pool, body, 1));
-    auto* const head = chain.head;
+    auto* const head = chain.head.get();
     auto* const tail = chain.tail;
     const auto available = pool.available();
     CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);

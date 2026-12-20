@@ -3502,11 +3502,11 @@ static void unregister_regex_handle(const RegexHandle* handle) {
     for (LiveRegexCount cursor; cursor < count.value();) {
         range_int<0, UINT32_MAX> slot;
         if (!slot.try_set(cursor.value())) break;
-        auto& entry = g_regex_live_handles[slot.index()];
+        auto& entry = g_regex_live_handles.data()[slot.index()];
         if (entry.handle == handle && entry.generation == handle->generation) {
             const auto last = count.max(range_constant<1>()) - range_constant<1>();
             g_regex_live_count = last.to<decltype(g_regex_live_count)>();
-            if (slot != last.value()) entry = g_regex_live_handles[last.index()];
+            if (slot != last.value()) entry = g_regex_live_handles.data()[last.index()];
             break;
         }
         if (!cursor.try_set_at_most(slot + range_constant<1>(), count)) break;

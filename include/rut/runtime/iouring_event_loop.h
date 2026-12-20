@@ -2147,8 +2147,8 @@ public:
         unsigned recv_len = 0;
         if (len == 0 || !bounded_len.to(&recv_len)) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
-        auto submission =
-            backend.submit_upstream_recv(c, IoUringBackend::UpstreamRecvMode::Direct, recv_len, dst);
+        auto submission = backend.submit_upstream_recv(
+            c, IoUringBackend::UpstreamRecvMode::Direct, recv_len, dst);
         if (!submission) return false;
         submission.record(c);
         c.chain_direct_recv_owner = {View::Borrowed::from(dst, len), c.upstream_episode, true};
@@ -4192,8 +4192,8 @@ public:
                 const auto sent = bounded_remainder<__int128_t{UINT32_MAX} + 1>(
                     range_int{n}.max(range_constant<0>()).to_u64());
                 if (sent == len) TelemetryCounter<u64>::increment(&study_direct_body_full);
-                auto submission =
-                    backend.submit_send(c, buf, len, generation, extra_flags != 0, vector, sent.to<decltype(len)>());
+                auto submission = backend.submit_send(
+                    c, buf, len, generation, extra_flags != 0, vector, sent.to<decltype(len)>());
                 if (!submission) return false;
                 submission.record(c);
                 return true;
@@ -4543,7 +4543,8 @@ public:
                     const auto tag = bounded_remainder<256>(user_data).value();
                     constexpr i64 unknown =
                         sizeof(study_yield_types) / sizeof(study_yield_types[0]) - 1;
-                    TelemetryCounter<u64>::increment(&study_yield_types[tag < unknown ? tag : unknown]);
+                    TelemetryCounter<u64>::increment(
+                        &study_yield_types[tag < unknown ? tag : unknown]);
                     return true;
                 }
                 const Connection& c = conns[token.conn_id];
@@ -8099,7 +8100,8 @@ public:
             c.local_body_base.valid() && c.local_body_cursor.data() >= c.local_body_base.data() &&
             body_offset.try_set(c.local_body_cursor.data() - c.local_body_base.data()) &&
             range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
-        return send.type == IoEventType::Send && send.fd == c.fd && send.generation == c.response_read_deadline_send_generation &&
+        return send.type == IoEventType::Send && send.fd == c.fd &&
+               send.generation == c.response_read_deadline_send_generation &&
                (memory_send || file_send) && remaining >= send.offset &&
                send.remaining == (remaining - range_int{send.offset})
                                      .max(range_constant<0>())
@@ -8110,7 +8112,10 @@ public:
     [[nodiscard]] IoUringBackend::SubmissionCount health_probe_issue_budget() const {
         constexpr IoUringBackend::SubmissionCount reserve = 16;
         const auto available = backend.sq_available();
-        return available > reserve ? wrapping_sub(available, reserve) : 0;
+        return available > reserve ? (range_int{available} - range_int{reserve})
+                                         .max(range_constant<0>())
+                                         .to<IoUringBackend::SubmissionCount>()
+                                   : 0;
     }
 
     void free_health_probe(Connection& c) {
@@ -8243,23 +8248,23 @@ public:
                 !c.relay_owner.read_cancel_retry &&
                 !submit_relay_cancel(c, IoEventType::RelayRead)) {
                 RelayCancelRetryCount next_retry_count;
-                    if (!next_retry_count.try_set(relay_cancel_retry_count) ||
-                        !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
-                        RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
-                    c.relay_owner.read_cancel_retry = true;
-                    relay_cancel_retry_count =
-                        next_retry_count.to<decltype(relay_cancel_retry_count)>();
+                if (!next_retry_count.try_set(relay_cancel_retry_count) ||
+                    !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                    RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
+                c.relay_owner.read_cancel_retry = true;
+                relay_cancel_retry_count =
+                    next_retry_count.to<decltype(relay_cancel_retry_count)>();
             }
             if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned &&
                 !c.relay_owner.write_cancel_retry &&
                 !submit_relay_cancel(c, IoEventType::RelayWrite)) {
                 RelayCancelRetryCount next_retry_count;
-                    if (!next_retry_count.try_set(relay_cancel_retry_count) ||
-                        !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
-                        RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
-                    c.relay_owner.write_cancel_retry = true;
-                    relay_cancel_retry_count =
-                        next_retry_count.to<decltype(relay_cancel_retry_count)>();
+                if (!next_retry_count.try_set(relay_cancel_retry_count) ||
+                    !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                    RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
+                c.relay_owner.write_cancel_retry = true;
+                relay_cancel_retry_count =
+                    next_retry_count.to<decltype(relay_cancel_retry_count)>();
             }
             // A synchronous relay failure can leave the logical owner active
             // after both readiness targets have already retired.  There will

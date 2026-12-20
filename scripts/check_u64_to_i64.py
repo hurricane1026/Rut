@@ -1193,7 +1193,7 @@ def main():
             if path.is_relative_to(ROOT / 'examples'):
                 flags = ('-std=c17' if path.suffix == '.c' else '-std=c++23', '-Iinclude')
             elif path.parent == ROOT / 'scripts/clang':
-                flags = ('-std=c++23', '-Iinclude')
+                flags = ('-std=c17' if path.suffix == '.c' else '-std=c++23', '-Iinclude')
                 if path.name in ('check_ring_iterator.cc', 'check_u64_to_i64.cc'):
                     flags = (*tool_flags, '-std=c++17')
                 elif path.name == 'native_size_range_cases.cc':

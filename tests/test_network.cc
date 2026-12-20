@@ -1205,7 +1205,7 @@ TEST(request_rewrite, exact_capacity_preserves_body_and_pipeline) {
         "POST /long HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nX: v\r\n\r\nabcGET /next";
     u8 bytes[sizeof(expected)]{};
     Connection conn{};
-    conn.bind_request_receive_buffer(bytes, sizeof(expected) - 1);
+    bind_test_receive_buffer(conn, bytes, sizeof(expected) - 1);
     REQUIRE_EQ(conn.recv_buf.write(original, sizeof(original) - 1), sizeof(original) - 1);
     conn.req_initial_send_len = sizeof(original) - sizeof("GET /next");
     conn.req_header_end = sizeof(original) - sizeof("abcGET /next");
@@ -1235,7 +1235,7 @@ TEST(request_rewrite, invalid_boundaries_and_borrowed_path_leave_bytes_unchanged
     constexpr char request[] = "GET /original HTTP/1.1\r\nHost: x\r\n\r\n";
     Connection conn{};
     u8 bytes[128]{};
-    conn.bind_request_receive_buffer(bytes, sizeof(bytes));
+    bind_test_receive_buffer(conn, bytes, sizeof(bytes));
     REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
     conn.req_header_end = conn.recv_buf.len();
     conn.req_initial_send_len = conn.recv_buf.len();
@@ -1258,7 +1258,7 @@ TEST(request_rewrite, invalid_boundaries_and_borrowed_path_leave_bytes_unchanged
 TEST(request_rewrite, last_override_slot_and_excess_count) {
     Connection conn{};
     u8 bytes[256]{};
-    conn.bind_request_receive_buffer(bytes, sizeof(bytes));
+    bind_test_receive_buffer(conn, bytes, sizeof(bytes));
     constexpr char request[] = "GET / HTTP/1.1\r\nHost: h\r\nX: old\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
     conn.req_header_end = conn.recv_buf.len();
@@ -5782,7 +5782,7 @@ TEST(request_policy, retained_exact_capacity_and_full_ipv4_authority) {
     Connection conn{};
     u8 recv[sizeof(expected)]{};
     u8 scratch[sizeof(expected)]{};
-    conn.bind_request_receive_buffer(recv, sizeof(expected) - 1);
+    bind_test_receive_buffer(conn, recv, sizeof(expected) - 1);
     conn.send_slice = SliceSlot::from_raw(scratch, sizeof(scratch));
     conn.send_buf.bind(scratch, sizeof(expected) - 2);
     REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
@@ -5816,7 +5816,7 @@ TEST(request_policy, last_header_and_default_port) {
     constexpr char field[] = "X: value\r\n";
     u8 recv[1024]{}, scratch[1024]{}, original[1024]{};
     Connection conn{};
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_slice = SliceSlot::from_raw(scratch, sizeof(scratch));
     conn.send_buf.bind(scratch, sizeof(scratch));
     REQUIRE_EQ(conn.recv_buf.write(prefix, sizeof(prefix) - 1), sizeof(prefix) - 1);
@@ -44192,15 +44192,15 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
     ScopedListenerTestFd peer(sockets[1]);
     ScopedListenerTestFd downstream(sockets[0]);
     conn->fd = downstream.fd;
-    conn->yield_timer_gen = UINT32_MAX - 2;
+    conn->yield_timer_gen = kHandlerTimerMax - 1;
 
     REQUIRE(loop->schedule_yield_timer(*conn, 60'000));
-    REQUIRE_EQ(conn->yield_timer_gen, UINT32_MAX - 1);
+    REQUIRE_EQ(conn->yield_timer_gen, kHandlerTimerMax);
     REQUIRE(conn->yield_timeout_armed);
     REQUIRE(conn->recv_armed);
     REQUIRE_EQ(conn->pending_ops, 2u);
     loop->disarm_yield_timer(*conn);
-    REQUIRE_EQ(conn->yield_timer_gen, UINT32_MAX);
+    REQUIRE_EQ(conn->yield_timer_gen, kHandlerTimerMax);
     CHECK_FALSE(conn->yield_timeout_armed);
     REQUIRE_EQ(conn->pending_ops, 2u);
 
@@ -44209,7 +44209,7 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
     const auto previous_pending = loop->backend.pending;
     CHECK_FALSE(loop->schedule_yield_timer(*conn, 64'000));
     REQUIRE(loop->schedule_yield_timer(*conn, 5));
-    CHECK_EQ(conn->yield_timer_gen, UINT32_MAX);
+    CHECK_EQ(conn->yield_timer_gen, kHandlerTimerMax);
     CHECK(conn->yield_armed);
     CHECK_FALSE(conn->yield_timeout_armed);
     CHECK_FALSE(conn->timer_node.empty());
@@ -44227,8 +44227,7 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
         for (i64 i = 0; i < count; ++i) {
             if (events[i].type != IoEventType::HandlerTimer) continue;
             CHECK_EQ(events[i].conn_id, conn->id);
-            // The generation UINT32_MAX - 1 has the signed completion value -2.
-            CHECK_EQ(events[i].result, -2);
+            CHECK_EQ(events[i].result, range_int{kHandlerTimerMax}.value());
             ++timer_completions;
             loop->dispatch(events[i]);
         }
@@ -44241,7 +44240,7 @@ TEST(iouring_yield_timer, exhaustion_keeps_cancelled_target_stale_and_allows_sho
     CHECK_FALSE(conn->timer_node.empty());
 
     loop->disarm_yield_timer(*conn);
-    CHECK_EQ(conn->yield_timer_gen, UINT32_MAX);
+    CHECK_EQ(conn->yield_timer_gen, kHandlerTimerMax);
     CHECK(conn->timer_node.empty());
     downstream.fd = -1;  // close_conn owns this fd from here.
     loop->close_conn(*conn);
@@ -86203,7 +86202,7 @@ TEST(request_body_overflow, iouring_connect_owner_requires_exact_bodyless_bounda
 TEST(request_body_overflow, partial_connect_matches_wide_declared_body_by_difference) {
     Connection conn{};
     u8 recv[32]{};
-    conn.bind_request_receive_buffer(recv, sizeof(recv));
+    bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.recv_buf.commit(sizeof(recv));
     conn.state = ConnState::Proxying;
     conn.upstream_connect_armed = true;

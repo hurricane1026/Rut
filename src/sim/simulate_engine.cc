@@ -1,9 +1,9 @@
 #include "rut/sim/simulate_engine.h"
 
+#include "core/placement_new.h"
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
-#include "core/placement_new.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"

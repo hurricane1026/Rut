@@ -848,7 +848,7 @@ static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
 
     auto* first = loop.alloc_conn();
     REQUIRE(first != nullptr);
-    CHECK(first->capture_buf == nullptr);
+    CHECK(loop.capture_slice(*first) == nullptr);
     first->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     REQUIRE_GE(first->fd, 0);
     const bool enabled = loop.set_capture(&ring);
@@ -860,24 +860,24 @@ static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
     REQUIRE_EQ(loop.capture_region_.size(), 3u);
     CaptureSlice* const slices[] = {base, base + 1, base + 2};
     REQUIRE_LT(first->id, 3u);
-    CHECK_EQ(first->capture_buf, slices[first->id]);
+    CHECK_EQ(loop.capture_slice(*first), slices[first->id]);
     auto* second = loop.alloc_conn();
     REQUIRE(second != nullptr);
     REQUIRE_LT(second->id, 3u);
     CHECK_NE(second->id, first->id);
-    CHECK_EQ(second->capture_buf, slices[second->id]);
-    auto* const second_capture = second->capture_buf;
+    CHECK_EQ(loop.capture_slice(*second), slices[second->id]);
+    auto* const second_capture = loop.capture_slice(*second);
     loop.free_conn(*second);
     CHECK(loop.set_capture(nullptr));
     auto* reused = loop.alloc_conn();
     REQUIRE(reused == second);
-    CHECK_EQ(reused->capture_buf, second_capture);
+    CHECK_EQ(loop.capture_slice(*reused), second_capture);
     auto* last = loop.alloc_conn();
     REQUIRE(last != nullptr);
     REQUIRE_LT(last->id, 3u);
     CHECK_NE(last->id, first->id);
     CHECK_NE(last->id, reused->id);
-    CHECK_EQ(last->capture_buf, slices[last->id]);
+    CHECK_EQ(loop.capture_slice(*last), slices[last->id]);
     CHECK(loop.set_capture(&ring));
     CHECK_EQ(loop.capture_region_.data(), base);
 

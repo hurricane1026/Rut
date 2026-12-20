@@ -152,9 +152,9 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
 }
 
 TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
-    Program zero(lit_str("(?:)"));
-    Program literal(lit_str("a"));
-    REQUIRE(zero.value && literal.value);
+    auto zero = capture_regex_compile(lit_str("(?:)"));
+    auto literal = capture_regex_compile(lit_str("a"));
+    REQUIRE(zero && literal);
     MatchArena memory;
     REQUIRE(memory.init(16));
     char subject63[63];
@@ -163,27 +163,26 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
     __builtin_memset(subject64, 'a', sizeof(subject64));
     Str output;
     REQUIRE_EQ(capture_regex_replace(
-                   zero.value, memory.arena, {subject63, sizeof(subject63)}, lit_str("X"), &output),
+                   *zero, memory.arena, {subject63, sizeof(subject63)}, lit_str("X"), &output),
                1);
     CHECK_EQ(output.len.value(), 127);
     for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], i % 2 == 0 ? 'X' : 'a');
     memory.arena.reset();
     CHECK_EQ(capture_regex_replace(
-                 zero.value, memory.arena, {subject64, sizeof(subject64)}, lit_str("X"), &output),
+                 *zero, memory.arena, {subject64, sizeof(subject64)}, lit_str("X"), &output),
              0);
     CHECK(output.ptr == nullptr);
     CHECK_EQ(memory.arena.space_used(), 0u);
     memory.arena.reset();
-    REQUIRE_EQ(
-        capture_regex_replace(
-            literal.value, memory.arena, {subject64, sizeof(subject64)}, lit_str("b"), &output),
-        1);
+    REQUIRE_EQ(capture_regex_replace(
+                   *literal, memory.arena, {subject64, sizeof(subject64)}, lit_str("b"), &output),
+               1);
     CHECK_EQ(output.len.value(), sizeof(subject64));
     for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
     memory.arena.reset();
     const Str empty_subject = lit_str("a");
     const u64 used_before_empty = memory.arena.space_used();
-    REQUIRE_EQ(capture_regex_replace(literal.value, memory.arena, empty_subject, {}, &output), 1);
+    REQUIRE_EQ(capture_regex_replace(*literal, memory.arena, empty_subject, {}, &output), 1);
     CHECK(output.ptr != nullptr);
     CHECK(output.ptr != empty_subject.ptr);
     CHECK_EQ(output.len.value(), 0u);
@@ -191,8 +190,8 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
 }
 
 TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segments) {
-    Program literal(lit_str("a"));
-    REQUIRE(literal.value);
+    auto literal = capture_regex_compile(lit_str("a"));
+    REQUIRE(literal);
     static char replacement[8192];
     __builtin_memset(replacement, 'R', sizeof(replacement));
     Str output;
@@ -203,7 +202,7 @@ TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segment
     REQUIRE(bulk_arena.init(&bulk_pool).has_value());
     REQUIRE(bulk_arena.alloc_bulk(16384) != nullptr);
     CHECK_EQ(bulk_arena.space_used(), 16384u);
-    REQUIRE_EQ(capture_regex_replace(literal.value,
+    REQUIRE_EQ(capture_regex_replace(*literal,
                                      bulk_arena,
                                      {two_a, sizeof(two_a)},
                                      {replacement, sizeof(replacement)},
@@ -213,7 +212,7 @@ TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segment
     for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
     CHECK_EQ(bulk_arena.space_used(), 32768u);
     char three[] = {'x', 'a', 'a'};
-    CHECK_EQ(capture_regex_replace(literal.value,
+    CHECK_EQ(capture_regex_replace(*literal,
                                    bulk_arena,
                                    {three, sizeof(three)},
                                    {replacement, sizeof(replacement)},
@@ -226,8 +225,8 @@ TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segment
 }
 
 TEST(regex_capture, replacement_late_shrink_is_checked_after_complete_scan) {
-    Program program(lit_str("a|b+"));
-    REQUIRE(program.value);
+    auto program = capture_regex_compile(lit_str("a|b+"));
+    REQUIRE(program);
     MatchArena memory;
     REQUIRE(memory.init(16));
     static char subject[8192];
@@ -237,7 +236,7 @@ TEST(regex_capture, replacement_late_shrink_is_checked_after_complete_scan) {
     __builtin_memset(subject + 2, 'b', sizeof(subject) - 2);
     __builtin_memset(replacement, 'R', sizeof(replacement));
     Str output;
-    REQUIRE_EQ(capture_regex_replace(program.value,
+    REQUIRE_EQ(capture_regex_replace(*program,
                                      memory.arena,
                                      {subject, sizeof(subject)},
                                      {replacement, sizeof(replacement)},
@@ -254,10 +253,10 @@ TEST(regex_capture, replacement_budget_rejects_empty_output_without_arena_space)
     REQUIRE(arena.init(&pool).has_value());
     for (i64 i = 0; i < 32; ++i) REQUIRE(arena.alloc(8192) != nullptr);
     CHECK_EQ(arena.space_used(), 262144u);
-    Program program(lit_str("a"));
-    REQUIRE(program.value);
+    auto program = capture_regex_compile(lit_str("a"));
+    REQUIRE(program);
     Str output;
-    CHECK_EQ(capture_regex_replace(program.value, arena, lit_str("a"), {}, &output), 0);
+    CHECK_EQ(capture_regex_replace(*program, arena, lit_str("a"), {}, &output), 0);
     CHECK(output.ptr == nullptr);
     CHECK_EQ(arena.space_used(), 262144u);
     arena.destroy();
@@ -265,15 +264,14 @@ TEST(regex_capture, replacement_budget_rejects_empty_output_without_arena_space)
 }
 
 TEST(regex_capture, replacement_pool_exhaustion_fails_before_output_publish) {
-    Program program(lit_str("a"));
-    REQUIRE(program.value);
+    auto program = capture_regex_compile(lit_str("a"));
+    REQUIRE(program);
     MatchArena memory;
     REQUIRE(memory.init(1));
     REQUIRE(memory.arena.alloc(memory.arena.current->remaining()) != nullptr);
     const u64 used = memory.arena.space_used();
     Str output;
-    CHECK_EQ(
-        capture_regex_replace(program.value, memory.arena, lit_str("a"), lit_str("b"), &output), 0);
+    CHECK_EQ(capture_regex_replace(*program, memory.arena, lit_str("a"), lit_str("b"), &output), 0);
     CHECK(output.ptr == nullptr);
     CHECK_EQ(memory.arena.space_used(), used);
 }

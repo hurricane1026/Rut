@@ -25,7 +25,8 @@ static void set_regex_compile_error(const char* msg) {
     }
     // `checked_length` proves this conversion and the seven-byte wrapper
     // addition remain within the fixed external regex input bound.
-    const size_t pattern_size = checked_length.to_u64();
+    constexpr auto kPrefix = range_constant<4>();
+    const auto suffix = checked_length + kPrefix;
     const auto kSize = checked_length + range_constant<7>();
     char local[1031];
     char* nul_pattern = local;

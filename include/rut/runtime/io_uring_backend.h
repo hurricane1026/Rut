@@ -653,8 +653,7 @@ public:
     template <typename EnterCallback>
     [[nodiscard]] bool test_flush_pending_nonblocking(EnterCallback&& enter_result) {
         return flush_pending_nonblocking_impl(
-            [&]()
-                -> core::Expected<decltype(io_uring_sqe::fd), Error> {
+            [&]() -> core::Expected<decltype(io_uring_sqe::fd), Error> {
                 const auto to_submit = pending;
                 const decltype(io_uring_sqe::fd) result = enter_result();
                 range_int<1, __int128_t{INT32_MAX} + 1> submitted;
@@ -677,7 +676,10 @@ public:
         const auto tail = __atomic_load_n(sq_tail, __ATOMIC_RELAXED);
         const IoUringPosition head{__atomic_load_n(sq_head, __ATOMIC_ACQUIRE)};
         const auto used = head.distance_to(tail);
-        return used < sq_ring_entries ? wrapping_sub(sq_ring_entries, used) : 0;
+        return used < sq_ring_entries ? (range_int{sq_ring_entries} - range_int{used})
+                                            .max(range_constant<0>())
+                                            .to<SubmissionCount>()
+                                      : 0;
     }
 
     [[nodiscard]] bool sq_has_room() const { return sq_available() != 0; }

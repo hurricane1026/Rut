@@ -585,8 +585,8 @@ namespace {
     u8* const kPayload = start + header_size.index();
     if (st.masked) ws_unmask(kPayload, payload.to_u64(), header.mask_key);
     i64 length = 0;
-    const auto kStatus = ws_deflate_payload(
-        *encoder, kPayload, payload.value(), scratch, scratch_capacity, &length);
+    const auto kStatus =
+        ws_deflate_payload(*encoder, kPayload, payload.value(), scratch, scratch_capacity, &length);
     if (kStatus == WsDeflateStatus::Error) return false;
     if (kStatus == WsDeflateStatus::Ok && length < payload.value()) {
         range_int<0, kWsMaxMessageCapacity + 1> physical_length;
@@ -1335,8 +1335,8 @@ WsClosingRead ws_read_closing(WsInspector& st,
         if (st.partial_data_frame) {
             header = st.partial_header;
         } else {
-            const ParseStatus kStatus = ws_parse_header(
-                p, input.available.value(), st.masked, &header, allow_compressed);
+            const ParseStatus kStatus =
+                ws_parse_header(p, input.available.value(), st.masked, &header, allow_compressed);
             if (kStatus == ParseStatus::Incomplete) return WsClosingRead::NeedMore;
             if (kStatus == ParseStatus::Error) return WsClosingRead::Error;
         }

@@ -99,9 +99,8 @@ Box impl Bounded {
         REQUIRE(tokens);
         auto ast = parse_file(tokens.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
-        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         if (source == matching)
             REQUIRE(hir);
         else
@@ -136,9 +135,8 @@ Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
         if (!tokens) return false;
         auto ast = parse_file(tokens.value());
         if (!ast) return false;
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
-        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         return hir.has_value();
     };
     CHECK(parses_and_analyzes(matching));
@@ -11103,7 +11101,6 @@ TEST(jit, runtime_error_code_field_from_mir) {
 
     auto mir = build_mir(*hir);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
 
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir.value(), rir);
@@ -11431,7 +11428,7 @@ TEST(jit, duplicate_regex_literal_reuses_original_symbol_after_codegen_growth) {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    CHECK_EQ(engine.regex_slot_count, 65u);
+    CHECK_EQ(engine.regex_slot_count(), 65u);
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_grown_regex_guard"));
     REQUIRE(handler);
     const struct {
@@ -11533,7 +11530,7 @@ TEST(jit, regex_non_string_globals_reject_and_release_prepared_slots) {
         // compile consumes module/context on every path. The preceding valid
         // pattern must also be released when the later global is rejected.
         CHECK(!engine.compile(module, context));
-        CHECK_EQ(engine.regex_slot_count, 0);
+        CHECK_EQ(engine.regex_slot_count(), 0);
         CHECK_EQ(engine.ctx_count, 0);
     }
     LLVMContextRef context = LLVMContextCreate();
@@ -11545,7 +11542,7 @@ TEST(jit, regex_non_string_globals_reject_and_release_prepared_slots) {
     auto database = LLVMAddGlobal(module, pointer, "__rut_regex_db_recovery");
     LLVMSetInitializer(database, LLVMConstNull(pointer));
     REQUIRE(engine.compile(module, context));
-    CHECK_EQ(engine.regex_slot_count, 1);
+    CHECK_EQ(engine.regex_slot_count(), 1);
     engine.shutdown();
 }
 

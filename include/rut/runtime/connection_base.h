@@ -2193,19 +2193,6 @@ struct ConnectionBase {
     // The proper fix is to not re-arm multishot recv on keep-alive.
     u32 pending_ops;
 
-    void record_submitted_op() {
-        const auto next = range_int{pending_ops} + range_constant<1>();
-        if (!next.to(&pending_ops))
-            RUT_TRAP("pending operation count overflow for connection %u", id);
-    }
-
-    void record_completed_op() {
-        range_int<1, __int128_t{UINT32_MAX} + 1> current;
-        if (!current.try_set(pending_ops))
-            RUT_TRAP("pending operation count underflow for connection %u", id);
-        pending_ops = (current - range_constant<1>()).to<decltype(pending_ops)>();
-    }
-
     // Recv/send buffers — backed by SlicePool slices (16KB each).
     // Slices are allocated in EventLoop::alloc_conn_impl() and freed in free_conn_impl().
     // Free connections hold nullptr; a live idle connection keeps its slices bound

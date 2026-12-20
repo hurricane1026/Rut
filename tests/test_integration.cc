@@ -8875,7 +8875,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     LoadError load_error{};
     char fixture_path[512]{};
     REQUIRE(create_test_mtls_source(fixture_path));
-    const bool loaded = load_rut_program(fixture_path, *program, load_error, jit::OptLevel::O0);
+    const bool loaded = load_rut_program(fixture_path, program, load_error, jit::OptLevel::O0);
     unlink(fixture_path);
     char load_message[512]{};
     if (!loaded) format_load_error(load_error, load_message, sizeof(load_message));
@@ -8888,7 +8888,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 port = get_port(lfd);
     REQUIRE(shard.init(0, lfd).has_value());
-    shard.route_config = PinnedConfigSlot::borrowed(&program->config);
+    shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     shard.active_config = shard.route_config;
     shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(shard.spawn(-1).has_value());
@@ -8938,7 +8938,8 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     static constexpr char kReplacementPin[] =
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     REQUIRE_EQ(setenv("MTLS_CLIENT_PIN", kReplacementPin, 1), 0);
-    auto replacement = std::make_unique<LoadedProgram>();
+    auto replacement = rut::make_mapped<LoadedProgram>();
+    REQUIRE(replacement);
     LoadError replacement_error{};
     char replacement_path[512]{};
     REQUIRE(create_test_mtls_source(replacement_path));
@@ -9008,7 +9009,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 ordinary_tls_port = get_port(lfd);
     REQUIRE(ordinary_tls_shard.init(0, lfd).has_value());
-    ordinary_tls_shard.route_config = PinnedConfigSlot::borrowed(&program->config);
+    ordinary_tls_shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     ordinary_tls_shard.active_config = ordinary_tls_shard.route_config;
     ordinary_tls_shard.loop->tls_server = tls_ctx.value().get();
     REQUIRE(ordinary_tls_shard.spawn(-1).has_value());
@@ -9047,7 +9048,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     REQUIRE(lfd >= 0);
     const u16 cleartext_port = get_port(lfd);
     REQUIRE(cleartext_shard.init(0, lfd).has_value());
-    cleartext_shard.route_config = PinnedConfigSlot::borrowed(&program->config);
+    cleartext_shard.route_config = PinnedConfigSlot::borrowed(&program.config);
     cleartext_shard.active_config = cleartext_shard.route_config;
     REQUIRE(cleartext_shard.spawn(-1).has_value());
     usleep(50000);
@@ -9072,7 +9073,7 @@ TEST(shard, mtls_pinned_identity_uses_verified_connection_certificate_on_keepali
     cleartext_shard.shutdown();
     close(lfd);
     replacement->destroy();
-    program->destroy();
+    program.destroy();
     unsetenv("MTLS_CLIENT_PIN");
     unsetenv("MTLS_CONSUMER_ID");
     unsetenv("MTLS_CREDENTIAL_ID");

@@ -8036,12 +8036,12 @@ namespace detail {
     uintptr_t buffer_end = 0, source_end = 0;
     return source.ptr &&
            raw_byte_span_address_end(
-               conn.recv_slice.data(),
+               conn.recv_buf.data(),
                range_int{conn.recv_buf.capacity()}.max(range_constant<0>()).to_u64(),
                &buffer_end) &&
            raw_byte_span_address_end(source.ptr, source.len.to_u64(), &source_end) &&
            (reinterpret_cast<uintptr_t>(source.ptr) >= buffer_end ||
-            source_end <= reinterpret_cast<uintptr_t>(conn.recv_slice.data()));
+            source_end <= reinterpret_cast<uintptr_t>(conn.recv_buf.data()));
 }
 
 // Replace [start, end) inside the request header. Move the entire remaining
@@ -8054,9 +8054,9 @@ namespace detail {
     const auto total = range_int{conn.recv_buf.len()};
     const auto header = range_int{conn.req_header_end};
     Http1BufferExtent initial;
-    if (!conn.recv_slice || start > end.value() || end > total.value() || header > total.value() ||
-        (header != 0 && end > header.value()) || !initial.try_set(conn.req_initial_send_len) ||
-        initial > total.value())
+    if (!conn.recv_buf.data() || start > end.value() || end > total.value() ||
+        header > total.value() || (header != 0 && end > header.value()) ||
+        !initial.try_set(conn.req_initial_send_len) || initial > total.value())
         return false;
 
     const auto delta = inserted - (end - start);
@@ -8071,8 +8071,8 @@ namespace detail {
         source_start.try_set_at_most(end, total - range_constant<1>())) {
         const auto tail = (total - source_start).max(range_constant<0>());
         const auto target_start = destination.min(range_constant<UINT32_MAX - 1>());
-        __builtin_memmove(conn.recv_slice.data() + target_start.index(),
-                          conn.recv_slice.data() + source_start.index(),
+        __builtin_memmove(conn.recv_buf.mutable_data() + target_start.index(),
+                          conn.recv_buf.mutable_data() + source_start.index(),
                           tail.to_u64());
     }
     conn.recv_buf.set_len(next_total.value());
@@ -8122,11 +8122,11 @@ struct RequestField {
 inline bool rewrite_request_line_path(Connection& conn) {
     if (!conn.req_path_overridden) return true;
     const Str path = conn.req_path_override;
-    if (!conn.recv_slice || !detail::request_edit_source_stable(conn, path) ||
+    if (!conn.recv_buf.data() || !detail::request_edit_source_stable(conn, path) ||
         !forward_target_valid(path))
         return false;
     const auto total = range_int{conn.recv_buf.len()};
-    auto* buf = conn.recv_slice.data();
+    auto* buf = conn.recv_buf.mutable_data();
     Http1BufferExtent pos;
     constexpr auto one = range_constant<1>();
     auto find_space = [&]() {
@@ -8180,7 +8180,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_header_override_overflow ||
         conn.req_header_override_count > Connection::kMaxReqHeaderOverrides)
         return false;
-    u8* buf = conn.recv_slice.data();
+    u8* buf = conn.recv_buf.mutable_data();
     const auto header = range_int{conn.req_header_end};
     if (!buf || header < 4 || header > conn.recv_buf.len()) return false;
     constexpr auto one = range_constant<1>();
@@ -8253,7 +8253,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
 // be failed. Same in-place mechanics as rewrite_request_line_path: the header sits in the
 // buffered request, so trailing bytes shift up and the forward length / header_end shrink.
 inline void strip_ws_extensions(Connection& conn) {
-    u8* buf = conn.recv_slice.data();
+    u8* buf = conn.recv_buf.mutable_data();
     if (buf == nullptr) return;
     constexpr auto name = lit_str("sec-websocket-extensions");
     Http1BufferExtent search;

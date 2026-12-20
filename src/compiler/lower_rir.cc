@@ -6508,7 +6508,7 @@ template <typename Predicate>
             u8 kind_list[MirFunction::kMaxWaits]{};
             u8 arm_mask_list[MirFunction::kMaxWaits]{};
             for (const auto slot : wait_slots) {
-                const auto& wait = slot.at(mir.functions[i].waits.data);
+                const auto& wait = mir.functions[i].waits.data[slot.index()];
                 slot.at(ms_list) = wait.kind == WaitKind::HttpRace ? 0 : wait.ms;
                 slot.at(kind_list) = wait.kind == WaitKind::HttpRace
                                          ? rir::kUnloweredHttpRaceYieldKind
@@ -7157,7 +7157,7 @@ template <typename Predicate>
                 const auto slot = pending.max(range_constant<1>()) - range_constant<1>();
                 pending = slot;
                 const auto bi = slot.at(stack);
-                const auto& term = bi.at(function.blocks.data).term;
+                const auto& term = function.blocks.data[bi.index()].term;
                 if (term.kind == MirTerminatorKind::Jump) {
                     if (!enqueue(term.then_block)) return true;
                 } else if (term.kind == MirTerminatorKind::LoopHeader) {
@@ -7203,7 +7203,7 @@ template <typename Predicate>
             }
             for (const auto bi : slots) {
                 if (!bi.at(error_reachable)) continue;
-                const auto& block = bi.at(function.blocks.data);
+                const auto& block = function.blocks.data[bi.index()];
                 for (u32 ei = 0; ei < block.effects.len; ei++) {
                     const u32 value_index = block.effects[ei].value_index;
                     if (value_index >= mir.functions[i].values.len) continue;
@@ -7255,7 +7255,7 @@ template <typename Predicate>
         }
         ErrorLocalSlots::count_type error_local_count;
         for (const auto slot : error_local_slots) {
-            if (local_needs_error_prelude(slot.at(mir.functions[i].locals.data)) &&
+            if (local_needs_error_prelude(mir.functions[i].locals.data[slot.index()]) &&
                 !error_local_count.try_set_at_most(error_local_count + range_constant<1>(),
                                                    error_local_slots.size())) {
                 out.destroy();
@@ -7505,9 +7505,9 @@ template <typename Predicate>
             block_ids[bi] = block.value();
         }
         for (const auto slot : wait_slots) {
-            if (slot.at(mir.functions[i].waits.data).kind != WaitKind::HttpRace) continue;
+            if (mir.functions[i].waits.data[slot.index()].kind != WaitKind::HttpRace) continue;
             const auto state = slot + range_constant<1>();
-            const auto continuation = state.at(mir.functions[i].resume_blocks);
+            const auto continuation = mir.functions[i].resume_blocks[state.index()];
             if (continuation >= mir.functions[i].blocks.len)
                 return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
             auto gate = b.create_block(fn.value(), lit("http.race.resume"));
@@ -7524,15 +7524,15 @@ template <typename Predicate>
         if (mir.functions[i].has_explicit_resume_blocks) {
             rir::BlockId resume_blocks[rir::Function::kMaxResumeBlocks]{};
             for (const auto state : resume_slots) {
-                const auto continuation = state.at(mir.functions[i].resume_blocks);
+                const auto continuation = mir.functions[i].resume_blocks[state.index()];
                 if (continuation >= mir.functions[i].blocks.len) {
                     out.destroy();
                     return frontend_error(FrontendError::UnsupportedSyntax, mir.functions[i].span);
                 }
                 const auto wait_slot = state.max(range_constant<1>()) - range_constant<1>();
                 state.at(resume_blocks) =
-                    state != 0 &&
-                            wait_slot.at(mir.functions[i].waits.data).kind == WaitKind::HttpRace
+                    state != 0 && mir.functions[i].waits.data[wait_slot.index()].kind ==
+                                      WaitKind::HttpRace
                         ? wait_slot.at(race_ctx.waits).resume_gate
                         : (persistent_frame_locals ? state.at(frame_gate)
                                                    : block_ids[continuation]);
@@ -7569,7 +7569,7 @@ template <typename Predicate>
                 auto enough =
                     b.emit_cmp(rir::Opcode::CmpGe, count.value(), required.value(), location);
                 if (!enough || !b.emit_br(enough.value(),
-                                          block_ids[state.at(mir.functions[i].resume_blocks)],
+                                          block_ids[mir.functions[i].resume_blocks[state.index()]],
                                           frame_failure,
                                           location))
                     return frontend_error(FrontendError::OutOfMemory, mir.functions[i].span);
@@ -7709,7 +7709,7 @@ template <typename Predicate>
         if (has_error_prelude) {
             ErrorLocalSlots::count_type emitted;
             for (const auto slot : error_local_slots) {
-                const auto& local = slot.at(mir.functions[i].locals.data);
+                const auto& local = mir.functions[i].locals.data[slot.index()];
                 if (!local_needs_error_prelude(local)) continue;
                 if (local.ref_index >= MirFunction::kMaxLocals) {
                     out.destroy();
@@ -7826,7 +7826,7 @@ template <typename Predicate>
                 return target.try_set(raw_target.value()) && target.at(preds).append(from);
             };
             for (const auto bi : cfg_blocks) {
-                const auto& t = bi.at(mir.functions[i].blocks.data).term;
+                const auto& t = mir.functions[i].blocks.data[bi.index()].term;
                 const bool branch =
                     t.kind == MirTerminatorKind::Branch || t.kind == MirTerminatorKind::LoopHeader;
                 if ((branch || t.kind == MirTerminatorKind::Jump) &&
@@ -7841,7 +7841,7 @@ template <typename Predicate>
             // All joins share the same fixed trampoline storage.
             CfgCount total_trampolines;
             for (const auto bi : cfg_blocks) {
-                const auto& term = bi.at(mir.functions[i].blocks.data).term;
+                const auto& term = mir.functions[i].blocks.data[bi.index()].term;
                 const auto predecessors = bi.at(preds).count;
                 if (term.kind == MirTerminatorKind::LoopHeader || predecessors <= 2) continue;
                 auto& join = bi.at(joins);
@@ -8042,8 +8042,8 @@ template <typename Predicate>
                 const Span store_span = mir.functions[i].blocks[bi].term.span;
                 for (const auto wait_index : wait_slots) {
                     const auto state = wait_index + range_constant<1>();
-                    if (state.at(mir.functions[i].resume_blocks) != bi) continue;
-                    if (wait_index.at(mir.functions[i].waits.data).kind == WaitKind::HttpRace)
+                    if (mir.functions[i].resume_blocks[state.index()] != bi) continue;
+                    if (mir.functions[i].waits.data[wait_index.index()].kind == WaitKind::HttpRace)
                         continue;
                     // Slot persistence is optional at runtime: some callers run
                     // handlers without frame slots by leaving ctx.slot_count==0.
@@ -8135,9 +8135,9 @@ template <typename Predicate>
                 Span current_wait{};
                 for (const auto slot : wait_slots) {
                     const auto state = slot + range_constant<1>();
-                    if (state.at(mir.functions[i].resume_blocks) != bi) continue;
+                    if (mir.functions[i].resume_blocks[state.index()] != bi) continue;
                     is_resume_block = true;
-                    current_wait = slot.at(mir.functions[i].waits.data).span;
+                    current_wait = mir.functions[i].waits.data[slot.index()].span;
                     break;
                 }
                 if (is_resume_block) {
@@ -8695,7 +8695,7 @@ template <typename Predicate>
                     if (!slot.try_set(effect_binding_count.value()) ||
                         emitted.value() == rir::kNoValue)
                         return frontend_error(FrontendError::TooManyItems, effect.span);
-                    auto& binding = slot.at(effect_bindings);
+                    auto& binding = effect_bindings[slot.index()];
                     effect_binding_count = slot + range_constant<1>();
                     binding.key = &mir.functions[i].values[effect.value_index];
                     binding.value = emitted.value();

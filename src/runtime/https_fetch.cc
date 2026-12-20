@@ -503,7 +503,8 @@ bool HttpsFetch::write(HttpsFetch& self) {
     if (!remaining.try_set((length - cursor).value()) || remaining.value() == 0) return self.fail();
     ERR_clear_error();
     const auto start = cursor.min(range_constant<sizeof(self.request_) - 1>());
-    const int kResult = SSL_write(self.ssl_.get(), self.request_ + start.index(), remaining.to<int>());
+    const int kResult =
+        SSL_write(self.ssl_.get(), self.request_ + start.index(), remaining.to<int>());
     if (kResult <= 0) return retry_ssl(self.ssl_.get(), kResult) ? false : self.fail();
     const auto end = cursor + range_int{kResult};
     RequestLength sent;

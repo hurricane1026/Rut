@@ -130,10 +130,9 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (regex_count && !databases.init(regex_count)) return false;
     ArtifactBytes regex_bytes;
     for (const auto slot : regex_slots) {
-        auto& database = databases[slot.index()];
+        auto& database = databases.data()[slot.index()];
         auto* handle = p.engine.regex_slot(slot.index())->database();
-        if (!database.encode(handle))
-            return false;
+        if (!database.encode(handle)) return false;
         ArtifactBytes size;
         if (!size.try_set(database.size()) ||
             !regex_bytes.try_set_at_most(regex_bytes + size, regex_budget))
@@ -335,7 +334,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         memcpy(destination, &zero, width.to_u64());
     }
     for (const auto slot : regex_slots) {
-        const auto& database = databases[slot.index()];
+        const auto& database = databases.data()[slot.index()];
         ArtifactBytes database_size;
         if (!database_size.try_set(database.size())) return false;
         const auto start = regex_pos;

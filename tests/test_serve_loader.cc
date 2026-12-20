@@ -9745,7 +9745,9 @@ TEST(serve_loader, websocket_general_branches_grow_ir_maps_without_route_slots) 
     }
     source += ") else { msg.drop() } msg.forward() } }";
     auto path = write_file("/tmp/rut_ws_branch_growth", "app.rut", source.c_str());
-    LoadedProgram program;
+    auto storage = rut::make_mapped<LoadedProgram>();
+    REQUIRE(storage);
+    auto& program = *storage;
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     REQUIRE_EQ(program.config.route_count, 1u);

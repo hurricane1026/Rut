@@ -504,9 +504,9 @@ TEST(h1_tls_upstream, minimal_loop_without_handle_methods_fails_closed) {
 }
 
 TEST(h1_tls_upstream, exhausted_transport_retires_before_tls_setup) {
-    Mapped<EpollEventLoop> mapped;
-    REQUIRE(mapped.value != nullptr);
-    auto& loop = *mapped.value;
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped);
+    auto& loop = *mapped;
     REQUIRE(loop.init(0, -1, 0, 3));
     auto* owner = loop.alloc_conn();
     REQUIRE(owner != nullptr);

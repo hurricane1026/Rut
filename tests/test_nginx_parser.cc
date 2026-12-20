@@ -20782,7 +20782,6 @@ TEST(nginx_converter_issue373, hide_header_has_independent_full_source_golden) {
     auto& expected_ast_owned = expected_ast.value();
     const auto expected_hir = analyze_file(*expected_ast_owned);
     REQUIRE(expected_hir);
-    std::unique_ptr<HirModule> expected_hir_owned(expected_hir.value());
 
     const auto require_rejected_mutation = [&](std::string mutation) {
         CHECK_NE(mutation, expected);

@@ -281,11 +281,11 @@ public:
                         return self().conns[slot.index()];
                 }();
                 if (!c.upstream_write_idle_expiry_pending) continue;
-                const auto& send = [&]() -> const auto& {
+                const auto& send = [&]() -> decltype(auto) {
                     if constexpr (requires { self().backend.upstream_send_state.data(); })
                         return self().backend.upstream_send_state.data()[slot.index()];
                     else
-                        return self().backend.upstream_send_state[slot.index()];
+                        return self().backend.upstream_send_state[c.id];
                 }();
                 if (c.fd < 0 || c.upstream_fd < 0 || c.req_start_us == 0 || c.epoch_held ||
                     c.upstream_episode != c.upstream_write_idle_episode ||
@@ -447,7 +447,11 @@ public:
                 else
                     return Derived::kMaxConns;
             }();
-            if (!region.init_lazy(capacity)) {
+            size_t bytes;
+            detail::CaptureSliceCount count;
+            if (!count.try_set(capacity) ||
+                !detail::try_capture_mapping_bytes<sizeof(CaptureSlice)>(count, &bytes) ||
+                !region.init_lazy(capacity)) {
                 self().capture_ring = nullptr;
                 return false;
             }

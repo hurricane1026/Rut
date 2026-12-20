@@ -117,7 +117,9 @@ struct ResponseBodyChain {
         return result;
     }
 
-    [[nodiscard]] const u8* data() const { return head ? payload_at(head.get(), head->offset) : nullptr; }
+    [[nodiscard]] const u8* data() const {
+        return head ? payload_at(head.get(), head->offset) : nullptr;
+    }
     [[nodiscard]] constexpr FrontExtent front_extent() const {
         return head ? range_int{head->len} - range_int{head->offset} : FrontExtent::constant<0>();
     }
@@ -393,7 +395,7 @@ private:
         dest.tail_dirty_end = tail_dirty_end;
         tail = nullptr;
         owner = nullptr;
-        size = 0;
+        size = {};
         tail_dirty_end = 0;
     }
 

@@ -2502,8 +2502,9 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
         stream->send_window = kPayload;
         h2.conn_send_window = 0;
 
-        GrpcExchange exchange;
-        exchange.init();
+        auto* allocated = grpc_allocate_exchange(loop.pool);
+        REQUIRE(allocated);
+        auto& exchange = *allocated;
         exchange.upstream_stream = exchange.downstream_stream = 1;
         exchange.request_headers_sent = exchange.response_headers_sent = true;
         REQUIRE(grpc_attach(h2, &exchange));
@@ -2575,6 +2576,8 @@ TEST(grpc_proxy, data_pumps_debit_the_emitted_payload_from_both_windows) {
         CHECK_EQ(buffered, 0);
         CHECK_EQ(exchange.staged_response_bytes, from_client ? 0u : kPayload);
         CHECK_EQ(exchange.failure, 0u);
+        grpc_detach(h2, &exchange);
+        grpc_destroy_exchange(loop.pool, exchange);
         loop.unbind_h2(connection);
     };
     check_direction(true);

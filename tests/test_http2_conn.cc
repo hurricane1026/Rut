@@ -516,23 +516,22 @@ TEST(http2_websocket, eof_rejects_incomplete_headers_payloads_and_fragmented_mes
 TEST(http2_websocket, normalization_checks_capacity_before_reading_and_appending) {
     WsH2Fixture f;
     f.route.ws_subprotocol = lit_str("chat");
-    f.x->ws = ws_h2_create(f.pool, f.route, *f.down);
-    REQUIRE(f.x->ws != nullptr);
+    REQUIRE(ws_h2_create(f.pool, *f.x, f.route, *f.down));
     ParsedRequest req{}, normalized{};
     for (auto& h : req.headers) h = {lit_str("x"), lit_str("value"), {}};
     req.headers[0] = {lit_str("sec-websocket-protocol"), lit_str("other, \tchat \t,"), {}};
     req.header_count = kMaxHeaders - 1;
-    REQUIRE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    REQUIRE(ws_h2_prepare_request(*f.x->ws(), req, &normalized));
     CHECK_EQ(normalized.header_count, kMaxHeaders);
     CHECK(normalized.headers[kMaxHeaders - 1].value.eq(lit_str("chat")));
     req.header_count = kMaxHeaders;
-    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws(), req, &normalized));
     CHECK_EQ(normalized.header_count, kMaxHeaders);
     req.header_count = kMaxHeaders + 1;
-    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws(), req, &normalized));
     req.header_count = 1;
     req.headers[0].value = lit_str("Chat");
-    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws, req, &normalized));
+    CHECK_FALSE(ws_h2_prepare_request(*f.x->ws(), req, &normalized));
 }
 
 TEST(http2_websocket, required_subprotocol_rejects_before_accepting_and_at_upstream_selection) {

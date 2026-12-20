@@ -2651,7 +2651,7 @@ TEST(frontend, parser_reaches_eof_at_the_full_token_capacity) {
     limits.max_expr_pool = AstFile::kMaxExprPoolCap;
     auto result = parse_file(tokens.value(), limits);
     REQUIRE(result);
-    std::unique_ptr<AstFile> file{result.value()};
+    auto& file = result.value();
     CHECK_EQ(file->items.len, 1);
     CHECK_GT(file->expr_pool.len, AstFile::kMaxExprPool);
 }
@@ -57704,7 +57704,8 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
 }
 
 TEST(frontend, checked_index_range_forward_preflight_block_budget) {
-    auto hir = std::make_unique<HirModule>();
+    auto hir = rut::make_mapped<HirModule>();
+    REQUIRE(hir);
     HirRoute route{};
     route.method = 'G';
     route.path = lit("/forward-blocks");
@@ -57820,7 +57821,7 @@ TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit
     limits.max_items = AstFile::kMaxItemsCap;
     auto parsed = parse_file(tokens.value(), limits);
     REQUIRE(parsed);
-    std::unique_ptr<AstFile> ast(parsed.value());
+    auto& ast = parsed.value();
     auto hir = analyze_file_heap(*ast);
     REQUIRE(hir);
     REQUIRE_EQ(hir->functions.len, HirModule::kMaxFunctions);

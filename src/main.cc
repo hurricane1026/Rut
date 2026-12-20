@@ -1952,7 +1952,6 @@ int main(int argc, char** argv) {
             if (!UpstreamSlots::try_make(program.config.upstream_count, &upstreams)) {
                 write_str("invalid upstream count for live DNS\n");
                 program.destroy();
-                destroy_tls_server_context(tls_server);
                 return 1;
             }
             live_dns_stale_ms = upstream_dns_stale_ttl.scaled_by<1000>().to_u64();
