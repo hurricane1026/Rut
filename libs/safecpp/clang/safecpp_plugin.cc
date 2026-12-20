@@ -7284,8 +7284,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // every translation unit, including JIT, loaders and test code, independently
     // of the runtime-only lease CFG analysis.
     static bool is_borrow_guard(const CXXRecordDecl* record) {
-        return record && record->getIdentifier() && record->getName() == "Borrow" &&
-               record->getQualifiedNameAsString() == "rut::Borrow";
+        if (!record || !record->getIdentifier() || record->getName() != "Borrow") return false;
+        const std::string qname = record->getQualifiedNameAsString();
+        return qname == "safecpp::Borrow" || qname == "rut::Borrow";
     }
 
     void reject_borrow_escape(SourceLocation loc) {
@@ -7294,7 +7295,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(
             DiagnosticsEngine::Error,
-            "rut::Borrow view escapes through storage or capture; copy the value instead");
+            "safecpp::Borrow view escapes through storage or capture; copy the value instead");
         diagnostics.Report(expansion, id);
     }
 
@@ -7325,7 +7326,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
 
     static bool retained_async(const ParmVarDecl* parameter) {
         for (const auto* attr : parameter->specific_attrs<AnnotateAttr>())
-            if (attr->getAnnotation() == "rut.async_retained") return true;
+            if (attr->getAnnotation() == "safecpp.async_retained" ||
+                attr->getAnnotation() == "rut.async_retained")
+                return true;
         return false;
     }
 
@@ -7403,11 +7406,17 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* method = dyn_cast<CXXMethodDecl>(callee);
         const unsigned offset =
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
-        if (offset && call->getArg(0) == argument)
-            return is_borrow_guard(method->getParent()) ||
-                   method->getOverloadedOperator() == OO_Call ||
-                   (method->getOverloadedOperator() == OO_Subscript &&
-                    method->getParent()->getQualifiedNameAsString() == "rut::FixedVec");
+        if (offset && call->getArg(0) == argument) {
+            if (is_borrow_guard(method->getParent()) ||
+                method->getOverloadedOperator() == OO_Call) {
+                return true;
+            }
+            if (method->getOverloadedOperator() == OO_Subscript) {
+                const std::string qname = method->getParent()->getQualifiedNameAsString();
+                return qname == "safecpp::FixedVec" || qname == "rut::FixedVec";
+            }
+            return false;
+        }
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
             const unsigned param = i - offset;

@@ -139,7 +139,7 @@ python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
 
 ### Ownership rules
 
-The CFG plugin also checks `rut::Borrow<T>` in every translation unit in
+The CFG plugin also checks `safecpp::Borrow<T>` (re-exported as `rut::Borrow<T>`) in every translation unit in
 the coverage job. Keep the guard local and copy scalar values before
 capturing them. The plugin rejects binding a separate pointer or reference
 to the borrowed object or its members, returning that view, and capturing
@@ -489,7 +489,7 @@ to batch processing, then dispatch rechecks generation before accounting.
 The upstream episode is recovered from the matching live or closing owner.
 
 The coverage job verifies the `escape-error` cases in
-[borrow_cases.cc](../scripts/clang/borrow_cases.cc) alongside
+[borrow_cases.cc](../libs/safecpp/clang/fixtures/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.
 
 The CFG gate follows direct calls through visible forwarding helpers. It

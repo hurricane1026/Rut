@@ -54,7 +54,7 @@ if(SAFECPP_BUILD_TESTS)
     target_link_libraries(test_safecpp_headers PRIVATE safecpp::headers)
     target_compile_options(test_safecpp_headers PRIVATE
         -fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic
-        $<$<CXX_COMPILER_ID:Clang>:-Wconsumed;-Werror=consumed>
+        $<$<CXX_COMPILER_ID:Clang>:-Wconsumed;-Werror=consumed;-Werror=thread-safety;-Werror=return-stack-address>
     )
     add_test(NAME test_safecpp_headers COMMAND test_safecpp_headers)
 
@@ -65,6 +65,28 @@ if(SAFECPP_BUILD_TESTS)
                 -DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safecpp_linear_compile_fail.cmake
         )
+        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22)
+            add_test(NAME test_safecpp_borrow_compile
+                COMMAND ${CMAKE_CXX_COMPILER}
+                    -std=c++23 -nostdinc++ -fno-exceptions -fno-rtti
+                    -I${CMAKE_CURRENT_SOURCE_DIR}/include
+                    -Werror=thread-safety -Werror=return-stack-address
+                    -fsyntax-only -Xclang -verify
+                    ${CMAKE_CURRENT_SOURCE_DIR}/clang/fixtures/borrow_cases.cc
+            )
+            if(SAFECPP_BUILD_CLANG_PLUGIN)
+                add_test(NAME test_safecpp_borrow_escape
+                    COMMAND ${CMAKE_CXX_COMPILER}
+                        -std=c++23 -nostdinc++ -fno-exceptions -fno-rtti
+                        -I${CMAKE_CURRENT_SOURCE_DIR}/include
+                        -Werror=thread-safety -Werror=return-stack-address
+                        -ferror-limit=0 -fsyntax-only -Xclang -verify=expected,escape
+                        -Xclang -load -Xclang $<TARGET_FILE:safecpp_clang_plugin>
+                        -Xclang -add-plugin -Xclang safecpp-uaf-cfg-gate
+                        ${CMAKE_CURRENT_SOURCE_DIR}/clang/fixtures/borrow_cases.cc
+                )
+            endif()
+        endif()
     endif()
 
     find_package(Python3 COMPONENTS Interpreter)

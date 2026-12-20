@@ -5,6 +5,7 @@
 #include "safecpp/linear_type.h"
 #include "safecpp/modular_int.h"
 #include "safecpp/range_int.h"
+#include "safecpp/unique_ptr.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,6 +129,50 @@ void test_linear_typestate() {
     tok.release();
 }
 
+struct BorrowSlot {
+    bool occupied = true;
+    i64 value = 7;
+};
+
+void recycle_borrow_slot(BorrowSlot* slot) noexcept {
+    slot->occupied = false;
+}
+
+void test_unique_ptr_and_borrow() {
+    using PlainOwner = UniquePtr<BorrowSlot, recycle_borrow_slot>;
+    using Owner = BorrowablePtr<BorrowSlot, recycle_borrow_slot>;
+    using Guard = Borrow<BorrowSlot>;
+
+    static_assert(sizeof(UniquePtr<BorrowSlot>) == sizeof(void*));
+    static_assert(sizeof(PlainOwner) == sizeof(void*));
+    static_assert(sizeof(Owner) == 2 * sizeof(void*));
+    static_assert(sizeof(Guard) == sizeof(void*));
+    static_assert(!__is_constructible(Owner, const Owner&));
+    static_assert(!__is_constructible(Guard, const Guard&));
+    static_assert(!__is_constructible(Guard, Guard&&));
+
+    BorrowSlot slot;
+    auto plain = PlainOwner::adopt(&slot);
+    EXPECT(static_cast<bool>(plain));
+    {
+        auto owner = plain.into_borrowable();
+        EXPECT(!plain);
+        EXPECT(owner.get() == &slot);
+        owner->value = 42;
+        {
+            const auto first = owner.borrow();
+            const auto second = owner.borrow();
+            EXPECT(first->value == 42);
+            EXPECT((*second).value == 42);
+        }
+        auto moved = owner.take();
+        EXPECT(!owner);
+        EXPECT(moved->value == 42);
+        EXPECT(slot.occupied);
+    }
+    EXPECT(!slot.occupied);
+}
+
 }  // namespace
 
 int main() {
@@ -137,6 +182,7 @@ int main() {
     test_checked_index_range();
     test_byte_span();
     test_linear_typestate();
+    test_unique_ptr_and_borrow();
     ::printf("safecpp header tests passed\n");
     return 0;
 }
