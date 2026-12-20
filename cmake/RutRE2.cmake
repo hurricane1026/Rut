@@ -10,8 +10,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_re2
-    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/f18f70fc614a3abdc74fc6fcb1607c159141f3d1
-    URL_HASH SHA256=c6f1f1b019479be26edb8114d4da525d4c7f802a02da0ff1beb872e407a0ceac)
+    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/eab5cf88b04205f0e48c907e7a11d448498f495c
+    URL_HASH SHA256=400b47711c4d605ba6cf7fa71bb9a40e71e5b2b4ff979ffc18214bc843287d0d)
 FetchContent_GetProperties(rut_re2)
 if(NOT rut_re2_POPULATED)
     FetchContent_Populate(rut_re2)
@@ -87,9 +87,11 @@ add_library(re2 STATIC
     "${rut_re2_SOURCE_DIR}/util/rune.cc"
     "${rut_re2_SOURCE_DIR}/util/strutil.cc")
 add_library(re2::re2 ALIAS re2)
-target_compile_features(re2 PUBLIC cxx_std_20)
+target_compile_features(re2 PUBLIC cxx_std_23)
 target_include_directories(re2 PUBLIC "${rut_re2_SOURCE_DIR}")
+target_include_directories(re2 SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/libs/safecpp/include")
 target_compile_options(re2 PRIVATE -fno-exceptions -fno-rtti)
+target_compile_definitions(re2 PUBLIC RE2_USE_SAFECPP=1)
 target_compile_definitions(re2 PRIVATE _GLIBCXX_NO_ASSERTIONS)
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # Containa's btree_map.hpp uses std::abort without including <cstdlib>.
@@ -100,7 +102,7 @@ target_link_libraries(re2 PUBLIC Threads::Threads)
 # Keep the fork's global allocator/guard definitions out of C++-linked tools.
 if(RUT_ENABLE_JIT AND NOT RUT_SANITIZE)
     add_library(rut_re2_runtime OBJECT "${rut_re2_SOURCE_DIR}/re2/runtime.cc")
-    target_compile_features(rut_re2_runtime PRIVATE cxx_std_20)
+    target_compile_features(rut_re2_runtime PRIVATE cxx_std_23)
     target_compile_options(rut_re2_runtime PRIVATE -fno-exceptions -fno-rtti)
     target_compile_definitions(rut_re2_runtime PRIVATE _GLIBCXX_NO_ASSERTIONS)
 endif()
