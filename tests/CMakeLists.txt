@@ -1556,13 +1556,11 @@ target_include_directories(test_ws_deflate PRIVATE ${PROJECT_SOURCE_DIR}/include
 add_test(NAME test_ws_deflate COMMAND test_ws_deflate)
 set_tests_properties(test_ws_deflate PROPERTIES LABELS "unit;network")
 
-find_library(RUT_TEST_HTTP_ZSTD_LIB NAMES zstd REQUIRED)
 add_executable(test_http_compress test_http_compress.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
-target_link_libraries(test_http_compress rut_compiler rut_runtime rut_ws_zlib rut_brotli_dec_test ${RUT_TEST_HTTP_ZSTD_LIB})
+target_link_libraries(test_http_compress rut_compiler rut_runtime rut_ws_zlib rut_brotli_dec_test rut_zstd_dec_test)
 target_include_directories(test_http_compress PRIVATE
     ${PROJECT_SOURCE_DIR}/include
-    ${PROJECT_SOURCE_DIR}/testing
-    ${PROJECT_SOURCE_DIR}/third_party/zstd/lib)
+    ${PROJECT_SOURCE_DIR}/testing)
 add_test(NAME test_http_compress COMMAND test_http_compress)
 set_tests_properties(test_http_compress PROPERTIES LABELS "unit;network")
 
@@ -1801,13 +1799,9 @@ set_tests_properties(test_drain PROPERTIES LABELS "unit")
 add_executable(test_access_log
     test_access_log.cc
 )
-find_library(RUT_TEST_ZSTD_DECOMPRESS_LIBRARY NAMES zstd REQUIRED)
 add_executable(test_access_log_zstd_decompress_helper zstd_decompress_helper.cc)
-target_include_directories(test_access_log_zstd_decompress_helper PRIVATE
-    ${PROJECT_SOURCE_DIR}/third_party/zstd/lib
-)
 target_link_libraries(test_access_log_zstd_decompress_helper
-    ${RUT_TEST_ZSTD_DECOMPRESS_LIBRARY}
+    rut_zstd_dec_test
 )
 target_link_libraries(test_access_log rut_test_fault rut_runtime)
 target_compile_definitions(test_access_log PRIVATE
