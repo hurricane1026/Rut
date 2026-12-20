@@ -329,21 +329,13 @@ bool http_cache_control_has_no_transform(Str cache_control) noexcept {
     return false;
 }
 
-HttpEncoding http_negotiate_encoding(Str accept_encoding,
-                                     const HttpCompressPolicy& policy) noexcept {
+void HttpAcceptEncodingState::feed(Str accept_encoding) noexcept {
     CompressExtent total;
     if (accept_encoding.ptr == nullptr || accept_encoding.empty() ||
         !total.try_set(accept_encoding.len.value())) {
-        return HttpEncoding::Identity;
+        return;
     }
-
-    // Track explicit q-values (-1 = not mentioned, 0 = explicitly rejected, 1..1000 = weight).
-    i64 q_zstd = -1;
-    i64 q_br = -1;
-    i64 q_gzip = -1;
-    i64 q_deflate = -1;
-    i64 q_identity = -1;
-    i64 q_star = -1;
+    saw_any = true;
 
     CompressExtent pos{};
     while (pos.value() < total.value()) {
@@ -423,11 +415,18 @@ HttpEncoding http_negotiate_encoding(Str accept_encoding,
             q_star = q;
         }
     }
+}
 
-    auto effective_q = [q_star](i64 explicit_q, bool enabled) noexcept -> i64 {
+HttpNegotiationResult HttpAcceptEncodingState::finalize(
+    const HttpCompressPolicy& policy) const noexcept {
+    if (!saw_any) {
+        return {HttpEncoding::Identity, true};
+    }
+
+    auto effective_q = [star = q_star](i64 explicit_q, bool enabled) noexcept -> i64 {
         if (!enabled) return 0;
         if (explicit_q >= 0) return explicit_q;
-        return q_star > 0 ? q_star : 0;
+        return star > 0 ? star : 0;
     };
 
     const i64 eff_zstd = effective_q(q_zstd, policy.enable_zstd);
@@ -439,6 +438,7 @@ HttpEncoding http_negotiate_encoding(Str accept_encoding,
     // excluded by identity;q=0 or *;q=0 without a more specific identity entry.
     const bool identity_implicit = (q_identity < 0 && q_star < 0);
     const i64 eff_identity = (q_identity >= 0) ? q_identity : (q_star >= 0 ? q_star : 0);
+    const bool identity_ok = (eff_identity > 0 || identity_implicit);
 
     // Tie-break preference: zstd > br > gzip > deflate.
     HttpEncoding best = HttpEncoding::Identity;
@@ -461,15 +461,22 @@ HttpEncoding http_negotiate_encoding(Str accept_encoding,
     }
 
     if (eff_identity > best_q) {
-        return HttpEncoding::Identity;
+        return {HttpEncoding::Identity, true};
     }
     if (best_q > 0) {
-        return best;
+        return {best, identity_ok};
     }
-    if (eff_identity > 0 || identity_implicit) {
-        return HttpEncoding::Identity;
+    if (identity_ok) {
+        return {HttpEncoding::Identity, true};
     }
-    return HttpEncoding::NotAcceptable;
+    return {HttpEncoding::NotAcceptable, false};
+}
+
+HttpEncoding http_negotiate_encoding(Str accept_encoding,
+                                     const HttpCompressPolicy& policy) noexcept {
+    HttpAcceptEncodingState state{};
+    state.feed(accept_encoding);
+    return state.finalize(policy).encoding;
 }
 
 bool http_should_compress_response(const HttpResponseCompressMeta& meta,

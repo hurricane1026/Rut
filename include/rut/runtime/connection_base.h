@@ -766,6 +766,7 @@ struct ConnectionBase {
     u64 http_cache_mutation_host = 0;
     RouteCompressConfig active_compress{};
     HttpEncoding negotiated_encoding = HttpEncoding::Identity;
+    bool negotiated_identity_acceptable = true;
 
     // Persistent io_uring fields use alignment gaps in the connection layout.
     UpstreamFlight connect_flight;

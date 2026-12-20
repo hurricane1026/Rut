@@ -41,6 +41,7 @@ struct H2CompressSnapshot {
     u8 zstd_level;
     i64 min_length;
     HttpEncoding negotiated_encoding;
+    bool identity_acceptable;
 
     [[nodiscard]] constexpr RouteCompressConfig to_config() const noexcept {
         RouteCompressConfig c{};
@@ -53,12 +54,14 @@ struct H2CompressSnapshot {
     }
 
     [[nodiscard]] static constexpr H2CompressSnapshot from(RouteCompressConfig c,
-                                                           HttpEncoding enc) noexcept {
-        return {c.enabled_mask, c.gzip_level, c.brotli_quality, c.zstd_level, c.min_length, enc};
+                                                           HttpEncoding enc,
+                                                           bool id_ok) noexcept {
+        return {
+            c.enabled_mask, c.gzip_level, c.brotli_quality, c.zstd_level, c.min_length, enc, id_ok};
     }
 
     [[nodiscard]] static constexpr H2CompressSnapshot empty() noexcept {
-        return {0, 6, 4, 3, 1024, HttpEncoding::Identity};
+        return {0, 6, 4, 3, 1024, HttpEncoding::Identity, true};
     }
 };
 

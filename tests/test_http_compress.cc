@@ -430,7 +430,7 @@ TEST(http_compress, h2_compress_snapshot_round_trip) {
     cfg.zstd_level = 4;
     cfg.min_length = 256;
 
-    const H2CompressSnapshot snap = H2CompressSnapshot::from(cfg, HttpEncoding::Brotli);
+    const H2CompressSnapshot snap = H2CompressSnapshot::from(cfg, HttpEncoding::Brotli, false);
     const RouteCompressConfig restored = snap.to_config();
     REQUIRE(restored.enabled_mask == cfg.enabled_mask);
     REQUIRE(restored.gzip_level == cfg.gzip_level);
@@ -438,10 +438,12 @@ TEST(http_compress, h2_compress_snapshot_round_trip) {
     REQUIRE(restored.zstd_level == cfg.zstd_level);
     REQUIRE(restored.min_length == cfg.min_length);
     REQUIRE(snap.negotiated_encoding == HttpEncoding::Brotli);
+    REQUIRE(!snap.identity_acceptable);
 
     const H2CompressSnapshot cleared = H2CompressSnapshot::empty();
     REQUIRE(!cleared.to_config().enabled());
     REQUIRE(cleared.negotiated_encoding == HttpEncoding::Identity);
+    REQUIRE(cleared.identity_acceptable);
 }
 
 TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
@@ -618,6 +620,177 @@ TEST(http_compress, h1_oversized_strong_etag_falls_back_to_uncompressed) {
     REQUIRE(find_bytes(wire, hdr_len, long_etag.data(), long_etag.size()) != nullptr);
     REQUIRE(wire_len - hdr_len - 4 == payload.size());
     REQUIRE(memcmp(sep + 4, payload.data(), payload.size()) == 0);
+}
+
+TEST(http_compress, multiple_accept_encoding_headers_combined) {
+    HttpCompressPolicy policy{};
+    HttpAcceptEncodingState state{};
+    state.feed(lit_str("gzip;q=0.1"));
+    state.feed(lit_str("br;q=1, identity;q=0"));
+    const HttpNegotiationResult res = state.finalize(policy);
+    REQUIRE(res.encoding == HttpEncoding::Brotli);
+    REQUIRE(!res.identity_acceptable);
+
+    static constexpr char kReq[] =
+        "GET /data HTTP/1.1\r\n"
+        "Host: example.com\r\n"
+        "Accept-Encoding: gzip;q=0.1\r\n"
+        "Accept-Encoding: br;q=1, identity;q=0\r\n\r\n";
+    const HttpNegotiationResult h1_res = negotiate_h1_accept_encoding(
+        reinterpret_cast<const u8*>(kReq), to_i64_extent(strlen(kReq)), policy);
+    REQUIRE(h1_res.encoding == HttpEncoding::Brotli);
+    REQUIRE(!h1_res.identity_acceptable);
+}
+
+TEST(http_compress, h1_identity_exclusion_returns_406_and_forces_compression) {
+    TestPool tp;
+    REQUIRE(tp.init());
+    Connection conn{};
+    conn.json_arena.backend.pool = &tp.pool;
+    u8 send_storage[16384]{};
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
+    conn.active_compress.min_length = 8;
+
+    const auto payload = make_http_json_payload(2048);
+    const ResponseHeaderKV hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+    };
+
+    // 1. NotAcceptable (*;q=0, identity;q=0) -> 406 Not Acceptable with Vary: Accept-Encoding.
+    conn.negotiated_encoding = HttpEncoding::NotAcceptable;
+    conn.negotiated_identity_acceptable = false;
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs,
+                                                     1,
+                                                     true));
+    {
+        const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+        const size_t wire_len = to_size_extent(conn.send_buf.len());
+        const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
+        REQUIRE(sep != nullptr);
+        const size_t hdr_len = to_size_extent(sep - wire);
+        REQUIRE(find_bytes(wire, hdr_len, "HTTP/1.1 406 Not Acceptable\r\n", 29) != nullptr);
+        REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
+        REQUIRE(wire_len - hdr_len - 4 == 0);
+        REQUIRE(conn.resp_status == 406);
+    }
+
+    // 2. gzip, identity;q=0 on an incompressible tiny payload -> still compresses (require_smaller
+    // = false) rather than falling back to excluded identity.
+    conn.send_buf.reset();
+    conn.resp_status = 200;
+    conn.negotiated_encoding = HttpEncoding::Gzip;
+    conn.negotiated_identity_acceptable = false;
+    const char tiny_json[] = "{\"a\":1,\"b\":2}";
+    REQUIRE(format_h1_response_with_optional_compression(
+        conn, 200, tiny_json, to_i64_extent(sizeof(tiny_json) - 1), hdrs, 1, true));
+    {
+        const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+        const size_t wire_len = to_size_extent(conn.send_buf.len());
+        const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
+        REQUIRE(sep != nullptr);
+        const size_t hdr_len = to_size_extent(sep - wire);
+        REQUIRE(find_bytes(wire, hdr_len, "HTTP/1.1 200 OK\r\n", 17) != nullptr);
+        REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding: gzip\r\n", 24) != nullptr);
+    }
+
+    // 3. gzip, identity;q=0 with oversized strong ETag (> 254B) -> cannot publish compressed bytes
+    // safely and identity is excluded -> 406 Not Acceptable.
+    conn.send_buf.reset();
+    conn.resp_status = 200;
+    std::string long_etag = "\"" + std::string(260, 'x') + "\"";
+    const ResponseHeaderKV etag_hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+        {"ETag", 4, long_etag.data(), to_i64_extent(long_etag.size())},
+    };
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     etag_hdrs,
+                                                     2,
+                                                     true));
+    {
+        const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+        const size_t wire_len = to_size_extent(conn.send_buf.len());
+        const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
+        REQUIRE(sep != nullptr);
+        const size_t hdr_len = to_size_extent(sep - wire);
+        REQUIRE(find_bytes(wire, hdr_len, "HTTP/1.1 406 Not Acceptable\r\n", 29) != nullptr);
+        REQUIRE(wire_len - hdr_len - 4 == 0);
+    }
+}
+
+TEST(http_compress, h1_head_emits_negotiated_headers_and_compressed_content_length) {
+    TestPool tp;
+    REQUIRE(tp.init());
+    Connection conn{};
+    conn.json_arena.backend.pool = &tp.pool;
+    u8 send_storage[16384]{};
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
+    conn.active_compress.min_length = 64;
+    conn.negotiated_encoding = HttpEncoding::Zstd;
+    conn.negotiated_identity_acceptable = true;
+
+    const auto payload = make_http_json_payload(4096);
+    const ResponseHeaderKV hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+        {"ETag", 4, "\"v1\"", 4},
+    };
+
+    // First compute GET compressed body length.
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs,
+                                                     2,
+                                                     true,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false));
+    const char* get_wire = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t get_len = to_size_extent(conn.send_buf.len());
+    const char* get_sep = find_bytes(get_wire, get_len, "\r\n\r\n", 4);
+    REQUIRE(get_sep != nullptr);
+    const size_t get_comp_len = get_len - to_size_extent(get_sep - get_wire) - 4;
+    REQUIRE(get_comp_len > 0 && get_comp_len < payload.size() / 4);
+
+    // Now format HEAD (headers_only = true, fallback_headers_only = true).
+    conn.send_buf.reset();
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs,
+                                                     2,
+                                                     true,
+                                                     false,
+                                                     false,
+                                                     true,
+                                                     true));
+    const char* head_wire = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t head_len = to_size_extent(conn.send_buf.len());
+    const char* head_sep = find_bytes(head_wire, head_len, "\r\n\r\n", 4);
+    REQUIRE(head_sep != nullptr);
+    const size_t head_hdr_len = to_size_extent(head_sep - head_wire);
+    const std::string expected_cl = "Content-Length: " + std::to_string(get_comp_len) + "\r\n";
+    REQUIRE(find_bytes(head_wire, head_hdr_len, expected_cl.data(), expected_cl.size()) != nullptr);
+    REQUIRE(find_bytes(head_wire, head_hdr_len, "Content-Encoding: zstd\r\n", 24) != nullptr);
+    REQUIRE(find_bytes(head_wire, head_hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
+    REQUIRE(find_bytes(head_wire, head_hdr_len, "ETag: W/\"v1\"\r\n", 14) != nullptr);
+    // HEAD must send zero body bytes on the wire.
+    REQUIRE(head_len - head_hdr_len - 4 == 0);
 }
 
 int main(int argc, char** argv) {

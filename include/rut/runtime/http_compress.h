@@ -83,6 +83,26 @@ struct HttpResponseCompressMeta {
 
 [[nodiscard]] Str http_encoding_token(HttpEncoding encoding) noexcept;
 
+struct HttpNegotiationResult {
+    HttpEncoding encoding = HttpEncoding::Identity;
+    bool identity_acceptable = true;
+};
+
+// Incremental RFC 9110 Accept-Encoding parser that combines multiple
+// Accept-Encoding header field values before selecting the best coding.
+struct HttpAcceptEncodingState {
+    bool saw_any = false;
+    i64 q_zstd = -1;
+    i64 q_br = -1;
+    i64 q_gzip = -1;
+    i64 q_deflate = -1;
+    i64 q_identity = -1;
+    i64 q_star = -1;
+
+    void feed(Str accept_encoding) noexcept;
+    [[nodiscard]] HttpNegotiationResult finalize(const HttpCompressPolicy& policy) const noexcept;
+};
+
 // Parse RFC 9110 Accept-Encoding with q-values (0.000..1.000), explicit q=0
 // rejections, identity weighting, and '*' wildcard, selecting the highest-weight
 // enabled coding (tie-break preference: zstd > br > gzip > deflate).

@@ -1673,19 +1673,19 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            bool fallback_headers_only = false,
                                            HttpVersion response_version = HttpVersion::Http11);
 
-[[nodiscard]] inline Str find_h1_request_header(const u8* buf,
-                                                i64 header_end,
-                                                Str target_name) noexcept {
+[[nodiscard]] inline HttpNegotiationResult negotiate_h1_accept_encoding(
+    const u8* buf, i64 header_end, const HttpCompressPolicy& policy) noexcept {
     using HdrExtent = range_int<0, UINT32_MAX + 1LL>;
     HdrExtent limit;
-    if (!buf || header_end <= 0 || target_name.empty() || !limit.try_set(header_end)) return {};
+    if (!buf || header_end <= 0 || !limit.try_set(header_end)) return {};
+    HttpAcceptEncodingState state{};
     HdrExtent pos{};
     // Skip request line.
     while (pos.value() < limit.value() && *(buf + pos.index()) != '\n') {
-        if (!pos.try_set((pos + range_constant<1>()).value())) return {};
+        if (!pos.try_set((pos + range_constant<1>()).value())) return state.finalize(policy);
     }
     if (pos.value() < limit.value()) {
-        if (!pos.try_set((pos + range_constant<1>()).value())) return {};
+        if (!pos.try_set((pos + range_constant<1>()).value())) return state.finalize(policy);
     }
     while (pos.value() < limit.value()) {
         HdrExtent line_end = pos;
@@ -1708,29 +1708,30 @@ bool format_response_with_body_and_headers(Connection& conn,
         if (colon.value() < trimmed_end.value() &&
             http_header_name_eq_ci(reinterpret_cast<const char*>(buf + pos.index()),
                                    (colon - pos).value(),
-                                   target_name.ptr,
-                                   target_name.len.value())) {
+                                   "Accept-Encoding",
+                                   15)) {
             HdrExtent val_start;
-            if (!val_start.try_set((colon + range_constant<1>()).value())) return {};
-            while (val_start.value() < trimmed_end.value() &&
-                   (*(buf + val_start.index()) == ' ' || *(buf + val_start.index()) == '\t')) {
-                if (!val_start.try_set((val_start + range_constant<1>()).value())) break;
+            if (val_start.try_set((colon + range_constant<1>()).value())) {
+                while (val_start.value() < trimmed_end.value() &&
+                       (*(buf + val_start.index()) == ' ' || *(buf + val_start.index()) == '\t')) {
+                    if (!val_start.try_set((val_start + range_constant<1>()).value())) break;
+                }
+                HdrExtent val_end = trimmed_end;
+                while (val_end.value() > val_start.value()) {
+                    HdrExtent prev;
+                    if (!prev.try_set((val_end - range_constant<1>()).value())) break;
+                    const u8 ch = *(buf + prev.index());
+                    if (ch != ' ' && ch != '\t') break;
+                    val_end = prev;
+                }
+                state.feed(Str(reinterpret_cast<const char*>(buf + val_start.index()),
+                               (val_end - val_start).value()));
             }
-            HdrExtent val_end = trimmed_end;
-            while (val_end.value() > val_start.value()) {
-                HdrExtent prev;
-                if (!prev.try_set((val_end - range_constant<1>()).value())) break;
-                const u8 ch = *(buf + prev.index());
-                if (ch != ' ' && ch != '\t') break;
-                val_end = prev;
-            }
-            return Str(reinterpret_cast<const char*>(buf + val_start.index()),
-                       (val_end - val_start).value());
         }
         if (line_end.value() >= limit.value()) break;
         if (!pos.try_set((line_end + range_constant<1>()).value())) break;
     }
-    return {};
+    return state.finalize(policy);
 }
 
 [[nodiscard]] inline bool format_h1_response_with_optional_compression(
@@ -1752,12 +1753,16 @@ bool format_response_with_body_and_headers(Connection& conn,
     HdrExtent wire_header_count;
     if (!wire_body_len.try_set(body_len) || !wire_header_count.try_set(header_count)) return false;
 
-    if (conn.active_compress.enabled() && !headers_only && !body_is_fallback_reason_phrase &&
+    // A HEAD request has headers_only == true && fallback_headers_only == true;
+    // compute the negotiated representation so HEAD emits the same Content-Length,
+    // Content-Encoding, Vary, and weak ETag as GET while sending zero body bytes.
+    const bool segmented_only = headers_only && !fallback_headers_only;
+    if (conn.active_compress.enabled() && !segmented_only && !body_is_fallback_reason_phrase &&
         body_data != nullptr && body_len > 0) {
         const HttpCompressPolicy policy = conn.active_compress.to_policy();
         HttpResponseCompressMeta meta{};
         meta.status_code = range_int{code}.value();
-        meta.is_head_request = fallback_headers_only;
+        meta.is_head_request = false;
         meta.has_content_length = true;
         meta.content_length = body_len;
         bool has_ct = false;
@@ -1793,6 +1798,25 @@ bool format_response_with_body_and_headers(Connection& conn,
             meta.content_type = lit_str("text/plain");
         }
         if (http_should_compress_response(meta, policy)) {
+            auto emit_not_acceptable = [&]() -> bool {
+                conn.resp_status = 406;
+                const ResponseHeaderKV na_hdrs[1] = {{"Vary", 4, "Accept-Encoding", 15}};
+                return format_response_with_body_and_headers(conn,
+                                                             406,
+                                                             nullptr,
+                                                             0,
+                                                             na_hdrs,
+                                                             1,
+                                                             keep_alive,
+                                                             false,
+                                                             true,
+                                                             headers_only,
+                                                             fallback_headers_only,
+                                                             response_version);
+            };
+            if (conn.negotiated_encoding == HttpEncoding::NotAcceptable) {
+                return emit_not_acceptable();
+            }
             constexpr i64 kMaxOutHeaders =
                 (range_constant<RouteConfig::kMaxHeadersPerSet>() +
                  range_constant<Connection::kMaxRespHeaderMutations>() + range_constant<2>())
@@ -1814,11 +1838,11 @@ bool format_response_with_body_and_headers(Connection& conn,
                 }
             }
             if (etag_ok && conn.negotiated_encoding != HttpEncoding::Identity &&
-                conn.negotiated_encoding != HttpEncoding::NotAcceptable &&
                 conn.json_arena.backend.pool != nullptr && body_len <= kMaxCompBuf) {
                 u8 comp_buf[kMaxCompBuf];
                 i64 comp_len = 0;
                 HdrExtent wire_comp_len;
+                const bool require_smaller = conn.negotiated_identity_acceptable;
                 if (http_compress_oneshot(*conn.json_arena.backend.pool,
                                           conn.negotiated_encoding,
                                           policy,
@@ -1827,7 +1851,7 @@ bool format_response_with_body_and_headers(Connection& conn,
                                           comp_buf,
                                           kMaxCompBuf,
                                           &comp_len,
-                                          true) &&
+                                          require_smaller) &&
                     comp_len > 0 && wire_comp_len.try_set(comp_len)) {
                     ResponseHeaderKV out_hdrs[kMaxOutHeaders];
                     range_int<0, kMaxOutHeaders + 1> out_count{};
@@ -1871,10 +1895,13 @@ bool format_response_with_body_and_headers(Connection& conn,
                         keep_alive,
                         false,
                         suppress_default_content_type,
-                        false,
+                        headers_only,
                         fallback_headers_only,
                         response_version);
                 }
+            }
+            if (!conn.negotiated_identity_acceptable) {
+                return emit_not_acceptable();
             }
             // Eligible negotiable response fell back to identity (uncompressed):
             // still emit Vary: Accept-Encoding if not already covered.
@@ -4401,11 +4428,14 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.throttle_tat_ns = 0;
     conn.active_compress = route ? route->compress : RouteCompressConfig{};
     conn.negotiated_encoding = HttpEncoding::Identity;
+    conn.negotiated_identity_acceptable = true;
     if (conn.active_compress.enabled()) {
-        const Str ae = find_h1_request_header(conn.recv_buf.data(),
-                                              range_int{conn.req_header_end}.value(),
-                                              lit_str("Accept-Encoding"));
-        conn.negotiated_encoding = http_negotiate_encoding(ae, conn.active_compress.to_policy());
+        const HttpNegotiationResult neg =
+            negotiate_h1_accept_encoding(conn.recv_buf.data(),
+                                         range_int{conn.req_header_end}.value(),
+                                         conn.active_compress.to_policy());
+        conn.negotiated_encoding = neg.encoding;
+        conn.negotiated_identity_acceptable = neg.identity_acceptable;
     }
 #if RUT_ENABLE_WEBSOCKET
     // Per-request terminate config from the matched route, set for EVERY request (not just
