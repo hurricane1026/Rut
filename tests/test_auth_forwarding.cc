@@ -1,3 +1,4 @@
+#include "receive_slice_fixture.h"
 #include "rut/common/buffer.h"
 #include "rut/common/types.h"
 #include "rut/runtime/callbacks_h2.h"
@@ -166,7 +167,7 @@ TEST(http2, forward_rewrite_preserves_the_connections_receive_lease) {
         CHECK_EQ(conn.recv_buf.len(), 7u);
         CHECK_EQ(memcmp(original, pending, 7), 0);
     }
-    conn.recv_slice.release(pool);
+    ReceiveSliceFixture::slot(conn.recv_slice).release(pool);
     CHECK_EQ(pool.in_use(), 0u);
     pool.destroy();
 }

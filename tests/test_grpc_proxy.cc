@@ -1,4 +1,5 @@
 #include "posix.h"
+#include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
@@ -2702,7 +2703,8 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     u8 upstream_recv[SlicePool::kSliceSize];
     upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_slice_capacity = sizeof(upstream_recv);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
@@ -3835,7 +3837,8 @@ TEST(grpc_proxy, encoded_goaway_detaches_rejected_exchange_before_client_wakeup)
     upstream.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
     upstream.send_buf.bind(send_storage, sizeof(send_storage));
     u8 recv_storage[64]{};
-    upstream.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
     upstream.recv_buf.bind(recv_storage, sizeof(recv_storage));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3883,7 +3886,8 @@ TEST(grpc_proxy, encoded_reset_skips_stale_downstream_snapshot_after_sync_close)
     upstream.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
     upstream.send_buf.bind(send_storage, sizeof(send_storage));
     u8 recv_storage[64]{};
-    upstream.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
     upstream.recv_buf.bind(recv_storage, sizeof(recv_storage));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3932,7 +3936,8 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
     u8 upstream_recv[512]{};
     upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -3992,7 +3997,8 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
     u8 upstream_recv[512]{};
     upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -5595,7 +5601,8 @@ TEST(grpc_proxy, timer_arm_failure_during_websocket_upload_detaches_safely) {
     u8 upstream_recv[512]{};
     upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();
@@ -5647,7 +5654,8 @@ TEST(http2_websocket, h1_receive_returns_after_pending_send_timer_close) {
     u8 upstream_recv[512]{};
     upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
     upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
-    upstream.recv_slice = SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(upstream.recv_slice) =
+        SliceSlot::from_raw(upstream_recv, SlicePool::kSliceSize);
     upstream.recv_buf.bind(upstream_recv, sizeof(upstream_recv));
     Http2Conn upstream_h2;
     upstream_h2.init_client();

@@ -2030,9 +2030,9 @@ public:
             // Kernel ownership remains: defer until its CQEs drain.
             const SliceSlot ws_c2u_out = c.ws_c2u_out;
             const SliceSlot ws_u2c_out = c.ws_u2c_out;
-            const SliceSlot rs = c.recv_slice;
+            const auto rs = c.recv_slice;
             const SliceSlot ss = c.send_slice;
-            const SliceSlot us = c.upstream_recv_slice;
+            const auto us = c.upstream_recv_slice;
             const SliceSlot hs = c.response_header_slice;
             u32 ops = c.pending_ops;
             const bool send_owned = c.send_armed;
@@ -2043,10 +2043,10 @@ public:
             conns[cid].id = cid;
             conns[cid].ws_c2u_out = ws_c2u_out;
             conns[cid].ws_u2c_out = ws_u2c_out;
-            conns[cid].recv_slice = rs;
+            conns[cid].recv_slice.restore(rs);
             conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
             conns[cid].send_slice = ss;
-            conns[cid].upstream_recv_slice = us;
+            conns[cid].upstream_recv_slice.restore(us);
             conns[cid].response_header_slice = hs;
             FlightLedger::record_submission(conns[cid], ops);
             append_connection_slot(pending_free.data(),

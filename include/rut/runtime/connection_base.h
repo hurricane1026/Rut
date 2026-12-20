@@ -300,6 +300,49 @@ struct RelayOwner {
     bool active() const { return phase != RelayPhase::Idle; }
 };
 
+struct ConnectionBase;
+template <typename Pool>
+[[nodiscard]] bool reserve_request_receive_headroom(Pool&, ConnectionBase&, i64);
+
+// Keep ownership operations out of ordinary callbacks. The event loops
+// preserve these slots across deferred close and release them at teardown.
+class ReceiveSlice {
+    SliceSlot storage;
+    friend struct ConnectionBase;
+    friend struct IoUringEventLoop;
+    friend struct EpollEventLoop;
+    friend struct KqueueEventLoop;
+    template <typename Backend>
+    friend struct EventLoop;
+    template <typename Pool>
+    friend bool reserve_request_receive_headroom(Pool&, ConnectionBase&, i64);
+    friend struct ReceiveSliceFixture;
+
+    ReceiveSlice(const ReceiveSlice&) = default;
+    [[nodiscard]] ReceiveSlice& operator=(const ReceiveSlice&) = default;
+    void restore(const ReceiveSlice& saved) {
+        if (!empty()) RUT_TRAP("restoring an occupied receive slice");
+        storage = saved.storage;
+    }
+    void release(SlicePool& pool) { storage.release(pool); }
+    [[nodiscard]] SliceLease take() { return storage.take(); }
+    void store(SlicePool& pool, RUT_CONSUME_PARAM SliceLease&& lease) {
+        storage.store(pool, lease.transfer());
+    }
+    void store_into_empty(RUT_CONSUME_PARAM SliceLease&& lease) {
+        storage.store_into_empty(lease.transfer());
+    }
+
+public:
+    ReceiveSlice() = default;
+    [[nodiscard]] bool empty() const { return storage.empty(); }
+    [[nodiscard]] explicit operator bool() const { return !empty(); }
+    [[nodiscard]] i64 capacity() const { return storage.capacity(); }
+    [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return storage.data(); }
+};
+static_assert(sizeof(ReceiveSlice) == sizeof(SliceSlot));
+static_assert(__is_trivially_copyable(ReceiveSlice));
+
 // Each send direction can hold multiple allocations through sendmsg.
 // Pins survive deferred close and retire only with the matching target.
 class SliceSends {
@@ -2167,7 +2210,7 @@ struct ConnectionBase {
     // Slices are allocated in EventLoop::alloc_conn_impl() and freed in free_conn_impl().
     // Free connections hold nullptr; a live idle connection keeps its slices bound
     // (the io_uring loop trims their dirty pages once idle for a few seconds).
-    SliceSlot recv_slice;
+    ReceiveSlice recv_slice;
     // Last actual origin write, used only by the opt-in upload idle timeout.
     i64 upstream_write_idle_progress_us = 0;
     SliceSlot send_slice;
@@ -2198,7 +2241,7 @@ struct ConnectionBase {
     // 2. Stale UpstreamRecv CQEs corrupting client request parsing
     // 3. Client Recv during response streaming polluting upstream body data
     // Lazy-allocated: only proxy connections pay the cost.
-    SliceSlot upstream_recv_slice;
+    ReceiveSlice upstream_recv_slice;
     SliceBuffer upstream_recv_buf;
     ResponseBodyChain response_body_tail{};
     ChainDirectRecvOwner chain_direct_recv_owner{};
@@ -2278,7 +2321,7 @@ struct ConnectionBase {
     // io_uring plaintext body relay: the second upstream receive slice. While
     // a client send reads one slice, the next upstream recv fills the other.
     // Owned like the other slices: freed only once no kernel op references it.
-    SliceSlot upstream_relay_slice;
+    ReceiveSlice upstream_relay_slice;
     u32 upstream_relay_send_len;  // bytes of upstream_relay_slice in flight; 0 = none
     // Nonzero while TLS overflow classification is deferred; also records the
     // copied prefix length. The high bit marks deferred classification.
@@ -2308,21 +2351,21 @@ struct ConnectionBase {
         if (!recv_pause_must_survive_send()) recv_paused_for_send = false;
     }
 
-    [[nodiscard]] static bool slice_contains_source(const SliceSlot& slice, const u8* source) {
+    [[nodiscard]] static bool slice_contains_source(const ReceiveSlice& slice, const u8* source) {
         i64 offset = 0;
         return byte_span_offset_within(slice.data(), slice.capacity(), source, 1, &offset);
     }
 
     [[nodiscard]] SliceSends::Sources send_sources(const u8* first,
                                                    const u8* second = nullptr) const {
-        const auto uses = [&](const SliceSlot& slice) {
+        const auto uses = [&](const ReceiveSlice& slice) {
             return slice && (slice_contains_source(slice, first) ||
                              (second && slice_contains_source(slice, second)));
         };
         return {uses(recv_slice), uses(upstream_recv_slice), uses(upstream_relay_slice)};
     }
 
-    [[nodiscard]] bool tls_borrows_slice(const SliceSlot& slice) const {
+    [[nodiscard]] bool tls_borrows_slice(const ReceiveSlice& slice) const {
         return tls_send_src.valid() && slice_contains_source(slice, tls_send_src.data());
     }
 
@@ -2691,7 +2734,7 @@ struct ConnectionBase {
         epoch_held = false;
         epoch_leave_deferred = false;
         pending_ops = 0;
-        recv_slice = {};
+        recv_slice.storage = {};
         recv_slice_capacity = 0;
         send_slice = {};
         recv_buf.bind(nullptr, 0);
@@ -2703,10 +2746,10 @@ struct ConnectionBase {
         local_body_file_fd = -1;
         local_body_base = {};
         local_response_size = 0;
-        upstream_recv_slice = {};
+        upstream_recv_slice.storage = {};
         upstream_recv_buf.bind(nullptr, 0);
         direct_write_completion_pending = false;
-        upstream_relay_slice = {};
+        upstream_relay_slice.storage = {};
         upstream_relay_send_len = 0;
     }
 };

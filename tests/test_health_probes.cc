@@ -1,3 +1,4 @@
+#include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
@@ -2053,7 +2054,8 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 2;
     c->proxy_resp_started = true;
-    c->upstream_recv_slice = SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data());
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
     c->set_slots(nullptr, nullptr, &on_response_body_recvd<Loop>, nullptr);

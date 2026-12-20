@@ -1,4 +1,5 @@
 #include "posix.h"
+#include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/mapped_array.h"
@@ -5472,7 +5473,7 @@ TEST(request_policy, preserve_host_lowercase_rejects_tls_connection) {
     endpoint.sin_port = htons(9000);
 
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -5492,7 +5493,7 @@ TEST(request_policy, preserve_host_lowercase_rejects_tls_connection) {
     // admitted and rewritten normally -- this profile is not disabled
     // outright, only rejected specifically on TLS connections.
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -5534,7 +5535,8 @@ TEST(request_policy, preserve_host_lowercase_tls_rejects_before_waiting_for_body
 
     auto prepare = [&]() {
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
@@ -5582,7 +5584,8 @@ TEST(request_policy, preserve_host_lowercase_invalid_host_rejects_before_waiting
 
     auto prepare = [&](const char* header) {
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
@@ -5681,7 +5684,8 @@ TEST(request_policy, preserve_host_lowercase_header_only_rejections_reject_befor
 
     auto prepare = [&](const char* header) {
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
@@ -5733,7 +5737,7 @@ TEST(request_policy, body_response_admitted_accepts_preserve_host_lowercase) {
     u8 recv[64]{};
     u8 send[64]{};
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -5848,7 +5852,8 @@ TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_bounda
 
     auto prepare = [&](const u8* wire, u32 len) {
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
@@ -6042,7 +6047,8 @@ TEST(request_policy, content_length_after_host_exact_wire_and_fail_closed_bounda
         Connection tight{};
         u8 recv[128]{};
         u8 send[128]{};
-        tight.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(tight.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         tight.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(tight, recv, recv_capacity);
         tight.send_buf.bind(send, send_capacity);
@@ -6114,7 +6120,8 @@ TEST(request_policy, preserve_host_lowercase_wire_and_fail_closed_host) {
 
     auto prepare = [&](const char* wire) {
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));
@@ -7158,7 +7165,7 @@ TEST(request_policy, preserve_host_lowercase_xfp_synthesis_fits_near_capacity_wi
     endpoint.sin_port = htons(9000);
 
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -7212,7 +7219,7 @@ TEST(request_policy, preserve_host_lowercase_xfp_synthesis_fails_closed_with_no_
     endpoint.sin_port = htons(9000);
 
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -7267,7 +7274,8 @@ static void check_preserve_host_lowercase_exact_boundary(rut::test::TestCase* _t
         std::vector<u8> recv(expected.size());
         std::vector<u8> send(expected.size());
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv.data(), recv.size());
         conn.send_buf.bind(send.data(), static_cast<u32>(send.size()));
@@ -7286,7 +7294,8 @@ static void check_preserve_host_lowercase_exact_boundary(rut::test::TestCase* _t
         std::vector<u8> recv(short_cap);
         std::vector<u8> send(short_cap);
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv.data(), short_cap);
         conn.send_buf.bind(send.data(), short_cap);
@@ -7334,7 +7343,8 @@ TEST(request_policy, preserve_host_lowercase_many_colon_no_space_fields_with_sla
     endpoint.sin_addr.s_addr = htonl(0x7f000001u);
     endpoint.sin_port = htons(9000);
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(recv.data(), SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send.data(), SlicePool::kSliceSize);
     bind_test_receive_buffer(conn, recv.data(), recv.size());
     conn.send_buf.bind(send.data(), static_cast<u32>(send.size()));
@@ -25296,9 +25306,10 @@ TEST(pre_route_local_response,
         u8 send_storage[1024]{};
         u8 upstream_storage[128]{};
         u8 response_storage[128]{};
-        candidate->recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(candidate->recv_slice) =
+            SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
         candidate->send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
-        candidate->upstream_recv_slice =
+        ReceiveSliceFixture::slot(candidate->upstream_recv_slice) =
             SliceSlot::from_raw(upstream_storage, SlicePool::kSliceSize);
         candidate->response_header_slice =
             SliceSlot::from_raw(response_storage, SlicePool::kSliceSize);
@@ -26506,9 +26517,10 @@ TEST(exact_local_response,
     Connection forged{};
     u8 recv[512]{}, send[512]{}, upstream[512]{}, response[512]{};
     forged.reset();
-    forged.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(forged.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     forged.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    forged.upstream_recv_slice = SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(forged.upstream_recv_slice) =
+        SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
     forged.response_header_slice = SliceSlot::from_raw(response, SlicePool::kSliceSize);
     forged.recv_buf.bind(recv, sizeof(recv));
     forged.send_buf.bind(send, sizeof(send));
@@ -27184,9 +27196,11 @@ TEST(exact_local_response,
         forged.upstream_episode = 1;
         forged.upstream_retiring_episode = 0;
         forged.upstream_episode_quarantined = false;
-        forged.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(forged.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         forged.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-        forged.upstream_recv_slice = SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(forged.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
         forged.response_header_slice = SliceSlot::from_raw(response, SlicePool::kSliceSize);
         forged.recv_buf.bind(recv, sizeof(recv));
         forged.send_buf.bind(send, sizeof(send));
@@ -27443,9 +27457,10 @@ TEST(exact_local_response, provenance_half_set_and_stale_combinations_fail_close
     Connection conn{};
     u8 recv[512]{}, send[512]{}, upstream[512]{}, response[512]{};
     conn.reset();
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
-    conn.upstream_recv_slice = SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.upstream_recv_slice) =
+        SliceSlot::from_raw(upstream, SlicePool::kSliceSize);
     conn.response_header_slice = SliceSlot::from_raw(response, SlicePool::kSliceSize);
     conn.recv_buf.bind(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -28343,7 +28358,7 @@ TEST(unmatched_local_response, envoy_header_order_survives_config_copy_and_502_s
 TEST(unmatched_local_response, generic_serializer_preserves_failure_policy_wire) {
     Connection conn{};
     u8 recv[64]{}, send[1024]{};
-    conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     conn.recv_buf.bind(recv, sizeof(recv));
     conn.send_buf.bind(send, sizeof(send));
@@ -28693,7 +28708,8 @@ TEST(unmatched_local_response,
 
     Connection serializer_conn{};
     u8 recv[64]{}, send[256]{};
-    serializer_conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(serializer_conn.recv_slice) =
+        SliceSlot::from_raw(recv, SlicePool::kSliceSize);
     serializer_conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
     serializer_conn.recv_buf.bind(recv, sizeof(recv));
     serializer_conn.send_buf.bind(send, sizeof(send));
@@ -31629,7 +31645,7 @@ TEST(streaming, upstream_connected_alloc_fail_closes) {
     u32 cid = c->id;
     c->id = SmallLoop::kMaxConns + 1;  // out of range → alloc_upstream_buf fails
     // Need to also have upstream_recv_slice = null so alloc is attempted
-    c->upstream_recv_slice = {};
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) = {};
     loop.inject_and_dispatch(make_ev(cid, IoEventType::UpstreamConnect, 0));
     // Connection should be closed
     CHECK_EQ(loop.conns[cid].fd, -1);
@@ -52494,11 +52510,13 @@ struct PipelineGenerationFoundationFixture {
         conn.reset();
         conn.id = 0;
         conn.fd = 42;
-        conn.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
         conn.recv_buf.bind(recv_storage, sizeof(recv_storage));
         conn.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
         conn.send_buf.bind(send_storage, sizeof(send_storage));
-        conn.upstream_recv_slice = SliceSlot::from_raw(upstream_storage, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_storage, SlicePool::kSliceSize);
         conn.upstream_recv_buf.bind(upstream_storage, sizeof(upstream_storage));
         static constexpr u8 kKeepAliveRequest[] =
             "GET /one HTTP/1.1\r\nHost: client.example\r\n\r\n";
@@ -92722,7 +92740,7 @@ TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bou
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds), 0);
     c->fd = fds[0];
     REQUIRE(loop->backend.add_recv(c->fd, c->id));
-    c->upstream_recv_slice =
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
         SliceSlot::from_raw(loop->pool.alloc_bulk_for_overwrite(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data() != nullptr);
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), loop->pool.bulk_buffer_size());
@@ -92750,7 +92768,7 @@ TEST(epoll_response_sized_relay, large_receive_preserves_the_original_header_bou
 
     c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    c->upstream_recv_slice =
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
         SliceSlot::from_raw(loop->pool.alloc_bulk_for_overwrite(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data() != nullptr);
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), loop->pool.bulk_buffer_size());
@@ -92779,7 +92797,7 @@ TEST(epoll_response_sized_relay, one_shot_completion_releases_bulk_before_keepal
     c->fd = fds[0];
     REQUIRE(loop->backend.add_recv(c->fd, c->id));
     const u32 available = loop->pool.bulk_available();
-    c->upstream_recv_slice =
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
         SliceSlot::from_raw(loop->pool.alloc_bulk_for_overwrite(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data() != nullptr);
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), loop->pool.bulk_buffer_size());
@@ -92808,7 +92826,8 @@ TEST(epoll_bulk_body, preserves_bytes_and_releases_idle_bulk) {
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    c->upstream_recv_slice = SliceSlot::from_raw(loop->pool.alloc(), SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(loop->pool.alloc(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data() != nullptr);
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
     for (u32 i = 0; i < 127; ++i) c->upstream_recv_buf.write_ptr()[i] = static_cast<u8>(i);
@@ -92864,7 +92883,8 @@ TEST(epoll_bulk_body, refuses_ineligible_and_pinned_buffers_and_falls_back) {
     REQUIRE(loop->init(0, -1, 0).has_value());
     auto* c = loop->alloc_conn();
     REQUIRE(c != nullptr);
-    c->upstream_recv_slice = SliceSlot::from_raw(loop->pool.alloc(), SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(loop->pool.alloc(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data() != nullptr);
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
     u8* const ordinary = c->upstream_recv_slice.data();
@@ -94018,7 +94038,8 @@ TEST(request_policy, preserve_host_connection_proto_uses_transport) {
     sockaddr_in endpoint{};
     auto check = [&](bool tls, const char* wire, const char* expected) {
         conn.reset();
-        conn.recv_slice = SliceSlot::from_raw(recv, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_buf.bind(send, sizeof(send));

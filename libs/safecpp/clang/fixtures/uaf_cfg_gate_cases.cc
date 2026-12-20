@@ -72,6 +72,21 @@ struct SliceSlot {
     void unmap() { ptr = nullptr; }
 };
 
+// Model the operations visible to a receive slice's owning loop.
+struct ReceiveSlice {
+    SliceSlot storage;
+    u8* data() const { return storage.data(); }
+    void release(SlicePool& pool) { storage.release(pool); }
+    SliceLease take() { return storage.take(); }
+};
+
+inline void bad_receive_slice_reuse(ReceiveSlice& slot, SlicePool& pool) {
+    u8* old = slot.data();
+    slot.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    old[0] = 1;
+}
+
 struct EpochLease {
     const RouteConfig* cfg = nullptr;
     const RouteConfig* get() const { return cfg; }

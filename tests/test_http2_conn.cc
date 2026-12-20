@@ -4,6 +4,7 @@
 // built with the engine's own response writers (HPACK encoder), fed through
 // process(), and the decoded callbacks + emitted control frames are asserted.
 
+#include "receive_slice_fixture.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
@@ -3682,7 +3683,7 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     CHECK_EQ(loop.owned_h2.our_settings.enable_connect_protocol, RUT_ENABLE_WEBSOCKET ? 1u : 0u);
     CHECK_FALSE(loop.closed);
     CHECK_FALSE(loop.pool.is_bulk(small.recv_slice.data()));
-    small.recv_slice.release(loop.pool);
+    ReceiveSliceFixture::slot(small.recv_slice).release(loop.pool);
     loop.pool.free(small.send_slice.data());
 
     loop.closed = false;
@@ -3725,7 +3726,7 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     CHECK_FALSE(loop.closed);
     CHECK_EQ(partial.recv_buf.len(), 0u);
     CHECK(loop.recv_submitted);
-    partial.recv_slice.release(loop.pool);
+    ReceiveSliceFixture::slot(partial.recv_slice).release(loop.pool);
     loop.pool.free(partial.send_slice.data());
 }
 
@@ -4954,7 +4955,7 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     on_h2_data<FakeH2Loop>(&loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK(!loop.closed);
     CHECK_EQ(conn.recv_buf.len(), 0u);
-    conn.recv_slice.release(loop.pool);
+    ReceiveSliceFixture::slot(conn.recv_slice).release(loop.pool);
     loop.pool.free(conn.send_slice.data());
 }
 
@@ -4983,7 +4984,7 @@ TEST(h2_serving, partial_frame_promotion_failure_preserves_owned_slice) {
     CHECK_EQ(conn.recv_slice.data(), original);
     CHECK_EQ(conn.recv_buf.len(), sizeof(partial));
     CHECK_EQ(__builtin_memcmp(conn.recv_buf.data(), partial, sizeof(partial)), 0);
-    conn.recv_slice.release(loop.pool);
+    ReceiveSliceFixture::slot(conn.recv_slice).release(loop.pool);
 }
 
 TEST(grpc_contract, pop_rejects_invalid_lengths_without_mutation) {

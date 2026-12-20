@@ -1735,6 +1735,9 @@ TEST(flight_ledger, response_and_relay_slices_retire_independently) {
     backend.pending = pending;
 
     // The logical relay length is zero, but both targets still read its slice.
+    CHECK_FALSE(loop.rotate_relay_slices(*conn));
+    CHECK_EQ(conn->upstream_recv_slice.data(), response);
+    CHECK_EQ(conn->upstream_relay_slice.data(), relay);
     loop.upgrade_upstream_recv_to_bulk(*conn);
     CHECK_EQ(conn->upstream_recv_slice.data(), response);
     loop.release_upstream_relay_slice(*conn);
@@ -1751,6 +1754,7 @@ TEST(flight_ledger, response_and_relay_slices_retire_independently) {
     REQUIRE(FlightLedger::consume_completion(*conn, down_proof.claim(*conn)));
     CHECK_FALSE(conn->slice_sends.response_pending());
     CHECK(conn->slice_sends.relay_pending());
+    CHECK_FALSE(loop.rotate_relay_slices(*conn));
     loop.upgrade_upstream_recv_to_bulk(*conn);
     auto* bulk = conn->upstream_recv_slice.data();
     REQUIRE(loop.pool.is_bulk(bulk));

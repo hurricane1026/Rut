@@ -4,6 +4,7 @@
 
 #include "completion_dispatch_fixture.h"
 #include "mock_backend.h"
+#include "receive_slice_fixture.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/callbacks_impl.h"
@@ -43,7 +44,7 @@ inline void bind_test_receive_buffer(ConnectionBase& conn, u8* data, Size bytes)
     range_int<0, __int128_t{UINT32_MAX} + 1> capacity;
     if (!capacity.try_set(bytes)) RUT_TRAP("invalid mock receive buffer size");
     conn.clear_raw_request_target_witness();
-    conn.recv_slice = SliceSlot::from_raw(data, capacity.value());
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(data, capacity.value());
     conn.recv_slice_capacity = capacity.to<decltype(conn.recv_slice_capacity)>();
     conn.recv_buf.bind(data, capacity.value());
 }
@@ -245,7 +246,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
+        ReceiveSliceFixture::slot(c.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -797,7 +799,8 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
+        ReceiveSliceFixture::slot(c.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -866,15 +869,15 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             if (!exhausted) free_stack[free_top++] = cid;
         } else {
             // Defer until CQEs drain pending_ops to 0.
-            const SliceSlot rs = c.recv_slice;
+            const SliceSlot rs = ReceiveSliceFixture::slot(c.recv_slice);
             const SliceSlot ss = c.send_slice;
-            const SliceSlot us = c.upstream_recv_slice;
+            const SliceSlot us = ReceiveSliceFixture::slot(c.upstream_recv_slice);
             u32 ops = c.pending_ops;
             c.reset();
-            conns[cid].recv_slice = rs;
+            ReceiveSliceFixture::slot(conns[cid].recv_slice) = rs;
             conns[cid].recv_slice_capacity = !rs.empty() ? kBufSize : 0;
             conns[cid].send_slice = ss;
-            conns[cid].upstream_recv_slice = us;
+            ReceiveSliceFixture::slot(conns[cid].upstream_recv_slice) = us;
             conns[cid].pending_ops = ops;
             pending_free[pending_free_count++] = cid;
         }
@@ -1174,7 +1177,8 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
+        ReceiveSliceFixture::slot(c.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }

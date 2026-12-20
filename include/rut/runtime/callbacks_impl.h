@@ -12004,7 +12004,7 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
     if constexpr (!(requires(Loop* l, Connection& c) {
                       l->upstream_body_relay_eligible(c);
                       l->alloc_upstream_relay_slice(c);
-                      l->take_relay_recv_buffer(c);
+                      l->rotate_relay_slices(c);
                   })) {
         return false;
     } else {
@@ -12012,17 +12012,7 @@ bool start_upstream_body_relay(Loop* loop, Connection& conn, u32 send_len) {
             proxy_body_complete(conn) || !loop->upstream_body_relay_eligible(conn) ||
             !loop->alloc_upstream_relay_slice(conn))
             return false;
-        SliceLease next_lease = loop->take_relay_recv_buffer(conn);
-        if (!next_lease) return false;
-        SliceLease sending_lease = conn.upstream_recv_slice.take();
-        if (!sending_lease) {
-            conn.upstream_relay_slice.store_into_empty(next_lease.transfer());
-            return false;
-        }
-        conn.upstream_recv_slice.store_into_empty(next_lease.transfer());
-        conn.upstream_relay_slice.store_into_empty(sending_lease.transfer());
-        conn.upstream_recv_buf.bind(conn.upstream_recv_slice.data(),
-                                    conn.upstream_recv_slice.capacity());
+        if (!loop->rotate_relay_slices(conn)) return false;
         conn.upstream_relay_send_len = send_len;
         if (conn.resp_body_sent < 0 ||
             !try_add_to(&conn.resp_body_sent, range_int{send_len}.value())) {

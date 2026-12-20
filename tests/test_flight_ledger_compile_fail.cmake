@@ -53,6 +53,32 @@ template <typename Conn>
 concept ReplaceSendPins = requires(Conn& c) { c.slice_sends = {}; };
 static_assert(!ReplaceSendPins<rut::Connection>);
 
+template <typename Slot>
+concept ExposesStorage = requires(Slot& s) { s.storage; };
+template <typename Slot>
+concept CanRelease = requires(Slot& s, rut::SlicePool& pool) { s.release(pool); };
+template <typename Slot>
+concept CanTake = requires(Slot& s) { s.take(); };
+template <typename Slot>
+concept CanStore = requires(Slot& s, rut::SlicePool& pool, rut::SliceLease& lease) {
+    s.store(pool, lease.transfer());
+};
+template <typename Slot>
+concept CanInstall = requires(Slot& s, rut::SliceLease& lease) {
+    s.store_into_empty(lease.transfer());
+};
+template <typename Slot>
+concept CanRestore = requires(Slot& s) { s.restore(s); };
+template <typename Slot>
+concept ReadOnlySlice = requires(const Slot& s) { s.data(); s.capacity(); s.empty(); } &&
+    !ExposesStorage<Slot> && !CanRelease<Slot> && !CanTake<Slot> && !CanStore<Slot> &&
+    !CanInstall<Slot> && !CanRestore<Slot> && !__is_constructible(Slot, const Slot&) &&
+    !__is_assignable(Slot&, Slot) && !__is_assignable(Slot&, rut::SliceSlot) &&
+    !__is_convertible(Slot&, rut::SliceSlot&);
+static_assert(ReadOnlySlice<decltype(rut::Connection::recv_slice)>);
+static_assert(ReadOnlySlice<decltype(rut::Connection::upstream_recv_slice)>);
+static_assert(ReadOnlySlice<decltype(rut::Connection::upstream_relay_slice)>);
+
 void independent_batches(rut::IoUringEventLoop& first, rut::IoUringEventLoop& second) {
     rut::IoUringEventLoop::CompletionBatch a(first);
     { rut::IoUringEventLoop::CompletionBatch b(second); }

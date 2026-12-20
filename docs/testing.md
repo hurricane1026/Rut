@@ -278,6 +278,14 @@ The flight ledger suite checks that partial sends keep their source while
 changing tickets and that a second submission cannot replace an armed send.
 A progress snapshot does not extend the lifetime of the source buffer.
 
+The request, upstream receive and relay slots use `ReceiveSlice`. Callbacks
+can access the bytes and capacity. They cannot copy the owner, detach its
+lease, overwrite it or release it. The io_uring loop checks both slots
+before rotating relay buffers. Synthetic connections use the test-only
+`ReceiveSliceFixture` to install external storage. The production compile
+tests check all three fields, and the Clang CFG suite verifies that a
+pointer into a released `ReceiveSlice` is tracked.
+
 Before returning a submission receipt, io_uring checks the start of each
 send span against the connection's request, upstream receive and relay
 slices. Each direction pins the slices it reads across partial writes and

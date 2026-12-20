@@ -3,6 +3,7 @@
 #include "fixtures/envoy_milestone_s.inc"
 #include "fixtures/envoy_oracle_milestone_s.inc"
 #include "framing_selection_preflight_fixture.h"
+#include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
@@ -97,7 +98,8 @@ struct TestConn {
         conn.reset();
         conn.id = id;
         conn.fd = fd;
-        conn.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
         conn.send_slice = SliceSlot::from_raw(send_storage, SlicePool::kSliceSize);
         conn.recv_buf.bind(recv_storage, kTestBufSize);
         conn.send_buf.bind(send_storage, kTestBufSize);
@@ -9639,7 +9641,8 @@ TEST(tls_iouring, connect_owner_overflow_preserves_tls_request_prefix) {
     conn.tls_active = true;
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_in_buf.bind(tls_in_storage, sizeof(tls_in_storage));
-    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     static constexpr char kRequest[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\nNEXT";
     REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1),
@@ -9791,7 +9794,7 @@ TEST(tls_iouring, early_response_abandons_parked_overflow_prefix) {
     conn.tls_out_buf.bind(tls_out_storage, sizeof(tls_out_storage));
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
     conn.send_buf.bind(loop.send_storage[0], sizeof(loop.send_storage[0]));
-    conn.upstream_recv_slice =
+    ReceiveSliceFixture::slot(conn.upstream_recv_slice) =
         SliceSlot::from_raw(loop.upstream_recv_storage[0], SlicePool::kSliceSize);
     conn.upstream_recv_buf.bind(loop.upstream_recv_storage[0],
                                 sizeof(loop.upstream_recv_storage[0]));
@@ -10317,7 +10320,8 @@ TEST(tls_iouring, tls13_key_update_with_request_is_observed_and_reciprocated) {
     conn.fd = 42;
     conn.tls_active = true;
     conn.keep_alive = true;
-    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
@@ -10493,7 +10497,8 @@ TEST(tls_iouring, want_read_resume_state_preserves_pipelined_plaintext_until_raw
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
@@ -10614,7 +10619,8 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     conn.fd = 42;
     conn.tls_active = true;
     conn.req_body_abandoned = true;
-    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
@@ -10743,7 +10749,8 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
@@ -11003,7 +11010,8 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
     conn.id = 0;
     conn.fd = 42;
     conn.tls_active = true;
-    conn.recv_slice = SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(loop.recv_storage[0], SlicePool::kSliceSize);
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(loop.recv_storage[0], sizeof(loop.recv_storage[0]));
@@ -11345,7 +11353,8 @@ TEST(tls_iouring, close_notify_with_plaintext_disables_keepalive) {
     conn.fd = 42;
     conn.tls_active = true;
     conn.keep_alive = true;
-    conn.recv_slice = SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(recv_storage, SlicePool::kSliceSize);
     conn.tls_in_slice = SliceSlot::from_raw(tls_in_storage, SlicePool::kSliceSize);
     conn.tls_out_slice = SliceSlot::from_raw(tls_out_storage, SlicePool::kSliceSize);
     conn.recv_buf.bind(recv_storage, sizeof(recv_storage));

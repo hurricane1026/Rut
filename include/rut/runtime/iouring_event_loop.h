@@ -3706,14 +3706,14 @@ public:
         // Kernel ownership remains: defer until its CQEs drain.
         const SliceSlot ws_c2u_out = c.ws_c2u_out;
         const SliceSlot ws_u2c_out = c.ws_u2c_out;
-        const SliceSlot rs = c.recv_slice;
+        const auto rs = c.recv_slice;
         const SliceSlot ss = c.send_slice;
         auto response_body_tail = c.response_body_tail.transfer();
         const auto chain_direct_recv_owner = c.chain_direct_recv_owner;
         const auto relay_owner = c.relay_owner;
         const bool upstream_recv_direct_armed = c.upstream_recv_direct_armed;
-        const SliceSlot us = c.upstream_recv_slice;
-        const SliceSlot relay = c.upstream_relay_slice;
+        const auto us = c.upstream_recv_slice;
+        const auto relay = c.upstream_relay_slice;
         const SliceSlot hs = c.response_header_slice;
         const SliceSlot tin = c.tls_in_slice;
         const i64 tin_capacity = c.tls_in_buf.capacity();
@@ -3756,15 +3756,15 @@ public:
         conns[cid].shard_id = allocated_shard;
         conns[cid].ws_c2u_out = ws_c2u_out;
         conns[cid].ws_u2c_out = ws_u2c_out;
-        conns[cid].recv_slice = rs;
+        conns[cid].recv_slice.restore(rs);
         conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
         conns[cid].send_slice = ss;
         conns[cid].response_body_tail = response_body_tail.transfer();
         conns[cid].chain_direct_recv_owner = chain_direct_recv_owner;
         conns[cid].relay_owner = relay_owner;
         conns[cid].upstream_recv_direct_armed = upstream_recv_direct_armed;
-        conns[cid].upstream_recv_slice = us;
-        conns[cid].upstream_relay_slice = relay;
+        conns[cid].upstream_recv_slice.restore(us);
+        conns[cid].upstream_relay_slice.restore(relay);
         conns[cid].response_header_slice = hs;
         conns[cid].tls_in_slice = tin;
         if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
@@ -4961,6 +4961,25 @@ public:
         if (!bulk) return idle.transfer();
         idle.release(pool);
         return bulk.transfer();
+    }
+
+    // A swap changes which allocation each send pin names. Check both
+    // slots at the point of transfer, before detaching either lease.
+    [[nodiscard]] bool rotate_relay_slices(Connection& conn) {
+        if (conn.upstream_recv_slice_borrowed() || conn.upstream_relay_slice_borrowed())
+            return false;
+        SliceLease next_lease = take_relay_recv_buffer(conn);
+        if (!next_lease) return false;
+        SliceLease sending_lease = conn.upstream_recv_slice.take();
+        if (!sending_lease) {
+            conn.upstream_relay_slice.store_into_empty(next_lease.transfer());
+            return false;
+        }
+        conn.upstream_recv_slice.store_into_empty(next_lease.transfer());
+        conn.upstream_relay_slice.store_into_empty(sending_lease.transfer());
+        conn.upstream_recv_buf.bind(conn.upstream_recv_slice.data(),
+                                    conn.upstream_recv_slice.capacity());
+        return true;
     }
 
     [[nodiscard]] u32 relay_buffer_capacity(const u8* buffer) const {
