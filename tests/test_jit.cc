@@ -41328,6 +41328,56 @@ route GET "/selfdep" {
         CHECK_EQ(res.status_code, 200u);
         engine.shutdown();
     }
+
+    // 14. Non-analyzable ops (such as OptUnwrap) perform no runtime range
+    //     check on their declared custom `IntRange`, so `compute_int_width_plan`
+    //     must initialize them to canonical storage bounds (`kFullI128` for
+    //     `TypeKind::Int`) rather than `ty_iv`. Unwrapping a checked `2^64`
+    //     payload in `Int<-2^63...10>` must stay `I128` and equal `2^64`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("opt_unwrap_preserves_unchecked_wide_payload"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 63), 10, IntStorage::Int);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        const auto* custom_ty = V(b.make_range_type(custom));
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, neg_2p32, neg_2p32, {}, true, false, false));
+        auto wrapped = V(b.emit_opt_wrap(p, {}));
+        auto unwrapped = V(b.emit_opt_unwrap(wrapped, custom_ty, {}));
+        auto widened = V(b.emit_integer_cast(full_int, unwrapped, {}));
+        auto expected = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, widened, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_opt_unwrap_preserves_unchecked_wide_payload"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
 }
 
 TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {

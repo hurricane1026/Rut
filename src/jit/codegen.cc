@@ -1582,25 +1582,20 @@ static void compute_int_width_plan(const rir::Function& fn,
             }
         }
         if (!analyzable) {
+            IntInterval storage_iv =
+                (v.type && integer_bits(v.type->kind) > 0)
+                    ? interval_from_range(canonical_int_range(int_storage_from_kind(v.type->kind)))
+                    : ty_iv;
             if (fn.blocks && v.def_block.id < fn.block_count &&
                 v.def_inst < fn.blocks[v.def_block.id].inst_count) {
                 const auto& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
                 if (range_int{inst.result.id}.value() == vi.value() &&
-                    inst.op == rir::Opcode::CtxLoadSlotScalar) {
-                    const IntInterval storage_iv =
-                        inst.compact_i64_slot ? IntInterval{INT64_MIN, INT64_MAX, true}
-                                              : ((v.type && integer_bits(v.type->kind) > 0)
-                                                     ? interval_from_range(canonical_int_range(
-                                                           int_storage_from_kind(v.type->kind)))
-                                                     : ty_iv);
-                    raw_intervals[vi.index()] = storage_iv;
-                    def_intervals[vi.index()] = storage_iv;
-                    pinned[vi.index()] = 1;
-                    continue;
+                    inst.op == rir::Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
+                    storage_iv = {INT64_MIN, INT64_MAX, true};
                 }
             }
-            raw_intervals[vi.index()] = ty_iv;
-            def_intervals[vi.index()] = ty_iv;
+            raw_intervals[vi.index()] = storage_iv;
+            def_intervals[vi.index()] = storage_iv;
             pinned[vi.index()] = 1;
         }
     }
