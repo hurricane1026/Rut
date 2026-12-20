@@ -52,20 +52,6 @@
 #define SAFECPP_EXCLUSIVE_GUARD
 #define SAFECPP_EXCLUSIVE_BEGIN(owner)
 #define SAFECPP_EXCLUSIVE_END
-#endif
-
-#if defined(__clang__) && __has_attribute(reentrant_capability)
-#define SAFECPP_BORROW_OWNER __attribute__((capability("borrow"), reentrant_capability))
-#define SAFECPP_BORROW_GUARD __attribute__((scoped_lockable))
-#define SAFECPP_BORROW_BEGIN(owner) __attribute__((acquire_shared_capability(owner)))
-#define SAFECPP_BORROW_END __attribute__((release_capability()))
-#define SAFECPP_UNBORROWED(...) __attribute__((locks_excluded(__VA_ARGS__)))
-#else
-#define SAFECPP_BORROW_OWNER
-#define SAFECPP_BORROW_GUARD
-#define SAFECPP_BORROW_BEGIN(owner)
-#define SAFECPP_BORROW_END
-#define SAFECPP_UNBORROWED(...)
 #define SAFECPP_LEASE
 #define SAFECPP_SLOT
 #define SAFECPP_POOLED_OBJECT
@@ -73,21 +59,21 @@
 #define SAFECPP_INVALIDATES
 #endif
 
-// The CFG plugin recognizes the guard independently of Clang's support
-// for shared, reentrant capability tracking.
 #if defined(__clang__) && __has_attribute(reentrant_capability)
 #define SAFECPP_BORROW_OWNER __attribute__((capability("borrow"), reentrant_capability))
 #define SAFECPP_BORROW_GUARD __attribute__((scoped_lockable, annotate("safecpp.borrow_guard")))
 #define SAFECPP_BORROW_BEGIN(owner) __attribute__((acquire_shared_capability(owner)))
 #define SAFECPP_BORROW_END __attribute__((release_capability()))
 #define SAFECPP_UNBORROWED(...) __attribute__((locks_excluded(__VA_ARGS__)))
+#elif defined(__clang__)
+#define SAFECPP_BORROW_GUARD __attribute__((annotate("safecpp.borrow_guard")))
+#define SAFECPP_BORROW_OWNER
+#define SAFECPP_BORROW_BEGIN(owner)
+#define SAFECPP_BORROW_END
+#define SAFECPP_UNBORROWED(...)
 #else
 #define SAFECPP_BORROW_OWNER
-#if defined(__clang__)
-#define SAFECPP_BORROW_GUARD __attribute__((annotate("safecpp.borrow_guard")))
-#else
 #define SAFECPP_BORROW_GUARD
-#endif
 #define SAFECPP_BORROW_BEGIN(owner)
 #define SAFECPP_BORROW_END
 #define SAFECPP_UNBORROWED(...)

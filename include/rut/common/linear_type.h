@@ -16,17 +16,10 @@
 #define RUT_SLOT SAFECPP_SLOT
 #define RUT_VIEW SAFECPP_VIEW
 #define RUT_POOLED_OBJECT SAFECPP_POOLED_OBJECT
-#if defined(__clang__)
-#define RUT_EXCLUSIVE_OWNER __attribute__((capability("exclusive owner")))
-#define RUT_EXCLUSIVE_GUARD __attribute__((scoped_lockable))
-#define RUT_EXCLUSIVE_BEGIN(owner) __attribute__((acquire_capability(owner)))
-#define RUT_EXCLUSIVE_END __attribute__((release_capability()))
-#else
-#define RUT_EXCLUSIVE_OWNER
-#define RUT_EXCLUSIVE_GUARD
-#define RUT_EXCLUSIVE_BEGIN(owner)
-#define RUT_EXCLUSIVE_END
-#endif
+#define RUT_EXCLUSIVE_OWNER SAFECPP_EXCLUSIVE_OWNER
+#define RUT_EXCLUSIVE_GUARD SAFECPP_EXCLUSIVE_GUARD
+#define RUT_EXCLUSIVE_BEGIN(owner) SAFECPP_EXCLUSIVE_BEGIN(owner)
+#define RUT_EXCLUSIVE_END SAFECPP_EXCLUSIVE_END
 
 #define RUT_BORROW_OWNER SAFECPP_BORROW_OWNER
 #define RUT_BORROW_GUARD SAFECPP_BORROW_GUARD

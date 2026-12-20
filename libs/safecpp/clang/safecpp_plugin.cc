@@ -6388,6 +6388,24 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return annotated(method, "safecpp.invalidates") && is_tracked_conn_type(obj->getType());
     }
 
+    static bool invalidates_operator_receiver(const CXXOperatorCallExpr* call) {
+        if (!call || call->getNumArgs() == 0) return false;
+        const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
+        const Expr* receiver = call->getArg(0);
+        if (!method || !method->isImplicitObjectMemberFunction() || !receiver) return false;
+        if (is_tracked_owner_type(receiver->getType())) return is_consuming_method(method);
+        return annotated(method, "safecpp.invalidates") &&
+               is_tracked_conn_type(receiver->getType());
+    }
+
+    static const Expr* invalidating_receiver(const CXXMemberCallExpr* call) {
+        return invalidates_receiver(call) ? call->getImplicitObjectArgument() : nullptr;
+    }
+
+    static const Expr* invalidating_receiver(const CXXOperatorCallExpr* call) {
+        return invalidates_operator_receiver(call) ? call->getArg(0) : nullptr;
+    }
+
     static bool is_consuming_param(const ParmVarDecl* param) {
         if (!param) return false;
         if (annotated(param, "safecpp.invalidates")) return true;
@@ -6564,8 +6582,12 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (!llvm::is_contained(effects, effect)) effects.push_back(std::move(effect));
         };
         auto record_receiver = [&](const Expr* expr) {
-            const auto* member = dyn_cast_or_null<CXXMemberCallExpr>(strip_wrappers(expr));
-            if (member && invalidates_receiver(member)) record(member->getImplicitObjectArgument());
+            const Expr* stripped = strip_wrappers(expr);
+            if (const auto* member = dyn_cast_or_null<CXXMemberCallExpr>(stripped)) {
+                if (const Expr* receiver = invalidating_receiver(member)) record(receiver);
+            } else if (const auto* op = dyn_cast_or_null<CXXOperatorCallExpr>(stripped)) {
+                if (const Expr* receiver = invalidating_receiver(op)) record(receiver);
+            }
         };
         record_receiver(call);
         const bool closes = uses_implicit_close_target(target);
@@ -7131,11 +7153,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             const auto* method = mcall->getMethodDecl();
             if (method) {
                 const llvm::ArrayRef<const Expr*> args(mcall->getArgs(), mcall->getNumArgs());
-                if (invalidates_receiver(mcall)) {
-                    if (is_tracked_conn_type(obj->getType()))
-                        invalidate_conns_from_expr(obj, state);
+                if (const Expr* receiver = invalidating_receiver(mcall)) {
+                    if (is_tracked_conn_type(receiver->getType()))
+                        invalidate_conns_from_expr(receiver, state);
                     else
-                        invalidate_owners(extract_owner_keys(obj, state), state, mcall);
+                        invalidate_owners(extract_owner_keys(receiver, state), state, mcall);
                 } else {
                     invalidate_conn_destroy_call(method, args, state);
                 }
@@ -7151,8 +7173,13 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             const FunctionDecl* callee = call->getDirectCallee();
             const unsigned arg_offset = call_arg_offset(call, callee);
             if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(call)) {
-                if (ocall->getOperator() == OO_Equal && ocall->getNumArgs() >= 1 &&
-                    is_tracked_owner_type(ocall->getArg(0)->getType())) {
+                if (const Expr* receiver = invalidating_receiver(ocall)) {
+                    if (is_tracked_conn_type(receiver->getType()))
+                        invalidate_conns_from_expr(receiver, state);
+                    else
+                        invalidate_owners(extract_owner_keys(receiver, state), state, ocall);
+                } else if (ocall->getOperator() == OO_Equal && ocall->getNumArgs() >= 1 &&
+                           is_tracked_owner_type(ocall->getArg(0)->getType())) {
                     invalidate_owners(extract_owner_keys(ocall->getArg(0), state), state, ocall);
                 }
             }
@@ -7589,7 +7616,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             return is_borrow_guard(method->getParent()) ||
                    method->getOverloadedOperator() == OO_Call ||
                    (method->getOverloadedOperator() == OO_Subscript &&
-                    method->getParent()->getQualifiedNameAsString() == "rut::FixedVec");
+                    (method->getParent()->getQualifiedNameAsString() == "rut::FixedVec" ||
+                     method->getParent()->getQualifiedNameAsString() == "safecpp::FixedVec"));
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
             const unsigned param = i - offset;

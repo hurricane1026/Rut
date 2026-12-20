@@ -117,6 +117,8 @@ if(SAFECPP_BUILD_TESTS)
             add_test(NAME test_safecpp_check_cli COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_check_cli.py
                 "${_safecpp_bin}/safecpp" check)
+            set_tests_properties(test_safecpp_check_cli PROPERTIES
+                ENVIRONMENT "SAFECPP_CLANG=${_safecpp_clang}")
             add_test(NAME test_safecpp_cfg_cli COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cfg_cli.py
                 "${_safecpp_bin}/safecpp-cfg")

@@ -2,6 +2,7 @@
 """Verify the unified lifetime checker with the same plugin used by CI."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -99,6 +100,28 @@ void acquire(SlicePool& pool) { pool.alloc(); }
             self.assertIn('pointer=1', self.run_cli(1, *options))
         header.unlink()
         self.assertIn('Clang failed', self.run_cli(1, *options))
+
+    def test_incremental_implicit_pch_rebuild(self):
+        header = self.root / 'config.h'
+        pch = self.root / 'config.h.pch'
+        cache = self.root / 'pch cache'
+        header.write_text('#ifndef ENABLED\n#define ENABLED 0\n#endif\n')
+        self.source.write_text('static_assert(ENABLED == 0);\n')
+        compiler = (CLI[CLI.index('--clang') + 1] if '--clang' in CLI else
+                    os.environ.get('SAFECPP_CLANG', 'clang++'))
+        for include_flags in (['-include', str(header)], [f'-include{header}']):
+            with self.subTest(include_flags=include_flags):
+                subprocess.run([compiler, '-std=c++23', '-DENABLED=0', '-x', 'c++-header',
+                                header, '-o', pch], check=True, cwd=self.root)
+                options = ['--incremental', '--cache-dir', cache / include_flags[0].replace('-', ''),
+                           self.source, '--', *include_flags]
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                # Keep the textual header unchanged while replacing its PCH with
+                # one compiled from a changed definition.
+                subprocess.run([compiler, '-std=c++23', '-DENABLED=1', '-x', 'c++-header',
+                                header, '-o', pch], check=True, cwd=self.root)
+                self.assertIn('static assertion failed', self.run_cli(1, *options))
 
     def test_cached_compiler_warnings_and_invalid_cache(self):
         self.source.write_text('#warning ordinary compiler warning\n')

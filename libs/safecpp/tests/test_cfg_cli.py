@@ -47,17 +47,21 @@ char use(Cell& source) {
         obj, dep = build / 'test.o', build / 'test.d'
         for path in obj, dep:
             path.write_text('preserve')
+        diagnostics = build / 'existing.dia'
+        diagnostics.write_text('preserve diagnostics')
         entry = {'file': '../source file.cc', 'directory': str(build)}
         database = build / 'compile_commands.json'
         database.write_text(json.dumps([
             dict(entry, command='ccache c++ -std=c++23 -c "../source file.cc" -o test.o -MD -MFtest.d'),
-            dict(entry, arguments=['clang++', '-std=c++23', '-DREPLACE', '../source file.cc']),
+            dict(entry, arguments=['clang++', '-std=c++23', '-DREPLACE', '-serialize-diagnostics',
+                                  str(diagnostics), '../source file.cc']),
         ]))
         self.assertIn('2 commands checked, 1 failed', self.run_cli(1, '-p', build))
         self.run_cli(1, '-p', database, self.source)
         self.run_cli(2, '-p', build, 'absent.cc')
         for path in obj, dep:
             self.assertEqual(path.read_text(), 'preserve')
+        self.assertEqual(diagnostics.read_text(), 'preserve diagnostics')
         database.write_text('[]')
         self.run_cli(2, '-p', build)
 

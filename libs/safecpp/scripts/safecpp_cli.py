@@ -51,7 +51,8 @@ def compile_flags(entry):
         next(args, None)
     flags = []
     for flag in args:
-        if flag in ('-o', '-MF', '-MT', '-MQ', '-MJ', '--serialize-diagnostics'):
+        if flag in ('-o', '-MF', '-MT', '-MQ', '-MJ', '-serialize-diagnostics',
+                    '--serialize-diagnostics'):
             if next(args, None) is None:
                 raise ValueError(f'missing argument for {flag}')
         elif flag in ('-c', '-w', '-MD', '-MMD', '-MP', '-MG'):

@@ -27,6 +27,20 @@ struct SAFECPP_SLOT Cell {
 struct SAFECPP_POOLED_OBJECT Session {
     char state;
     SAFECPP_INVALIDATES void retire();
+    SAFECPP_INVALIDATES void operator()();
+    SAFECPP_INVALIDATES Session& operator=(const Session& other);
+};
+
+struct SAFECPP_SLOT CallableCell {
+    char byte;
+    SAFECPP_VIEW const char* inspect() const;
+    SAFECPP_INVALIDATES void operator()();
+};
+
+struct SAFECPP_SLOT PassiveCallableCell {
+    char byte;
+    SAFECPP_VIEW const char* inspect() const;
+    void operator()();
 };
 
 void consume(Ticket<char>&&);
@@ -176,6 +190,37 @@ void member(Session& session) {
     session.retire();
     // expected-warning@+1 {{use of connection or pooled object after close/free}}
     session.state = 3;
+}
+
+void pooled_assignment(Session& first, Session& second) {
+    Session* same = &first;
+    first = second;
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    same->state = 4;
+}
+
+void forward_operator_call(Session& session) {
+    session();
+}
+
+void forward_operator(Session& session) {
+    Session* same = &session;
+    forward_operator_call(session);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    same->state = 5;
+}
+
+void overloaded_operator_receiver(CallableCell& cell) {
+    const char* bytes = cell.inspect();
+    cell();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void non_invalidating_operator_receiver(PassiveCallableCell& cell) {
+    const char* bytes = cell.inspect();
+    cell();
+    inspect_only(bytes);
 }
 
 }  // namespace resource_tests
