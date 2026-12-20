@@ -152,6 +152,7 @@ set(common_flags
     -Wconsumed
     -Werror=consumed
     -I${INCLUDE_DIR}
+    -I${INCLUDE_DIR}/../libs/safecpp/include
     -fsyntax-only
 )
 

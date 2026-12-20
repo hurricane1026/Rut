@@ -240,7 +240,7 @@ jobs:
 
       - name: Cross-check native concurrency verifier with TLC
         run: |
-          c++ -std=c++23 -O1 -fno-exceptions -fno-rtti -Iinclude -Itesting \
+          c++ -std=c++23 -O1 -fno-exceptions -fno-rtti -Iinclude -Ilibs/safecpp/include -Itesting \
             tests/test_concurrency_verifier.cc src/compiler/concurrency_verifier.cc \
             src/compiler/wait_verifier.cc src/placement_new.cc \
             -o /tmp/rut-concurrency-reference
@@ -350,7 +350,7 @@ jobs:
           # Inventory legacy runtime raw pointers and reject new UAF-prone pointer fields.
           UAF_POINTER_MIGRATION_BASE: 21de791ca085283365ba8354a13e14856f3cc65c
         run: |
-          clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared scripts/clang/check_u64_to_i64.cc \
+          clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-23
@@ -1205,7 +1205,7 @@ jobs:
           "$RUT_LLVM_PREFIX/bin/clang++" \
             $("$RUT_LLVM_PREFIX/bin/llvm-config" --cxxflags) \
             -std=c++17 -fPIC -bundle -Wl,-undefined,dynamic_lookup \
-            scripts/clang/check_u64_to_i64.cc \
+            libs/safecpp/clang/safecpp_plugin.cc \
             -o build/check_u64_to_i64.so
           if [[ -n "$BASE_SHA" ]]; then
             DIFF_BASE=$(git merge-base HEAD "$BASE_SHA")

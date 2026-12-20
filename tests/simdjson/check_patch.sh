@@ -15,7 +15,7 @@ for development_checks in 0 1; do
     -fno-threadsafe-statics -DSIMDJSON_EXCEPTIONS=0 \
     -DSIMDJSON_RUT_ALLOCATOR=1 \
     -DSIMDJSON_DEVELOPMENT_CHECKS="$development_checks" \
-    -ffunction-sections -fdata-sections -I include -I src \
+    -ffunction-sections -fdata-sections -I include -I libs/safecpp/include -I src \
     "$root/tests/simdjson/allocator_probe.cc" src/simdjson.cpp \
     -Wl,--gc-sections -nostdlib++ -o probe
   ./probe

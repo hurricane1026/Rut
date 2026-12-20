@@ -12,7 +12,7 @@ def classify(paths):
     for path in paths:
         if path.startswith(('docs/', '.agents/')) or path.endswith('.md'):
             continue
-        if path.startswith(('src/', 'include/', 'helpers/', 'testing/', 'third_party/')):
+        if path.startswith(('src/', 'include/', 'libs/safecpp/', 'helpers/', 'testing/', 'third_party/')):
             native = True
         elif path.startswith(('bench/', 'cmake/', 'tests/', 'examples/')):
             native = True
@@ -26,10 +26,10 @@ def classify(paths):
         else:
             native = True  # Unknown inputs conservatively require native checks.
         formatting |= path.endswith(('.cc', '.h')) or path == 'scripts/setup_llvm_apt.sh'
-        models |= path.startswith('models/') or any(
+        models |= path.startswith(('models/', 'libs/safecpp/tla/')) or any(
             token in path for token in ('model', 'mutation', 'verifier', 'scheduler', 'timer', 'retirement'))
         sanitizer |= (
-            path.startswith(('include/rut/runtime/', 'src/runtime/', 'include/rut/common/', 'cmake/'))
+            path.startswith(('include/rut/runtime/', 'src/runtime/', 'include/rut/common/', 'libs/safecpp/', 'cmake/'))
             or path in ('CMakeLists.txt', 'scripts/check_uaf_inventory.py',
                         'scripts/clang/uaf-baseline.json', 'scripts/clang/check_u64_to_i64.cc',
                         'scripts/check_u64_to_i64.py')

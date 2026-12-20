@@ -148,6 +148,28 @@ struct SlicePoolBackend {
 //   arena.destroy();  // munmap all blocks
 
 template <typename Backend>
+struct Arena;
+
+}  // namespace rut
+
+namespace safecpp::detail {
+
+template <typename Backend>
+struct RangeProofAccessor<::rut::Arena<Backend>> {
+    friend struct ::rut::Arena<Backend>;
+
+private:
+    template <typename RangeInt>
+    [[nodiscard]] static constexpr RangeInt make(i64 value) {
+        return RangeInt(kRangeProof, value);
+    }
+};
+
+}  // namespace safecpp::detail
+
+namespace rut {
+
+template <typename Backend>
 struct Arena {
     struct Block {
         Block* prev;
@@ -443,7 +465,8 @@ private:
             // copy an active Arena, modify block links/sizes, or release its
             // backing blocks independently while they are live.
             const auto next_total = accounting_.value_ + block_size;
-            admitted_total = ArenaBytes(detail::kRangeProof, next_total.value());
+            admitted_total = safecpp::detail::RangeProofAccessor<Arena>::template make<ArenaBytes>(
+                next_total.value());
         } else {
             i64 next_total = 0;
             if (add_overflow(accounting_.value_.value(), block_size.value(), &next_total) ||
