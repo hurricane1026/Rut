@@ -4,7 +4,9 @@
 > This document specifies Rutlang's unified range-bounded integer model. Existing
 > general integer semantics remain documented in
 > [docs/language-card.md](language-card.md#source-integer-literals) and
-> [DESIGN.md](../DESIGN.md).
+> [DESIGN.md](../DESIGN.md). On-demand `i64`-first register and frame width
+> selection for unannotated `int` is specified in
+> [docs/int-width-selection.md](int-width-selection.md).
 
 ## 1. Motivation and Security Goals
 
