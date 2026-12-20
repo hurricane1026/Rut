@@ -155,6 +155,12 @@ def test_kqueue_uaf_gate(plugin, clang):
         if (complete.returncode or data['missing'] or len(data['seen']) != 4 or
                 data['other_files'] != ['tests/test_kqueue.cc']):
             raise RuntimeError('kqueue coverage mismatch\n' + complete.stdout + complete.stderr)
+        # The database label alone cannot establish which file Clang visited.
+        wrong_input = dict(test_command, arguments=commands[0]['arguments'])
+        database.write_text(json.dumps([*commands, wrong_input]))
+        mismatch = run(strict, cwd=root)
+        if not mismatch.returncode or 'unexpected UAF input' not in mismatch.stderr:
+            raise RuntimeError('kqueue accepted a mismatched input\n' + mismatch.stdout + mismatch.stderr)
         database.write_text(json.dumps(commands))
         backend_h.write_text(backend_h_baseline)
 

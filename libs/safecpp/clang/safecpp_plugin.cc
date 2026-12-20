@@ -4717,6 +4717,8 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
     }
 
 public:
+    static constexpr llvm::StringLiteral gate_name = "pointer";
+
     UafPointerGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
 
@@ -4787,31 +4789,6 @@ public:
             audit_member(*declaration, dyn_cast<CXXRecordDecl>(declaration->getDeclContext()));
         else if (declaration->hasGlobalStorage())
             audit_global_var(*declaration);
-        return true;
-    }
-};
-
-class UafPointerGateConsumer : public ASTConsumer {
-    std::string checkout;
-
-public:
-    explicit UafPointerGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
-
-    void HandleTranslationUnit(ASTContext& context) override {
-        UafPointerGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
-    }
-};
-
-class UafPointerGateAction : public PluginASTAction {
-    std::string checkout;
-
-    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<UafPointerGateConsumer>(checkout);
-    }
-
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
-        if (args.size() > 1) return false;
-        if (!args.empty()) checkout = args.front();
         return true;
     }
 };
@@ -4909,6 +4886,8 @@ class UafAllocatorGateVisitor : public RecursiveASTVisitor<UafAllocatorGateVisit
     }
 
 public:
+    static constexpr llvm::StringLiteral gate_name = "allocator";
+
     UafAllocatorGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
 
@@ -4957,31 +4936,6 @@ public:
         if (const auto* method = dyn_cast_or_null<CXXMethodDecl>(ref->getDecl())) {
             check_method_use(method, ref->getLocation(), ref->getSourceRange());
         }
-        return true;
-    }
-};
-
-class UafAllocatorGateConsumer : public ASTConsumer {
-    std::string checkout;
-
-public:
-    explicit UafAllocatorGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
-
-    void HandleTranslationUnit(ASTContext& context) override {
-        UafAllocatorGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
-    }
-};
-
-class UafAllocatorGateAction : public PluginASTAction {
-    std::string checkout;
-
-    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<UafAllocatorGateConsumer>(checkout);
-    }
-
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
-        if (args.size() > 1) return false;
-        if (!args.empty()) checkout = args.front();
         return true;
     }
 };
@@ -5042,6 +4996,8 @@ class UafHeapGateVisitor : public RecursiveASTVisitor<UafHeapGateVisitor> {
     }
 
 public:
+    static constexpr llvm::StringLiteral gate_name = "heap";
+
     UafHeapGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
 
@@ -5082,31 +5038,6 @@ public:
                expr->getSourceRange(),
                2,
                "runtime uses raw heap new/delete; use Arena, SlicePool, or SlabPool");
-        return true;
-    }
-};
-
-class UafHeapGateConsumer : public ASTConsumer {
-    std::string checkout;
-
-public:
-    explicit UafHeapGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
-
-    void HandleTranslationUnit(ASTContext& context) override {
-        UafHeapGateVisitor(context, checkout).TraverseDecl(context.getTranslationUnitDecl());
-    }
-};
-
-class UafHeapGateAction : public PluginASTAction {
-    std::string checkout;
-
-    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<UafHeapGateConsumer>(checkout);
-    }
-
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
-        if (args.size() > 1) return false;
-        if (!args.empty()) checkout = args.front();
         return true;
     }
 };
@@ -7865,6 +7796,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     }
 
 public:
+    static constexpr llvm::StringLiteral gate_name = "cfg";
+
     UafCfgGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
 
@@ -8094,32 +8027,51 @@ public:
     }
 };
 
-class UafCfgGateConsumer : public ASTConsumer {
+// In coverage mode the driver needs positive evidence from each visitor,
+// even when the translation unit produces no diagnostics.
+template <typename Visitor, void (Visitor::*Finish)() = nullptr>
+class UafGateAction : public PluginASTAction {
     std::string checkout;
+    bool report_completion = false;
 
-public:
-    explicit UafCfgGateConsumer(std::string checkout) : checkout(std::move(checkout)) {}
+    class Consumer : public ASTConsumer {
+        std::string checkout;
+        bool report_completion;
 
-    void HandleTranslationUnit(ASTContext& context) override {
-        UafCfgGateVisitor visitor(context, checkout);
-        visitor.TraverseDecl(context.getTranslationUnitDecl());
-        visitor.finish_borrows();
-    }
-};
+    public:
+        Consumer(std::string checkout, bool report_completion)
+            : checkout(std::move(checkout)), report_completion(report_completion) {}
 
-class UafCfgGateAction : public PluginASTAction {
-    std::string checkout;
+        void HandleTranslationUnit(ASTContext& context) override {
+            Visitor visitor(context, checkout);
+            if (!visitor.TraverseDecl(context.getTranslationUnitDecl())) return;
+            if constexpr (Finish != nullptr) (visitor.*Finish)();
+            if (!report_completion) return;
+            const auto& source = context.getSourceManager();
+            const auto file = source.getFileEntryRefForID(source.getMainFileID());
+            if (file) {
+                llvm::errs() << "safecpp-uaf-complete: " << Visitor::gate_name << " "
+                             << file->getName() << "\n";
+            }
+        }
+    };
 
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<UafCfgGateConsumer>(checkout);
+        return std::make_unique<Consumer>(checkout, report_completion);
     }
 
     bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
-        if (args.size() > 1) return false;
+        if (args.size() > 2 || (args.size() == 2 && args[1] != "report-completion")) return false;
         if (!args.empty()) checkout = args.front();
+        report_completion = args.size() == 2;
         return true;
     }
 };
+
+using UafPointerGateAction = UafGateAction<UafPointerGateVisitor>;
+using UafAllocatorGateAction = UafGateAction<UafAllocatorGateVisitor>;
+using UafHeapGateAction = UafGateAction<UafHeapGateVisitor>;
+using UafCfgGateAction = UafGateAction<UafCfgGateVisitor, &UafCfgGateVisitor::finish_borrows>;
 }  // namespace
 
 static FrontendPluginRegistry::Add<SignedConversionAction> registration(

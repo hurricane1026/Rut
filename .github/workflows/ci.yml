@@ -633,6 +633,10 @@ jobs:
           path: /tmp/timer-mutations
           if-no-files-found: ignore
 
+      - name: Require gateway regression cases
+        if: matrix.compiler == 'clang' && matrix.build_type == 'Debug' && matrix.shard == 2
+        run: python3 scripts/check_gateway_regressions.py --build-dir build
+
       - name: Test
         env:
           CI_FULL: ${{ needs.plan.outputs.full }}

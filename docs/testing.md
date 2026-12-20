@@ -36,6 +36,11 @@ python3 scripts/run_ci_shard.py --build-dir build --shard 1 --shards 4 --plan-on
 python3 -m unittest discover -s tests -p 'test_ci_*.py'
 ```
 
+The Clang Debug job on shard 2 also runs the
+[required gateway regressions](nginx-security-regressions.md) whenever the
+native matrix is selected. Each listed case must run once under its full name,
+pass and execute at least one check.
+
 The primary matrix uses ccache for C/C++ objects. Keys separate OS,
 architecture, compiler and configuration; compiler contents, flags and
 included files determine reuse. Configuration, linking and tests still run.
@@ -93,6 +98,14 @@ macOS SDK. Each translation unit needs a compile
 command. Clang include traces supply header coverage, including the
 generated header for `include/rut/native_build_id.h.in`. A new input missing
 from the platform build fails the job.
+
+For each Linux, kqueue and RE2 coverage command, the driver requires one
+completion record from each of the pointer, allocator, heap and CFG visitors.
+Each visitor reports Clang's actual main file after traversing the translation
+unit. The CFG visitor also finishes its borrow checks before reporting.
+Missing, duplicate or unknown records and mismatched input paths fail the
+audit. Each compile variant must pass independently. Rebuild the plugin when
+updating the driver, since older binaries cannot emit these records.
 
 The report lists `seen` and `missing` files and separates `runtime_files`
 from `other_files`. All listed compilations load the four plugins and C++
