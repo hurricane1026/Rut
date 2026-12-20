@@ -267,7 +267,7 @@ using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit ident
     for (i64 i = 0; i < 8; i++) {
         const u8 encoded = bounded_remainder<256>(value).to<u8>();
         hash = rate_limit_id_mix(hash, &encoded, 1);
-        value >>= 8;
+        value >>= 8u;
     }
     return hash;
 }
@@ -633,7 +633,7 @@ struct RouteConfig {
     // the cache helpers; the loader publishes these descriptors to the
     // process CacheRegistry when the config is activated.
     static constexpr u32 kMaxCacheInstances = 8;
-    static constexpr u32 kMaxCacheCapacity = 1u << 22;
+    static constexpr u64 kMaxCacheCapacity = 1ull << 22u;
     struct CacheInstanceEntry {
         char name[32];
         NativeMetadataSize name_len = 0;
@@ -1941,8 +1941,11 @@ private:
         range_int<0, 33> prefix;
         if (!prefix.try_set(prefix_len)) return false;
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
+        range_int<1, 0x100000001LL> host_limit;
         range_int<0, 0x100000000LL> host_mask;
-        if (!host_mask.try_set((1LL << shift.value()) - 1)) return false;
+        if (!host_limit.try_set(u64{1} << shift.to_u64()) ||
+            !host_mask.try_set((host_limit - range_constant<1>()).value()))
+            return false;
         *mask = prefix == 0 ? 0u : ~host_mask.to<IPv4AddressBits>();
         return true;
     }

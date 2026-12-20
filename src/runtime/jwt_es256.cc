@@ -41,14 +41,14 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
             value = range_constant<63>();
         else
             return false;
-        accumulator = bounded_remainder<(u64{1} << 32)>(accumulator.scaled_by<64>().to_u64() |
-                                                        value.to_u64());
+        accumulator =
+            bounded_remainder<(1ULL << 32u)>(accumulator.scaled_by<64>().to_u64() | value.to_u64());
         const auto incoming_bits = bits + range_constant<6>();
         bits = bounded_remainder<8>(incoming_bits.to_u64());
         if (incoming_bits >= 8) {
             if (length == capacity) return false;
             reinterpret_cast<u8*>(out)[(length++).index()] =
-                bounded_remainder<256>(accumulator.to_u64() >> bits.value()).to<u8>();
+                bounded_remainder<256>(accumulator.to_u64() >> bits.to_u64()).to<u8>();
         }
     }
     if (bits == 0) {
@@ -58,7 +58,7 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     range_int<0, 8> tail_bits;
     if (!tail_bits.try_set(bits.value())) return false;
     range_int<1, 129> mask_limit;
-    if (!mask_limit.try_set(1 << tail_bits.to<u32>())) return false;
+    if (!mask_limit.try_set(u64{1} << tail_bits.to_u64())) return false;
     const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
     if ((accumulator.to_u64() & mask) != 0) return false;
     *result_length = length.value();

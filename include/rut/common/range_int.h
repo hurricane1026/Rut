@@ -33,7 +33,7 @@ inline constexpr bool kRangeSourceSigned =
 
 template <RangeSource T>
 inline constexpr __int128_t kRangeSourceEnd =
-    __int128_t{1} << (sizeof(T) * __CHAR_BIT__ - kRangeSourceSigned<T>);
+    u64{1} << (sizeof(T) * __CHAR_BIT__ - kRangeSourceSigned<T>);
 
 template <RangeSource T>
 inline constexpr i64 kRangeSourceBegin = kRangeSourceSigned<T> ? -kRangeSourceEnd<T> : 0;
@@ -79,7 +79,7 @@ class range_int {
     friend struct Arena;
 
     template <u64 Divisor>
-        requires(Divisor > 0 && Divisor <= (u64{1} << 63))
+        requires(Divisor > 0 && Divisor <= (u64{1} << 63u))
     friend constexpr auto bounded_remainder(u64 value);
 
     template <u64 Divisor>
@@ -289,7 +289,7 @@ public:
     // out must point to writable storage. Write only if the ABI type can hold the value.
     template <detail::SignedAbiInteger T>
     [[nodiscard]] constexpr bool try_to_signed(T* out) const {
-        constexpr auto kLimit = __int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1);
+        constexpr __int128_t kLimit = u64{1} << (sizeof(T) * __CHAR_BIT__ - 1u);
         if constexpr (Begin < -kLimit || End > kLimit) {
             constexpr i64 kMin = -kLimit;
             constexpr i64 kMax = kLimit - 1;
@@ -309,7 +309,8 @@ public:
     // Write only if the unsigned ABI type can represent the value.
     template <detail::UnsignedAbiInteger T>
     [[nodiscard]] constexpr bool try_to_unsigned(T* out) const {
-        constexpr auto kLimit = __int128_t{1} << (sizeof(T) * __CHAR_BIT__);
+        constexpr __int128_t kHalf = u64{1} << (sizeof(T) * __CHAR_BIT__ - 1u);
+        constexpr __int128_t kLimit = kHalf + kHalf;
         if constexpr (Begin < 0)
             if (value_ < 0) return false;
         if constexpr (End > kLimit)
@@ -393,7 +394,7 @@ range_int(T) -> range_int<detail::kRangeSourceBegin<T>, detail::kRangeSourceEnd<
 
 // A nonzero divisor bounds the unsigned remainder to [0, Divisor).
 template <u64 Divisor>
-    requires(Divisor > 0 && Divisor <= (u64{1} << 63))
+    requires(Divisor > 0 && Divisor <= (u64{1} << 63u))
 constexpr auto bounded_remainder(u64 value) {
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -424,7 +425,7 @@ constexpr auto bounded_quotient(u64 value) {
 
 // Decode the low 64 bits of a deliberate wrapping operation as a signed value.
 [[nodiscard]] constexpr i64 signed_wrapping_value(u64 bits) {
-    constexpr u64 kSignBit = u64{1} << 63;
+    constexpr u64 kSignBit = u64{1} << 63u;
     const auto low = bounded_remainder<kSignBit>(bits);
     return bits < kSignBit ? low.value() : (range_int<INT64_MIN, INT64_MIN + 1>{} + low).value();
 }

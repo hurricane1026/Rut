@@ -3953,6 +3953,13 @@ public:
     IntegerWidthVisitor(ASTContext& context, llvm::StringRef checkout)
         : context(context), identity_paths(checkout) {}
 
+#if LLVM_VERSION_MAJOR >= 23
+    // Clang 23 added ExplicitInstantiationDecl, whose TypeAsWritten holds
+    // unattached ParmVarDecls without a FunctionDecl context; the template
+    // definition itself is already audited.
+    bool TraverseExplicitInstantiationDecl(ExplicitInstantiationDecl*) { return true; }
+#endif
+
     bool TraverseTypeAliasDecl(TypeAliasDecl* alias) {
         llvm::SaveAndRestore<const TypedefNameDecl*> scope(enclosing_alias, alias);
         return RecursiveASTVisitor::TraverseTypeAliasDecl(alias);

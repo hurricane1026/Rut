@@ -12,37 +12,38 @@ constexpr auto kHeaderLength = Http2FrameHeaderBytes{};
 
 // Big-endian readers/writers. HTTP/2 integers are network byte order.
 [[nodiscard]] auto read_u24(const u8* p) {
-    return range_int{p[0]}.scaled_by<(1 << 16)>() + range_int{p[1]}.scaled_by<(1 << 8)>() +
+    return range_int{p[0]}.scaled_by<(1u << 16u)>() + range_int{p[1]}.scaled_by<(1u << 8u)>() +
            range_int{p[2]};
 }
 [[nodiscard]] u32 read_u32(const u8* p) {
-    return (range_int{p[0]}.scaled_by<(1 << 24)>() + range_int{p[1]}.scaled_by<(1 << 16)>() +
-            range_int{p[2]}.scaled_by<(1 << 8)>() + range_int{p[3]})
+    return (range_int{p[0]}.scaled_by<(1u << 24u)>() + range_int{p[1]}.scaled_by<(1u << 16u)>() +
+            range_int{p[2]}.scaled_by<(1u << 8u)>() + range_int{p[3]})
         .to<u32>();
 }
 [[nodiscard]] u16 read_u16(const u8* p) {
     return (range_int(p[0]).scaled_by<256>() + range_int(p[1])).to<u16>();
 }
 void write_u24(u8* p, i64 input) {
-    range_int<0, 1LL << 24> value;
+    range_int<0, 1ULL << 24u> value;
     if (!value.try_set(input)) return;
     const auto v = value.to_u64();
-    p[0] = bounded_remainder<256>(v >> 16).to<u8>();
-    p[1] = bounded_remainder<256>(v >> 8).to<u8>();
+    p[0] = bounded_remainder<256>(v >> 16u).to<u8>();
+    p[1] = bounded_remainder<256>(v >> 8u).to<u8>();
     p[2] = bounded_remainder<256>(v).to<u8>();
 }
 void write_u32(u8* p, i64 input) {
     range_int<0, UINT32_MAX + 1LL> value;
     if (!value.try_set(input)) return;
     const auto v = value.to_u64();
-    p[0] = bounded_remainder<256>(v >> 24).to<u8>();
-    p[1] = bounded_remainder<256>(v >> 16).to<u8>();
-    p[2] = bounded_remainder<256>(v >> 8).to<u8>();
+    p[0] = bounded_remainder<256>(v >> 24u).to<u8>();
+    p[1] = bounded_remainder<256>(v >> 16u).to<u8>();
+    p[2] = bounded_remainder<256>(v >> 8u).to<u8>();
     p[3] = bounded_remainder<256>(v).to<u8>();
 }
 void write_u16(u8* p, u16 v) {
-    p[0] = bounded_remainder<256>(v >> 8).to<u8>();
-    p[1] = bounded_remainder<256>(v).to<u8>();
+    const u64 wide = v;
+    p[0] = bounded_remainder<256>(wide >> 8u).to<u8>();
+    p[1] = bounded_remainder<256>(wide).to<u8>();
 }
 
 // Emit a frame header into out and return the byte just past it.

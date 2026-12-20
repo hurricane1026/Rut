@@ -158,7 +158,7 @@ def check_strict_prod_integer_static_casts(root, clang, plugin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plugin', type=Path)
-    parser.add_argument('--clang', default='clang-22')
+    parser.add_argument('--clang', default='clang-23')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='rut-functional-cast-gate-') as tmp:
         root = Path(tmp)

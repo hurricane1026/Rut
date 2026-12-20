@@ -36,11 +36,11 @@ namespace {
 [[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
     if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
     const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
-    return (u64{1} << 63) | offset.to_u64();
+    return (u64{1} << 63u) | offset.to_u64();
 }
 
 [[nodiscard]] constexpr unsigned low32_bits(i64 value) {
-    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+    return bounded_remainder<(u64{1} << 32u)>(unsigned_bits(value)).to<unsigned>();
 }
 
 }  // namespace
@@ -1046,7 +1046,7 @@ struct Ctx {
         // Pack: action=ReturnStatus, status_code=code, rest=0
         u64 packed = 0;
         packed |= std::to_underlying(HandlerAction::ReturnStatus);  // action
-        packed |= range_int{code}.to_u64() << 8;                    // status_code
+        packed |= range_int{code}.to_u64() << 8u;                   // status_code
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1066,7 +1066,7 @@ struct Ctx {
     LLVMValueRef make_result_forward(u16 upstream) {
         u64 packed = 0;
         packed |= std::to_underlying(HandlerAction::Forward);  // action
-        packed |= range_int{upstream}.to_u64() << 24;          // upstream_id
+        packed |= range_int{upstream}.to_u64() << 24u;         // upstream_id
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1083,9 +1083,9 @@ struct Ctx {
     LLVMValueRef make_result_yield(u16 next_state, u8 yield_kind, u32 payload) {
         u64 packed = 0;
         packed |= std::to_underlying(HandlerAction::Yield);  // action
-        packed |= range_int{payload}.to_u64() << 8;          // status + upstream slots
-        packed |= range_int{next_state}.to_u64() << 40;      // next_state
-        packed |= range_int{yield_kind}.to_u64() << 56;      // yield_kind
+        packed |= range_int{payload}.to_u64() << 8u;         // status + upstream slots
+        packed |= range_int{next_state}.to_u64() << 40u;     // next_state
+        packed |= range_int{yield_kind}.to_u64() << 56u;     // yield_kind
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1879,7 +1879,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::CtxLoadSlotI32: {
             const auto slot_range =
-                bounded_remainder<(u64{1} << 32)>(unsigned_bits(inst.imm.i32_val));
+                bounded_remainder<(u64{1} << 32u)>(unsigned_bits(inst.imm.i32_val));
             const auto slot = slot_range.to_u64();
             LLVMValueRef count_off = LLVMConstInt(c.i32_ty, offsetof(HandlerCtx, slot_count), 0);
             LLVMValueRef count_ptr =
@@ -2772,8 +2772,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMPositionBuilderAtEnd(c.builder, failure);
             c.emit_parse_unprime();
             const u64 kStatusSlot =
-                c.ws_body_mode ? (range_int{std::to_underlying(WsFrameAction::Close)}.to_u64() << 8)
-                               : (500ULL << 8);
+                c.ws_body_mode
+                    ? (range_int{std::to_underlying(WsFrameAction::Close)}.to_u64() << 8u)
+                    : (500ULL << 8u);
             const u64 kFailed = std::to_underlying(HandlerAction::ReturnStatus) | kStatusSlot;
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, kFailed, 0));
             LLVMPositionBuilderAtEnd(c.builder, success);
@@ -2874,7 +2875,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildRet(
                 c.builder,
                 LLVMConstInt(c.i64_ty,
-                             std::to_underlying(HandlerAction::ReturnStatus) | (u64{500} << 8),
+                             std::to_underlying(HandlerAction::ReturnStatus) | (u64{500} << 8u),
                              0));
             LLVMPositionBuilderAtEnd(c.builder, ok);
             LLVMValueRef opt = LLVMGetUndef(c.opt_str_ty);
@@ -2913,7 +2914,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 // Close before a negation or continuation can consume the result.
                 const u64 kClosed =
                     std::to_underlying(HandlerAction::ReturnStatus) |
-                    (range_int{std::to_underlying(WsFrameAction::Close)}.to_u64() << 8);
+                    (range_int{std::to_underlying(WsFrameAction::Close)}.to_u64() << 8u);
                 LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, kClosed, 0));
                 LLVMPositionBuilderAtEnd(c.builder, scanned);
             }
@@ -4513,7 +4514,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildCondBr(c.builder, success, ok, failed);
             LLVMPositionBuilderAtEnd(c.builder, failed);
             c.emit_parse_unprime();
-            const u64 result = std::to_underlying(HandlerAction::ReturnStatus) | (u64{503} << 8);
+            const u64 result = std::to_underlying(HandlerAction::ReturnStatus) | (u64{503} << 8u);
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, result, 0));
             LLVMPositionBuilderAtEnd(c.builder, ok);
             c.set_value(inst.result, value);
@@ -4725,7 +4726,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::CtxStoreSlotI32: {
             const auto slot_range =
-                bounded_remainder<(u64{1} << 32)>(unsigned_bits(inst.imm.i32_val));
+                bounded_remainder<(u64{1} << 32u)>(unsigned_bits(inst.imm.i32_val));
             const auto slot = slot_range.to_u64();
             LLVMValueRef count_off = LLVMConstInt(c.i32_ty, offsetof(HandlerCtx, slot_count), 0);
             LLVMValueRef count_ptr =
@@ -4825,8 +4826,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             } else {
                 const i64 packed = inst.imm.i64_val;
                 const auto status_u = bounded_remainder<0x10000u>(unsigned_bits(packed)).to_u64();
-                body_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 16).to<u16>();
-                headers_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 32).to<u16>();
+                body_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 16u).to<u16>();
+                headers_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 32u).to<u16>();
                 status = LLVMConstInt(c.i32_ty, status_u, 0);
             }
             LLVMValueRef action =
@@ -4837,12 +4838,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef result = LLVMBuildOr(c.builder, action, status_shifted, "result.st");
             if (body_idx_imm != 0) {
                 LLVMValueRef body_slot =
-                    LLVMConstInt(c.i64_ty, range_int{body_idx_imm}.to_u64() << 24, 0);
+                    LLVMConstInt(c.i64_ty, range_int{body_idx_imm}.to_u64() << 24u, 0);
                 result = LLVMBuildOr(c.builder, result, body_slot, "result.body");
             }
             if (headers_idx_imm != 0) {
                 LLVMValueRef headers_slot =
-                    LLVMConstInt(c.i64_ty, range_int{headers_idx_imm}.to_u64() << 40, 0);
+                    LLVMConstInt(c.i64_ty, range_int{headers_idx_imm}.to_u64() << 40u, 0);
                 result = LLVMBuildOr(c.builder, result, headers_slot, "result.headers");
             }
             c.emit_parse_unprime();
@@ -4857,7 +4858,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             range_int<0, 65536> policy;
             if (!policy.try_set(raw_id)) policy = range_constant<0>();
             const auto policy_id = policy.to_u64();
-            const u64 packed = std::to_underlying(HandlerAction::Redirect) | (policy_id << 24);
+            const u64 packed = std::to_underlying(HandlerAction::Redirect) | (policy_id << 24u);
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, packed, 0));
             break;
@@ -5031,9 +5032,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::YieldTimer: {
             const u64 packed = unsigned_bits(inst.imm.i64_val);
-            const auto payload = bounded_remainder<(u64{1} << 32)>(packed).to<unsigned>();
-            const auto next_state = bounded_remainder<0x10000u>(packed >> 32).to<u16>();
-            u8 yield_kind = bounded_remainder<0x100u>(packed >> 48).to<u8>();
+            const auto payload = bounded_remainder<(u64{1} << 32u)>(packed).to<unsigned>();
+            const auto next_state = bounded_remainder<0x10000u>(packed >> 32u).to<u16>();
+            u8 yield_kind = bounded_remainder<0x100u>(packed >> 48u).to<u8>();
             if (yield_kind == 0) yield_kind = std::to_underlying(YieldKind::Timer);
             // Clear the prime before suspending; the resume re-primes at entry.
             c.emit_parse_unprime();
@@ -5048,8 +5049,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             const u64 packed = checked_packed.to_u64();
             const u64 timer_ms = packed & 0xffffffu;
-            const u64 timer_arm = (packed >> 24) & 0xffu;
-            const u16 next_state = bounded_remainder<0x10000u>(packed >> 32).to<u16>();
+            const u64 timer_arm = (packed >> 24u) & 0xffu;
+            const u16 next_state = bounded_remainder<0x10000u>(packed >> 32u).to<u16>();
             if (!c.call_frame || !c.call_dispatch || !c.cur_fn->has_explicit_resume_blocks ||
                 next_state == 0 || next_state > c.cur_fn->yield_count ||
                 next_state >= rir::Function::kMaxResumeBlocks ||

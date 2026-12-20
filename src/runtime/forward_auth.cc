@@ -88,13 +88,13 @@ bool ForwardAuthPolicy::load(Str configuration) {
             bit = 16;
         } else if (kName.eq(lit_str("port"))) {
             i64 port = 0;
-            if ((seen & 32) || document.nodes[n].kind != json::Kind::Number ||
+            if ((seen & 32u) || document.nodes[n].kind != json::Kind::Number ||
                 !json::integer(document.raw(n), port) || port < 1 || port > 65535)
                 return false;
             range_int<1, 65536> checked_port;
             if (!checked_port.try_set(port)) return false;
             endpoint.port = checked_port.to<u16>();
-            seen |= 32;
+            seen |= 32u;
             continue;
         } else
             return false;
@@ -106,7 +106,7 @@ bool ForwardAuthPolicy::load(Str configuration) {
         out[value.len] = 0;
         seen |= bit;
     }
-    return (seen & 31) == 31 && valid();
+    return (seen & 31u) == 31u && valid();
 }
 bool ForwardAuthPolicy::valid() const {
     i64 length = 0;

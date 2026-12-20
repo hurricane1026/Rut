@@ -108,7 +108,9 @@ int base64_value(char c) {
             }
             for (i64 i = 0; i < 43; ++i)
                 if (base64_value(value.ptr[i]) < 0) valid = false;
-            if ((base64_value(value.ptr[42]) & 3) != 0) valid = false;
+            range_int<0, 64> last_digit;
+            if (!last_digit.try_set(base64_value(value.ptr[42])) || (last_digit.to_u64() & 3u) != 0)
+                valid = false;
             matches |=
                 rut_crypto_equal_v1(reinterpret_cast<const u8*>(value.ptr), encoded, 44) != 0;
         }

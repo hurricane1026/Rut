@@ -75,7 +75,7 @@ constexpr HuffCode kHuff[kSymCount] = {
 static_assert([] {
     for (const auto& entry : kHuff) {
         range_int<5, 31> width;
-        if (!width.try_set(entry.bits) || entry.code >= (1ULL << width.value())) return false;
+        if (!width.try_set(entry.bits) || entry.code >= (1ULL << width.to_u64())) return false;
     }
     return true;
 }());
@@ -113,7 +113,7 @@ struct HuffTrie {
             if (!bit_position.try_set(remaining.value()))
                 RUT_TRAP("HPACK Huffman code exceeds its bit width");
             // bit_position proves the shift is within the 32-bit code.
-            const auto kBit = bounded_remainder<2>(kCode >> bit_position.value());
+            const auto kBit = bounded_remainder<2>(kCode >> bit_position.to_u64());
             if (t.child[node][kBit.index()] < 0) {
                 range_int<1, kMaxNodes> node_count;
                 if (!node_count.try_set(t.node_count))
@@ -180,7 +180,7 @@ struct HuffFsm {
             u16 emitted = kNoHuffmanByte;
             u8 failed = 0;
             for (const auto bit : kNibbleBits) {
-                const auto digit = bounded_remainder<2>(v_bits >> bit.value());
+                const auto digit = bounded_remainder<2>(v_bits >> bit.to_u64());
                 cur = kTrie.child[cur][digit.index()];
                 if (cur < 0) break;  // unreachable: code is complete
                 if (kTrie.sym[cur] >= 0) {
@@ -239,11 +239,11 @@ constexpr u8 kLowBits[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
         const u8 byte = in[pos.index()];
         const auto shift = (pos - range_constant<1>()).scaled_by<7>();
         const auto digit = bounded_remainder<128>(byte);
-        range_int<0, 1LL << 35> part;
-        if (!part.try_set(digit.value() << shift.value()) || !acc.try_set((acc + part).value()))
+        range_int<0, 1ULL << 35u> part;
+        if (!part.try_set(digit.to_u64() << shift.to_u64()) || !acc.try_set((acc + part).value()))
             return 0;
         const auto next = pos + range_constant<1>();
-        if ((byte & 0x80) == 0) {
+        if ((byte & 0x80u) == 0u) {
             *out = acc.value();
             return next.value();
         }
@@ -319,11 +319,11 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         const auto entry = kHuff[src[i.index()]];
         // The table assertion proves the width fits in five bits.
         const auto width = bounded_remainder<32>(entry.bits);
-        const u64 acc = (range_int{carry}.to_u64() << width.value()) | entry.code;
+        const u64 acc = (range_int{carry}.to_u64() << width.to_u64()) | entry.code;
         auto bits = pending + width;
         while (bits >= 8) {
             bits = (bits - range_constant<8>()).max(range_constant<0>());
-            if (!emit(bounded_remainder<256>(acc >> bits.value()).to<u8>())) return -1;
+            if (!emit(bounded_remainder<256>(acc >> bits.to_u64()).to<u8>())) return -1;
         }
         pending = bounded_remainder<8>(bits.to_u64());
         carry = bounded_remainder<256>(acc).to<u8>();
@@ -331,7 +331,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     }
     if (pending != 0) {
         const auto pad = range_constant<8>() - pending;
-        const u64 padded = (range_int{carry}.to_u64() << pad.value()) | pad.at(kLowBits);
+        const u64 padded = (range_int{carry}.to_u64() << pad.to_u64()) | pad.at(kLowBits);
         if (!emit(bounded_remainder<256>(padded).to<u8>())) return -1;
     }
     return written.value();
@@ -356,12 +356,12 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
             RUT_TRAP("HPACK Huffman cursor reached its terminal value");
         const u8 kByte = src[slot.index()];
         // High nibble then low nibble — one FSM step each.
-        const u32 kHi = kByte >> 4;
+        const u64 kHi = kByte >> 4u;
         if (kFsm.fail[node][kHi]) return -1;  // EOS symbol in the stream
         const u16 kHiSymbol = kFsm.sym[node][kHi];
         if (kHiSymbol < kNoHuffmanByte && !emit(kHiSymbol)) return -1;
         node = kFsm.next[node][kHi];
-        const u32 kLo = kByte & 0xf;
+        const u64 kLo = kByte & 0xfu;
         if (kFsm.fail[node][kLo]) return -1;
         const u16 kLoSymbol = kFsm.sym[node][kLo];
         if (kLoSymbol < kNoHuffmanByte && !emit(kLoSymbol)) return -1;
@@ -380,7 +380,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     if (!input_length.try_set(len) || !output_capacity.try_set(cap) || len == 0 || !in ||
         !out_len || (cap && !out))
         return 0;
-    const bool kHuffman = (in[0] & 0x80) != 0;
+    const bool kHuffman = (in[0] & 0x80u) != 0u;
     i64 slen = 0;
     const i64 kHdr = decode_u32_integer(in, len, 7, &slen);
     if (kHdr == 0) return 0;
@@ -727,13 +727,13 @@ void DynamicTable::init(i64 settings_max) {
     if (!count || !input.try_set(len) || (len && !in) || out_cap < 0 || max_headers < 0)
         return false;
 
-    auto read_integer = [&] [[nodiscard]] (WireIndex start, u8 prefix, i64 * result) {
+    auto read_integer = [&] [[nodiscard]] (WireIndex start, u8 prefix, i64* result) {
         IntegerBytes bytes;
         return bytes.try_set(decode_u32_integer(
                    in + start.index(), (input - start).value(), prefix, result)) &&
                pos.try_set_at_most(start + bytes, input);
     };
-    auto read_literal = [&] [[nodiscard]] (Str * result) {
+    auto read_literal = [&] [[nodiscard]] (Str* result) {
         // Indexed fields do not use the output buffer. Admit its wire-sized
         // capacity only when a literal is actually present.
         WireIndex source;
@@ -773,7 +773,7 @@ void DynamicTable::init(i64 settings_max) {
         WireIndex slot;
         if (!slot.try_set(pos.value())) return false;
         const u8 byte = in[slot.index()];
-        if (byte & 0x80) {
+        if ((byte & 0x80u) != 0u) {
             i64 index = 0;
             Str name, value;
             if (!read_integer(slot, 7, &index) || index == 0 ||
@@ -781,14 +781,14 @@ void DynamicTable::init(i64 settings_max) {
                 return false;
             continue;
         }
-        if ((byte & 0x20) && !(byte & 0x40)) {
+        if ((byte & 0x20u) != 0u && (byte & 0x40u) == 0u) {
             i64 size = 0;
             if (!read_integer(slot, 5, &size) || size > range_int{dyn.hard_max}.value() ||
                 !dyn_set_max_size(dyn, size))
                 return false;
             continue;
         }
-        const bool incremental = (byte & 0x40) != 0;
+        const bool incremental = (byte & 0x40u) != 0u;
         i64 index = 0;
         if (!read_integer(slot, incremental ? 6 : 4, &index)) return false;
         Str name, value;

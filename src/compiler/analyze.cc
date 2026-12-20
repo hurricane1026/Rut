@@ -62,16 +62,16 @@ namespace {
 [[nodiscard]] constexpr u64 unsigned_bits(i64 value) {
     if (value >= 0) return range_int{value}.max(range_constant<0>()).to_u64();
     const auto offset = range_int{value}.min(range_constant<-1>()) - range_constant<INT64_MIN>();
-    return (u64{1} << 63) | offset.to_u64();
+    return (u64{1} << 63u) | offset.to_u64();
 }
 
 [[nodiscard]] constexpr unsigned low32_bits(i64 value) {
-    return bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to<unsigned>();
+    return bounded_remainder<(u64{1} << 32u)>(unsigned_bits(value)).to<unsigned>();
 }
 
 [[nodiscard]] constexpr int low32_signed(i64 value) {
-    const auto bits = bounded_remainder<(u64{1} << 32)>(unsigned_bits(value)).to_u64();
-    constexpr u64 kSignBit = u64{1} << 31;
+    const auto bits = bounded_remainder<(u64{1} << 32u)>(unsigned_bits(value)).to_u64();
+    constexpr u64 kSignBit = u64{1} << 31u;
     const auto low = bounded_remainder<kSignBit>(bits);
     return bits < kSignBit ? low.to<int>()
                            : (range_int<INT32_MIN, INT32_MIN + 1>{} + low).to<int>();
@@ -2477,7 +2477,7 @@ static void append_i128_decimal(std::string& out, __int128 value) {
         if (cur.is_tuple) {
             std::string out = "tuple";
             for (u32 i = 0; i < cur.tuple_elem_types.len; i++) {
-                out += "_";
+                out += '_';
                 if (cur.tuple_elem_types[i] != nullptr)
                     out += build(*cur.tuple_elem_types[i]);
                 else
@@ -2494,7 +2494,7 @@ static void append_i128_decimal(std::string& out, __int128 value) {
                 std::string out = int_storage_type_name(range.storage);
                 out += "_range_";
                 append_i128_decimal(out, range.min.value());
-                out += "_";
+                out += '_';
                 append_i128_decimal(out, range.max.value());
                 return out;
             }
@@ -2514,7 +2514,7 @@ static void append_i128_decimal(std::string& out, __int128 value) {
                 if (i < cur.type_arg_namespaces.len)
                     arg.namespace_name = cur.type_arg_namespaces[i];
             }
-            out += "_";
+            out += '_';
             out += build(arg);
         }
         return out;
@@ -4755,13 +4755,13 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     __uint128_t bits;
     switch (kind) {
         case HirExprKind::BitAnd:
-            bits = i128_bits(a & n);
+            bits = i128_bits(a) & i128_bits(n);
             break;
         case HirExprKind::BitOr:
-            bits = i128_bits(a | n);
+            bits = i128_bits(a) | i128_bits(n);
             break;
         case HirExprKind::BitXor:
-            bits = i128_bits(a ^ n);
+            bits = i128_bits(a) ^ i128_bits(n);
             break;
         default:
             if (n < 0 || n >= width.value()) {
@@ -4776,17 +4776,26 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                     bits = i128_bits(a);
                     bits = ModularBits{bits}.shift_left(distance).bits();
                 } else {
-                    bits = i128_bits(a >> distance.value());
+                    const u64 dist = distance.to_u64();
+                    bits = i128_bits(a) >> dist;
+                    range_int<1, 128> fill_shift;
+                    if (a < 0 && dist != 0 &&
+                        fill_shift.try_set((range_constant<128>() - distance).value()))
+                        bits |= ModularBits{~__uint128_t{0}}.shift_left(fill_shift).bits();
                 }
             }
             break;
     }
     const auto shift = range_constant<128>() - width;
     bits = ModularBits{bits}.shift_left(shift).bits();
-    const __uint128_t normalized = unsigned_integer(type) ? bits >> shift.value() : bits;
+    const u64 shift_u64 = shift.to_u64();
+    __uint128_t normalized = bits >> shift_u64;
+    range_int<1, 128> sign_shift;
+    if (!unsigned_integer(type) && shift_u64 != 0 && (bits & (__uint128_t{1} << 127u)) != 0 &&
+        sign_shift.try_set((range_constant<128>() - shift).value()))
+        normalized |= ModularBits{~__uint128_t{0}}.shift_left(sign_shift).bits();
     __int128 folded{};
     __builtin_memcpy(&folded, &normalized, sizeof(folded));
-    if (!unsigned_integer(type)) folded >>= shift.value();
     *out = folded;
     return true;
 }
@@ -5020,7 +5029,7 @@ template <typename T>
     const bool kWide = bits == 128;
     range_int<1, 65> width;
     if (!kWide && !width.try_set(bits)) RUT_TRAP("invalid wrapping integer width");
-    const __uint128_t mask = kWide ? ~__uint128_t{0} : (__uint128_t{1} << width.value()) - 1;
+    const __uint128_t mask = kWide ? ~__uint128_t{0} : (__uint128_t{1} << width.to_u64()) - 1u;
     __uint128_t a{};
     __uint128_t b{};
     __builtin_memcpy(&a, &lhs, sizeof(a));
@@ -5036,8 +5045,12 @@ template <typename T>
     raw &= mask;
     __int128 result{};
     __builtin_memcpy(&result, &raw, sizeof(result));
-    if (!kWide && !unsigned_integer(type) && (raw & (__uint128_t{1} << (width.value() - 1)))) {
-        if (!try_subtract_from(&result, __int128{1} << width.value()))
+    if (!kWide && !unsigned_integer(type) &&
+        (raw & (__uint128_t{1} << (width - range_constant<1>()).to_u64()))) {
+        const __uint128_t modulus_bits = __uint128_t{1} << width.to_u64();
+        __int128 modulus{};
+        __builtin_memcpy(&modulus, &modulus_bits, sizeof(modulus));
+        if (!try_subtract_from(&result, modulus))
             RUT_TRAP("wrapping sign normalization exceeds i128");
     }
     return result;
@@ -5289,10 +5302,11 @@ static void checked_arith_value_range(const HirModule* mod,
     const i64 bits = integer_bits(type);
     if (!bits) return {};
     if (has_int_range) return {int_range.min.value(), int_range.max.value(), true};
-    const __int128 one{1};
     IntegerRange result{};
     if (bits == 128 && !unsigned_integer(type)) {
-        const __int128 half = one << 126;
+        const __uint128_t half_bits = __uint128_t{1} << 126u;
+        __int128 half{};
+        __builtin_memcpy(&half, &half_bits, sizeof(half));
         const __int128 max_value = (half - 1) + half;
         result.lo = -max_value - 1;
         result.hi = max_value;
@@ -5302,11 +5316,15 @@ static void checked_arith_value_range(const HirModule* mod,
     range_int<1, 65> width;
     if (!width.try_set(bits)) return {};
     if (unsigned_integer(type)) {
+        const __uint128_t hi_bits = (__uint128_t{1} << width.to_u64()) - 1u;
+        __int128 hi{};
+        __builtin_memcpy(&hi, &hi_bits, sizeof(hi));
         result.lo = 0;
-        result.hi = (one << width.value()) - 1;
+        result.hi = hi;
     } else {
-        result.lo = -(one << (width.value() - 1));
-        result.hi = (one << (width.value() - 1)) - 1;
+        const IntStorage storage = int_storage_from_kind(type);
+        result.lo = canonical_int_min(storage);
+        result.hi = canonical_int_max(storage);
     }
     result.known = true;
     return result;
@@ -5547,7 +5565,7 @@ static void checked_arith_value_range(const HirModule* mod,
             // Bytes/string lengths are nonnegative i32 quantities at this
             // layer; retain the full representable upper bound.
             result.lo = 0;
-            result.hi = (__int128{1} << 31) - 1;
+            result.hi = INT32_MAX;
             result.known = true;
             return result;
         case HirExprKind::MatchPayload: {
@@ -20952,7 +20970,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                 if (offset < kIndexBytes.value()) {
                     const auto prefix_offset = offset.min(kIndexBytes - range_constant<1>());
                     const auto shift = prefix_offset.scaled_by<8>();
-                    byte = bounded_remainder<256>(block.to_u64() >> shift.value()).to<u8>();
+                    byte = bounded_remainder<256>(block.to_u64() >> shift.to_u64()).to<u8>();
                 } else {
                     const auto payload_offset = offset.max(kIndexBytes) - kIndexBytes;
                     const auto mixed = block.scaled_by<17>() + payload_offset.scaled_by<29>();
@@ -29534,7 +29552,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         if (!args_ok)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
-        constexpr i64 kMaxCacheCapacity = 1 << 22;  // 4M slots = 64 MB/instance/shard
+        constexpr i64 kMaxCacheCapacity = 0x400000;  // 4M slots = 64 MB/instance/shard
         if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
             init->field_inits[0].value == nullptr ||
             init->field_inits[0].value->kind != AstExprKind::IntLit ||

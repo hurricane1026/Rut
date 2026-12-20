@@ -35,13 +35,15 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
         i.at(out.cancel_ack_actions) = kNoIndex;
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
-    if (!first_arms || !second_arms || ((first_arms | second_arms) & ~u8{63})) return false;
+    const u64 first_mask = first_arms;
+    const u64 second_mask = second_arms;
+    if (!first_mask || !second_mask || ((first_mask | second_mask) & ~u64{63})) return false;
     range_int<0, 7> counts[2];
     for (range_int<0, 6> bit;;) {
-        if ((first_arms & (1u << bit.value())) &&
+        if ((first_mask & (1u << bit.to_u64())) &&
             !counts[0].try_set((counts[0] + range_constant<1>()).value()))
             return false;
-        if ((second_arms & (1u << bit.value())) &&
+        if ((second_mask & (1u << bit.to_u64())) &&
             !counts[1].try_set((counts[1] + range_constant<1>()).value()))
             return false;
         if (!bit.try_set((bit + range_constant<1>()).value())) break;
@@ -58,15 +60,15 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
     constexpr range_int<1, 9> kOperationBits[] = {
         range_constant<1>(), range_constant<2>(), range_constant<4>(), range_constant<8>()};
 
-    constexpr u64 kClosed = u64{1} << 12;
-    constexpr u64 kFinished = u64{1} << 13;
+    constexpr u64 kClosed = u64{1} << 12u;
+    constexpr u64 kFinished = u64{1} << 13u;
     const auto op_count = first_count + second_count;
     const auto pending = op_count.at(kLowBits);
     const u64 kPending = pending.to_u64();
-    const u64 kSlots = pending.scaled_by<(1LL << 4)>().to_u64();
-    const u64 kCancels = pending.scaled_by<(1LL << 20)>().to_u64();
-    const u64 kWaiting = (u64{1} << 8) | (u64{1} << 9);
-    const u64 kResumed = (u64{1} << 10) | (u64{1} << 11);
+    const u64 kSlots = pending.scaled_by<0x10LL>().to_u64();
+    const u64 kCancels = pending.scaled_by<0x100000LL>().to_u64();
+    const u64 kWaiting = (u64{1} << 8u) | (u64{1} << 9u);
+    const u64 kResumed = (u64{1} << 10u) | (u64{1} << 11u);
     const auto draining = op_count + range_constant<4>();
     Model& model = out.model;
     model.actor_count = (op_count + range_constant<1>()).to<u8>();
@@ -83,19 +85,19 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
         const auto op_base = generation == 0 ? range_int<0, 3>{} : range_int<0, 3>{first_count};
         const auto base = generation == 0 ? range_int<0, 5>{}
                                           : range_int<0, 5>{first_count + range_constant<2>()};
-        const u64 kWaitingBit = u64{1} << (range_constant<8>() + generation).value();
-        const u64 kResumedBit = u64{1} << (range_constant<10>() + generation).value();
-        const u64 kSeenBit = u64{1} << (range_constant<14>() + generation).value();
+        const u64 kWaitingBit = u64{1} << (range_constant<8>() + generation).to_u64();
+        const u64 kResumedBit = u64{1} << (range_constant<10>() + generation).to_u64();
+        const u64 kSeenBit = u64{1} << (range_constant<14>() + generation).to_u64();
         const u64 kGenerationSlots = arm_count.at(kLowBits).to_u64()
-                                     << (range_constant<4>() + op_base).value();
+                                     << (range_constant<4>() + op_base).to_u64();
         for (range_int<0, 2> arm; arm < arm_count.value();) {
             const auto operation = op_base + arm;
             const auto pending_bit = operation.at(kOperationBits);
             const u64 kPendingBit = pending_bit.to_u64();
-            const u64 kSlotBit = pending_bit.scaled_by<(1LL << 4)>().to_u64();
-            const u64 kStartedBit = pending_bit.scaled_by<(1LL << 16)>().to_u64();
-            const u64 kCancelBit = pending_bit.scaled_by<(1LL << 20)>().to_u64();
-            const u64 kCancelIssuedBit = pending_bit.scaled_by<(1LL << 24)>().to_u64();
+            const u64 kSlotBit = pending_bit.scaled_by<0x10LL>().to_u64();
+            const u64 kStartedBit = pending_bit.scaled_by<0x10000LL>().to_u64();
+            const u64 kCancelBit = pending_bit.scaled_by<0x100000LL>().to_u64();
+            const u64 kCancelIssuedBit = pending_bit.scaled_by<0x1000000LL>().to_u64();
             const auto actor = operation + range_constant<1>();
             const auto kActor = actor.to<decltype(Action::actor)>();
             actor.at(model.actors) = {2, 0, 1};

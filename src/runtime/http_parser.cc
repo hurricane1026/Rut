@@ -32,15 +32,19 @@ static inline u64 load_u64(const u8* p) {
 }
 
 static constexpr u32 u32_lit(char a, char b, char c, char d) {
-    return range_int{byte_value(a)}.to<u32>() | (range_int{byte_value(b)}.to<u32>() << 8) |
-           (range_int{byte_value(c)}.to<u32>() << 16) | (range_int{byte_value(d)}.to<u32>() << 24);
+    using Word = u32;  // RUT_32BIT: PROTOCOL 4-byte packed HTTP token word matching load_u32.
+    return (range_int{byte_value(a)} + range_int{byte_value(b)}.scaled_by<256>() +
+            range_int{byte_value(c)}.scaled_by<65536>() +
+            range_int{byte_value(d)}.scaled_by<16777216>())
+        .to<Word>();
 }
 
 static constexpr u64 u64_lit(const char* s) {
     u64 v = 0;
     for (range_int<0, 8> position;;) {
         // position in [0,7] bounds the shift to [0,56].
-        v |= range_int{byte_value(s[position.index()])}.to_u64() << position.scaled_by<8>().value();
+        v |= range_int{byte_value(s[position.index()])}.to_u64()
+             << position.scaled_by<8>().to_u64();
         if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     return v;
@@ -78,7 +82,9 @@ template <size_t N>
         while (tail < kLength) {
             range_int<kTail, kLength> slot;
             if (!slot.try_set(tail.value())) return false;
-            if ((a[slot.index()] | 0x20) != (literal[slot.index()] | 0x20)) return false;
+            const u64 lhs = a[slot.index()];
+            const u64 rhs = literal[slot.index()];
+            if ((lhs | 0x20u) != (rhs | 0x20u)) return false;
             tail = slot + range_constant<1>();
         }
     }
@@ -152,7 +158,8 @@ struct ParsedMethod {
 // Version + CRLF: check "HTTP/1.1\r\n" or "HTTP/1.0\r\n" as u64 + u16
 static constexpr u64 kHttp11 = u64_lit("HTTP/1.1");
 static constexpr u64 kHttp10 = u64_lit("HTTP/1.0");
-static constexpr u16 kCRLF = u16{'\r'} | (u16{'\n'} << 8);
+static constexpr u16 kCRLF =
+    (range_constant<'\r'>() + range_constant<'\n'>().scaled_by<256>()).to<u16>();
 
 // ============================================================================
 // Semantic header matching — first-byte + length dispatch
@@ -264,7 +271,8 @@ inline void match_upgrade(const u8* data, FieldCursor cursor, ParsedRequest* req
 template <bool Response, typename Message>
 [[nodiscard]] inline bool apply_semantic_header(
     const u8* name, i64 name_len, const u8* value_data, FieldCursor value, Message* msg) {
-    const u8 first = name[0] | 0x20;
+    const u64 first_byte = name[0];
+    const u8 first = bounded_remainder<256>(first_byte | 0x20u).to<u8>();
     if (first == 'c' && name_len == 14 && str_ci_eq(name + 1, "ontent-length")) {
         // The integer parser accepts signs. HTTP Content-Length permits only digits.
         i64 parsed = 0;

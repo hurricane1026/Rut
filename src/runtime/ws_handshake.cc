@@ -54,7 +54,8 @@ bool key_is_canonical(Str key) {
         return false;
     for (i32 i = 0; i < 22; i++)
         if (base64_value(key.ptr[i]) < 0) return false;
-    return (base64_value(key.ptr[21]) & 0x0f) == 0;
+    range_int<0, 64> last_digit;
+    return last_digit.try_set(base64_value(key.ptr[21])) && (last_digit.to_u64() & 0x0fu) == 0;
 }
 
 bool tchar(u8 c) {

@@ -1,5 +1,6 @@
 #include "rut/platform/socket.h"
 
+#include "rut/common/range_int.h"
 #include "rut/runtime/listener.h"
 #include "rut/runtime/socket.h"
 
@@ -16,7 +17,12 @@ namespace rut {
 core::Expected<void, Error> set_nonblocking(i32 fd) {
     i32 flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return core::make_unexpected(Error::from_errno(Error::Source::Socket));
-    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+    range_int<0, __int128_t{INT32_MAX} + 1> current_flags;
+    range_int<0, __int128_t{INT32_MAX} + 1> updated_flags;
+    if (!current_flags.try_set(flags) ||
+        !updated_flags.try_set(current_flags.to_u64() | range_constant<O_NONBLOCK>().to_u64()))
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    if (fcntl(fd, F_SETFL, updated_flags.to<int>()) < 0)
         return core::make_unexpected(Error::from_errno(Error::Source::Socket));
     return {};
 }

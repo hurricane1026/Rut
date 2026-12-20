@@ -67,14 +67,14 @@ struct SlicePool {
     // A buffered response keeps its header/prefix slice separately and stores
     // the remaining bounded body in whole SlicePool nodes. Keep this reserve
     // with the pool sizing contract so every backend accounts for it equally.
-    static constexpr u32 kMaxBufferedResponseBody = 1u << 20;
+    static constexpr u64 kMaxBufferedResponseBody = 1ull << 20u;
     static constexpr size_t kResponseBodyOverhead = sizeof(void*) + 3 * sizeof(u32);
     static constexpr u32 kResponseBodyPayload =
         (range_int<kSliceSize, __int128_t{kSliceSize} + 1>{} -
          range_int<kResponseBodyOverhead, __int128_t{kResponseBodyOverhead} + 1>{})
             .to<u32>();
     static constexpr u32 kMaxBufferedResponseSlices =
-        (range_int{kMaxBufferedResponseBody} +
+        (range_constant<kMaxBufferedResponseBody>() +
          range_int<__int128_t{kResponseBodyPayload} - 1, kResponseBodyPayload>{})
             .divided_by<kResponseBodyPayload>()
             .to<u32>();
@@ -528,7 +528,7 @@ private:
     friend struct ResponseBodyChain;
     // A cached body slot may retain bytes outside its next logical prefix.
     // This tag is private to the chain; ordinary bulk loans scrub it first.
-    static constexpr u32 kDeferredBodyClear = u32{1} << 31;
+    static constexpr u64 kDeferredBodyClear = u64{1} << 31u;
     static_assert(kMaxBulkSlices < kDeferredBodyClear);
 
     using SliceCount = range_int<0, __int128_t{UINT32_MAX} + 1>;
@@ -594,8 +594,8 @@ private:
         if (bulk_cached_count != 0)
             bulk_cached_count =
                 decrement_count(range_int{bulk_cached_count}).to<decltype(bulk_cached_count)>();
-        bulk_in_use[idx.divided_by<64>().index()] |= u64{1}
-                                                     << bounded_remainder<64>(idx.to_u64()).value();
+        bulk_in_use[idx.divided_by<64>().index()] |=
+            u64{1} << bounded_remainder<64>(idx.to_u64()).to_u64();
         study_bulk_borrowed = increment_count(range_int{study_bulk_borrowed}, capacity)
                                   .to<decltype(study_bulk_borrowed)>();
         if (study_bulk_borrowed > study_bulk_peak_borrowed)
@@ -684,7 +684,7 @@ private:
         BulkSlot idx;
         if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, ptr, &idx)) return;
         u64& word = bulk_in_use[idx.divided_by<64>().index()];
-        const u64 bit = u64{1} << bounded_remainder<64>(idx.to_u64()).value();
+        const u64 bit = u64{1} << bounded_remainder<64>(idx.to_u64()).to_u64();
         if ((word & bit) == 0) return;  // double-free detection
         const auto capacity = range_int{bulk_max_count};
         BulkSlot slot;

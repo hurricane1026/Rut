@@ -480,9 +480,10 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
 inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
     detail::BackendCount count;
     constexpr u8 kValidMasks[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
-    if (target.failover_mask == 0 || !count.try_set(target.addr_count) ||
-        (target.failover_mask & ~count.at(kValidMasks)) != 0 ||
-        !upstream_capacity_available(target, uid, now))
+    if (target.failover_mask == 0 || !count.try_set(target.addr_count)) return 0;
+    const u64 kFailoverMask = target.failover_mask;
+    const u64 kValidMask = count.at(kValidMasks);
+    if ((kFailoverMask & ~kValidMask) != 0 || !upstream_capacity_available(target, uid, now))
         return 0;
     u8 regular = 0, backup = 0;
     detail::BackendSlot i;
@@ -7144,8 +7145,12 @@ void resume_connect_retries(Loop* loop, u32 slots) {
         }
 #if defined(__linux__)
         pollfd peer{c.fd, POLLRDHUP, 0};
-        if (::poll(&peer, 1, 0) < 0 ||
-            (peer.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0) {
+        constexpr u64 kPeerClosedMask =
+            range_constant<POLLRDHUP>().to_u64() | range_constant<POLLHUP>().to_u64() |
+            range_constant<POLLERR>().to_u64() | range_constant<POLLNVAL>().to_u64();
+        range_int<0, 0x10000> peer_revents;
+        if (::poll(&peer, 1, 0) < 0 || !peer_revents.try_set(peer.revents) ||
+            (peer_revents.to_u64() & kPeerClosedMask) != 0) {
             loop->close_conn(c);
             continue;
         }
@@ -8184,7 +8189,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
         const auto& field = slot.at(conn.req_header_overrides);
         const Str name = field.name;
         const Str val = field.value;
-        const auto mask = 1u << slot.value();
+        const auto mask = 1u << slot.to_u64();
         const bool append = (conn.req_header_append_mask & mask) != 0;
         const bool remove = (conn.req_header_remove_mask & mask) != 0;
         if (remove && (append || val.len.value() != 0)) return false;
@@ -17106,7 +17111,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 ? wrap_seq<ClockSeqTag>(first_response_us)
                       .distance_since(wrap_seq<ClockSeqTag>(conn.upstream_start_us))
                 : 0;
-        conn.upstream_us = bounded_remainder<(u64{1} << 32)>(kElapsedUs).template to<u32>();
+        conn.upstream_us = bounded_remainder<(u64{1} << 32u)>(kElapsedUs)
+                               .template to<decltype(conn.upstream_us)>();
         conn.upstream_start_us = 0;
         if constexpr (requires { loop->study_note_first_response(conn, first_response_us); }) {
             if (ev.result > 0 || conn.upstream_recv_buf.len() != 0)

@@ -241,7 +241,7 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
                 return;
             }
             const auto byte = range_int{byte_value(edge.ptr[edge_byte.index()])};
-            expected |= byte.to_u64() << shift.value();
+            expected |= byte.to_u64() << shift.to_u64();
         }
         LLVMTypeRef ty = LLVMIntTypeInContext(c.ctx, width.scaled_by<8>().to<unsigned>());
         u32 physical_offset;

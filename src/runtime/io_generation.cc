@@ -27,7 +27,7 @@ consteval bool allocation_contract(u32 maximum) {
         return false;
     // Exercise every carry length, and both sides of every power of two.
     for (const auto bit : checked_index_range<32>::constant<32>()) {
-        const auto kPivot = 1u << bit.value();
+        const auto kPivot = 1u << bit.to_u64();
         if (!allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).prev().raw(), maximum) ||
             !allocation_matches(kPivot, maximum) ||
             !allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).next().raw(), maximum))
@@ -40,8 +40,8 @@ static_assert(kNonUpstreamSendGenerationMask ==
                       wrap_seq<GenerationSeqTag>(kNonUpstreamSendCancelBit).prev().raw() &&
                   kResponseReadTimerGenerationMask ==
                       wrap_seq<GenerationSeqTag>(kResponseReadTimerCancelBit).prev().raw() &&
-                  kNonUpstreamSendCancelBit == (1u << 31) &&
-                  kResponseReadTimerCancelBit == (1u << 31),
+                  kNonUpstreamSendCancelBit == (1u << 31u) &&
+                  kResponseReadTimerCancelBit == (1u << 31u),
               "Cancellation marker must remain outside the generation range");
 static_assert(allocation_contract(kNonUpstreamSendGenerationMask) &&
                   allocation_contract(kResponseReadTimerGenerationMask) &&

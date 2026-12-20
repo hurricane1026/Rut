@@ -14,8 +14,8 @@ namespace rut {
 namespace {
 
 [[nodiscard]] u32 read_u32(const u8* p) {
-    return (range_int{p[0]}.scaled_by<(1 << 24)>() + range_int{p[1]}.scaled_by<(1 << 16)>() +
-            range_int{p[2]}.scaled_by<(1 << 8)>() + range_int{p[3]})
+    return (range_int{p[0]}.scaled_by<(1u << 24u)>() + range_int{p[1]}.scaled_by<(1u << 16u)>() +
+            range_int{p[2]}.scaled_by<(1u << 8u)>() + range_int{p[3]})
         .to<u32>();
 }
 
@@ -264,10 +264,10 @@ using FramePayload = decltype(Http2FrameHeader::length);
 [[nodiscard]] constexpr range_int<1, 7> hpack_string_length_octets(HpackStringLength value) {
     constexpr i64 kPrefix = 127;
     if (value < kPrefix) return range_constant<1>();
-    if (value < kPrefix + (1 << 7)) return range_constant<2>();
-    if (value < kPrefix + (1 << 14)) return range_constant<3>();
-    if (value < kPrefix + (1 << 21)) return range_constant<4>();
-    if (value < kPrefix + (1 << 28)) return range_constant<5>();
+    if (value < kPrefix + (1u << 7u)) return range_constant<2>();
+    if (value < kPrefix + (1u << 14u)) return range_constant<3>();
+    if (value < kPrefix + (1u << 21u)) return range_constant<4>();
+    if (value < kPrefix + (1u << 28u)) return range_constant<5>();
     return range_constant<6>();
 }
 
@@ -414,7 +414,7 @@ template <typename Size>
                 do {
                     const u8 ch = byte_value(name.ptr[name_index.index()]);
                     if (ch >= 'A' && ch <= 'Z') {
-                        name_index.at(lname) = bounded_remainder<256>(ch | 0x20).to<u8>();
+                        name_index.at(lname) = bounded_remainder<256>(ch | 0x20u).to<u8>();
                     } else {
                         name_index.at(lname) = ch;
                     }

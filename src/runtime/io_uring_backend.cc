@@ -36,7 +36,7 @@
 #endif
 
 #ifndef IORING_ASYNC_CANCEL_ALL
-#define IORING_ASYNC_CANCEL_ALL (1U << 0)
+#define IORING_ASYNC_CANCEL_ALL (1U << 0U)
 #endif
 
 namespace rut {
@@ -67,7 +67,7 @@ template <typename T, i64 Begin, __int128_t End>
 [[nodiscard]] static constexpr IoEvent::Result signed_completion_word(
     range_int<0, UINT32_MAX + 1LL> bits) {
     using RingWord = decltype(IoUringPosition::value);
-    constexpr auto kSign = range_constant<1LL << 31>();
+    constexpr auto kSign = range_constant<1ULL << 31u>();
     const auto biased = wrap_seq<RingSeqTag>(bits.to<RingWord>())
                             .distance_since(wrap_seq<RingSeqTag>(kSign.to<RingWord>()));
     return (range_int{biased} - kSign).to<IoEvent::Result>();
@@ -118,7 +118,7 @@ static bool response_deadline_copy_owner(const Connection& conn, u32 upstream_ep
 // name and the nop_flags alias of the shared per-op flags word (rw_flags); the
 // ABI is fixed, and support is probed at runtime.
 #ifndef IORING_NOP_INJECT_RESULT
-#define IORING_NOP_INJECT_RESULT (1U << 0)
+#define IORING_NOP_INJECT_RESULT (1U << 0U)
 #endif
 
 // Sentinel conn_id for timer events (same value as epoll backend)
@@ -216,7 +216,7 @@ u64 IoUringBackend::encode_user_data(u32 conn_id, IoEventType type) {
 }
 
 u64 IoUringBackend::encode_user_data(u32 conn_id, IoEventType type, u32 aux) {
-    return (range_int{aux}.to_u64() << 32) | ((range_int{conn_id}.to_u64() & 0xFFFFFFu) << 8) |
+    return (range_int{aux}.to_u64() << 32u) | ((range_int{conn_id}.to_u64() & 0xFFFFFFu) << 8u) |
            range_int{std::to_underlying(type)}.to_u64();
 }
 
@@ -233,14 +233,14 @@ void IoUringBackend::decode_user_data(u64 data, u32& conn_id, IoEventType& type)
 }
 
 void IoUringBackend::decode_user_data(u64 data, u32& conn_id, IoEventType& type, u32& aux) {
-    type = static_cast<IoEventType>(data & 0xFF);
-    conn_id = bounded_remainder<0x1000000>(data >> 8).to<unsigned>();
-    aux = bounded_remainder<u64{1} << 32>(data >> 32).to<unsigned>();
+    type = IoEventType{bounded_remainder<256>(data).to<u8>()};
+    conn_id = bounded_remainder<0x1000000>(data >> 8u).to<unsigned>();
+    aux = bounded_remainder<1ULL << 32u>(data >> 32u).to<unsigned>();
 }
 
 void IoUringBackend::decode_user_data(
     u64 data, u32& conn_id, IoEventType& type, u32& aux, u32& upstream_episode) {
-    type = static_cast<IoEventType>(data & 0xFFu);
+    type = IoEventType{bounded_remainder<256>(data).to<u8>()};
     if (io_event_uses_upstream_episode(type)) {
         const auto token = decode_upstream_completion_token(data);
         conn_id = token.conn_id;
@@ -1869,7 +1869,8 @@ u32 IoUringBackend::wait(IoEvent* events,
 
         if (conn_id == kBackgroundTimerWakeId) {
             background_timer_poll_armed = false;
-            if (cqe->res >= 0 && (cqe->res & POLLIN) != 0) {
+            range_int<0, INT32_MAX + 1LL> res;
+            if (res.try_set(cqe->res) && (res.to_u64() & range_constant<POLLIN>().to_u64()) != 0) {
                 drain_background_timer_eventfd(background_timer_wake_fd);
             } else {
                 protocol_failure();

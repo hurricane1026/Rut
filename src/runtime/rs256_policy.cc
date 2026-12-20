@@ -85,17 +85,17 @@ bool Rs256Policy::load(Str configuration) {
         if (kName.eq(lit_str("jwks"))) {
             if (document.nodes[n].kind != json::Kind::Object) return false;
             jwks = n;
-            required |= 1;
+            required |= 1u;
         } else if (kName.eq(lit_str("kids"))) {
             if (document.nodes[n].kind != json::Kind::Array) return false;
             kids = n;
-            required |= 2;
+            required |= 2u;
         } else if (kName.eq(lit_str("issuer")) || kName.eq(lit_str("audience"))) {
             const bool kIssuer = kName.eq(lit_str("issuer"));
             json::Writer value{kIssuer ? issuer_ : audience_, kMaxName};
             if (!document.string(n, value) || !value.ok || value.len == 0) return false;
             (kIssuer ? issuer_len_ : audience_len_) = value.len;
-            required |= kIssuer ? 4 : 8;
+            required |= kIssuer ? 4u : 8u;
         } else if (kName.eq(lit_str("requiredType"))) {
             json::Writer value{type_bytes, sizeof(type_bytes)};
             if (!document.string(n, value) || !value.ok || !value.len) return false;

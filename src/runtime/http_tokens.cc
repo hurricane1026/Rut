@@ -86,7 +86,8 @@ bool valid_origin(Str origin) {
         const auto* label_start = cursor;
         while (cursor != end && *cursor != ':') {
             const char c = *cursor;
-            const auto folded = byte_value(c) | 0x20;
+            const u64 code = byte_value(c);
+            const u8 folded = bounded_remainder<256>(code | 0x20u).to<u8>();
             if ((folded >= 'a' && folded <= 'z') || (c >= '0' && c <= '9')) {
                 ++cursor;
                 continue;

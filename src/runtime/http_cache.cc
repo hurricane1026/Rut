@@ -186,7 +186,7 @@ bool hop_header(Str name) {
     return true;
 }
 
-using HttpDateSeconds = range_int<0, 1LL << 40>;
+using HttpDateSeconds = range_int<0, 1ULL << 40u>;
 
 [[nodiscard]] bool date_pair(const char* text, range_int<0, 100>* out) {
     using Digit = range_int<0, 10>;

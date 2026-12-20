@@ -30,21 +30,47 @@ struct WideIntegerBits {
             return false;
         }
         if (add_overflow(bits & UINT64_MAX, __uint128_t{0}, out_low)) return false;
-        return !add_overflow(bits >> 64, __uint128_t{0}, out_high);
+        return !add_overflow(bits >> 64u, __uint128_t{0}, out_high);
     }
     constexpr void set(__int128 value) {
         if (!try_set_bits(value, &low, &high)) {
             RUT_TRAP("wide integer bits conversion overflow");
         }
     }
+    [[nodiscard]] static constexpr __int128 pow2(u64 exp) {
+        switch (exp) {
+            case 7u:
+                return 0x80;
+            case 8u:
+                return 0x100;
+            case 15u:
+                return 0x8000;
+            case 16u:
+                return 0x10000;
+            case 31u:
+                return 0x80000000LL;
+            case 32u:
+                return 0x100000000LL;
+            case 62u:
+                return 0x4000000000000000LL;
+            case 63u:
+                return uint64_t{1} << 63u;
+            case 64u:
+                return __int128{UINT64_MAX} + 1;
+            default:
+                RUT_TRAP("unsupported wide integer pow2 exponent");
+        }
+    }
     [[nodiscard]] constexpr __int128 value() const {
         const __int128 kLo = low;
-        constexpr uint64_t kHighSignBit = uint64_t{1} << 63;
+        constexpr uint64_t kHighSignBit = uint64_t{1} << 63u;
+        constexpr __int128 kWordScale = pow2(64u);
         const auto magnitude = bounded_remainder<kHighSignBit>(high);
         const __int128 kHi = magnitude.value();
-        if (high < kHighSignBit) return (kHi << 64) + kLo;
-        constexpr __int128 kInt128Min = -(__int128{1} << 126) - (__int128{1} << 126);
-        return (kInt128Min + (kHi << 64)) + kLo;
+        if (high < kHighSignBit) return (kHi * kWordScale) + kLo;
+        constexpr __int128 kInt128Half = pow2(62u) * kWordScale;
+        constexpr __int128 kInt128Min = -kInt128Half - kInt128Half;
+        return (kInt128Min + (kHi * kWordScale)) + kLo;
     }
 };
 
@@ -117,8 +143,8 @@ template <typename Kind>
     if (bits == 128) return true;
     range_int<1, 65> width;
     if (!width.try_set(bits)) return false;
-    if (unsigned_integer(kind)) return value >= 0 && value < (__int128{1} << width.value());
-    const auto limit = __int128{1} << (width.value() - 1);
+    if (unsigned_integer(kind)) return value >= 0 && value < WideIntegerBits::pow2(width.to_u64());
+    const __int128 limit = WideIntegerBits::pow2((width - range_constant<1>()).to_u64());
     return value >= -limit && value < limit;
 }
 
@@ -133,20 +159,23 @@ template <typename Kind>
 [[nodiscard]] constexpr __int128 canonical_int_min(IntStorage storage) {
     switch (storage) {
         case IntStorage::I8:
-            return -(__int128{1} << 7);
+            return -WideIntegerBits::pow2(7u);
         case IntStorage::U8:
         case IntStorage::U16:
         case IntStorage::U32:
         case IntStorage::U64:
             return 0;
         case IntStorage::I16:
-            return -(__int128{1} << 15);
+            return -WideIntegerBits::pow2(15u);
         case IntStorage::I32:
-            return -(__int128{1} << 31);
+            return -WideIntegerBits::pow2(31u);
         case IntStorage::I64:
-            return -(__int128{1} << 63);
-        case IntStorage::Int:
-            return -(__int128{1} << 126) - (__int128{1} << 126);
+            return -WideIntegerBits::pow2(63u);
+        case IntStorage::Int: {
+            constexpr __int128 kInt128Half =
+                WideIntegerBits::pow2(62u) * WideIntegerBits::pow2(64u);
+            return -kInt128Half - kInt128Half;
+        }
     }
     return 0;
 }
@@ -154,23 +183,26 @@ template <typename Kind>
 [[nodiscard]] constexpr __int128 canonical_int_max(IntStorage storage) {
     switch (storage) {
         case IntStorage::I8:
-            return (__int128{1} << 7) - 1;
+            return WideIntegerBits::pow2(7u) - 1;
         case IntStorage::U8:
-            return (__int128{1} << 8) - 1;
+            return WideIntegerBits::pow2(8u) - 1;
         case IntStorage::I16:
-            return (__int128{1} << 15) - 1;
+            return WideIntegerBits::pow2(15u) - 1;
         case IntStorage::U16:
-            return (__int128{1} << 16) - 1;
+            return WideIntegerBits::pow2(16u) - 1;
         case IntStorage::I32:
-            return (__int128{1} << 31) - 1;
+            return WideIntegerBits::pow2(31u) - 1;
         case IntStorage::U32:
-            return (__int128{1} << 32) - 1;
+            return WideIntegerBits::pow2(32u) - 1;
         case IntStorage::I64:
-            return (__int128{1} << 63) - 1;
+            return WideIntegerBits::pow2(63u) - 1;
         case IntStorage::U64:
-            return (__int128{1} << 64) - 1;
-        case IntStorage::Int:
-            return ((__int128{1} << 126) - 1) + (__int128{1} << 126);
+            return WideIntegerBits::pow2(64u) - 1;
+        case IntStorage::Int: {
+            constexpr __int128 kInt128Half =
+                WideIntegerBits::pow2(62u) * WideIntegerBits::pow2(64u);
+            return (kInt128Half - 1) + kInt128Half;
+        }
     }
     return 0;
 }

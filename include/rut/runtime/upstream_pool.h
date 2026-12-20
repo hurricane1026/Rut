@@ -139,7 +139,7 @@ struct UpstreamPool {
             const u32 next = idle_next[i];
             UpstreamConn& c = conns[i];
             const auto parked_sec =
-                bounded_remainder<(u64{1} << 32)>(c.parked_time).to<decltype(now_sec)>();
+                bounded_remainder<(u64{1} << 32u)>(c.parked_time).to<decltype(now_sec)>();
             const auto idle =
                 wrap_seq<ClockSeqTag>(now_sec).distance_since(wrap_seq<ClockSeqTag>(parked_sec));
             u64 idle_us = 0;

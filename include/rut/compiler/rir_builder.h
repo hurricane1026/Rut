@@ -17,20 +17,20 @@ namespace rir {
 inline u8 default_yield_arm_mask(u8 kind, u32 payload) {
     switch (static_cast<jit::YieldKind>(kind)) {
         case jit::YieldKind::Timer:
-            return 1u << 0;
+            return 1u << 0u;
         case jit::YieldKind::Any:
-            return payload != 0 ? range_constant<(1u << 1) | (1u << 0)>().to<u8>()
-                                : range_constant<1u << 1>().to<u8>();
+            return payload != 0 ? range_constant<(1u << 1u) | (1u << 0u)>().to<u8>()
+                                : range_constant<1u << 1u>().to<u8>();
         case jit::YieldKind::Recv:
-            return 1u << 1;
+            return 1u << 1u;
         case jit::YieldKind::Send:
-            return 1u << 2;
+            return 1u << 2u;
         case jit::YieldKind::UpstreamConnect:
-            return 1u << 3;
+            return 1u << 3u;
         case jit::YieldKind::UpstreamRecv:
-            return 1u << 4;
+            return 1u << 4u;
         case jit::YieldKind::UpstreamSend:
-            return 1u << 5;
+            return 1u << 5u;
         case jit::YieldKind::HttpGet:
         case jit::YieldKind::HttpPost:
         case jit::YieldKind::Forward:
@@ -2063,11 +2063,11 @@ struct Builder {
                                u16 body_idx = 0,
                                u16 headers_idx = 0) {
         auto r = TRY(emit(Opcode::RetStatus, nullptr, loc));
-        using StatusImmediate = range_int<0, u64{1} << 48>;
-        constexpr i64 kBodyIndexScale = u64{1} << 16;
-        constexpr i64 kHeaderIndexScale = u64{1} << 32;
-        const auto status = bounded_remainder<u64{1} << 16>(
-            (range_int{code} + range_constant<1LL << 32>()).to_u64());
+        using StatusImmediate = range_int<0, u64{1} << 48u>;
+        constexpr i64 kBodyIndexScale = 0x1'0000LL;
+        constexpr i64 kHeaderIndexScale = 0x1'0000'0000LL;
+        const auto status = bounded_remainder<u64{1} << 16u>(
+            (range_int{code} + range_constant<0x1'0000'0000LL>()).to_u64());
         const auto body = range_int(body_idx).scaled_by<kBodyIndexScale>();
         const auto headers = range_int(headers_idx).scaled_by<kHeaderIndexScale>();
         const StatusImmediate packed = status + body + headers;
@@ -2337,8 +2337,8 @@ struct Builder {
             rollback_emit({inst, vid});
             return core::make_unexpected(set.error());
         }
-        const auto state_bits = range_int{next_state}.scaled_by<(1LL << 32)>();
-        const auto arm_bits = range_int{timer_arm}.scaled_by<(1LL << 24)>();
+        const auto state_bits = range_int{next_state}.scaled_by<0x1'0000'0000LL>();
+        const auto arm_bits = range_int{timer_arm}.scaled_by<0x100'0000LL>();
         inst->imm.i64_val = (state_bits + arm_bits + duration).to<i64>();
         return vid;
     }
@@ -2352,8 +2352,8 @@ struct Builder {
         if (cur_func->yield_count == 0 || next_state == 0 || next_state > cur_func->yield_count)
             return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::YieldTimer, nullptr, loc));
-        const auto kKind = range_int{kind}.scaled_by<(1LL << 48)>();
-        const auto kState = range_int{next_state}.scaled_by<(1LL << 32)>();
+        const auto kKind = range_int{kind}.scaled_by<0x1'0000'0000'0000LL>();
+        const auto kState = range_int{next_state}.scaled_by<0x1'0000'0000LL>();
         // The disjoint fields occupy at most 56 bits; their sum is the packed value.
         r.inst->imm.i64_val = (kKind + kState + range_int{payload}).to<i64>();
         return {};

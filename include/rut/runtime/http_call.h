@@ -131,11 +131,13 @@ struct HttpCallFrameHeader {
     void set_request(const u8* ptr) { request_snapshot = reinterpret_cast<const char*>(ptr); }
 
     [[nodiscard]] bool race_active() const { return (race_meta & 1u) != 0; }
-    [[nodiscard]] u8 race_slot0() const { return bounded_remainder<256>(race_meta >> 8).to<u8>(); }
-    [[nodiscard]] u8 race_slot1() const { return bounded_remainder<256>(race_meta >> 16).to<u8>(); }
+    [[nodiscard]] u8 race_slot0() const { return bounded_remainder<256>(race_meta >> 8u).to<u8>(); }
+    [[nodiscard]] u8 race_slot1() const {
+        return bounded_remainder<256>(race_meta >> 16u).to<u8>();
+    }
     void set_race_active(u8 slot0, u8 slot1) {
-        race_meta = 1u | range_int{slot0}.scaled_by<(1LL << 8)>().to_u64() |
-                    range_int{slot1}.scaled_by<(1LL << 16)>().to_u64();
+        race_meta = 1u | range_int{slot0}.scaled_by<(u64{1} << 8u)>().to_u64() |
+                    range_int{slot1}.scaled_by<(u64{1} << 16u)>().to_u64();
     }
     void clear_race() {
         race_epoch = 0;

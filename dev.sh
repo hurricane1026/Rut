@@ -19,13 +19,13 @@ SRC_FILES=$(find "$PROJECT_DIR/include" "$PROJECT_DIR/src" "$PROJECT_DIR/tests" 
     "$PROJECT_DIR/testing" "$PROJECT_DIR/bench" "$PROJECT_DIR/helpers" \
     -name '*.h' -o -name '*.cc' 2>/dev/null | grep -v third_party)
 
-# Use LLVM 20 consistently for macOS compilation, JIT, formatting and linting.
+# Use LLVM 23 consistently for macOS compilation, JIT, formatting and linting.
 # Explicit CC/CXX overrides are still honored.
 RUT_CMAKE_ARGS=(-DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}")
 if [[ "$(uname -s)" == Darwin ]]; then
-    RUT_LLVM_PREFIX=$(brew --prefix llvm@20 2>/dev/null || true)
+    RUT_LLVM_PREFIX=$(brew --prefix llvm@23 2>/dev/null || brew --prefix llvm 2>/dev/null || true)
     if [[ -z "$RUT_LLVM_PREFIX" || ! -x "$RUT_LLVM_PREFIX/bin/clang++" ]]; then
-        echo "LLVM 20 is required on macOS. Install it with: brew install llvm@20" >&2
+        echo "LLVM 23 is required on macOS. Install it with: brew install llvm" >&2
         exit 1
     fi
     export PATH="$RUT_LLVM_PREFIX/bin:$PATH"
@@ -40,7 +40,7 @@ fi
 
 # ---- Configure ----
 configure() {
-    # Reconfigure on macOS so a cached LLVM 23 build cannot bypass toolchain selection.
+    # Reconfigure on macOS so a cached build from another LLVM version cannot bypass toolchain selection.
     if [[ ! -f "$BUILD_DIR/build.ninja" || "$(uname -s)" == Darwin ]]; then
         echo "=== Configuring (clang, Ninja) ==="
         cmake -B "$BUILD_DIR" -G Ninja \

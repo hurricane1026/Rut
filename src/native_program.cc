@@ -100,7 +100,8 @@ void child_setup_failure(const char* stage, int error_number) {
 }
 
 [[nodiscard]] constexpr bool wait_status_signaled(int status) {
-    const int sig = status & 0x7f;
+    const auto sig =
+        bounded_remainder<128>((range_int{status} + range_constant<0x100000000LL>()).to_u64());
     return sig != 0 && sig != 0x7f;
 }
 
@@ -341,7 +342,15 @@ bool load_native_program(const char* source,
             child_setup_failure("fcntl-getfd", kErrorNumber);
             _exit(127);
         }
-        if (fcntl(STDOUT_FILENO, F_SETFD, kDescriptorFlags & ~FD_CLOEXEC) != 0) {
+        range_int<0, INT_MAX + 1LL> descriptor_flags;
+        if (!descriptor_flags.try_set(kDescriptorFlags)) {
+            child_setup_failure("fcntl-getfd", EINVAL);
+            _exit(127);
+        }
+        range_int<0, INT_MAX + 1LL> next_flags;
+        if (!next_flags.try_set(descriptor_flags.to_u64() &
+                                ~range_constant<FD_CLOEXEC>().to_u64()) ||
+            fcntl(STDOUT_FILENO, F_SETFD, next_flags.to<int>()) != 0) {
             const int kErrorNumber = errno;
             child_setup_failure("fcntl-setfd", kErrorNumber);
             _exit(127);
@@ -484,7 +493,7 @@ bool load_native_program(const char* source,
     if (stream.magic != native::kMagic || stream.version != native::kVersion ||
         memcmp(stream.build_id, native::kBuildId, sizeof(stream.build_id)) != 0)
         return fail("rut and rut-compile build mismatch");
-    range_int<1, (1LL << 30) + 1> artifact_size;
+    range_int<1, (1ULL << 30u) + 1> artifact_size;
     if (!artifact_size.try_set(stream.artifact_size)) return fail("invalid compiler artifact size");
     char artifact[4096];
 #ifdef __linux__
@@ -503,7 +512,7 @@ bool load_native_program(const char* source,
 #endif
     // Drain while the producer runs: waiting first deadlocks once the pipe fills.
     u8 buffer[65536];
-    range_int<0, (1LL << 30) + 1> remaining = artifact_size;
+    range_int<0, (1ULL << 30u) + 1> remaining = artifact_size;
     while (remaining != 0) {
         const auto n = remaining.min(range_constant<sizeof(buffer)>());
         if (!read_all(buffer, n))

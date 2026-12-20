@@ -812,9 +812,14 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         const u8 cancel = c.upstream_retirement_cancel_owned;
         const u8 retry = c.upstream_retirement_cancel_retry;
         const u8 recv = kUpstreamOpRecv;
+        const u64 target_bits = target;
+        const u64 cancel_bits = cancel;
+        const u64 retry_bits = retry;
+        const u64 not_target_bits = (~ModularBits{target}).bits();
         const bool ledger_active =
-            c.upstream_retirement_active && (target | cancel | retry) == range_int{recv}.value() &&
-            (retry & (~ModularBits{target}).bits()) == 0 && (cancel & retry) == 0;
+            c.upstream_retirement_active &&
+            (target_bits | cancel_bits | retry_bits) == range_int{recv}.to_u64() &&
+            (retry_bits & not_target_bits) == 0 && (cancel_bits & retry_bits) == 0;
         const bool ledger_drained =
             !c.upstream_retirement_active && c.upstream_retirement_target_owned == 0 &&
             c.upstream_retirement_cancel_owned == 0 && c.upstream_retirement_cancel_retry == 0;

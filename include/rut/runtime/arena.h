@@ -14,7 +14,7 @@ namespace rut {
 
 // Arena requests and individual blocks are capped
 // at 2^56 bytes, inclusive. This is a project allocation policy, not an OS limit.
-inline constexpr auto kArenaByteLimit = range_constant<1LL << 56>();
+inline constexpr auto kArenaByteLimit = range_constant<0x100'0000'0000'0000LL>();
 inline constexpr i64 kArenaMaxBytes = kArenaByteLimit.value();
 using ArenaBytes = range_int<0, __int128_t{kArenaMaxBytes} + 1>;
 static_assert(kArenaMaxBytes % 4096 == 0);

@@ -12,21 +12,21 @@ namespace rut {
     const u8* buf, i64 len, bool require_mask, WsFrameHeader* out, bool allow_compressed) {
     if (len < 2) return ParseStatus::Incomplete;
 
-    const u8 b0 = buf[0];
-    const u8 b1 = buf[1];
+    const u64 b0 = buf[0];
+    const u64 b1 = buf[1];
 
     // RFC 7692 owns RSV1 only; no negotiated extension owns RSV2 or RSV3.
-    if ((b0 & 0x30) != 0) return ParseStatus::Error;
+    if ((b0 & 0x30u) != 0) return ParseStatus::Error;
 
     const WsOpcode opcode{bounded_remainder<16>(b0).to<u8>()};
     if (!ws_opcode_valid(opcode)) return ParseStatus::Error;
-    const bool kCompressed = (b0 & 0x40) != 0;
+    const bool kCompressed = (b0 & 0x40u) != 0;
     if (kCompressed &&
         (!allow_compressed || (opcode != WsOpcode::Text && opcode != WsOpcode::Binary)))
         return ParseStatus::Error;
-    const bool fin = (b0 & 0x80) != 0;
-    const bool masked = (b1 & 0x80) != 0;
-    const u8 len7 = b1 & 0x7F;
+    const bool fin = (b0 & 0x80u) != 0;
+    const bool masked = (b1 & 0x80u) != 0;
+    const u8 len7 = bounded_remainder<128>(b1).to<u8>();
 
     // §5.5: control frames must not be fragmented and carry <=125 bytes (which also
     // forbids the 126/127 extended-length forms).
@@ -123,22 +123,22 @@ u32 ws_write_header(u8* out,
         if (op == WsOpcode::Close && payload_len == 1)
             return 0;  // Close body needs the 2-byte code
     }
-    if (payload_len >= (u64{1} << 63)) return 0;  // 64-bit length MSB is reserved zero
+    if (payload_len >= (u64{1} << 63u)) return 0;  // 64-bit length MSB is reserved zero
 
     const u64 flags = (fin ? u64{0x80} : 0) | (compressed ? u64{0x40} : 0);
     out[0] = bounded_remainder<256>(flags | range_int{std::to_underlying(op)}.to_u64()).to<u8>();
-    const u8 mask_bit = masked ? 0x80 : 0x00;
+    const u64 mask_bit = masked ? 0x80u : 0x00u;
     u8 offset;
     if (payload_len <= 125) {
         out[1] = bounded_remainder<256>(mask_bit | payload_len).to<u8>();
         offset = 2;
     } else if (payload_len <= 0xFFFF) {
-        out[1] = bounded_remainder<256>(mask_bit | 126).to<u8>();
-        out[2] = bounded_remainder<256>(payload_len >> 8).to<u8>();
+        out[1] = bounded_remainder<256>(mask_bit | 126u).to<u8>();
+        out[2] = bounded_remainder<256>(payload_len >> 8u).to<u8>();
         out[3] = bounded_remainder<256>(payload_len).to<u8>();
         offset = 4;
     } else {
-        out[1] = bounded_remainder<256>(mask_bit | 127).to<u8>();
+        out[1] = bounded_remainder<256>(mask_bit | 127u).to<u8>();
         u64 wire_length = payload_len;
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
         wire_length = __builtin_bswap64(wire_length);

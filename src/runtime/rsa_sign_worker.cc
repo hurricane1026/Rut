@@ -35,7 +35,7 @@ namespace {
     FileSize size;
     FileCount used;
     bool ok = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
-              (info.st_mode & 077) == 0 && size.try_set(info.st_size);
+              (info.st_mode & 077u) == 0 && size.try_set(info.st_size);
     while (ok && used < size.value()) {
         const auto remaining = (size - used).max(range_constant<1>());
         const auto count = read(fd, bytes + used.index(), remaining.to_u64());

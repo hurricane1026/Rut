@@ -255,7 +255,7 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
         const u8 kHigh = kNibble(*hex++);
         const u8 kLow = kNibble(*hex++);
         digest[i] =
-            bounded_remainder<256>((range_int{kHigh}.to_u64() << 4) | range_int{kLow}.to_u64())
+            bounded_remainder<256>((range_int{kHigh}.to_u64() << 4u) | range_int{kLow}.to_u64())
                 .to<u8>();
     }
     u8 encoded[45]{};

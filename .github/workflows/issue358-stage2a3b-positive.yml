@@ -46,11 +46,11 @@ jobs:
           set -euo pipefail
           /usr/bin/wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | \
             /usr/bin/sudo -n /usr/bin/tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
-          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | \
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
             /usr/bin/sudo -n /usr/bin/tee /etc/apt/sources.list.d/llvm.list > /dev/null
           /usr/bin/sudo -n /usr/bin/apt-get update
           /usr/bin/sudo -n /usr/bin/apt-get install -y \
-            cmake ninja-build llvm-21-dev libboost-dev ragel
+            cmake ninja-build llvm-23-dev libboost-dev ragel
 
       - name: Strict privileged runner preflight
         shell: bash
@@ -134,14 +134,14 @@ jobs:
             exit 1
           fi
 
-      - name: Configure Release JIT with LLVM 21
+      - name: Configure Release JIT with LLVM 23
         shell: bash
         run: |
           set -euo pipefail
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DRUT_ENABLE_JIT=ON \
-            -DLLVM_DIR=/usr/lib/llvm-21/lib/cmake/llvm
+            -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm
 
       - name: Build topology and privileged broker fixtures only
         id: build

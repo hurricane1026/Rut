@@ -88,8 +88,8 @@ using ResponseTimerResult = decltype(IoEvent::result);
 
 static_assert(timer_result_domain_matches(), "Response timer result domain mismatch");
 static_assert(timer_payload_is_isolated(1, -ETIME) && timer_payload_is_isolated(1, -ECANCELED) &&
-                  timer_payload_is_isolated(1 | kResponseReadTimerCancelBit, 0) &&
-                  timer_payload_is_isolated(1 | kResponseReadTimerCancelBit, -ENOENT),
+                  timer_payload_is_isolated(1u | kResponseReadTimerCancelBit, 0) &&
+                  timer_payload_is_isolated(1u | kResponseReadTimerCancelBit, -ENOENT),
               "Response timer accepts unrelated event metadata");
 
 }  // namespace

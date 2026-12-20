@@ -406,7 +406,7 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
     if (!used.try_set(source.strict_local_response_bytes_used) ||
         !Policies::try_make(source.strict_local_response_policy_count, &policies))
         return false;
-    auto checked_offset = [&] [[nodiscard]] (Str value, Extent * out) {
+    auto checked_offset = [&] [[nodiscard]] (Str value, Extent* out) {
         decltype(strict_local_response_bytes_used) offset;
         return byte_span_offset_within(source.strict_local_response_bytes,
                                        used.value(),
@@ -1085,7 +1085,7 @@ bool RouteConfig::add_jit_handler(const char* path,
 }
 
 [[nodiscard]] u16 RouteConfig::add_response_body_view(const char* data, i64 len) {
-    range_int<0, (1LL << 20) + 1> length;
+    range_int<0, (1ull << 20u) + 1u> length;
     range_int<0, kMaxResponseBodies> idx;
     if (!idx.try_set(response_body_count) || !length.try_set(len) || (len != 0 && data == nullptr))
         return 0;

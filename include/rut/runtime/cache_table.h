@@ -47,7 +47,7 @@ struct CacheTable {
     static constexpr i64 kWays = 4;  // set = 64 B = one cache line
     // Keep the existing mapping limit. A computed capacity of 2^32 is valid
     // for rounding, but cannot be used to initialize a table.
-    static constexpr i64 kMappedSlotEnd = 1LL << 32;
+    static constexpr i64 kMappedSlotEnd = 0x1'0000'0000LL;
     using SlotCount = range_int<0, kMappedSlotEnd>;
     using SetCount = range_int<0, kMappedSlotEnd / kWays>;
     using RoundedCapacity = range_int<0, kMappedSlotEnd + 1>;
@@ -66,11 +66,11 @@ struct CacheTable {
         if (!input.try_set(requested)) return {};
         const auto count = input.max(range_constant<kWays>()) - range_constant<1>();
         u64 bits = count.to_u64();
-        bits |= bits >> 1;
-        bits |= bits >> 2;
-        bits |= bits >> 4;
-        bits |= bits >> 8;
-        bits |= bits >> 16;
+        bits |= bits >> 1u;
+        bits |= bits >> 2u;
+        bits |= bits >> 4u;
+        bits |= bits >> 8u;
+        bits |= bits >> 16u;
         return bounded_remainder<kMappedSlotEnd>(bits) + range_constant<1>();
     }
 
@@ -263,7 +263,7 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
                                  .bits();
             const u64 a = reinterpret_cast<u64>(&reg);
             const u64 b = reinterpret_cast<u64>(&reg.seed);
-            const auto folded = bounded_remainder<(u64{1} << 32)>(a ^ (a >> 32));
+            const auto folded = bounded_remainder<(u64{1} << 32u)>(a ^ (a >> 32u));
             s = CacheTable::mix(folded.to_u64(), b ^ clock_seed);
         }
         reg.seed.store(s, std::memory_order_relaxed);

@@ -23,7 +23,7 @@ struct ConsumerFile {
     if (kFd < 0) return false;
     struct stat st{};
     bool ok = fstat(kFd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
-              (st.st_mode & 0077) == 0 && st.st_size > 0 && st.st_size <= json::kMaxBytes;
+              (st.st_mode & 0077u) == 0 && st.st_size > 0 && st.st_size <= json::kMaxBytes;
     constexpr auto kCapacity = range_constant<sizeof(result.data)>();
     range_int<0, sizeof(result.data) + 1> len;
     while (ok && len.value() < kCapacity.value()) {

@@ -45,9 +45,9 @@ inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)
     u8 seed[16];
     if (!consistent_hash_seed(seed_text, seed)) return false;
     const u8 prefix[5] = {type,
-                          bounded_remainder<256>(key.len.to_u64() >> 24).to<u8>(),
-                          bounded_remainder<256>(key.len.to_u64() >> 16).to<u8>(),
-                          bounded_remainder<256>(key.len.to_u64() >> 8).to<u8>(),
+                          bounded_remainder<256>(key.len.to_u64() >> 24u).to<u8>(),
+                          bounded_remainder<256>(key.len.to_u64() >> 16u).to<u8>(),
+                          bounded_remainder<256>(key.len.to_u64() >> 8u).to<u8>(),
                           bounded_remainder<256>(key.len.to_u64()).to<u8>()};
     const Str parts[] = {{"rut-lb-key-v1", 13}, {reinterpret_cast<const char*>(prefix), 5}, key};
     u32 length = 0;
@@ -68,26 +68,28 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
 
 [[nodiscard]] inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     if (hash == 0) hash = 1;
-    constexpr int kFractionBits = 32;
+    constexpr u64 kFractionBits = 32u;
     using LeadingZeros = range_int<0, 65>;
     range_int<0, 64> leading_zeros;
     if (!leading_zeros.try_set(LeadingZeros::count_leading_zeros(hash).value())) return {};
     using Wide = unsigned __int128;
     const Wide wide_hash{hash};
     Wide x = wide_hash << leading_zeros.to_u64();
-    u32 fraction = 0;
+    u64 fraction = 0;
     // Visit each fractional bit exactly once, from most to least significant.
-    for (u32 bit = u32{1} << (kFractionBits - 1); bit != 0; bit >>= 1) {
-        if (x >= (Wide{1} << 64)) return {};
-        const u64 hi_bits = (x >> 32) & 0xffffffffu;
+    for (u64 bit = u64{1} << (range_constant<kFractionBits>() - range_constant<1>()).to_u64();
+         bit != 0;
+         bit >>= 1u) {
+        if (x >= (Wide{1} << 64u)) return {};
+        const u64 hi_bits = (x >> 32u) & 0xffffffffu;
         const u64 lo_bits = x & 0xffffffffu;
         range_int<0, 0x100000000LL> hi;
         range_int<0, 0x100000000LL> lo;
         if (!hi.try_set(hi_bits) || !lo.try_set(lo_bits)) return {};
-        const u64 x_u64 = (hi.to_u64() << 32) | lo.to_u64();
+        const u64 x_u64 = (hi.to_u64() << 32u) | lo.to_u64();
         const Wide wide_x = x_u64;
-        Wide y = (wide_x * wide_x) / (Wide{1} << 63);
-        if (y >= (Wide{1} << 64)) {
+        Wide y = (wide_x * wide_x) / (Wide{1} << 63u);
+        if (y >= (Wide{1} << 64u)) {
             y /= 2;
             fraction |= bit;
         }
@@ -95,7 +97,8 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     }
     const auto whole = leading_zeros + range_int<1, 2>::constant<1>();
     constexpr i64 kFractionScale = u64{1} << kFractionBits;
-    const auto cost = whole.scaled_by<kFractionScale>() - range_int(fraction);
+    const auto cost =
+        whole.scaled_by<kFractionScale>() - bounded_remainder<kFractionScale>(fraction);
     return cost;
 }
 
@@ -157,7 +160,8 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                 return count;
         }
         const auto weight = weights[slot.index()];
-        if (weight == 0 || !(eligible & (1u << slot.index()))) continue;
+        const u64 kEligibleMask = eligible;
+        if (weight == 0 || !(kEligibleMask & (u64{1} << slot.to_u64()))) continue;
         ConsistentHashCost cost;
         if (!consistent_hash_score(spec.hash_digest, address, cost)) return count;
         if (!found) {

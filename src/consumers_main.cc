@@ -49,8 +49,9 @@ struct GeneratedSecret {
         for (i64 i = 0; i < range_constant<sizeof(random)>().value(); ++i) {
             if (!index.try_set(i)) return false;
             const auto kOffset = index.scaled_by<2>();
-            kOffset.at(hex) = kDigits[random[i] >> 4];
-            (kOffset + range_constant<1>()).at(hex) = kDigits[random[i] & 0x0f];
+            const u64 byte = random[i];
+            kOffset.at(hex) = kDigits[byte >> 4u];
+            (kOffset + range_constant<1>()).at(hex) = kDigits[byte & 0x0fu];
         }
         return true;
     }
@@ -124,7 +125,7 @@ const char* publish(const char* path, Str value) {
     const int kDirectory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (kDirectory < 0) return "cannot open output directory\n";
     struct stat st{};
-    if (fstat(kDirectory, &st) != 0 || st.st_uid != geteuid() || (st.st_mode & 0022) != 0) {
+    if (fstat(kDirectory, &st) != 0 || st.st_uid != geteuid() || (st.st_mode & 0022u) != 0) {
         close(kDirectory);
         return "output requires an owned directory without group/other write permission\n";
     }
@@ -171,7 +172,7 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
     target.directory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (target.directory < 0 || fstat(target.directory, &directory_stat) != 0 ||
         !S_ISDIR(directory_stat.st_mode) || directory_stat.st_uid != geteuid() ||
-        (directory_stat.st_mode & 0022) != 0)
+        (directory_stat.st_mode & 0022u) != 0)
         return false;
     __builtin_memcpy(target.basename, name, name_length + 1);
     return true;
@@ -1029,9 +1030,9 @@ int evaluate_deployment_policy(json::Document& registry, const char* policy_path
                 break;
         }
         range_int<0, kRuleCount> slot;
-        if (!slot.try_set(index.value()) || (seen & (1U << slot.value())))
+        if (!slot.try_set(index.value()) || (seen & (1U << slot.to_u64())))
             return failure("unknown or duplicate Consumer deployment policy rule\n");
-        seen |= 1U << slot.value();
+        seen |= 1U << slot.to_u64();
         const auto& rule = slot.at(kPolicyRules);
         if (rule.toggle && policy.nodes[node].kind == json::Kind::Boolean &&
             policy.raw(node).eq(lit_str("false")))

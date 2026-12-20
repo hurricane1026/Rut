@@ -19,7 +19,7 @@ def run(command, cwd):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('plugin', type=Path)
-    parser.add_argument('--clang', default='clang-22')
+    parser.add_argument('--clang', default='clang-23')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='rut-numeric-storage-gate-') as tmp:
         root = Path(tmp)

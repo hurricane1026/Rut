@@ -53,7 +53,7 @@ void put(u8* p, u16 v) {
         const auto kStart = at;
         const u8 kN = p[wire_idx.index()];
         if (!at.try_set((at + range_constant<1>()).value())) return false;
-        if ((kN & 0xc0) == 0xc0) {
+        if ((kN & 0xc0u) == 0xc0u) {
             if (!wire_idx.try_set_at_most(at, wire_last) ||
                 !jumps.try_set((jumps + range_constant<1>()).value()) || jumps > 16)
                 return false;
@@ -65,7 +65,7 @@ void put(u8* p, u16 v) {
             at = kTarget;
             continue;
         }
-        if (kN & 0xc0) return false;
+        if ((kN & 0xc0u) != 0u) return false;
         if (!kN) {
             *offset = (compressed_end == 0 ? at : compressed_end).value();
             output[used.index()] = 0;
@@ -185,7 +185,7 @@ bool dns_hostname(char* name) {
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_length;
     if (!p || !bounded_length.try_set(length)) return DnsAnswer::Invalid;
     const auto len = bounded_length.value();
-    if (len < 12 || word(p) != id || (word(p + 2) & 0xf840) != 0x8000 || word(p + 4) != 1)
+    if (len < 12 || word(p) != id || (word(p + 2) & 0xf840u) != 0x8000u || word(p + 4) != 1)
         return DnsAnswer::Invalid;
     i64 at = 12;
     char question[254]{};
@@ -196,8 +196,8 @@ bool dns_hostname(char* name) {
         word(p + (question_at + range_int<2, 3>{}).index()) != 1)
         return DnsAnswer::Invalid;
     at = (question_at + range_int<4, 5>{}).value();
-    if (word(p + 2) & 0x0200) return DnsAnswer::Truncated;
-    if (word(p + 2) & 15) return DnsAnswer::Failure;
+    if ((word(p + 2) & 0x0200u) != 0u) return DnsAnswer::Truncated;
+    if ((word(p + 2) & 15u) != 0u) return DnsAnswer::Failure;
     const u16 kAnswers = word(p + 6);
     const auto kCount = range_int(kAnswers) + range_int(word(p + 8)) + range_int(word(p + 10));
     const u32 kTotal = kCount.to<u32>();
