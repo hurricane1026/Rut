@@ -163,9 +163,12 @@ python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
 
 ### Ownership rules
 
-The CFG plugin also checks `safecpp::Borrow<T>` (re-exported as `rut::Borrow<T>`) in every translation unit in
-the coverage job. Keep the guard local and copy scalar values before
-capturing them. The plugin rejects binding a separate pointer or reference
+The CFG plugin checks annotated `safecpp::Borrow<T>` (re-exported as
+`rut::Borrow<T>`) in every translation unit in the coverage job. Rut's
+`RUT_BORROW_GUARD` maps to the [safecpp scoped borrow annotation](../libs/safecpp/README.md#scoped-borrows),
+while the plugin also recognizes `rut::Borrow` from older headers.
+
+Keep the guard local and copy scalar values before capturing them. The plugin rejects binding a separate pointer or reference
 to the borrowed object or its members, returning that view, and capturing
 the guard by reference. This conservative rule includes local aliases and
 immediately invoked lambdas. It follows pointer and reference results of

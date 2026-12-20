@@ -53,6 +53,34 @@ The annotations expand to nothing on non-Clang compilers. The standalone
 [contract tests](clang/fixtures/uaf_contract_cases.cc) use only safecpp headers.
 The plugin also includes Rut-specific checks for its resource types.
 
+## Scoped borrows
+
+The CFG plugin checks classes marked `SAFECPP_BORROW_GUARD`, including
+specializations of an annotated class template. A guard can expose read-only
+access through `operator*` and `operator->`. Copy the value you need before
+the scope ends. The plugin rejects separate pointer and reference bindings,
+returning the view, and capturing a guard by reference.
+
+```cpp
+struct SAFECPP_BORROW_OWNER Store {
+    void reset() SAFECPP_UNBORROWED(this);
+};
+
+class SAFECPP_BORROW_GUARD ReadScope {
+public:
+    explicit ReadScope(Store& store) SAFECPP_BORROW_BEGIN(store);
+    ~ReadScope() SAFECPP_BORROW_END;
+    const char& operator*() const;
+};
+```
+
+With Clang's reentrant capability support and `-Werror=thread-safety`,
+the constructor and destructor annotations track shared borrows. A call to
+`store.reset()` is rejected while any matching guard is live. The CFG plugin
+checks escapes independently. The annotations generate no ownership or
+cleanup code. The class still implements storage management and its copy
+and move policy.
+
 ## Standalone Build & Test
 
 ```bash

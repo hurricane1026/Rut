@@ -7310,10 +7310,26 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // Borrow guards only count live guards. Enforce the storage boundary in
     // every translation unit, including JIT, loaders and test code, independently
     // of the runtime-only lease CFG analysis.
+    static bool annotated_borrow_guard(const CXXRecordDecl* record) {
+        if (const auto* definition = record->getDefinition()) record = definition;
+        for (const auto* attr : record->specific_attrs<AnnotateAttr>()) {
+            if (attr->getAnnotation() == "safecpp.borrow_guard") return true;
+        }
+        return false;
+    }
+
     static bool is_borrow_guard(const CXXRecordDecl* record) {
-        if (!record || !record->getIdentifier() || record->getName() != "Borrow") return false;
-        const std::string qname = record->getQualifiedNameAsString();
-        return qname == "safecpp::Borrow" || qname == "rut::Borrow";
+        if (!record) return false;
+        if (annotated_borrow_guard(record)) return true;
+        // Explicit specializations need not inherit the primary template's attributes.
+        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(record)) {
+            if (annotated_borrow_guard(spec->getSpecializedTemplate()->getTemplatedDecl()))
+                return true;
+        }
+        // Keep checking Rut headers predating the annotation.
+        return record->getIdentifier() && record->getName() == "Borrow" &&
+               (record->getQualifiedNameAsString() == "rut::Borrow" ||
+                record->getQualifiedNameAsString() == "safecpp::Borrow");
     }
 
     void reject_borrow_escape(SourceLocation loc) {
@@ -7322,7 +7338,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(
             DiagnosticsEngine::Error,
-            "safecpp::Borrow view escapes through storage or capture; copy the value instead");
+            "borrowed view escapes through storage or capture; copy the value instead");
         diagnostics.Report(expansion, id);
     }
 
@@ -7459,17 +7475,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* method = dyn_cast<CXXMethodDecl>(callee);
         const unsigned offset =
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
-        if (offset && call->getArg(0) == argument) {
-            if (is_borrow_guard(method->getParent()) ||
-                method->getOverloadedOperator() == OO_Call) {
-                return true;
-            }
-            if (method->getOverloadedOperator() == OO_Subscript) {
-                const std::string qname = method->getParent()->getQualifiedNameAsString();
-                return qname == "safecpp::FixedVec" || qname == "rut::FixedVec";
-            }
-            return false;
-        }
+        if (offset && call->getArg(0) == argument)
+            return is_borrow_guard(method->getParent()) ||
+                   method->getOverloadedOperator() == OO_Call ||
+                   (method->getOverloadedOperator() == OO_Subscript &&
+                    method->getParent()->getQualifiedNameAsString() == "rut::FixedVec");
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
             const unsigned param = i - offset;

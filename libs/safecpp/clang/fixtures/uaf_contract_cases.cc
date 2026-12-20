@@ -39,4 +39,70 @@ struct Queue {
 };
 void Queue::push(const char*) {}
 
+struct SAFECPP_BORROW_OWNER Store {
+    void reset() SAFECPP_UNBORROWED(this);
+};
+
+struct Item {
+    char value;
+};
+
+template <typename T>
+class SAFECPP_BORROW_GUARD ReadScope {
+public:
+    explicit ReadScope(Store& store) SAFECPP_BORROW_BEGIN(store);
+    ~ReadScope() SAFECPP_BORROW_END;
+    const T& operator*() const;
+    const T* operator->() const;
+};
+
+using View = ReadScope<Item>;
+
+char copy_value(Store& store) {
+    char value;
+    {
+        View outer(store);
+        {
+            View inner(store);
+            read_now(&inner->value);
+        }
+        value = (*outer).value;
+#if __has_attribute(reentrant_capability)
+        // expected-error@+1 {{cannot call function 'reset' while borrow 'store' is held}}
+        store.reset();
+#endif
+    }
+    store.reset();
+    return value;
+}
+
+const char* retain_member(const View& view) {
+    // expected-error@+1 {{borrowed view escapes}}
+    return &view->value;
+}
+
+auto capture_guard(const View& view) {
+    // expected-error@+1 {{borrowed view escapes}}
+    return [&view] { return (*view).value; };
+}
+
+template <>
+class ReadScope<char> {
+public:
+    const char& operator*() const;
+};
+
+const char& retain_specialization(const ReadScope<char>& view) {
+    // expected-error@+1 {{borrowed view escapes}}
+    return *view;
+}
+
+// Similar names and operators alone do not confer a scoped borrow.
+struct Borrow {
+    const char* operator->() const;
+};
+const char* ordinary_pointer(const Borrow& value) {
+    return value.operator->();
+}
+
 }  // namespace contract_tests
