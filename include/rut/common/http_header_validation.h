@@ -123,4 +123,70 @@ inline bool is_http_tchar(u8 c) {
     return HttpHeaderValidation::Ok;
 }
 
+// Resolve a standard HTTP response header dot-enum case name (without leading
+// '.') to its canonical wire header name. Shared between parser (`headers: {}`)
+// and analyzer (`resp.set/add/remove`).
+[[nodiscard]] inline bool resolve_http_response_header_case(Str case_name, Str* out) noexcept {
+    if (!out) return false;
+    struct Entry {
+        Str name;
+        Str wire;
+    };
+    static constexpr Entry kTable[] = {
+        {lit_str("contentType"), lit_str("Content-Type")},
+        {lit_str("cacheControl"), lit_str("Cache-Control")},
+        {lit_str("vary"), lit_str("Vary")},
+        {lit_str("etag"), lit_str("ETag")},
+        {lit_str("contentEncoding"), lit_str("Content-Encoding")},
+        {lit_str("location"), lit_str("Location")},
+        {lit_str("server"), lit_str("Server")},
+        {lit_str("retryAfter"), lit_str("Retry-After")},
+        {lit_str("setCookie"), lit_str("Set-Cookie")},
+        {lit_str("contentDisposition"), lit_str("Content-Disposition")},
+        {lit_str("xContentTypeOptions"), lit_str("X-Content-Type-Options")},
+        {lit_str("xFrameOptions"), lit_str("X-Frame-Options")},
+        {lit_str("strictTransportSecurity"), lit_str("Strict-Transport-Security")},
+    };
+    for (const auto& entry : kTable) {
+        if (case_name.eq(entry.name)) {
+            *out = entry.wire;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Resolve a standard Content-Type MIME dot-enum case name (without leading '.')
+// to its canonical media type string.
+[[nodiscard]] inline bool resolve_http_content_type_case(Str case_name, Str* out) noexcept {
+    if (!out) return false;
+    struct Entry {
+        Str name;
+        Str mime;
+    };
+    static constexpr Entry kTable[] = {
+        {lit_str("json"), lit_str("application/json")},
+        {lit_str("text"), lit_str("text/plain; charset=utf-8")},
+        {lit_str("html"), lit_str("text/html; charset=utf-8")},
+        {lit_str("xml"), lit_str("application/xml")},
+        {lit_str("js"), lit_str("application/javascript")},
+        {lit_str("css"), lit_str("text/css; charset=utf-8")},
+        {lit_str("svg"), lit_str("image/svg+xml")},
+        {lit_str("wasm"), lit_str("application/wasm")},
+        {lit_str("grpc"), lit_str("application/grpc")},
+        {lit_str("octetStream"), lit_str("application/octet-stream")},
+    };
+    for (const auto& entry : kTable) {
+        if (case_name.eq(entry.name)) {
+            *out = entry.mime;
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool http_header_name_is_content_type(Str name) noexcept {
+    return http_header_name_eq_ci(name.ptr, name.len.value(), "Content-Type", 12);
+}
+
 }  // namespace rut

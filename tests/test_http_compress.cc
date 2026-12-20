@@ -446,6 +446,137 @@ TEST(http_compress, h2_compress_snapshot_round_trip) {
     REQUIRE(cleared.identity_acceptable);
 }
 
+TEST(http_compress, typed_dot_enums_for_compress_and_http_headers) {
+    // Positive: @compress(encodings: [...]), response(..., headers: {.contentType: .json, ...}),
+    // and resp.set/add/remove with typed header and Content-Type MIME dot-enums.
+    static constexpr const char kSource[] = R"(
+listen :8080
+
+@compress(encodings: [.zstd, .gzip], minSize: 128, level: 5)
+route GET "/typed-dict" {
+    return response(200, body: "{}", headers: {.contentType: .json, .cacheControl: "public, max-age=60"})
+}
+
+@compress(encodings: [.br])
+route GET "/typed-resp" {
+    let resp = response(200)
+    resp.set(.contentType, .text)
+    resp.add(.vary, "Origin")
+    resp.remove(.server)
+    return resp
+}
+
+route GET "/mixed-compat" {
+    return response(200, body: "ok", headers: {"Content-Type": .html, "X-Custom": "1"})
+}
+)";
+    auto tokens = lex(Str(kSource, to_i64_extent(strlen(kSource))));
+    REQUIRE(tokens.has_value());
+    auto ast = parse_file(tokens.value());
+    REQUIRE(ast.has_value());
+    auto hir = analyze_file(*ast.value());
+    REQUIRE(hir.has_value());
+    auto mir = build_mir(*hir.value());
+    REQUIRE(mir.has_value());
+    FrontendRirModule rir_out{};
+    REQUIRE(rir_out.init(8));
+    auto lowered = lower_to_rir(*mir.value(), rir_out);
+    REQUIRE(lowered.has_value());
+    REQUIRE(rir::verify_module(rir_out.module).ok);
+    REQUIRE(rir_out.module.func_count == 3u);
+
+    const auto& f0 = rir_out.module.functions[0];
+    REQUIRE(f0.compress.enabled());
+    REQUIRE(f0.compress.enabled_mask == (RouteCompressConfig::kZstd | RouteCompressConfig::kGzip));
+    REQUIRE(f0.compress.min_length == 128u);
+    REQUIRE(f0.compress.gzip_level == 5u);
+    REQUIRE(f0.compress.zstd_level == 5u);
+
+    const auto& f1 = rir_out.module.functions[1];
+    REQUIRE(f1.compress.enabled());
+    REQUIRE(f1.compress.enabled_mask == RouteCompressConfig::kBrotli);
+
+    // Verify canonical wire header names and MIME values in HIR
+    REQUIRE(hir.value()->routes.len == 3u);
+    const auto& r0_hdrs = hir.value()->routes[0].control.direct_term.response_headers;
+    REQUIRE(r0_hdrs.len == 2u);
+    REQUIRE(r0_hdrs[0].key.eq(lit_str("Content-Type")));
+    REQUIRE(r0_hdrs[0].value.eq(lit_str("application/json")));
+    REQUIRE(r0_hdrs[1].key.eq(lit_str("Cache-Control")));
+    REQUIRE(r0_hdrs[1].value.eq(lit_str("public, max-age=60")));
+
+    const auto& r1_hdrs = hir.value()->routes[1].control.direct_term.response_headers;
+    REQUIRE(r1_hdrs.len == 2u);
+    REQUIRE(r1_hdrs[0].key.eq(lit_str("Content-Type")));
+    REQUIRE(r1_hdrs[0].value.eq(lit_str("text/plain; charset=utf-8")));
+    REQUIRE(r1_hdrs[1].key.eq(lit_str("Vary")));
+    REQUIRE(r1_hdrs[1].value.eq(lit_str("Origin")));
+
+    const auto& r2_hdrs = hir.value()->routes[2].control.direct_term.response_headers;
+    REQUIRE(r2_hdrs.len == 2u);
+    REQUIRE(r2_hdrs[0].key.eq(lit_str("Content-Type")));
+    REQUIRE(r2_hdrs[0].value.eq(lit_str("text/html; charset=utf-8")));
+    REQUIRE(r2_hdrs[1].key.eq(lit_str("X-Custom")));
+    REQUIRE(r2_hdrs[1].value.eq(lit_str("1")));
+    rir_out.destroy();
+
+    // Negative parser cases for @compress(encodings: ...) and headers: {...}
+    static constexpr const char* kBadParseCases[] = {
+        // empty encodings list
+        "listen :8080\n@compress(encodings: [])\nroute GET \"/a\" { return 200 }\n",
+        // duplicate encoding
+        "listen :8080\n@compress(encodings: [.gzip, .gzip])\nroute GET \"/a\" { return 200 }\n",
+        // unknown encoding
+        "listen :8080\n@compress(encodings: [.lz4])\nroute GET \"/a\" { return 200 }\n",
+        // mixing encodings list with boolean flag
+        "listen :8080\n@compress(encodings: [.gzip], br: true)\nroute GET \"/a\" { return 200 }\n",
+        // unknown header dot-enum in response(headers:)
+        "listen :8080\nroute GET \"/a\" { return response(200, headers: {.unknownHdr: \"1\"}) }\n",
+        // MIME dot-enum on non-Content-Type header in response(headers:)
+        "listen :8080\nroute GET \"/a\" { return response(200, headers: {.cacheControl: .json}) "
+        "}\n",
+        // unknown MIME dot-enum in response(headers:)
+        "listen :8080\nroute GET \"/a\" { return response(200, headers: {.contentType: .bogus}) "
+        "}\n",
+        // duplicate header via dot-enum + string literal
+        "listen :8080\nroute GET \"/a\" { return response(200, headers: {.contentType: .json, "
+        "\"content-type\": \"text/plain\"}) }\n",
+    };
+    for (const char* src : kBadParseCases) {
+        auto t = lex(Str(src, to_i64_extent(strlen(src))));
+        REQUIRE(t.has_value());
+        auto a = parse_file(t.value());
+        REQUIRE(!a.has_value());
+    }
+
+    // Negative analyzer cases for resp.set/add/remove dot-enums
+    static constexpr const char* kBadAnalyzeCases[] = {
+        // unknown header dot-enum
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n r.set(.unknownHdr, \"1\")\n "
+        "return r\n}\n",
+        // MIME dot-enum on non-Content-Type header
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n r.set(.cacheControl, .json)\n "
+        "return r\n}\n",
+        // unknown MIME dot-enum
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n r.set(.contentType, .bogus)\n "
+        "return r\n}\n",
+        // associated-value payload on Content-Type MIME dot-enum
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n "
+        "r.set(.contentType, .json(undefinedName))\n return r\n}\n",
+        // associated-value payload on header dot-enum
+        "listen :8080\nroute GET \"/a\" {\n let r = response(200)\n "
+        "r.remove(.server(undefinedName))\n return r\n}\n",
+    };
+    for (const char* src : kBadAnalyzeCases) {
+        auto t = lex(Str(src, to_i64_extent(strlen(src))));
+        REQUIRE(t.has_value());
+        auto a = parse_file(t.value());
+        REQUIRE(a.has_value());
+        auto h = analyze_file(*a.value());
+        REQUIRE(!h.has_value());
+    }
+}
+
 TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
     TestPool tp;
     REQUIRE(tp.init());

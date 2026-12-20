@@ -108,6 +108,33 @@ static void erase_response_field(decltype(HirExpr::field_inits)& fields, i64 fir
     fields.len = fields.last_index();
 }
 
+// Resolve a typed HTTP response header name from either a string literal or a
+// standard dot-enum shorthand (.contentType, .cacheControl, .vary, .etag, ...).
+[[nodiscard]] static bool resolve_typed_response_header_name(const AstExpr& expr,
+                                                             Str* out) noexcept {
+    if (!out) return false;
+    if (expr.kind == AstExprKind::StrLit) {
+        *out = expr.str_value;
+        return true;
+    }
+    if (expr.kind != AstExprKind::VariantCase || expr.lhs != nullptr || expr.args.len != 0)
+        return false;
+    return resolve_http_response_header_case(expr.str_value, out);
+}
+
+// Resolve a typed Content-Type MIME dot-enum (.json, .text, .html, ...).
+[[nodiscard]] static bool resolve_typed_content_type_value(const AstExpr& expr, Str* out) noexcept {
+    if (!out || expr.kind != AstExprKind::VariantCase || expr.lhs != nullptr ||
+        expr.args.len != 0) {
+        return false;
+    }
+    return resolve_http_content_type_case(expr.str_value, out);
+}
+
+[[nodiscard]] static bool header_name_is_content_type(Str name) noexcept {
+    return http_header_name_is_content_type(name);
+}
+
 using HirGuardCount = range_int<0, __int128_t{HirRoute::kMaxGuards} + 1>;
 
 [[nodiscard]] static HirGuardCount checked_guard_count(i64 count) {
@@ -11731,29 +11758,45 @@ static FrontendResult<HirExpr> analyze_function_body_stmt(const AstStatement& st
                     }
 
                     const u32 wanted_args = is_remove ? 1u : 2u;
+                    Str name{};
                     if (inner.expr.args.len != wanted_args || inner.expr.args[0] == nullptr ||
-                        inner.expr.args[0]->kind != AstExprKind::StrLit ||
+                        !resolve_typed_response_header_name(*inner.expr.args[0], &name) ||
                         (!is_remove && inner.expr.args[1] == nullptr))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             inner.span,
-                            lit_str("middleware Response mutations require a literal name and a "
-                                    "plain string value"));
+                            lit_str("middleware Response mutations require a literal or typed "
+                                    "header name and a plain string or typed MIME value"));
 
-                    const Str name = inner.expr.args[0]->str_value;
                     HirExpr value{};
                     if (!is_remove) {
-                        auto analyzed = analyze_block_expr(
-                            *inner.expr.args[1], cur_locals, cur_local_count, nullptr);
-                        if (!analyzed) return core::make_unexpected(analyzed.error());
-                        if (analyzed->type != HirTypeKind::Str || (analyzed->may_nil && !is_set) ||
-                            analyzed->may_error)
-                            return frontend_error(
-                                FrontendError::UnsupportedSyntax,
-                                inner.expr.args[1]->span,
-                                lit_str("middleware Response mutations require a literal name "
-                                        "and a plain string value"));
-                        value = analyzed.value();
+                        Str typed_mime{};
+                        if (inner.expr.args[1]->kind == AstExprKind::VariantCase) {
+                            if (!header_name_is_content_type(name) ||
+                                !resolve_typed_content_type_value(*inner.expr.args[1], &typed_mime))
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax,
+                                    inner.expr.args[1]->span,
+                                    lit_str("typed MIME shorthand (.json, .text, .html, .xml, "
+                                            ".js, .css, .svg, .wasm, .grpc, .octetStream) is "
+                                            "only valid for Content-Type"));
+                            value.kind = HirExprKind::StrLit;
+                            value.type = HirTypeKind::Str;
+                            value.span = inner.expr.args[1]->span;
+                            value.str_value = typed_mime;
+                        } else {
+                            auto analyzed = analyze_block_expr(
+                                *inner.expr.args[1], cur_locals, cur_local_count, nullptr);
+                            if (!analyzed) return core::make_unexpected(analyzed.error());
+                            if (analyzed->type != HirTypeKind::Str ||
+                                (analyzed->may_nil && !is_set) || analyzed->may_error)
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax,
+                                    inner.expr.args[1]->span,
+                                    lit_str("middleware Response mutations require a literal name "
+                                            "and a plain string value"));
+                            value = analyzed.value();
+                        }
                     }
                     const Str literal_value =
                         !is_remove && value.kind == HirExprKind::StrLit ? value.str_value : Str{};
@@ -33640,14 +33683,16 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                                   stmt.span,
                                                   lit_str("Response supports set/add/remove"));
                         const u32 want_args = is_remove ? 1u : 2u;
+                        Str name{};
                         if (stmt.expr.args.len != want_args || stmt.expr.args[0] == nullptr ||
-                            stmt.expr.args[0]->kind != AstExprKind::StrLit ||
+                            !resolve_typed_response_header_name(*stmt.expr.args[0], &name) ||
                             (!is_remove && stmt.expr.args[1] == nullptr))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax,
                                 stmt.span,
-                                lit_str("response header names must be string literals"));
-                        const Str name = stmt.expr.args[0]->str_value;
+                                lit_str("response header names must be string literals or typed "
+                                        "header enums (.contentType, .cacheControl, .vary, "
+                                        ".etag, ...)"));
                         if (validate_response_header(name.ptr, name.len, "", StrLength{}) !=
                             HttpHeaderValidation::Ok)
                             return frontend_error(FrontendError::UnsupportedSyntax,
@@ -33656,33 +33701,52 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
 
                         HirExpr value{};
                         if (!is_remove) {
-                            const u32 guard_count = route.guards.len;
-                            auto analyzed = analyze_expr(*stmt.expr.args[1],
-                                                         &route,
-                                                         mod,
-                                                         route.locals.data,
-                                                         route.locals.len,
-                                                         nullptr);
-                            if (!analyzed) return core::make_unexpected(analyzed.error());
-                            if (route.guards.len != guard_count)
-                                return frontend_error(
-                                    FrontendError::UnsupportedSyntax,
-                                    stmt.expr.args[1]->span,
-                                    lit_str("response header values cannot introduce guards"));
-                            if (analyzed->type != HirTypeKind::Str || analyzed->may_nil ||
-                                analyzed->may_error)
-                                return frontend_error(
-                                    FrontendError::UnsupportedSyntax,
-                                    stmt.expr.args[1]->span,
-                                    lit_str("response header values must be plain strings"));
-                            value = analyzed.value();
-                            if (value.kind == HirExprKind::StrLit &&
-                                validate_response_header(
-                                    name.ptr, name.len, value.str_value.ptr, value.str_value.len) !=
-                                    HttpHeaderValidation::Ok)
-                                return frontend_error(FrontendError::UnsupportedSyntax,
-                                                      stmt.expr.args[1]->span,
-                                                      lit_str("invalid response header value"));
+                            Str typed_mime{};
+                            if (stmt.expr.args[1]->kind == AstExprKind::VariantCase) {
+                                if (!header_name_is_content_type(name) ||
+                                    !resolve_typed_content_type_value(*stmt.expr.args[1],
+                                                                      &typed_mime))
+                                    return frontend_error(
+                                        FrontendError::UnsupportedSyntax,
+                                        stmt.expr.args[1]->span,
+                                        lit_str("typed MIME shorthand (.json, .text, .html, .xml, "
+                                                ".js, .css, .svg, .wasm, .grpc, .octetStream) is "
+                                                "only valid for Content-Type"));
+                                value.kind = HirExprKind::StrLit;
+                                value.type = HirTypeKind::Str;
+                                value.span = stmt.expr.args[1]->span;
+                                value.str_value = typed_mime;
+                            } else {
+                                const auto guard_count = checked_guard_count(route.guards.len);
+                                auto analyzed = analyze_expr(*stmt.expr.args[1],
+                                                             &route,
+                                                             mod,
+                                                             route.locals.data,
+                                                             route.locals.len,
+                                                             nullptr);
+                                if (!analyzed) return core::make_unexpected(analyzed.error());
+                                if (checked_guard_count(route.guards.len) != guard_count.value())
+                                    return frontend_error(
+                                        FrontendError::UnsupportedSyntax,
+                                        stmt.expr.args[1]->span,
+                                        lit_str("response header values cannot introduce guards"));
+                                if (analyzed->type != HirTypeKind::Str || analyzed->may_nil ||
+                                    analyzed->may_error)
+                                    return frontend_error(
+                                        FrontendError::UnsupportedSyntax,
+                                        stmt.expr.args[1]->span,
+                                        lit_str("response header values must be plain strings"));
+                                value = analyzed.value();
+                                if (value.kind == HirExprKind::StrLit &&
+                                    validate_response_header(name.ptr,
+                                                             name.len,
+                                                             value.str_value.ptr,
+                                                             value.str_value.len) !=
+                                        HttpHeaderValidation::Ok)
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          stmt.expr.args[1]->span,
+                                                          lit_str("invalid response header value"));
+                            }
                         }
 
                         auto& response_init = route.locals[response_local].init;

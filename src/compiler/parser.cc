@@ -3670,13 +3670,44 @@ struct Parser {
                                                   span_from(cur()));
                         }
                         while (true) {
-                            auto key_tok = expect(TokenType::StringLit);
-                            if (!key_tok) return core::make_unexpected(key_tok.error());
+                            Token key_span_tok = cur();
+                            Str resolved_key{};
+                            if (take(TokenType::Dot)) {
+                                auto case_tok = expect(TokenType::Ident);
+                                if (!case_tok) return core::make_unexpected(case_tok.error());
+                                key_span_tok = *case_tok.value();
+                                if (!resolve_http_response_header_case(case_tok.value()->text,
+                                                                       &resolved_key))
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          span_from(key_span_tok),
+                                                          case_tok.value()->text);
+                            } else {
+                                auto key_tok = expect(TokenType::StringLit);
+                                if (!key_tok) return core::make_unexpected(key_tok.error());
+                                key_span_tok = *key_tok.value();
+                                resolved_key = key_tok.value()->text;
+                            }
                             auto kcolon = expect(TokenType::Colon);
                             if (!kcolon) return core::make_unexpected(kcolon.error());
-                            auto val_tok = expect(TokenType::StringLit);
-                            if (!val_tok) return core::make_unexpected(val_tok.error());
-                            AstHeaderKV pair{key_tok.value()->text, val_tok.value()->text};
+                            Token val_span_tok = cur();
+                            Str resolved_val{};
+                            if (take(TokenType::Dot)) {
+                                auto case_tok = expect(TokenType::Ident);
+                                if (!case_tok) return core::make_unexpected(case_tok.error());
+                                val_span_tok = *case_tok.value();
+                                if (!http_header_name_is_content_type(resolved_key) ||
+                                    !resolve_http_content_type_case(case_tok.value()->text,
+                                                                    &resolved_val))
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          span_from(val_span_tok),
+                                                          case_tok.value()->text);
+                            } else {
+                                auto val_tok = expect(TokenType::StringLit);
+                                if (!val_tok) return core::make_unexpected(val_tok.error());
+                                val_span_tok = *val_tok.value();
+                                resolved_val = val_tok.value()->text;
+                            }
+                            AstHeaderKV pair{resolved_key, resolved_val};
                             // Delegate byte-level validation to the
                             // shared HTTP header validator so the
                             // compiler and the runtime's public
@@ -3689,15 +3720,14 @@ struct Parser {
                             if (result != HttpHeaderValidation::Ok) {
                                 // Point the span at the offending
                                 // token: value-specific failures go
-                                // to val_tok so the error message
+                                // to val_span_tok so the error message
                                 // highlights the bad value, not the
                                 // key. Key-side failures (empty,
                                 // invalid char, reserved name) keep
                                 // the key-token span and detail.
                                 const bool is_value_err =
                                     result == HttpHeaderValidation::InvalidValueChar;
-                                const Token& where =
-                                    is_value_err ? *val_tok.value() : *key_tok.value();
+                                const Token& where = is_value_err ? val_span_tok : key_span_tok;
                                 const Str detail = is_value_err ? pair.value : pair.key;
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax, span_from(where), detail);
@@ -3712,13 +3742,13 @@ struct Parser {
                                                            pair.key.ptr,
                                                            pair.key.len.value())) {
                                     return frontend_error(FrontendError::UnexpectedToken,
-                                                          span_from(*key_tok.value()),
+                                                          span_from(key_span_tok),
                                                           pair.key);
                                 }
                             }
                             if (!stmt.response_headers.push(pair)) {
                                 return frontend_error(FrontendError::TooManyItems,
-                                                      span_from(*key_tok.value()));
+                                                      span_from(key_span_tok));
                             }
                             if (!take(TokenType::Comma)) break;
                             // Trailing comma before `}` is allowed.
@@ -6309,11 +6339,13 @@ struct Parser {
         }
         if (deco.name.eq(lit_str("compress"))) {
             constexpr Str kDetail = lit_str(
-                "@compress accepts optional minSize, gzip, br, zstd, deflate, and level arguments");
+                "@compress accepts optional encodings: [.zstd, .br, .gzip, .deflate], minSize, "
+                "gzip, br, zstd, deflate, and level arguments");
             RouteCompressConfig cfg{};
             cfg.enabled_mask = RouteCompressConfig::kDefaultMask;
             if (cur().type == TokenType::LParen) {
                 advance();
+                bool seen_encodings = false;
                 bool seen_min_size = false;
                 bool seen_gzip = false;
                 bool seen_br = false;
@@ -6325,7 +6357,48 @@ struct Parser {
                     if (!label || !expect(TokenType::Colon))
                         return frontend_error(FrontendError::UnsupportedSyntax, deco.span, kDetail);
                     const Str key = label.value()->text;
-                    if (key.eq(lit_str("minSize"))) {
+                    if (key.eq(lit_str("encodings"))) {
+                        if (seen_encodings || seen_gzip || seen_br || seen_zstd || seen_deflate)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        seen_encodings = true;
+                        if (!expect(TokenType::LBracket))
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        u64 list_mask = 0;
+                        while (cur().type != TokenType::RBracket) {
+                            auto item = expect_policy_case(lit_str(".gzip .br .zstd .deflate"));
+                            if (!item) return core::make_unexpected(item.error());
+                            u64 bit = 0;
+                            if (item.value()->text.eq(lit_str("gzip")))
+                                bit = range_int{RouteCompressConfig::kGzip}.to_u64();
+                            else if (item.value()->text.eq(lit_str("br")))
+                                bit = range_int{RouteCompressConfig::kBrotli}.to_u64();
+                            else if (item.value()->text.eq(lit_str("zstd")))
+                                bit = range_int{RouteCompressConfig::kZstd}.to_u64();
+                            else if (item.value()->text.eq(lit_str("deflate")))
+                                bit = range_int{RouteCompressConfig::kDeflate}.to_u64();
+                            if (bit == 0 || (list_mask & bit) != 0)
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                            list_mask |= bit;
+                            if (cur().type == TokenType::Comma) {
+                                advance();
+                                if (cur().type == TokenType::RBracket)
+                                    return frontend_error(
+                                        FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                            } else if (cur().type != TokenType::RBracket) {
+                                return frontend_error(
+                                    FrontendError::UnexpectedToken, deco.span, kDetail);
+                            }
+                        }
+                        range_int<0, 256> narrowed_mask;
+                        if (!expect(TokenType::RBracket) || list_mask == 0 ||
+                            !narrowed_mask.try_set(list_mask))
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        cfg.enabled_mask = narrowed_mask.to<u8>();
+                    } else if (key.eq(lit_str("minSize"))) {
                         if (seen_min_size)
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
@@ -6372,7 +6445,7 @@ struct Parser {
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
                         }
-                        if (*seen)
+                        if (*seen || seen_encodings)
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
                         *seen = true;

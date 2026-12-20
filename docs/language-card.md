@@ -3338,24 +3338,41 @@ are cached; local `return` responses are not cached.
 ```rut
 @compress
 route GET "/api/data" {
-    return response(200, body: payload, headers: {"Content-Type": "application/json"})
+    return response(200, body: payload, headers: {.contentType: .json})
 }
 
-@compress(minSize: 512, gzip: true, br: true, zstd: true, deflate: false, level: 4)
+@compress(encodings: [.zstd, .br, .gzip], minSize: 512, level: 4)
 route GET "/api/custom" {
-    return response(200, body: payload, headers: {"Content-Type": "application/json"})
+    let resp = response(200)
+    resp.set(.contentType, .json)
+    resp.set(.cacheControl, "public, max-age=60")
+    return resp
 }
 ```
 
 `@compress` is a built-in route decorator (no new keyword) enabling RFC 9110
 `Accept-Encoding` negotiation (`zstd > br > gzip > deflate` tie-break) and
 response compression on local HTTP/1.1 and HTTP/2 responses. Optional named
-arguments: `minSize` (`0..16777216`, default `1024`), `gzip` (default `true`),
-`br` (default `true`), `zstd` (default `true`), `deflate` (default `false`),
-and `level` (`1..9`). At least one encoding must be enabled. Compressed
-responses automatically emit `Content-Encoding`, add `Vary: Accept-Encoding`
-when absent, weaken strong `ETag` values to `W/"..."`, and fall back to the
-uncompressed body if compression is not smaller.
+arguments: `minSize` (`0..16777216`, default `1024`), `level` (`1..9`), and
+either `encodings: [...]` (non-empty, duplicate-free list of `.zstd`, `.br`,
+`.gzip`, `.deflate`) or individual boolean flags `gzip` (default `true`),
+`br` (default `true`), `zstd` (default `true`), `deflate` (default `false`).
+At least one encoding must be enabled. Compressed responses automatically emit
+`Content-Encoding`, add `Vary: Accept-Encoding` when absent, weaken strong
+`ETag` values to `W/"..."`, and fall back to the uncompressed body if
+compression is not smaller.
+
+In `response(..., headers: { ... })` and `Response` mutations (`resp.set`,
+`resp.add`, `resp.remove`), standard response header names and `Content-Type`
+MIME types can be written as strongly-typed dot-enums alongside string literals
+(for custom headers/media types):
+
+- Header names: `.contentType`, `.cacheControl`, `.vary`, `.etag`,
+  `.contentEncoding`, `.location`, `.server`, `.retryAfter`, `.setCookie`,
+  `.contentDisposition`, `.xContentTypeOptions`, `.xFrameOptions`,
+  `.strictTransportSecurity`.
+- `Content-Type` values: `.json`, `.text`, `.html`, `.xml`, `.js`, `.css`,
+  `.svg`, `.wasm`, `.grpc`, `.octetStream`.
 
 This is a bounded, per-shard, in-memory cache for public anonymous content.
 Requests with `Authorization`, `Proxy-Authorization`, `X-API-Key`, cookies,

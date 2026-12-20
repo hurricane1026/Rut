@@ -11685,7 +11685,26 @@ cannot fit), check every `Cache-Control` field for `no-transform`, and emit
 identity fallback responses. Over HTTP/2, compressed bodies are staged through
 `h2_stage_owned_response` (`H2OutboundBodySource::JitDynamic`) and per-stream
 compression policy/encoding is preserved across deferred-body and async-timer
-suspensions. See [the language card](docs/language-card.md#http-response-compression-implemented)
+suspensions.
+
+`@compress` also supports a typed encoding list `@compress(encodings: [.zstd,
+.br, .gzip, .deflate])`: the list must be non-empty and duplicate-free, and is
+mutually exclusive with individual `gzip:`/`br:`/`zstd:`/`deflate:` boolean
+flags. In `response(..., headers: { ... })` and `Response` mutations
+(`resp.set`, `resp.add`, `resp.remove`), standard HTTP response header names
+and `Content-Type` MIME types can be written as strongly-typed dot-enums
+resolved at compile time to canonical wire strings:
+
+- Header dot-enums: `.contentType`, `.cacheControl`, `.vary`, `.etag`,
+  `.contentEncoding`, `.location`, `.server`, `.retryAfter`, `.setCookie`,
+  `.contentDisposition`, `.xContentTypeOptions`, `.xFrameOptions`,
+  `.strictTransportSecurity`.
+- `Content-Type` MIME dot-enums: `.json`, `.text`, `.html`, `.xml`, `.js`,
+  `.css`, `.svg`, `.wasm`, `.grpc`, `.octetStream`.
+
+MIME shorthand dot-enums are restricted to `Content-Type` headers, and string
+literals remain supported for custom header names and custom media types. See
+[the language card](docs/language-card.md#http-response-compression-implemented)
 for decorator syntax and defaults.
 
 ### Configuration-owned asymmetric public keys
