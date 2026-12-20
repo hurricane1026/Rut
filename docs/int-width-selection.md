@@ -199,9 +199,13 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
    - **Case A (`result_repr == I64`, `lhs_repr == I64`, `rhs_repr == I64`)**:
      The mathematical result is statically proven to fit `[INT64_MIN, INT64_MAX]`
      (so it cannot overflow `i64` or `i128`). Emit a single `LLVMBuildAdd` /
-     `Sub` / `Mul` on `i64` with `nsw` (no `trunc`, no `sext`, no overflow
-     check). If `inst.checked_arithmetic_result` is set, `.overflow` is
-     constant `false`.
+     `Sub` / `Mul` on `i64` with `nsw` (no `trunc`, no `sext`, no `i64`/`i128`
+     overflow check). If `res_type` carries a narrower custom `IntRange`
+     (e.g., `int<10...20>`) and the mathematical result interval is not proven
+     to lie within `res_type`'s declared range (and `!inst.proven_safe_arithmetic`),
+     still emit `emit_range_oob_check` in `i64` against `res_type`'s range and
+     propagate it to `.overflow` / `fail_on_arithmetic_error`; otherwise
+     `.overflow` folds to constant `false`.
    - **Case B (`lhs_repr == I64`, `rhs_repr == I64`, `result_repr == I128`)**:
      For `Add`, `Sub`, and `Mul`, any two signed 64-bit values satisfy:
      - `a + b ∈ [−2⁶⁴, 2⁶⁴ − 2] ⊂ i128`
@@ -221,7 +225,9 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
      overflows `i64`).
    - Therefore `Neg` may stay `I64` **only if `lo(x) > INT64_MIN`**. When
      `lo(x) == INT64_MIN`, `result_repr` is `I128` (`sext x -> i128`, then
-     `sub i128 0, x`, which cannot overflow `i128`).
+     `sub i128 0, x`, which cannot overflow `i128`). In both cases, preserve
+     `emit_range_oob_check` whenever `res_type` carries a narrower custom
+     `IntRange` not statically proven by the negated interval.
 3. **`Div` / `Mod` — Critical `INT64_MIN / -1` Edge Case**:
    - In 128-bit `int`, `INT64_MIN / -1 == +2⁶³` and `INT64_MIN % -1 == 0` (both
      valid in `i128`, whereas 64-bit `sdiv`/`srem` traps with `SIGFPE` on
@@ -231,8 +237,10 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
      2. `(lo(lhs) > INT64_MIN) || (hi(rhs) < -1) || (lo(rhs) > -1)` (i.e.,
         `(lhs == INT64_MIN && rhs == -1)` is statically impossible).
    - If `0 ∉ rhs` is also proven, emit direct `LLVMBuildSDiv`/`SRem` on `i64`
-     with zero runtime check; if `0 ∈ rhs` is possible, emit only the
-     `rhs == 0` guard in `i64`.
+     with zero div-by-zero check; if `0 ∈ rhs` is possible, emit only the
+     `rhs == 0` guard in `i64`. As in Case A, preserve `emit_range_oob_check`
+     whenever `res_type` carries a narrower custom `IntRange` not statically
+     proven by the result interval.
    - If `(INT64_MIN, -1)` cannot be excluded statically, widen both operands to
      `I128` and use the existing `i128` division helper (`emit_wide_helper`).
 4. **Comparisons (`ICmp`)**:
