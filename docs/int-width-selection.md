@@ -148,10 +148,15 @@ definition-level interval table (`IntInterval* def_intervals` sized to
      - **Induction variable (`for i in lo..<hi` / `lo...hi`)**: pin the header
        `Phi` directly to `[min(lo), max(hi)]` (covering all `k ∈ [0, N]`) when
        verified against the loop exit condition and constant unit step.
-     - **Additive accumulator (`phi_next = phi + delta`, `phi - delta`, or
-       pass-through `phi` on branches)** where `delta` is independent of `phi`
-       and has static interval `[step_lo, step_hi]` over `0 <= k <= N`
-       iterations:
+     - **Additive/subtractive accumulator (`phi_next = phi + delta`,
+       `phi - delta`, or pass-through `phi` on branches)** where `delta` is
+       independent of `phi` with interval `[delta_lo, delta_hi]` over
+       `0 <= k <= N` iterations:
+       - Define each backedge path's **signed update interval**: `[0, 0]` for
+         pass-through `phi`, `[delta_lo, delta_hi]` for `phi + delta`, and
+         `[-delta_hi, -delta_lo]` (with `i128`-checked bound negation; falling
+         back to `Top` if negation overflows `i128`) for `phi - delta`. Join
+         all backedge paths to obtain `[step_lo, step_hi]`.
        - Header `Phi` (after `k ∈ [0, N]` updates) is inductively bounded by:
          `[entry_lo + min(0, step_lo) * N, entry_hi + max(0, step_hi) * N]`
          (using `i128` overflow-checked math; falling back to `Top` if the
