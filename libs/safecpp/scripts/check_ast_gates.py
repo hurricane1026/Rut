@@ -1068,7 +1068,7 @@ def main():
             if path.suffix not in TU_EXTENSIONS or path in benchmark_sources:
                 continue
             standard = '-std=c17' if path.suffix == '.c' else '-std=c++23'
-            commands.add((ROOT, path, (standard, '-Iinclude', '-Itesting', str(path)), False))
+            commands.add((ROOT, path, (standard, f'-I{ROOT / "include"}', f'-I{SAFECPP_INCLUDE}', '-Itesting', str(path)), False))
 
     production_count = sum(production for _, _, _, production in commands)
     if not production_count:
