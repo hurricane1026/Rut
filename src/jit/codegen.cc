@@ -6436,7 +6436,6 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                              rir::function_uses_http_call(fn) || rir::function_uses_http_race(fn)))
             return {nullptr, nullptr, false};
         if (fn.block_count > 0 && fn.blocks == nullptr) return {nullptr, nullptr, false};
-        if (!rir::valid_persistent_scalar_slots(fn)) return {nullptr, nullptr, false};
         for (u32 bi = 0; bi < fn.block_count; ++bi) {
             const rir::Block& block = fn.blocks[bi];
             if (block.inst_count > 0 && block.insts == nullptr) return {nullptr, nullptr, false};
@@ -6660,6 +6659,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                 }
             }
         }
+        if (!rir::valid_persistent_scalar_slots(fn)) return {nullptr, nullptr, false};
         // Every handler must pass the state-machine verifier before LLVM can
         // emit executable code. Checking only Phi/HTTP-call functions lets a
         // plain control cycle or an unresumable wait bypass the compiler gate.

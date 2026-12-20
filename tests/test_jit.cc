@@ -40959,6 +40959,7 @@ route GET "/selfdep" {
 }
 
 TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {
+    using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
     auto compile_source = [](const char* src, FrontendRirModule& out) -> bool {
         auto tokens = lex(lit(src));
         if (!tokens) return false;
@@ -40995,26 +40996,33 @@ route GET "/compact-wait" {
         REQUIRE(rir.module.func_count > 0);
         const auto& fn = rir.module.functions[0];
         i64 compact_store_slots[4]{};
-        i64 compact_store_count = 0;
-        i64 compact_load_count = 0;
-        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < range_int{blk.inst_count}.value(); ++ii) {
-                const auto& inst = blk.insts[ii];
+        range_int<0, 5> compact_store_count;
+        U32Index compact_load_count;
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& inst = blk.insts[ii.index()];
                 if (inst.op == rir::Opcode::CtxStoreSlotScalar && inst.compact_i64_slot) {
-                    if (compact_store_count < 4) {
-                        compact_store_slots[compact_store_count] = inst.imm.i32_val;
+                    range_int<0, 4> store_idx;
+                    if (store_idx.try_set(compact_store_count.value())) {
+                        store_idx.at(compact_store_slots) = inst.imm.i32_val;
                     }
-                    ++compact_store_count;
+                    REQUIRE(compact_store_count.try_set(
+                        (compact_store_count + range_constant<1>()).value()));
                 }
                 if (inst.op == rir::Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
-                    ++compact_load_count;
+                    REQUIRE(compact_load_count.try_set(
+                        (compact_load_count + range_constant<1>()).value()));
                 }
             }
         }
         // `a` and `b` are both compacted to 1 slot each, adjacent in the frame.
-        CHECK_EQ(compact_store_count, 2);
-        CHECK(compact_load_count >= 2);
+        CHECK_EQ(compact_store_count.value(), 2);
+        CHECK(compact_load_count.value() >= 2);
         CHECK_EQ(compact_store_slots[1], compact_store_slots[0] + 1);
 
         auto cg = jit::codegen(rir.module);
@@ -41078,10 +41086,14 @@ route GET "/wide-wait" {
         const auto& fn = rir.module.functions[0];
         i64 wide_big_slot = -1;
         i64 compact_after_slot = -1;
-        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < range_int{blk.inst_count}.value(); ++ii) {
-                const auto& inst = blk.insts[ii];
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& inst = blk.insts[ii.index()];
                 if (inst.op != rir::Opcode::CtxStoreSlotScalar) continue;
                 const auto* ty = fn.values[inst.operands[0].id].type;
                 if (ty->kind != rir::TypeKind::Int) continue;
@@ -41119,5 +41131,21 @@ route GET "/wide-wait" {
         CHECK_EQ(r1.status_code, 200u);
         engine.shutdown();
         rir.destroy();
+    }
+
+    // 3. Malformed RIR with inst_count > 0 and insts == nullptr must fail
+    //    codegen cleanly without crashing.
+    {
+        rir::Block blk{};
+        blk.inst_count = 1;
+        blk.insts = nullptr;
+        rir::Function fn{};
+        fn.block_count = 1;
+        fn.blocks = &blk;
+        rir::Module mod{};
+        mod.func_count = 1;
+        mod.functions = &fn;
+        const auto cg = jit::codegen(mod);
+        CHECK_FALSE(cg.ok);
     }
 }

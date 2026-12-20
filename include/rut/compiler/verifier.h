@@ -1448,12 +1448,14 @@ inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId
 }
 
 [[nodiscard]] inline bool valid_persistent_scalar_slots(const Function& fn) {
+    if (fn.block_count > 0 && fn.blocks == nullptr) return false;
     // 0 = unused, 1 = 1-slot non-Int, 2 = 1-slot compact Int,
     // 3 = 2-slot Int head, 4 = 2-slot Int tail.
     u8 slot_state[kMaxJitHandlerSlots]{};
     using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
     for (U32Index bi; bi < fn.block_count;) {
         const Block& blk = fn.blocks[bi.index()];
+        if (blk.inst_count > 0 && blk.insts == nullptr) return false;
         for (U32Index ii; ii < blk.inst_count;) {
             const Instruction& inst = blk.insts[ii.index()];
             const bool load = inst.op == Opcode::CtxLoadSlotScalar;

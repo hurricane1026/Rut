@@ -963,7 +963,10 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
             "route GET \"/\" {\n"
             "let wide: int = int(parseInt(req.header(\"X-N\").or(\"0\")).or(0))\n"
             "let checked = wide / wide\n";
-        for (i64 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
+        bool more_bools = true;
+        for (range_int<0, 13> i; more_bools && i < bool_count;
+             more_bools = i.try_set((i + range_constant<1>()).value()))
+            source += "let b" + std::to_string(i.value()) + " = true\n";
         source += "wait(1)\nreturn 204\n}\n";
 
         auto tokens = lex(lit(source.c_str()));
@@ -1005,10 +1008,16 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
         REQUIRE(lowered);
         CHECK(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
+        using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
         bool seen[kMaxJitHandlerSlots]{};
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-                const auto& instruction = fn.blocks[bi].insts[ii];
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& instruction = blk.insts[ii.index()];
                 if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
                 range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
                 REQUIRE(slot.try_set(instruction.imm.i32_val));
@@ -1048,7 +1057,10 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
             "route GET \"/\" {\n"
             "let wide: int = 1267650600228229401496703205376\n"
             "let checked = wide / wide\n";
-        for (i64 i = 0; i < bool_count; ++i) source += "let b" + std::to_string(i) + " = true\n";
+        bool more_bools = true;
+        for (range_int<0, 12> i; more_bools && i < bool_count;
+             more_bools = i.try_set((i + range_constant<1>()).value()))
+            source += "let b" + std::to_string(i.value()) + " = true\n";
         source += "wait(1)\nreturn 204\n}\n";
 
         auto tokens = lex(lit(source.c_str()));
@@ -1071,10 +1083,16 @@ TEST(frontend, persistent_wait_frame_scalar_and_checked_slot_boundaries) {
         REQUIRE(lowered);
         CHECK(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
+        using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
         bool seen[kMaxJitHandlerSlots]{};
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-                const auto& instruction = fn.blocks[bi].insts[ii];
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < fn.block_count;
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < blk.inst_count;
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& instruction = blk.insts[ii.index()];
                 if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
                 range_int<kPersistentLocalSlotBase, kMaxJitHandlerSlots> slot;
                 REQUIRE(slot.try_set(instruction.imm.i32_val));

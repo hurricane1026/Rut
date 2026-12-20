@@ -4871,4 +4871,18 @@ TEST(RirVerifier, PersistentScalarSlotWidthConsistencyAndOverlap) {
         CHECK(res.issue.code == VerifyIssueCode::InvalidCacheNotification);
         ctx.destroy();
     }
+
+    // 5. Reject malformed storage pointers without crashing.
+    {
+        Function fn{};
+        fn.block_count = 1;
+        fn.blocks = nullptr;
+        CHECK_FALSE(valid_persistent_scalar_slots(fn));
+
+        Block blk{};
+        blk.inst_count = 1;
+        blk.insts = nullptr;
+        fn.blocks = &blk;
+        CHECK_FALSE(valid_persistent_scalar_slots(fn));
+    }
 }
