@@ -4144,6 +4144,25 @@ class MixedSignCompareAction : public PluginASTAction {
     }
 };
 
+// Count each warning after visitor deduplication but before Clang decides
+// whether and how to print it. Hard errors already fail the compilation.
+class UafWarnings {
+    int64_t count = 0;
+
+public:
+    void report(ASTContext& context,
+                SourceLocation loc,
+                const char* message,
+                CharSourceRange range) {
+        ++count;
+        auto& diagnostics = context.getDiagnostics();
+        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
+        diagnostics.Report(loc, id) << message << range;
+    }
+
+    int64_t size() const { return count; }
+};
+
 class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> {
     ASTContext& context;
     std::string checkout;
@@ -4532,10 +4551,8 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
     void report_origin(SourceLocation loc, CharSourceRange range) {
         if (!is_first_party_location(loc) || !reported_origins.insert(loc.getRawEncoding()).second)
             return;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(
-            DiagnosticsEngine::Warning, "type source introduces a raw UAF-prone pointer field");
-        diagnostics.Report(loc, id) << range;
+        warnings.report(
+            context, loc, "type source introduces a raw UAF-prone pointer field", range);
     }
 
     void report_macro_spelling(SourceLocation spelling) {
@@ -4544,10 +4561,10 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         const auto key = std::make_pair(source.getFileID(spelling).getHashValue(),
                                         source.getSpellingLineNumber(spelling));
         if (!reported_macro_lines.insert(key).second) return;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(
-            DiagnosticsEngine::Warning, "type source introduces a raw UAF-prone pointer field");
-        diagnostics.Report(spelling, id) << CharSourceRange::getTokenRange(spelling);
+        warnings.report(context,
+                        spelling,
+                        "type source introduces a raw UAF-prone pointer field",
+                        CharSourceRange::getTokenRange(spelling));
     }
 
     void report_type_macro(SourceLocation loc) {
@@ -4588,9 +4605,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
                       const OriginInfo& origins) {
         const auto& source = context.getSourceManager();
         if (reported.insert({exp_loc.getRawEncoding(), field_loc.getRawEncoding()}).second) {
-            auto& diagnostics = context.getDiagnostics();
-            const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
-            diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+            warnings.report(context, exp_loc, message, source.getExpansionRange(range));
         }
         report_origins(origins);
     }
@@ -4718,6 +4733,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
 
 public:
     static constexpr llvm::StringLiteral gate_name = "pointer";
+    UafWarnings warnings;
 
     UafPointerGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
@@ -4880,13 +4896,12 @@ class UafAllocatorGateVisitor : public RecursiveASTVisitor<UafAllocatorGateVisit
         const SourceLocation exp_loc = source.getExpansionLoc(loc);
         if (!is_runtime_location(exp_loc)) return;
         if (!reported.insert({exp_loc.getRawEncoding(), kind_id}).second) return;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
-        diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+        warnings.report(context, exp_loc, message, source.getExpansionRange(range));
     }
 
 public:
     static constexpr llvm::StringLiteral gate_name = "allocator";
+    UafWarnings warnings;
 
     UafAllocatorGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
@@ -4990,13 +5005,12 @@ class UafHeapGateVisitor : public RecursiveASTVisitor<UafHeapGateVisitor> {
         const SourceLocation exp_loc = source.getExpansionLoc(loc);
         if (!is_runtime_location(exp_loc)) return;
         if (!reported.insert({exp_loc.getRawEncoding(), kind_id}).second) return;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
-        diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+        warnings.report(context, exp_loc, message, source.getExpansionRange(range));
     }
 
 public:
     static constexpr llvm::StringLiteral gate_name = "heap";
+    UafWarnings warnings;
 
     UafHeapGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
@@ -6231,9 +6245,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const SourceLocation exp_loc = source.getExpansionLoc(loc);
         if (!is_runtime_location(exp_loc)) return;
         if (!reported.insert({exp_loc.getRawEncoding(), kind_id}).second) return;
-        auto& diagnostics = context.getDiagnostics();
-        const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
-        diagnostics.Report(exp_loc, id) << message << source.getExpansionRange(range);
+        warnings.report(context, exp_loc, message, source.getExpansionRange(range));
     }
 
     static bool is_null_ptr_expr(const Expr* expr) {
@@ -7821,6 +7833,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
 
 public:
     static constexpr llvm::StringLiteral gate_name = "cfg";
+    UafWarnings warnings;
 
     UafCfgGateVisitor(ASTContext& context, std::string checkout)
         : context(context), checkout(std::move(checkout)) {}
@@ -8074,7 +8087,7 @@ class UafGateAction : public PluginASTAction {
             const auto file = source.getFileEntryRefForID(source.getMainFileID());
             if (file) {
                 llvm::errs() << "safecpp-uaf-complete: " << Visitor::gate_name << " "
-                             << file->getName() << "\n";
+                             << visitor.warnings.size() << " " << file->getName() << "\n";
             }
         }
     };

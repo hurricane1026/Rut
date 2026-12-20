@@ -107,6 +107,14 @@ Missing, duplicate or unknown records and mismatched input paths fail the
 audit. Each compile variant must pass independently. Rebuild the plugin when
 updating the driver, since older binaries cannot emit these records.
 
+Each completion record includes the number of warnings the visitor sent to
+Clang. For each compile command, the driver compares that count with the
+warnings it accepted for the same gate after parsing and path filtering,
+before merging duplicate sites. A missing or extra warning fails the audit
+even if the total across all gates is unchanged. The RE2 audit requires
+zero warnings from every UAF visitor. Clang errors still fail compilation
+directly.
+
 For each runtime definition selected by the CFG visitor, Clang must build
 a nonempty control-flow graph with at most 4096 basic blocks. The dataflow
 worklist must drain within `16 * block_count + 64` steps, and every

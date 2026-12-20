@@ -205,7 +205,7 @@ def test_cfg_completion(plugin, clang):
             markers = [line for line in result.stderr.splitlines()
                        if line.startswith('safecpp-uaf-complete: cfg ')]
             if failure is None:
-                if result.returncode or markers != [f'safecpp-uaf-complete: cfg {unit}']:
+                if result.returncode or markers != [f'safecpp-uaf-complete: cfg 0 {unit}']:
                     raise RuntimeError(f'expected one completed CFG analysis\n{result.stderr}')
             elif (result.returncode == 0 or markers or
                   'error: incomplete UAF CFG analysis' not in result.stderr or

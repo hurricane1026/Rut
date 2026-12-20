@@ -174,7 +174,13 @@ KQUEUE_INPUTS = ('src/runtime/kqueue_backend.cc', 'include/rut/runtime/kqueue_ba
                   'include/rut/runtime/kqueue_event_loop.h', 'tests/test_kqueue.cc')
 
 
-UAF_GATES = ('pointer', 'allocator', 'heap', 'cfg')
+UAF_GATES = {
+    'pointer': UAF_POINTER_MESSAGES,
+    'allocator': UAF_ALLOCATOR_MESSAGES,
+    'heap': UAF_HEAP_MESSAGES,
+    'cfg': UAF_CFG_MESSAGES,
+}
+UAF_MESSAGE_GATE = {message: gate for gate, messages in UAF_GATES.items() for message in messages}
 UAF_COMPLETION = 'safecpp-uaf-complete: '
 
 
@@ -189,20 +195,27 @@ def uaf_plugin_args(report_completion):
     return flags
 
 
-def verify_uaf_completion(cwd, source, stderr):
+def verify_uaf_completion(cwd, source, stderr, accepted=()):
     # Check each invocation separately, including multiple targets for one file.
     # A clean diagnostic stream alone does not establish that Clang ran a visitor.
     observed = Counter()
+    # Count warnings accepted by the inventory before deduplicating sites.
+    # The separate RE2 audit permits no UAF warnings.
+    counts = Counter(accepted)
     expected = source.resolve()
     for line in stderr.splitlines():
         if not line.startswith(UAF_COMPLETION):
             continue
-        gate, _, filename = line[len(UAF_COMPLETION):].partition(' ')
+        gate, _, details = line[len(UAF_COMPLETION):].partition(' ')
+        emitted, _, filename = details.partition(' ')
         if not filename or (cwd / filename).resolve() != expected:
             raise RuntimeError(f'{source}: unexpected UAF input for {gate}: {filename!r}')
+        if emitted != str(counts[gate]):
+            raise RuntimeError(f'{source}: UAF {gate} warning count mismatch, '
+                               f'plugin reported {emitted!r}, inventory accepted {counts[gate]}')
         observed[gate] += 1
-    if observed != Counter(UAF_GATES):
-        raise RuntimeError(f'{source}: expected one UAF completion per gate {UAF_GATES}, '
+    if observed != Counter(UAF_GATES.keys()):
+        raise RuntimeError(f'{source}: expected one UAF completion per gate {tuple(UAF_GATES)}, '
                            f'got {dict(observed)}')
 
 
@@ -538,8 +551,6 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                              cwd=cwd, text=True, capture_output=True)
         if run.returncode:
             raise RuntimeError(f'native kqueue parameter audit failed\n{run.stderr}')
-        if coverage:
-            verify_uaf_completion(cwd, path, run.stderr)
         covered.update(included_parameter_files(cwd, path, run.stderr, paths, names))
         uaf_covered.update(included_parameter_files(
             cwd, path, run.stderr, uaf_tracked_files, uaf_tracked_names
@@ -549,6 +560,7 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
         if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
                                    for message in kqueue_messages):
             raise RuntimeError(f'could not read native kqueue parameter diagnostics\n{run.stderr}')
+        accepted_uaf = Counter()
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             reported = (cwd / filename).resolve()
             if ((reported in paths and in_runtime_scope(reported)) or
@@ -566,7 +578,11 @@ def audit_kqueue_parameters(args, plugin_args, strict_uaf_files=None, allowed_ua
                       (strict_uaf_cfg and in_runtime_scope(reported)))) or
                     (message == UAF_ORIGIN_MESSAGE and first_party(reported))):
                 span = tuple(map(int, (first, start, last, end))) if first else ()
+                if message in UAF_MESSAGE_GATE:
+                    accepted_uaf[UAF_MESSAGE_GATE[message]] += 1
                 findings.add((reported, int(line), int(column), span, message, identity))
+        if coverage:
+            verify_uaf_completion(cwd, path, run.stderr, accepted_uaf)
 
     if coverage:
         covered.difference_update(missing_sources)
@@ -1318,8 +1334,6 @@ def main():
                              text=True, capture_output=True)
         if run.returncode:
             raise RuntimeError(f'Clang conversion audit failed\n{run.stderr}')
-        if args.uaf_coverage:
-            verify_uaf_completion(cwd, input_file, run.stderr)
         diagnostics = DIAGNOSTIC.findall(run.stderr)
         if len(diagnostics) != sum(run.stderr.count(f'warning: {message}')
                                    for message in MESSAGES):
@@ -1327,6 +1341,7 @@ def main():
         sites = set()
         strict_observed = set()
         parameter_keys = defaultdict(Counter)
+        accepted_uaf = Counter()
         for filename, line, column, first, start, last, end, message, identity in diagnostics:
             if message == STRICT_SIGNED_BUFFER_OBSERVED:
                 if not identity:
@@ -1351,6 +1366,8 @@ def main():
                 if inherited_overflow_call(base, path, span):
                     continue
             site = (path, line, int(column), span, message)
+            if message in UAF_MESSAGE_GATE:
+                accepted_uaf[UAF_MESSAGE_GATE[message]] += 1
             sites.add(site)
             if message == UNSIGNED_PARAMETER_MESSAGE:
                 if not identity:
@@ -1362,6 +1379,7 @@ def main():
                 cwd, input_file, run.stderr, parameter_files, parameter_file_names)
         gate_seen = set()
         if args.uaf_coverage:
+            verify_uaf_completion(cwd, input_file, run.stderr, accepted_uaf)
             gate_seen = included_parameter_files(cwd, input_file, run.stderr, gate_headers, gate_names)
             gate_seen.add(input_file)
         return sites, covered, parameter_keys, strict_observed, gate_seen
