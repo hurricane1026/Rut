@@ -124,6 +124,14 @@ analysis stops the audit with the function location and reason. The visitor
 withholds its completion record. This diagnostic reports a coverage failure
 and makes no claim that the function contains a use-after-free.
 
+For local checks, build the [safecpp CLI](../libs/safecpp/README.md) and
+point it at the native compilation database. From the Rut root, use
+`--rut-root .` to select Rut's path filters and C ABI rules.
+
+```bash
+build/safecpp/safecpp check --rut-root . -p build src/runtime/http_parser.cc
+```
+
 Run the [CFG gate tests](../libs/safecpp/scripts/test_uaf_cfg_gate.py) with
 the same Clang version used to build the plugin.
 

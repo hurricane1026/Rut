@@ -2,7 +2,7 @@
 
 `safecpp` is a standalone, freestanding C++23 safety toolkit combining compile-time safe types, Clang AST / UAF / CFG static enforcement plugins, and TLA+ formal verification helpers.
 
-## Check C++ lifetimes with `safecpp-cfg`
+## Check C++ lifetimes with `safecpp check`
 
 Use Python 3, CMake and a Clang compiler matching the LLVM and Clang
 development packages. From the repository root, build the plugin once.
@@ -17,33 +17,55 @@ It includes safecpp headers automatically. For individual files it uses
 C++23 and accepts extra compiler flags after `--`.
 
 ```bash
-build/safecpp/safecpp-cfg example.cc -- -Iinclude -DDEBUG
+build/safecpp/safecpp check example.cc -- -Iinclude -DDEBUG
+build/safecpp/safecpp check --checks cfg,heap example.cc
 ```
+
+By default all four Clang visitors run in one compiler invocation per
+command. Use `--checks` to select a comma-separated subset.
+
+| Check | What it covers |
+| --- | --- |
+| `cfg`, `borrow` | Resource lifetime, view sources, borrow escapes and Clang typestate diagnostics. These share one visitor and always run together. |
+| `pointer` | Persistent fields containing restricted raw pointer types or borrowed spans. |
+| `heap` | Raw heap operations such as `malloc`, `free`, `new` and `delete`. |
+| `allocator` | Direct calls to restricted Rut pool methods and lease ownership operations. |
+
+The existing `safecpp-cfg` command runs the same checks as
+`safecpp check --checks cfg`.
 
 For a project configured with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, pass
 the build directory or the path to `compile_commands.json`. File names
 on the command line are relative to the current directory.
 
 ```bash
-build/safecpp/safecpp-cfg -p build src/runtime/http_parser.cc
-build/safecpp/safecpp-cfg -p build
+build/safecpp/safecpp check -p build
+build/safecpp/safecpp check --rut-root . -p build src/runtime/http_parser.cc
 ```
 
 With no file filter, the tool checks C++ entries in the database. Each
 selected command runs in its original directory, including repeated builds
 of the same file. Use a trusted Clang-compatible compilation database. The
-tool runs syntax checks and emits Clang diagnostics to standard error.
+tool runs syntax checks and emits Clang diagnostics to standard error. It
+requires one completion record per selected visitor for the requested file
+on each successful invocation. A recorded finding fails the command even
+if Clang suppresses the warning text.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | All selected invocations completed with no CFG findings or compiler errors. |
-| 1 | At least one invocation reported a CFG finding or failed compilation. |
+| 0 | All selected invocations completed with no findings or compiler errors. |
+| 1 | At least one invocation reported a finding or failed compilation. |
 | 2 | Invalid input, a missing command, or missing or inconsistent plugin completion. |
 
 The standalone checker analyzes non-system code, including project headers.
-Rut CI also runs separate pointer, heap and allocator gates with project
-coverage requirements. To reuse an existing plugin build directly, run
-`libs/safecpp/scripts/safecpp-cfg --plugin PATH --clang CLANG++ FILE`.
+For Rut, pass `--rut-root DIR` to apply the same location filters and C ABI
+rules as the project's visitors. For example, the pointer gate recognizes
+the borrowed `rut_crypto_span_v1::data` field in its defining header. The
+CLI checks the selected commands. Rut CI separately validates the repository
+file inventory and runs platform-specific builds.
+
+To reuse an existing plugin build directly, run
+`libs/safecpp/scripts/safecpp check --plugin PATH --clang CLANG++ FILE`.
 
 ## Components
 
