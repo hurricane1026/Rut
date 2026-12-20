@@ -197,7 +197,7 @@ struct PinnedConfigSlot {
 
 static_assert(__is_trivially_constructible(PinnedConfigSlot),
               "PinnedConfigSlot must remain trivially constructible for SlabPool/mmap storage");
-static_assert(__is_trivially_destructible(PinnedConfigSlot),
+static_assert(kTriviallyDestructible<PinnedConfigSlot>,
               "PinnedConfigSlot must remain trivially destructible for SlabPool/mmap storage");
 
 [[nodiscard]] inline const RouteConfig* pinned_config_ptr(const PinnedConfigSlot* slot) {

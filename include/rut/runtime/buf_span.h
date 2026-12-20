@@ -81,7 +81,7 @@ struct BufSpan {
 
 static_assert(__is_trivially_constructible(BufSpan<void>),
               "BufSpan must remain trivially constructible for SlabPool/mmap storage");
-static_assert(__is_trivially_destructible(BufSpan<void>),
+static_assert(kTriviallyDestructible<BufSpan<void>>,
               "BufSpan must remain trivially destructible for SlabPool/mmap storage");
 
 // Monotonic non-wrapping buffer epoch counter. Advancing on every reset(),

@@ -14,9 +14,9 @@ using namespace rut;
 namespace {
 
 static_assert(__is_trivially_constructible(SliceSlot));
-static_assert(__is_trivially_destructible(SliceSlot));
+static_assert(kTriviallyDestructible<SliceSlot>);
 static_assert(__is_trivially_constructible(PinnedConfigSlot));
-static_assert(__is_trivially_destructible(PinnedConfigSlot));
+static_assert(kTriviallyDestructible<PinnedConfigSlot>);
 
 struct SimulatedInFlightSend {
     SliceSlot pending_buf;
