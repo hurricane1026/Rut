@@ -80,9 +80,11 @@ build/safecpp/safecpp check -p build -j 4 --incremental --sarif build/lifetimes.
   on each run. The cache compares the expanded input, working directory,
   command, selected checks, environment and tool fingerprints. It replays
   ordinary compiler warnings. Failed and incomplete checks are never cached.
-  Inputs such as explicit PCH files, module flags and response files run
-  without reuse. Use a trusted local cache and leave incremental mode off
-  for independent CI verification.
+  Inputs such as explicit PCH files, forced headers (`-include`), module flags,
+  embed directives and response files passed after `--` run without reuse.
+  The checker rejects response files in compilation databases because they can
+  hide build output options. Expand them before checking. Use a trusted local
+  cache and leave incremental mode off for independent CI verification.
 - `--sarif FILE` writes SARIF 2.1.0 and keeps the usual exit status.
   Paths are relative to the Rut root or working directory when possible.
   Repeated diagnostics at the same location appear once. Suppressed findings

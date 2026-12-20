@@ -123,6 +123,25 @@ void acquire(SlicePool& pool) { pool.alloc(); }
                                 header, '-o', pch], check=True, cwd=self.root)
                 self.assertIn('static assertion failed', self.run_cli(1, *options))
 
+    def test_incremental_embed_is_not_cached(self):
+        cache = self.root / 'embed-cache'
+        embedded = self.root / 'embedded.bin'
+        embedded.write_bytes(b'\x01')
+        (self.root / 'data.h').write_text('#embed "embedded.bin"\n')
+        self.source.write_text(
+            '#ifndef __has_embed\n#warning EMBED_UNSUPPORTED\n#endif\n')
+        if 'EMBED_UNSUPPORTED' in self.run_cli(0, self.source):
+            self.skipTest('Compiler lacks #embed')
+        self.source.write_text(
+            'constexpr unsigned char data[] = {\n'
+            '#include "data.h"\n'
+            '};\nstatic_assert(data[0] == 1);\n')
+        options = ['--incremental', '--cache-dir', cache, self.source]
+        self.assertIn('0 cached', self.run_cli(0, *options))
+        self.assertIn('0 cached', self.run_cli(0, *options))
+        embedded.write_bytes(b'\x02')
+        self.assertIn('static assertion failed', self.run_cli(1, *options))
+
     def test_cached_compiler_warnings_and_invalid_cache(self):
         self.source.write_text('#warning ordinary compiler warning\n')
         cache = self.root / 'cache'

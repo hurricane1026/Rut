@@ -89,6 +89,22 @@ char use(Cell& source) {
                 self.run_cli(0, '-p', database)
                 self.assertEqual(intermediate.read_text(), 'preserve intermediate')
 
+    def test_database_response_file_is_rejected(self):
+        for path in (self.root / 'test.o', self.root / 'test.d', self.root / 'existing.dia'):
+            path.write_text('preserve')
+        (self.root / 'args.rsp').write_text(
+            '-o "test.o" -MD -MF "test.d" -serialize-diagnostics "existing.dia" '
+            '"source file.cc"\n')
+        database = self.root / 'response-compile_commands.json'
+        database.write_text(json.dumps([dict(
+            directory=str(self.root), file=self.source.name,
+            arguments=['clang++', '@args.rsp'],
+        )]))
+        self.assertIn('@args.rsp: response files in compilation databases are unsupported',
+                      self.run_cli(2, '-p', database))
+        for path in (self.root / 'test.o', self.root / 'test.d', self.root / 'existing.dia'):
+            self.assertEqual(path.read_text(), 'preserve')
+
 
 if __name__ == '__main__':
     unittest.main(argv=sys.argv[:1])

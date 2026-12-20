@@ -46,6 +46,10 @@ def compile_flags(entry):
     command = entry.get('arguments') or shlex.split(entry['command'])
     if not isinstance(command, list) or not command:
         raise ValueError('expected a nonempty compiler command')
+    for flag in command[1:]:
+        if str(flag).startswith('@'):
+            raise ValueError(
+                f'{flag}: response files in compilation databases are unsupported; expand arguments')
     args = iter(command)
     if Path(next(args)).name in ('ccache', 'sccache'):
         next(args, None)

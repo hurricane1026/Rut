@@ -56,6 +56,9 @@ class SuccessCache:
         if (scan.returncode or not scan.stdout or
                 re.search(rb'__(TIME|DATE|TIMESTAMP)__', scan.stdout)):
             return None, None
+        # The rewrite preserves #embed directives rather than their bytes.
+        if re.search(rb'\b(?:embed|__has_embed|__pp_embed)\b', scan.stdout):
+            return None, None
         identity = json.dumps([str(cwd), str(source), list(map(str, command)),
                                self.tools, self.env]).encode()
         key = hashlib.sha256(identity).hexdigest()
