@@ -916,6 +916,7 @@ set_tests_properties(test_buf_span PROPERTIES LABELS "unit")
 set(BORROW_COMPILE_COMMAND)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22)
     set(borrow_compiler ${CMAKE_CXX_COMPILER} -std=c++23 -nostdinc++ -fno-exceptions -fno-rtti
+        -I${PROJECT_SOURCE_DIR}/libs/safecpp/include
         -I${PROJECT_SOURCE_DIR}/include ${RUT_BORROW_FLAGS} -fsyntax-only -Xclang -verify
         ${PROJECT_SOURCE_DIR}/scripts/clang/borrow_cases.cc)
     set(BORROW_COMPILE_COMMAND COMMAND ${borrow_compiler})

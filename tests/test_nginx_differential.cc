@@ -29981,8 +29981,9 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         mapping.gate->intercepted_length != 4096u || mapping.gate->intercepted_prefix_length != 0 ||
         mapping.gate->intercepted_user_data != recv_user_data || recv_user_data == 0 ||
         (recv_user_data & 0xffu) != static_cast<rut::u8>(rut::IoEventType::Recv) ||
-        (recv_user_data >> 32) != 0 || recv_conn_id >= 0xfffffdu ||
-        mapping.gate->ingress_recv_sqe_count != 1 || mapping.gate->ingress_send_sqe_count != 0 ||
+        !rut_iouring_gate_recv_target_user_data_valid(recv_user_data) ||
+        recv_conn_id >= 0xfffffdu || mapping.gate->ingress_recv_sqe_count != 1 ||
+        mapping.gate->ingress_send_sqe_count != 0 ||
         mapping.gate->sq_tail_at_hit <= mapping.gate->sq_head_at_hit ||
         mapping.gate->connect_attempt_count != 0 || mapping.gate->connect_journal_overflow != 0 ||
         mapping.gate->connect_journal_duplicate != 0 || mapping.gate->witness_length != 0 ||

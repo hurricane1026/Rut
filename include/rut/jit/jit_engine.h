@@ -100,7 +100,8 @@ private:
     // Keep the existing maximum of 2^31 slots without relocating any chunk.
     static constexpr i64 kInitialRegexSlots = 16;
     static constexpr i64 kRegexChunks = 28;
-    static constexpr i64 kMaxRegexSlots = kInitialRegexSlots << (kRegexChunks - 1);
+    static constexpr u64 kRegexScale = UINT64_C(1) << (kRegexChunks - 1);
+    static constexpr i64 kMaxRegexSlots = kInitialRegexSlots * kRegexScale;
 
     struct RegexSlotLocation {
         range_int<0, kRegexChunks> chunk;

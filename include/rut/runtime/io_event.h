@@ -136,7 +136,7 @@ class HandlerTimerOwners {
 public:
     [[nodiscard]] constexpr bool empty() const { return bits == 0; }
     [[nodiscard]] constexpr bool can_submit() const {
-        return (bits & (kClose | (kClose >> 1))) == 0;
+        return (bits & (kClose | (kClose >> HandlerTimerGeneration{1}))) == 0;
     }
     [[nodiscard]] constexpr bool record_target() {
         if (!can_submit()) return false;

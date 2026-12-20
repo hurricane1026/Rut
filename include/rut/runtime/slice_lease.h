@@ -196,7 +196,11 @@ struct SliceSlot {
     // complemented so the release path survives copies into retirement records
     // without adding a tag word to every connection slot.
     [[nodiscard]] bool mapped() const { return byte_cap < 0; }
-    [[nodiscard]] i64 capacity() const { return mapped() ? ~byte_cap : byte_cap; }
+    [[nodiscard]] i64 capacity() const {
+        if (!mapped()) return byte_cap;
+        if (byte_cap == INT64_MIN) return INT64_MAX;
+        return -1 - byte_cap;
+    }
     [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return data_ptr; }
     template <typename T>
     [[nodiscard]] T* as() const RUT_LIFETIMEBOUND {
@@ -212,7 +216,7 @@ struct SliceSlot {
             mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (region == MAP_FAILED) return false;
         data_ptr = reinterpret_cast<u8*>(region);
-        byte_cap = ~bytes;
+        byte_cap = -1 - bytes;
         return true;
     }
 
