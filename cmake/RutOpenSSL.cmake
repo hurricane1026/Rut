@@ -1,66 +1,84 @@
-# OpenSSL's C implementation keeps the native runtime free of C++ ABI imports.
-# Do not discover a host installation: headers and archives must be one pinned
-# release, and provider/config discovery must not depend on the host machine.
+# Pinned rutlang-ai/aws-lc (safecpp-hardened fork of aws/aws-lc v5.18.0) static
+# TLS/crypto libraries. Compiled as freestanding C++23 (-fno-exceptions -fno-rtti
+# -fno-threadsafe-statics) with zero libstdc++ / C++ ABI runtime dependencies
+# and no Perl/Go build requirement.
 include(ExternalProject)
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
-find_package(Perl REQUIRED)
-execute_process(
-    COMMAND ${PERL_EXECUTABLE} -MFindBin -MFile::Compare -MFile::Copy -MIPC::Cmd -MTime::Piece -e 1
-    RESULT_VARIABLE _rut_openssl_perl_status
-    ERROR_VARIABLE _rut_openssl_perl_error
-)
-if(NOT _rut_openssl_perl_status EQUAL 0)
-    message(FATAL_ERROR
-        "OpenSSL requires Perl with its core modules (e.g. perl-core on Fedora). "
-        "A private installation may be supplied with PERL5LIB.\n${_rut_openssl_perl_error}")
-endif()
 find_package(Threads REQUIRED)
-find_program(RUT_OPENSSL_MAKE NAMES gmake make REQUIRED)
 
-set(RUT_OPENSSL_BUILD_JOBS "4" CACHE STRING "Parallel jobs for the pinned OpenSSL build")
-set(RUT_OPENSSL_TARGET "" CACHE STRING "OpenSSL Configure target (required when cross compiling)")
-if(CMAKE_CROSSCOMPILING AND NOT RUT_OPENSSL_TARGET)
-    message(FATAL_ERROR "Cross compiling requires an explicit RUT_OPENSSL_TARGET")
+set(RUT_AWSLC_SOURCE_DIR "" CACHE PATH "Optional local rutlang-ai/aws-lc checkout")
+set(_rut_awslc_prefix "${CMAKE_CURRENT_BINARY_DIR}/third_party/awslc")
+set(_rut_awslc_install "${_rut_awslc_prefix}/install")
+# Imported include directories must exist at CMake generation time.
+file(MAKE_DIRECTORY "${_rut_awslc_install}/include")
+
+set(_rut_awslc_c_flags "-ffunction-sections -fdata-sections")
+set(_rut_awslc_cxx_flags "-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections")
+if(RUT_SANITIZE)
+    string(APPEND _rut_awslc_c_flags " -fsanitize=address,undefined -fno-omit-frame-pointer")
+    string(APPEND _rut_awslc_cxx_flags " -fsanitize=address,undefined -fno-omit-frame-pointer")
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        string(APPEND _rut_awslc_c_flags " -fno-sanitize=function")
+        string(APPEND _rut_awslc_cxx_flags " -fno-sanitize=function")
+    endif()
 endif()
 
-set(_rut_openssl_prefix "${CMAKE_CURRENT_BINARY_DIR}/third_party/openssl")
-set(_rut_openssl_install "${_rut_openssl_prefix}/install")
-# Imported include directories must exist at CMake generation time. The
-# dependency below installs the actual headers before consumers are compiled.
-file(MAKE_DIRECTORY "${_rut_openssl_install}/include")
-string(TOUPPER "${CMAKE_BUILD_TYPE}" _rut_openssl_build_type)
-include("${CMAKE_CURRENT_LIST_DIR}/RutOpenSSLCompiler.cmake")
-rut_openssl_compiler_environment(_rut_openssl_cc _rut_openssl_cflags
-    "${CMAKE_C_COMPILER}" "${CMAKE_C_COMPILER_ARG1}"
-    "${CMAKE_C_COMPILER_TARGET}" "${CMAKE_SYSROOT}"
-    "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_rut_openssl_build_type}}")
-if(RUT_SANITIZE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
-    # Follow newer OpenSSL's Clang UBSan configuration. Its typed stack macros
-    # pass callbacks through erased function pointers in libcrypto.
-    string(APPEND _rut_openssl_cflags " -fno-sanitize=function")
+set(_rut_awslc_build_type "${CMAKE_BUILD_TYPE}")
+if(NOT _rut_awslc_build_type)
+    set(_rut_awslc_build_type "Release")
+endif()
+
+set(_rut_awslc_source_args)
+if(RUT_AWSLC_SOURCE_DIR)
+    list(APPEND _rut_awslc_source_args SOURCE_DIR "${RUT_AWSLC_SOURCE_DIR}")
+else()
+    list(APPEND _rut_awslc_source_args
+        URL https://github.com/rutlang-ai/aws-lc/archive/2cfbbc442160ea7e392a598de312b50e93692493.tar.gz
+        URL_HASH SHA256=85f3964263f1b7f94ab939ecf9102b8af0da23ede99ba32515fa08d6522d0eed
+    )
+endif()
+
+set(_rut_awslc_cmake_args
+    "-DCMAKE_BUILD_TYPE=${_rut_awslc_build_type}"
+    "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+    "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DCMAKE_C_FLAGS=${_rut_awslc_c_flags}"
+    "-DCMAKE_CXX_FLAGS=${_rut_awslc_cxx_flags}"
+    "-DCMAKE_INSTALL_PREFIX=${_rut_awslc_install}"
+    "-DCMAKE_INSTALL_LIBDIR=lib"
+    "-DBUILD_SHARED_LIBS=OFF"
+    "-DBUILD_TESTING=OFF"
+    "-DBUILD_TOOL=OFF"
+    "-DDISABLE_GO=ON"
+    "-DDISABLE_PERL=ON"
+    "-DAWSLC_SAFECPP=ON"
+    "-DAWSLC_SAFECPP_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp"
+)
+if(CMAKE_C_COMPILER_LAUNCHER)
+    list(APPEND _rut_awslc_cmake_args "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
+endif()
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+    list(APPEND _rut_awslc_cmake_args "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
+endif()
+if(CMAKE_OSX_SYSROOT)
+    list(APPEND _rut_awslc_cmake_args "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}")
+endif()
+if(CMAKE_OSX_ARCHITECTURES)
+    list(APPEND _rut_awslc_cmake_args "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
 ExternalProject_Add(rut_openssl
-    PREFIX "${_rut_openssl_prefix}"
-    # The release asset ID is a stable API path used only if the release URL fails.
-    URL
-        https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
-        https://api.github.com/repos/openssl/openssl/releases/assets/598377651
-    HTTP_HEADER "Accept: application/octet-stream"
-    URL_HASH SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
-    CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env
-        "CC=${_rut_openssl_cc}" "AR=${CMAKE_AR}" "RANLIB=${CMAKE_RANLIB}"
-        "CFLAGS=${_rut_openssl_cflags}"
-        ${PERL_EXECUTABLE} <SOURCE_DIR>/Configure ${RUT_OPENSSL_TARGET}
-        no-shared no-module no-dso no-autoload-config
-        --prefix=${_rut_openssl_install} --libdir=lib
-    BUILD_COMMAND ${RUT_OPENSSL_MAKE} -j${RUT_OPENSSL_BUILD_JOBS} build_libs
-    INSTALL_COMMAND ${RUT_OPENSSL_MAKE} install_dev
+    PREFIX "${_rut_awslc_prefix}"
+    ${_rut_awslc_source_args}
+    CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+    CMAKE_ARGS ${_rut_awslc_cmake_args}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target ssl crypto --parallel
+    INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR>
     BUILD_BYPRODUCTS
-        "${_rut_openssl_install}/lib/libssl.a"
-        "${_rut_openssl_install}/lib/libcrypto.a"
+        "${_rut_awslc_install}/lib/libssl.a"
+        "${_rut_awslc_install}/lib/libcrypto.a"
     LOG_DOWNLOAD ON
     LOG_CONFIGURE ON
     LOG_BUILD ON
@@ -69,15 +87,15 @@ ExternalProject_Add(rut_openssl
 
 add_library(crypto STATIC IMPORTED GLOBAL)
 set_target_properties(crypto PROPERTIES
-    IMPORTED_LOCATION "${_rut_openssl_install}/lib/libcrypto.a"
-    INTERFACE_INCLUDE_DIRECTORIES "${_rut_openssl_install}/include"
+    IMPORTED_LOCATION "${_rut_awslc_install}/lib/libcrypto.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${_rut_awslc_install}/include"
     INTERFACE_LINK_LIBRARIES Threads::Threads
 )
 add_dependencies(crypto rut_openssl)
 add_library(ssl STATIC IMPORTED GLOBAL)
 set_target_properties(ssl PROPERTIES
-    IMPORTED_LOCATION "${_rut_openssl_install}/lib/libssl.a"
-    INTERFACE_INCLUDE_DIRECTORIES "${_rut_openssl_install}/include"
+    IMPORTED_LOCATION "${_rut_awslc_install}/lib/libssl.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${_rut_awslc_install}/include"
     INTERFACE_LINK_LIBRARIES crypto
 )
 add_dependencies(ssl rut_openssl)

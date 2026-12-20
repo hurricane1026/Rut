@@ -11,7 +11,9 @@
 #include "test_helpers.h"
 
 #include <nghttp2/nghttp2.h>
+#include <openssl/ec.h>
 #include <openssl/err.h>
+#include <openssl/obj_mac.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #if RUT_GRPC_NATIVE
@@ -5266,7 +5268,20 @@ void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
     REQUIRE(grpc_temp_template(
         temporary_ca.path, sizeof(temporary_ca.path), "rut-grpc-untrusted-XXXXXX"));
     if (mode == 3) {
-        EVP_PKEY* key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+        EVP_PKEY* key = nullptr;
+        {
+            EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+            if (ec && EC_KEY_generate_key(ec) == 1) {
+                key = EVP_PKEY_new();
+                if (!key || EVP_PKEY_assign_EC_KEY(key, ec) != 1) {
+                    EVP_PKEY_free(key);
+                    key = nullptr;
+                    EC_KEY_free(ec);
+                }
+            } else {
+                EC_KEY_free(ec);
+            }
+        }
         REQUIRE(key);
         X509* cert = X509_dup(SSL_CTX_get0_certificate(server->tls_context->ssl_ctx.get()));
         REQUIRE(cert);
@@ -5291,7 +5306,17 @@ void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
             key = PEM_read_PrivateKey(input, nullptr, nullptr, nullptr);
             fclose(input);
         } else {
-            key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+            EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+            if (ec && EC_KEY_generate_key(ec) == 1) {
+                key = EVP_PKEY_new();
+                if (!key || EVP_PKEY_assign_EC_KEY(key, ec) != 1) {
+                    EVP_PKEY_free(key);
+                    key = nullptr;
+                    EC_KEY_free(ec);
+                }
+            } else {
+                EC_KEY_free(ec);
+            }
         }
         REQUIRE(key);
         const i32 file = mkstemp(temporary_ca.path);
