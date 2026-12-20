@@ -82,6 +82,11 @@ struct CheckedArithmeticResult {
     LLVMValueRef failed = nullptr;
 };
 
+// Physical register representation for rir::TypeKind::Int SSA values.
+// Semantic domain remains signed 128-bit; I64 is selected whenever static
+// definition-level interval analysis proves [lo, hi] ⊆ [INT64_MIN, INT64_MAX].
+enum class IntRepr : u8 { I64, I128 };
+
 struct Ctx {
     LLVMContextRef llvm_ctx;
     LLVMModuleRef llvm_mod;
@@ -90,6 +95,8 @@ struct Ctx {
     // Per-function maps (sized to function's value_cap / block_cap).
     LLVMValueRef* value_map;
     LLVMValueRef* arithmetic_error_map;
+    IntInterval* int_def_intervals = nullptr;
+    IntRepr* int_reprs = nullptr;
     u32 value_map_cap;
     LLVMBasicBlockRef* block_map;
     u32 block_map_cap;
@@ -981,23 +988,70 @@ struct Ctx {
 
     // ── Value / Block access ───────────────────────────────────────
 
+    [[nodiscard]] IntRepr value_int_repr(rir::ValueId id) const {
+        if (int_reprs && cur_fn && id.id < cur_fn->value_count && cur_fn->values[id.id].type &&
+            cur_fn->values[id.id].type->kind == rir::TypeKind::Int) {
+            return int_reprs[id.id];
+        }
+        return IntRepr::I128;
+    }
+
+    [[nodiscard]] LLVMTypeRef map_value_type(rir::ValueId id) {
+        if (cur_fn && id.id < cur_fn->value_count && cur_fn->values[id.id].type) {
+            if (cur_fn->values[id.id].type->kind == rir::TypeKind::Int &&
+                value_int_repr(id) == IntRepr::I64) {
+                return i64_ty;
+            }
+            return map_type(cur_fn->values[id.id].type);
+        }
+        return ptr_ty;
+    }
+
     void set_value(rir::ValueId id, LLVMValueRef val) {
+        if (val && cur_fn && id.id < cur_fn->value_count && cur_fn->values[id.id].type &&
+            cur_fn->values[id.id].type->kind == rir::TypeKind::Int &&
+            value_int_repr(id) == IntRepr::I64 &&
+            LLVMGetTypeKind(LLVMTypeOf(val)) == LLVMIntegerTypeKind &&
+            LLVMGetIntTypeWidth(LLVMTypeOf(val)) > 64) {
+            val = LLVMBuildTrunc(builder, val, i64_ty, "int.narrow.def");
+        }
         if (id.id < value_map_cap) value_map[id.id] = val;
-        if (call_frame && id.id < cur_fn->value_count && call_frame_fields[id.id] != 0) {
+        if (call_frame && cur_fn && id.id < cur_fn->value_count && call_frame_fields[id.id] != 0) {
             auto ptr = LLVMBuildStructGEP2(
                 builder, call_frame_type, call_frame, call_frame_fields[id.id], "call.value.ptr");
             LLVMBuildStore(builder, val, ptr);
         }
     }
 
-    LLVMValueRef get_value(rir::ValueId id) {
-        if (call_frame && id.id < cur_fn->value_count && call_frame_fields[id.id] != 0) {
+    [[nodiscard]] LLVMValueRef get_value_raw(rir::ValueId id) {
+        if (call_frame && cur_fn && id.id < cur_fn->value_count && call_frame_fields[id.id] != 0) {
             auto ptr = LLVMBuildStructGEP2(
                 builder, call_frame_type, call_frame, call_frame_fields[id.id], "call.value.ptr");
-            return LLVMBuildLoad2(builder, map_type(cur_fn->values[id.id].type), ptr, "call.value");
+            return LLVMBuildLoad2(builder, map_value_type(id), ptr, "call.value");
         }
         if (id.id < value_map_cap) return value_map[id.id];
         return nullptr;
+    }
+
+    [[nodiscard]] LLVMValueRef get_int_value(rir::ValueId id, IntRepr target) {
+        LLVMValueRef val = get_value_raw(id);
+        if (!val) return nullptr;
+        const IntRepr actual = value_int_repr(id);
+        if (actual == target) return val;
+        if (target == IntRepr::I128) {
+            return LLVMBuildSExt(builder, val, LLVMInt128TypeInContext(llvm_ctx), "int.widen");
+        }
+        return LLVMBuildTrunc(builder, val, i64_ty, "int.narrow");
+    }
+
+    [[nodiscard]] LLVMValueRef get_value(rir::ValueId id) {
+        LLVMValueRef val = get_value_raw(id);
+        if (val && cur_fn && id.id < cur_fn->value_count && cur_fn->values[id.id].type &&
+            cur_fn->values[id.id].type->kind == rir::TypeKind::Int &&
+            value_int_repr(id) == IntRepr::I64) {
+            return LLVMBuildSExt(builder, val, LLVMInt128TypeInContext(llvm_ctx), "int.widen");
+        }
+        return val;
     }
 
     void set_arithmetic_error(rir::ValueId id, LLVMValueRef error) {
@@ -1021,7 +1075,12 @@ struct Ctx {
             if (inst.op != rir::Opcode::Phi) continue;
             for (u32 incoming = 0; incoming < 2; ++incoming) {
                 if (inst.imm.block_targets[incoming].id != current_block) continue;
-                auto value = get_value(inst.operands[incoming]);
+                const bool kIsIntPhi =
+                    cur_fn->values[inst.result.id].type &&
+                    cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int;
+                auto value =
+                    kIsIntPhi ? get_int_value(inst.operands[incoming], value_int_repr(inst.result))
+                              : get_value(inst.operands[incoming]);
                 if (call_frame_fields[inst.result.id])
                     set_value(inst.result, value);
                 else
@@ -1214,6 +1273,556 @@ struct Ctx {
     return oob;
 }
 
+// Width-safe custom IntRange OOB check for a value represented in signed i64.
+// Endpoints outside [INT64_MIN, INT64_MAX] are never truncated: an endpoint
+// past the i64 boundary makes that side trivially satisfied (omitted), and a
+// range disjoint from i64 is unconditionally out of range.
+[[nodiscard]] static LLVMValueRef emit_i64_range_oob_check(Ctx& c,
+                                                           LLVMValueRef value_i64,
+                                                           const IntRange& range) {
+    const __int128 lo = range.min.value();
+    const __int128 hi = range.max.value();
+    if (hi < INT64_MIN || lo > INT64_MAX) {
+        return LLVMConstInt(c.i1_ty, 1, 0);
+    }
+    LLVMValueRef oob = nullptr;
+    if (lo > INT64_MIN) {
+        LLVMValueRef min_c = emit_wide_int_const(c.i64_ty, lo);
+        oob = LLVMBuildICmp(c.builder, LLVMIntSLT, value_i64, min_c, "range64.lt_min");
+    }
+    if (hi < INT64_MAX) {
+        LLVMValueRef max_c = emit_wide_int_const(c.i64_ty, hi);
+        LLVMValueRef gt = LLVMBuildICmp(c.builder, LLVMIntSGT, value_i64, max_c, "range64.gt_max");
+        oob = oob ? LLVMBuildOr(c.builder, oob, gt, "range64.oob") : gt;
+    }
+    return oob;
+}
+
+[[nodiscard]] static bool interval_equal(const IntInterval& a, const IntInterval& b) {
+    return a.known == b.known && (!a.known || (a.lo == b.lo && a.hi == b.hi));
+}
+
+[[nodiscard]] static IntInterval type_base_interval(const rir::Type* ty) {
+    if (!ty) return {};
+    if (ty->has_int_range) return interval_from_range(ty->range);
+    const auto bits = integer_bits(ty->kind);
+    if (bits > 0) return interval_from_range(rir::resolved_int_range(ty));
+    return {};
+}
+
+using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+
+[[nodiscard]] static bool is_verified_bounded_loop_header(const rir::Function& fn,
+                                                          U32Index header_bi,
+                                                          i64* out_latch) {
+    if (!fn.blocks || header_bi >= range_int{fn.block_count}.value()) return false;
+    const auto* term = fn.blocks[header_bi.index()].terminator();
+    if (!term) return false;
+    i64 latch = 0;
+    i64 exit = 0;
+    if (!rir::is_bounded_loop_header_block(fn, header_bi.value(), *term, &latch, &exit)) {
+        return false;
+    }
+    if (latch < 0 || latch >= range_int{fn.block_count}.value()) return false;
+    *out_latch = latch;
+    return true;
+}
+
+[[nodiscard]] static rir::ValueId resolve_struct_field_source(const rir::Function& fn,
+                                                              const rir::Instruction& inst) {
+    if (inst.op != rir::Opcode::StructField || inst.operand_count != 1 ||
+        inst.operands[0].id >= fn.value_count) {
+        return rir::kNoValue;
+    }
+    const auto& agg_val = fn.values[inst.operands[0].id];
+    const auto* struct_ty = agg_val.type;
+    if (!struct_ty || !struct_ty->struct_def || agg_val.def_block.id >= fn.block_count) {
+        return rir::kNoValue;
+    }
+    const auto& agg_blk = fn.blocks[agg_val.def_block.id];
+    if (agg_val.def_inst >= agg_blk.inst_count) return rir::kNoValue;
+    const auto& agg_inst = agg_blk.insts[agg_val.def_inst];
+    if (agg_inst.op != rir::Opcode::StructCreate) return rir::kNoValue;
+    const U32Index field_count{struct_ty->struct_def->field_count};
+    const U32Index op_count{agg_inst.operand_count};
+    bool more_fields = true;
+    for (U32Index fi; more_fields && fi < field_count.value() && fi < op_count.value();
+         more_fields = fi.try_set((fi + range_constant<1>()).value())) {
+        if (struct_ty->struct_def->fields()[fi.index()].name.eq(inst.imm.struct_ref.name)) {
+            return agg_inst.operand(fi.to<decltype(agg_inst.operand_count)>());
+        }
+    }
+    return rir::kNoValue;
+}
+
+// Conservative bounded backward DFS checking whether `root` may transitively
+// depend on `target`. Returns true on overflow or unexpected RIR shapes so
+// callers skip inductive closed-form seeding and fall back to widening.
+[[nodiscard]] static bool value_may_depend_on(const rir::Function& fn,
+                                              rir::ValueId root,
+                                              rir::ValueId target) {
+    if (root == rir::kNoValue || root.id >= fn.value_count) return true;
+    if (root == target) return true;
+    if (!fn.values || !fn.blocks) return true;
+
+    static constexpr i64 kMaxVisited = 64;
+    using SlotIndex = range_int<0, kMaxVisited>;
+    using SlotCount = range_int<0, kMaxVisited + 1>;
+
+    rir::ValueId stack[kMaxVisited]{};
+    rir::ValueId seen[kMaxVisited]{};
+    SlotCount stack_len;
+    SlotCount seen_len;
+    stack[0] = root;
+    if (!stack_len.try_set(1)) return true;
+
+    while (stack_len > 0) {
+        SlotIndex top_idx;
+        if (!top_idx.try_set((stack_len - range_constant<1>()).value())) return true;
+        if (!stack_len.try_set(top_idx.value())) return true;
+        const rir::ValueId cur = top_idx.at(stack);
+        if (cur == target) return true;
+        if (cur == rir::kNoValue || cur.id >= fn.value_count) continue;
+
+        bool already_seen = false;
+        bool more_seen = true;
+        for (SlotIndex si; more_seen && si < seen_len.value();
+             more_seen = si.try_set((si + range_constant<1>()).value())) {
+            if (si.at(seen) == cur) {
+                already_seen = true;
+                break;
+            }
+        }
+        if (already_seen) continue;
+
+        SlotIndex seen_slot;
+        if (!seen_slot.try_set(seen_len.value())) return true;
+        if (!seen_len.try_set((seen_len + range_constant<1>()).value())) return true;
+        seen_slot.at(seen) = cur;
+
+        const auto& val = fn.values[cur.id];
+        if (val.def_block.id >= fn.block_count) continue;
+        const auto& blk = fn.blocks[val.def_block.id];
+        if (!blk.insts || val.def_inst >= blk.inst_count) continue;
+        const auto& inst = blk.insts[val.def_inst];
+        if (inst.result != cur) return true;
+
+        const U32Index op_count{inst.operand_count};
+        bool more_ops = true;
+        for (U32Index oi; more_ops && oi < op_count.value();
+             more_ops = oi.try_set((oi + range_constant<1>()).value())) {
+            const auto dep = inst.operand(oi.to<decltype(inst.operand_count)>());
+            if (dep == target) return true;
+            if (dep == rir::kNoValue || dep.id >= fn.value_count) continue;
+            SlotIndex push_slot;
+            if (!push_slot.try_set(stack_len.value())) return true;
+            if (!stack_len.try_set((stack_len + range_constant<1>()).value())) return true;
+            push_slot.at(stack) = dep;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] static IntInterval collect_inductive_step_interval(const rir::Function& fn,
+                                                                 rir::ValueId phi_id,
+                                                                 rir::ValueId expr_id,
+                                                                 const IntInterval* raw_intervals,
+                                                                 i64 depth) {
+    if (depth > 4 || expr_id == rir::kNoValue || expr_id.id >= fn.value_count) return {};
+    if (expr_id == phi_id) return {0, 0, true};
+    const auto& val = fn.values[expr_id.id];
+    if (val.def_block.id >= fn.block_count) return {};
+    const auto& blk = fn.blocks[val.def_block.id];
+    if (!blk.insts || val.def_inst >= blk.inst_count) return {};
+    const auto& inst = blk.insts[val.def_inst];
+    if (inst.result != expr_id) return {};
+    if (inst.op == rir::Opcode::StructField) {
+        const auto field_src = resolve_struct_field_source(fn, inst);
+        if (field_src != rir::kNoValue) {
+            range_int<0, 5> d;
+            if (!d.try_set(depth)) return {};
+            return collect_inductive_step_interval(
+                fn, phi_id, field_src, raw_intervals, (d + range_constant<1>()).value());
+        }
+        return {};
+    }
+    if (inst.op == rir::Opcode::Add && inst.operand_count == 2 && !inst.wrapping_arithmetic) {
+        const auto delta = inst.operands[0] == phi_id   ? inst.operands[1]
+                           : inst.operands[1] == phi_id ? inst.operands[0]
+                                                        : rir::kNoValue;
+        if (delta != rir::kNoValue && delta != phi_id && delta.id < fn.value_count &&
+            !value_may_depend_on(fn, delta, phi_id)) {
+            return raw_intervals[delta.id];
+        }
+        return {};
+    }
+    if (inst.op == rir::Opcode::Sub && inst.operand_count == 2 && !inst.wrapping_arithmetic) {
+        if (inst.operands[0] == phi_id && inst.operands[1] != phi_id &&
+            inst.operands[1].id < fn.value_count &&
+            !value_may_depend_on(fn, inst.operands[1], phi_id)) {
+            const auto d = raw_intervals[inst.operands[1].id];
+            if (!d.known) return {};
+            __int128 neg_hi = 0;
+            __int128 neg_lo = 0;
+            if (sub_overflow(__int128{0}, d.hi, &neg_hi) ||
+                sub_overflow(__int128{0}, d.lo, &neg_lo)) {
+                return {};
+            }
+            return {neg_hi, neg_lo, true};
+        }
+        return {};
+    }
+    if (inst.op == rir::Opcode::Select && inst.operand_count == 3) {
+        range_int<0, 5> d;
+        if (!d.try_set(depth)) return {};
+        const i64 next_d = (d + range_constant<1>()).value();
+        const auto a =
+            collect_inductive_step_interval(fn, phi_id, inst.operands[1], raw_intervals, next_d);
+        const auto b =
+            collect_inductive_step_interval(fn, phi_id, inst.operands[2], raw_intervals, next_d);
+        if (a.known && b.known) return interval_union(a, b);
+        return {};
+    }
+    if (inst.op == rir::Opcode::Phi && inst.operand_count == 2 &&
+        val.def_block.id != fn.values[phi_id.id].def_block.id) {
+        range_int<0, 5> d;
+        if (!d.try_set(depth)) return {};
+        const i64 next_d = (d + range_constant<1>()).value();
+        const auto a =
+            collect_inductive_step_interval(fn, phi_id, inst.operands[0], raw_intervals, next_d);
+        const auto b =
+            collect_inductive_step_interval(fn, phi_id, inst.operands[1], raw_intervals, next_d);
+        if (a.known && b.known) return interval_union(a, b);
+        return {};
+    }
+    return {};
+}
+
+// Compute pre-check (`raw_intervals`) and post-check (`def_intervals`) bounds
+// plus physical IntRepr (I64 vs I128) for every value in `fn` using a bounded
+// monotone forward fixed-point pass with re-validated closed-form inductive
+// seeding for verifier-bounded loops.
+[[nodiscard]] static bool compute_bounded_loop_interval(IntInterval entry,
+                                                        IntInterval step,
+                                                        IntInterval* out) {
+    const __int128 kTripCount = rir::kMaxVerifiedLoopBound;
+    const __int128 neg_step = step.lo < 0 ? step.lo : __int128{0};
+    const __int128 pos_step = step.hi > 0 ? step.hi : __int128{0};
+    __int128 lo_delta = 0;
+    __int128 hi_delta = 0;
+    __int128 lo = 0;
+    __int128 hi = 0;
+    if (mul_overflow(neg_step, kTripCount, &lo_delta)) return false;
+    if (mul_overflow(pos_step, kTripCount, &hi_delta)) return false;
+    if (add_overflow(entry.lo, lo_delta, &lo)) return false;
+    if (add_overflow(entry.hi, hi_delta, &hi)) return false;
+    *out = {lo, hi, true};
+    return true;
+}
+
+static void compute_int_width_plan(const rir::Function& fn,
+                                   IntInterval* raw_intervals,
+                                   IntInterval* def_intervals,
+                                   IntRepr* reprs,
+                                   u8* phi_expansions,
+                                   u8* pinned,
+                                   u8* seeded_phi) {
+    const __int128 kI128Min = canonical_int_min(IntStorage::Int);
+    const __int128 kI128Max = canonical_int_max(IntStorage::Int);
+    const IntInterval kFullI128{kI128Min, kI128Max, true};
+    const U32Index val_count{fn.value_count};
+    const U32Index blk_count{fn.block_count};
+
+    struct IntervalPair {
+        IntInterval raw{};
+        IntInterval post{};
+    };
+
+    bool more_init = true;
+    for (U32Index vi; more_init && vi < val_count.value();
+         more_init = vi.try_set((vi + range_constant<1>()).value())) {
+        raw_intervals[vi.index()] = {};
+        def_intervals[vi.index()] = {};
+        reprs[vi.index()] = IntRepr::I128;
+        phi_expansions[vi.index()] = 0;
+        pinned[vi.index()] = 0;
+        seeded_phi[vi.index()] = 0;
+        const auto& v = fn.values[vi.index()];
+        const auto ty_iv = type_base_interval(v.type);
+        bool analyzable = false;
+        if (fn.blocks && v.def_block.id < fn.block_count &&
+            v.def_inst < fn.blocks[v.def_block.id].inst_count) {
+            const auto& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
+            if (range_int{inst.result.id}.value() == vi.value()) {
+                switch (inst.op) {
+                    case rir::Opcode::ConstInteger:
+                    case rir::Opcode::ConstI32:
+                    case rir::Opcode::ConstI64:
+                    case rir::Opcode::IntegerCast:
+                    case rir::Opcode::Add:
+                    case rir::Opcode::Sub:
+                    case rir::Opcode::Mul:
+                    case rir::Opcode::Div:
+                    case rir::Opcode::Mod:
+                    case rir::Opcode::MinInt:
+                    case rir::Opcode::MaxInt:
+                    case rir::Opcode::Select:
+                    case rir::Opcode::Phi:
+                    case rir::Opcode::StructField:
+                        analyzable = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        if (!analyzable) {
+            raw_intervals[vi.index()] = ty_iv;
+            def_intervals[vi.index()] = ty_iv;
+            pinned[vi.index()] = 1;
+        }
+    }
+
+    auto join_known = [](IntInterval a, IntInterval b) -> IntInterval {
+        if (a.known && b.known) return interval_union(a, b);
+        if (a.known) return a;
+        if (b.known) return b;
+        return {};
+    };
+
+    auto eval_instruction = [&](const rir::Instruction& inst, U32Index bi) -> IntervalPair {
+        const auto id = inst.result.id;
+        const auto ty_iv = type_base_interval(fn.values[id].type);
+        IntervalPair out{};
+        switch (inst.op) {
+            case rir::Opcode::ConstInteger:
+                out.raw = {inst.imm.wide_val.value(), inst.imm.wide_val.value(), true};
+                out.post = out.raw;
+                return out;
+            case rir::Opcode::ConstI32:
+                out.raw = {inst.imm.i32_val, inst.imm.i32_val, true};
+                out.post = out.raw;
+                return out;
+            case rir::Opcode::ConstI64:
+                out.raw = {inst.imm.i64_val, inst.imm.i64_val, true};
+                out.post = out.raw;
+                return out;
+            case rir::Opcode::IntegerCast:
+                if (inst.operand_count == 1 && inst.operands[0].id < fn.value_count) {
+                    const auto src = def_intervals[inst.operands[0].id];
+                    if (!src.known) return {};
+                    out.raw = src;
+                    const auto narrowed = interval_intersect(out.raw, ty_iv);
+                    out.post = narrowed.known ? narrowed : out.raw;
+                    return out;
+                }
+                return {kFullI128, kFullI128};
+            case rir::Opcode::Add:
+            case rir::Opcode::Sub:
+            case rir::Opcode::Mul:
+            case rir::Opcode::Div:
+            case rir::Opcode::Mod:
+                if (inst.wrapping_arithmetic) {
+                    return {kFullI128, kFullI128};
+                }
+                if (inst.operand_count == 2 && inst.operands[0].id < fn.value_count &&
+                    inst.operands[1].id < fn.value_count) {
+                    const auto a = def_intervals[inst.operands[0].id];
+                    const auto b = def_intervals[inst.operands[1].id];
+                    if (!a.known || !b.known) return {};
+                    const auto op = inst.op == rir::Opcode::Add   ? IntervalArithOp::Add
+                                    : inst.op == rir::Opcode::Sub ? IntervalArithOp::Sub
+                                    : inst.op == rir::Opcode::Mul ? IntervalArithOp::Mul
+                                    : inst.op == rir::Opcode::Div ? IntervalArithOp::Div
+                                                                  : IntervalArithOp::Mod;
+                    const auto res = compute_interval_arith(op, a, b);
+                    if (!res.ok || res.always_div_zero) {
+                        return {kFullI128, kFullI128};
+                    }
+                    // Preserve pre-check mathematical bounds for IntRepr selection
+                    // so custom IntRange narrowing cannot hide i64 wraparound.
+                    out.raw = {res.lo, res.hi, true};
+                    if (inst.checked_arithmetic_result) {
+                        out.post = out.raw;
+                    } else {
+                        const auto narrowed = interval_intersect(out.raw, ty_iv);
+                        out.post = narrowed.known ? narrowed : out.raw;
+                    }
+                    return out;
+                }
+                return {kFullI128, kFullI128};
+            case rir::Opcode::MinInt:
+            case rir::Opcode::MaxInt:
+                if (inst.operand_count == 2 && inst.operands[0].id < fn.value_count &&
+                    inst.operands[1].id < fn.value_count) {
+                    const auto a = def_intervals[inst.operands[0].id];
+                    const auto b = def_intervals[inst.operands[1].id];
+                    if (!a.known || !b.known) return {};
+                    out.raw = inst.op == rir::Opcode::MinInt
+                                  ? IntInterval{a.lo < b.lo ? a.lo : b.lo,
+                                                a.hi < b.hi ? a.hi : b.hi,
+                                                true}
+                                  : IntInterval{
+                                        a.lo > b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, true};
+                    const auto narrowed = interval_intersect(out.raw, ty_iv);
+                    out.post = narrowed.known ? narrowed : out.raw;
+                    return out;
+                }
+                return {kFullI128, kFullI128};
+            case rir::Opcode::StructField: {
+                const auto field_src = resolve_struct_field_source(fn, inst);
+                if (field_src != rir::kNoValue && field_src.id < fn.value_count) {
+                    return {raw_intervals[field_src.id], def_intervals[field_src.id]};
+                }
+                return {ty_iv, ty_iv};
+            }
+            case rir::Opcode::Select:
+                if (inst.operand_count == 3 && inst.operands[1].id < fn.value_count &&
+                    inst.operands[2].id < fn.value_count) {
+                    out.raw = join_known(raw_intervals[inst.operands[1].id],
+                                         raw_intervals[inst.operands[2].id]);
+                    out.post = join_known(def_intervals[inst.operands[1].id],
+                                          def_intervals[inst.operands[2].id]);
+                    return out;
+                }
+                return {kFullI128, kFullI128};
+            case rir::Opcode::Phi:
+                if (inst.operand_count == 2 && inst.operands[0].id < fn.value_count &&
+                    inst.operands[1].id < fn.value_count) {
+                    // Re-evaluate inductive closed-form seeding on every pass so
+                    // expanding entry/step dependencies invalidate stale seeds.
+                    i64 latch_bi = -1;
+                    if (is_verified_bounded_loop_header(fn, bi, &latch_bi)) {
+                        const i64 t0 = range_int{inst.imm.block_targets[0].id}.value();
+                        const i64 t1 = range_int{inst.imm.block_targets[1].id}.value();
+                        rir::ValueId entry_id = rir::kNoValue;
+                        rir::ValueId backedge_id = rir::kNoValue;
+                        if (t1 == latch_bi && t0 != latch_bi) {
+                            entry_id = inst.operands[0];
+                            backedge_id = inst.operands[1];
+                        } else if (t0 == latch_bi && t1 != latch_bi) {
+                            entry_id = inst.operands[1];
+                            backedge_id = inst.operands[0];
+                        }
+                        if (entry_id != rir::kNoValue && entry_id.id < fn.value_count &&
+                            backedge_id != rir::kNoValue && backedge_id.id < fn.value_count) {
+                            const auto entry = raw_intervals[entry_id.id];
+                            const auto step = collect_inductive_step_interval(
+                                fn, inst.result, backedge_id, raw_intervals, 0);
+                            if (entry.known && step.known) {
+                                IntInterval seeded{};
+                                if (compute_bounded_loop_interval(entry, step, &seeded)) {
+                                    seeded_phi[id] = 1;
+                                    return {seeded, seeded};
+                                }
+                                seeded_phi[id] = 0;
+                                return {kFullI128, kFullI128};
+                            }
+                            if (seeded_phi[id]) {
+                                seeded_phi[id] = 0;
+                                return {kFullI128, kFullI128};
+                            }
+                        } else if (seeded_phi[id]) {
+                            seeded_phi[id] = 0;
+                            return {kFullI128, kFullI128};
+                        }
+                    } else if (seeded_phi[id]) {
+                        seeded_phi[id] = 0;
+                        return {kFullI128, kFullI128};
+                    }
+                    out.raw = join_known(raw_intervals[inst.operands[0].id],
+                                         raw_intervals[inst.operands[1].id]);
+                    out.post = join_known(def_intervals[inst.operands[0].id],
+                                          def_intervals[inst.operands[1].id]);
+                    return out;
+                }
+                return {kFullI128, kFullI128};
+            default:
+                return {kFullI128, kFullI128};
+        }
+    };
+
+    // Bounded fixed-point iteration with per-Phi 2-expansion widening cap.
+    static constexpr i64 kMaxPasses = 16;
+    bool converged = false;
+    bool more_passes = true;
+    for (range_int<0, kMaxPasses> pass; more_passes;
+         more_passes = pass.try_set((pass + range_constant<1>()).value())) {
+        bool changed = false;
+        bool more_blocks = true;
+        for (U32Index bi; more_blocks && bi < blk_count.value();
+             more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
+            const auto& blk = fn.blocks[bi.index()];
+            const U32Index inst_count{blk.inst_count};
+            bool more_insts = true;
+            for (U32Index ii; more_insts && ii < inst_count.value();
+                 more_insts = ii.try_set((ii + range_constant<1>()).value())) {
+                const auto& inst = blk.insts[ii.index()];
+                if (inst.result == rir::kNoValue || inst.result.id >= fn.value_count) continue;
+                const auto id = inst.result.id;
+                if (pinned[id]) continue;
+                IntervalPair next = eval_instruction(inst, bi);
+                const IntervalPair prev{raw_intervals[id], def_intervals[id]};
+                if (!next.raw.known) {
+                    if (!prev.raw.known) continue;
+                    next = {kFullI128, kFullI128};
+                } else if (!next.post.known) {
+                    next.post = next.raw;
+                }
+                if (inst.op == rir::Opcode::Phi && prev.raw.known) {
+                    next.raw = interval_union(prev.raw, next.raw);
+                    next.post = prev.post.known ? interval_union(prev.post, next.post) : next.post;
+                    const bool expanded_lo = next.raw.lo < prev.raw.lo;
+                    const bool expanded_hi = next.raw.hi > prev.raw.hi;
+                    if (expanded_lo || expanded_hi) {
+                        if (phi_expansions[id] >= 2) {
+                            if (expanded_lo) next.raw.lo = kI128Min;
+                            if (expanded_hi) next.raw.hi = kI128Max;
+                            next.post = next.raw;
+                        } else {
+                            phi_expansions[id] = phi_expansions[id] == 0 ? 1 : 2;
+                        }
+                    }
+                }
+                if (!interval_equal(prev.raw, next.raw) || !interval_equal(prev.post, next.post)) {
+                    raw_intervals[id] = next.raw;
+                    def_intervals[id] = next.post;
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) {
+            converged = true;
+            break;
+        }
+    }
+
+    // Sound fallback: if the bounded pass did not reach a fixed point, widen
+    // all non-opaque values to full i128 rather than trusting partial bounds.
+    if (!converged) {
+        bool more_widen = true;
+        for (U32Index vi; more_widen && vi < val_count.value();
+             more_widen = vi.try_set((vi + range_constant<1>()).value())) {
+            if (!pinned[vi.index()]) {
+                raw_intervals[vi.index()] = kFullI128;
+                def_intervals[vi.index()] = kFullI128;
+            }
+        }
+    }
+
+    bool more_repr = true;
+    for (U32Index vi; more_repr && vi < val_count.value();
+         more_repr = vi.try_set((vi + range_constant<1>()).value())) {
+        const auto* ty = fn.values[vi.index()].type;
+        if (ty && ty->kind == rir::TypeKind::Int && raw_intervals[vi.index()].known &&
+            interval_fits_i64(raw_intervals[vi.index()])) {
+            reprs[vi.index()] = IntRepr::I64;
+        } else {
+            reprs[vi.index()] = IntRepr::I128;
+        }
+    }
+}
+
 [[nodiscard]] static IntInterval compute_rir_value_interval(const rir::Function& fn,
                                                             rir::ValueId id,
                                                             i64 depth = 0) {
@@ -1367,6 +1976,10 @@ static void emit_proven_i64(Ctx& c, const rir::Instruction& inst) {
             result = LLVMBuildSRem(c.builder, a, b, "int.mod");
             break;
     }
+    if (c.value_int_repr(inst.result) == IntRepr::I64) {
+        c.set_value(inst.result, result);
+        return;
+    }
     c.set_value(inst.result,
                 LLVMBuildSExt(c.builder, result, LLVMInt128TypeInContext(c.llvm_ctx), "int.value"));
 }
@@ -1440,7 +2053,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
         case rir::Opcode::ConstInteger: {
-            auto ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            auto ty = c.map_value_type(inst.result);
             c.set_value(inst.result, emit_wide_int_const(ty, inst.imm.wide_val.value()));
             break;
         }
@@ -1449,9 +2062,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const auto* to = c.cur_fn->values[inst.result.id].type;
             const IntRange src_range = rir::resolved_int_range(from_type);
             const IntRange dst_range = rir::resolved_int_range(to);
-            auto input = c.get_value(inst.operands[0]);
-            auto target_ty = c.map_type(to);
+            auto target_ty = c.map_value_type(inst.result);
             if (inst.proven_safe_arithmetic || range_is_subset(src_range, dst_range)) {
+                auto input = c.get_value_raw(inst.operands[0]);
                 auto result = LLVMBuildIntCast2(c.builder,
                                                 input,
                                                 target_ty,
@@ -1460,6 +2073,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, result);
                 break;
             }
+            auto input = c.get_value(inst.operands[0]);
             auto wide_ty = LLVMInt128TypeInContext(c.llvm_ctx);
             auto wide = LLVMBuildIntCast2(
                 c.builder, input, wide_ty, !int_storage_unsigned(src_range.storage), "cast.wide");
@@ -3051,6 +3665,52 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, result);
                 break;
             }
+            const auto* res_type = c.cur_fn->values[inst.result.id].type;
+            const IntRange range = rir::resolved_int_range(res_type);
+            const bool check_range =
+                !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
+            if (res_type->kind == rir::TypeKind::Int) {
+                const IntRepr res_repr = c.value_int_repr(inst.result);
+                const IntRepr lhs_repr = c.value_int_repr(inst.operands[0]);
+                const IntRepr rhs_repr = c.value_int_repr(inst.operands[1]);
+                if (res_repr == IntRepr::I64 && lhs_repr == IntRepr::I64 &&
+                    rhs_repr == IntRepr::I64) {
+                    // Case A: operands and mathematical result fit signed i64.
+                    LLVMValueRef a = c.get_value_raw(inst.operands[0]);
+                    LLVMValueRef b = c.get_value_raw(inst.operands[1]);
+                    LLVMValueRef val =
+                        inst.op == rir::Opcode::Add   ? LLVMBuildAdd(c.builder, a, b, "int64.add")
+                        : inst.op == rir::Opcode::Sub ? LLVMBuildSub(c.builder, a, b, "int64.sub")
+                                                      : LLVMBuildMul(c.builder, a, b, "int64.mul");
+                    LLVMValueRef oob =
+                        check_range ? emit_i64_range_oob_check(c, val, range) : nullptr;
+                    if (inst.checked_arithmetic_result)
+                        c.set_arithmetic_error(inst.result,
+                                               oob ? oob : LLVMConstInt(c.i1_ty, 0, 0));
+                    else if (oob)
+                        c.fail_on_arithmetic_error(oob);
+                    c.set_value(inst.result, val);
+                    break;
+                }
+                if (res_repr == IntRepr::I128 && lhs_repr == IntRepr::I64 &&
+                    rhs_repr == IntRepr::I64) {
+                    // Case B: two signed i64 operands can never overflow i128 on +, -, or *.
+                    LLVMValueRef a = c.get_int_value(inst.operands[0], IntRepr::I128);
+                    LLVMValueRef b = c.get_int_value(inst.operands[1], IntRepr::I128);
+                    LLVMValueRef val =
+                        inst.op == rir::Opcode::Add   ? LLVMBuildAdd(c.builder, a, b, "int128.add")
+                        : inst.op == rir::Opcode::Sub ? LLVMBuildSub(c.builder, a, b, "int128.sub")
+                                                      : LLVMBuildMul(c.builder, a, b, "int128.mul");
+                    LLVMValueRef oob = check_range ? emit_range_oob_check(c, val, range) : nullptr;
+                    if (inst.checked_arithmetic_result)
+                        c.set_arithmetic_error(inst.result,
+                                               oob ? oob : LLVMConstInt(c.i1_ty, 0, 0));
+                    else if (oob)
+                        c.fail_on_arithmetic_error(oob);
+                    c.set_value(inst.result, val);
+                    break;
+                }
+            }
             if (!inst.checked_arithmetic_result &&
                 (inst.compute_in_i64 || can_compute_i64(*c.cur_fn, inst))) {
                 emit_proven_i64(c, inst);
@@ -3060,10 +3720,6 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 emit_proven_fixed(c, inst);
                 break;
             }
-            const auto* res_type = c.cur_fn->values[inst.result.id].type;
-            const IntRange range = rir::resolved_int_range(res_type);
-            const bool check_range =
-                !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
             if (res_type->kind == rir::TypeKind::Int && inst.op == rir::Opcode::Mul) {
                 auto checked = emit_wide_helper(c, inst);
                 if (check_range) {
@@ -3108,15 +3764,52 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::Div:
         case rir::Opcode::Mod: {
+            const auto* res_type = c.cur_fn->values[inst.result.id].type;
+            const IntRange range = rir::resolved_int_range(res_type);
+            const bool check_range =
+                !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
+            if (res_type->kind == rir::TypeKind::Int && c.int_def_intervals &&
+                c.value_int_repr(inst.result) == IntRepr::I64 &&
+                c.value_int_repr(inst.operands[0]) == IntRepr::I64 &&
+                c.value_int_repr(inst.operands[1]) == IntRepr::I64) {
+                const auto a_iv = c.int_def_intervals[inst.operands[0].id];
+                const auto b_iv = c.int_def_intervals[inst.operands[1].id];
+                const bool kNoSignedMinDivNegOne =
+                    a_iv.known && b_iv.known &&
+                    (a_iv.lo > INT64_MIN || b_iv.hi < -1 || b_iv.lo > -1);
+                if (kNoSignedMinDivNegOne) {
+                    LLVMValueRef a = c.get_value_raw(inst.operands[0]);
+                    LLVMValueRef b = c.get_value_raw(inst.operands[1]);
+                    const bool kNonZeroDivisor = b_iv.lo > 0 || b_iv.hi < 0;
+                    LLVMValueRef failed = LLVMConstInt(c.i1_ty, 0, 0);
+                    LLVMValueRef safe_b = b;
+                    if (!kNonZeroDivisor) {
+                        LLVMValueRef is_zero = LLVMBuildICmp(
+                            c.builder, LLVMIntEQ, b, LLVMConstInt(c.i64_ty, 0, 0), "int64.zero");
+                        safe_b = LLVMBuildSelect(
+                            c.builder, is_zero, LLVMConstInt(c.i64_ty, 1, 0), b, "int64.divisor");
+                        failed = is_zero;
+                    }
+                    LLVMValueRef val = inst.op == rir::Opcode::Div
+                                           ? LLVMBuildSDiv(c.builder, a, safe_b, "int64.div")
+                                           : LLVMBuildSRem(c.builder, a, safe_b, "int64.mod");
+                    if (check_range) {
+                        if (LLVMValueRef oob = emit_i64_range_oob_check(c, val, range))
+                            failed = LLVMBuildOr(c.builder, failed, oob, "int64.range.failed");
+                    }
+                    if (inst.checked_arithmetic_result)
+                        c.set_arithmetic_error(inst.result, failed);
+                    else if (!kNonZeroDivisor || check_range)
+                        c.fail_on_arithmetic_error(failed);
+                    c.set_value(inst.result, val);
+                    break;
+                }
+            }
             if (!inst.checked_arithmetic_result &&
                 (inst.compute_in_i64 || can_compute_i64(*c.cur_fn, inst))) {
                 emit_proven_i64(c, inst);
                 break;
             }
-            const auto* res_type = c.cur_fn->values[inst.result.id].type;
-            const IntRange range = rir::resolved_int_range(res_type);
-            const bool check_range =
-                !inst.proven_safe_arithmetic && !is_canonical_power_of_two(range);
             // Full-width Int division/remainder must use the registered helper even
             // when interval analysis proves the operation safe; otherwise LLVM may
             // emit an unresolved __divti3/__modti3 in the C-linked native artifact.
@@ -4417,8 +5110,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // Signed select at the operand width — single evaluation of both
             // operands (max/min are NOT an IfElse desugar: that would clone
             // the operand trees and re-execute any effectful expression).
-            LLVMValueRef a = c.get_value(inst.operands[0]);
-            LLVMValueRef b = c.get_value(inst.operands[1]);
+            const auto* res_ty = c.cur_fn->values[inst.result.id].type;
+            const bool kInt64 = res_ty && res_ty->kind == rir::TypeKind::Int &&
+                                c.value_int_repr(inst.result) == IntRepr::I64 &&
+                                c.value_int_repr(inst.operands[0]) == IntRepr::I64 &&
+                                c.value_int_repr(inst.operands[1]) == IntRepr::I64;
+            LLVMValueRef a =
+                kInt64 ? c.get_value_raw(inst.operands[0]) : c.get_value(inst.operands[0]);
+            LLVMValueRef b =
+                kInt64 ? c.get_value_raw(inst.operands[1]) : c.get_value(inst.operands[1]);
             LLVMValueRef cond = LLVMBuildICmp(
                 c.builder,
                 inst.op == rir::Opcode::MaxInt
@@ -4523,11 +5223,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::CmpGt:
         case rir::Opcode::CmpLe:
         case rir::Opcode::CmpGe: {
-            LLVMValueRef a = c.get_value(inst.operands[0]);
-            LLVMValueRef b = c.get_value(inst.operands[1]);
             const rir::Type* lhs_ty = c.cur_fn && inst.operands[0].id < c.cur_fn->value_cap
                                           ? c.cur_fn->values[inst.operands[0].id].type
                                           : nullptr;
+            const bool kInt64Cmp = lhs_ty && lhs_ty->kind == rir::TypeKind::Int &&
+                                   c.value_int_repr(inst.operands[0]) == IntRepr::I64 &&
+                                   c.value_int_repr(inst.operands[1]) == IntRepr::I64;
+            LLVMValueRef a =
+                kInt64Cmp ? c.get_value_raw(inst.operands[0]) : c.get_value(inst.operands[0]);
+            LLVMValueRef b =
+                kInt64Cmp ? c.get_value_raw(inst.operands[1]) : c.get_value(inst.operands[1]);
             if (lhs_ty && lhs_ty->kind == rir::TypeKind::Str) {
                 LLVMValueRef a_ptr = LLVMBuildExtractValue(c.builder, a, 0, "cmp.s.a.ptr");
                 LLVMValueRef a_len = LLVMBuildExtractValue(c.builder, a, 1, "cmp.s.a.len");
@@ -4706,15 +5411,21 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::Phi: {
             if (c.call_frame && c.call_frame_fields[inst.result.id]) break;
-            LLVMValueRef value = LLVMBuildPhi(
-                c.builder, c.map_type(c.cur_fn->values[inst.result.id].type), "merge.value");
+            LLVMValueRef value =
+                LLVMBuildPhi(c.builder, c.map_value_type(inst.result), "merge.value");
             c.set_value(inst.result, value);
             break;
         }
         case rir::Opcode::Select: {
             LLVMValueRef cond = c.get_value(inst.operands[0]);
-            LLVMValueRef then_v = c.get_value(inst.operands[1]);
-            LLVMValueRef else_v = c.get_value(inst.operands[2]);
+            const auto* res_ty = c.cur_fn->values[inst.result.id].type;
+            const bool kIsInt = res_ty && res_ty->kind == rir::TypeKind::Int;
+            LLVMValueRef then_v =
+                kIsInt ? c.get_int_value(inst.operands[1], c.value_int_repr(inst.result))
+                       : c.get_value(inst.operands[1]);
+            LLVMValueRef else_v =
+                kIsInt ? c.get_int_value(inst.operands[2], c.value_int_repr(inst.result))
+                       : c.get_value(inst.operands[2]);
             LLVMValueRef v = c.build_select_value(cond, then_v, else_v);
             c.set_value(inst.result, v);
             break;
@@ -5321,6 +6032,12 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     // maps from the existing compiler arena instead of hitting a Phase 1 cap.
     LLVMValueRef small_values[512]{};
     LLVMValueRef small_arithmetic_errors[512]{};
+    IntInterval small_int_raw_intervals[512]{};
+    IntInterval small_int_intervals[512]{};
+    IntRepr small_int_reprs[512]{};
+    u8 small_phi_expansions[512]{};
+    u8 small_pinned[512]{};
+    u8 small_seeded_phi[512]{};
     LLVMBasicBlockRef small_blocks[64]{};
     // LLVM's opaque mutable block handles are required by LLVMAddIncoming.
     LLVMBasicBlockRef small_exits[64]{};  // NOLINT(misc-const-correctness)
@@ -5337,13 +6054,35 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     c.arithmetic_error_map = fn.value_cap <= 512
                                  ? small_arithmetic_errors
                                  : maps.arena.alloc_array<LLVMValueRef>(fn.value_cap);
+    IntInterval* int_raw_intervals = fn.value_cap <= 512
+                                         ? small_int_raw_intervals
+                                         : maps.arena.alloc_array<IntInterval>(fn.value_cap);
+    IntInterval* int_post_intervals = fn.value_cap <= 512
+                                          ? small_int_intervals
+                                          : maps.arena.alloc_array<IntInterval>(fn.value_cap);
+    c.int_def_intervals = int_raw_intervals;
+    c.int_reprs =
+        fn.value_cap <= 512 ? small_int_reprs : maps.arena.alloc_array<IntRepr>(fn.value_cap);
+    u8* phi_expansions =
+        fn.value_cap <= 512 ? small_phi_expansions : maps.arena.alloc_array<u8>(fn.value_cap);
+    u8* pinned = fn.value_cap <= 512 ? small_pinned : maps.arena.alloc_array<u8>(fn.value_cap);
+    u8* seeded_phi =
+        fn.value_cap <= 512 ? small_seeded_phi : maps.arena.alloc_array<u8>(fn.value_cap);
     c.block_map =
         fn.block_cap <= 64 ? small_blocks : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
     LLVMBasicBlockRef* exits =
         fn.block_cap <= 64 ? small_exits : maps.arena.alloc_array<LLVMBasicBlockRef>(fn.block_cap);
-    if (!c.value_map || !c.arithmetic_error_map || !c.block_map || !exits) return false;
-    for (i64 index = 0; index < range_int{fn.value_cap}.value(); ++index)
-        c.arithmetic_error_map[index] = nullptr;
+    if (!c.value_map || !c.arithmetic_error_map || !int_raw_intervals || !int_post_intervals ||
+        !c.int_reprs || !phi_expansions || !pinned || !seeded_phi || !c.block_map || !exits)
+        return false;
+    const U32Index value_cap{fn.value_cap};
+    bool more_error_slots = true;
+    for (U32Index index; more_error_slots && index < value_cap.value();
+         more_error_slots = index.try_set((index + range_constant<1>()).value())) {
+        c.arithmetic_error_map[index.index()] = nullptr;
+    }
+    compute_int_width_plan(
+        fn, int_raw_intervals, int_post_intervals, c.int_reprs, phi_expansions, pinned, seeded_phi);
 
     // Create all basic blocks upfront (forward references from Br/Jmp).
     for (u32 i = 0; i < fn.block_count; i++) {
@@ -5411,7 +6150,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             if (c.call_frame_fields[vi] == 0) continue;
             if (field_count == 1030) return false;
             c.call_frame_fields[vi] = field_count.to<LlvmCount>();
-            fields[(field_count++).index()] = c.map_type(fn.values[vi].type);
+            fields[(field_count++).index()] = c.map_value_type(rir::ValueId{vi});
         }
         c.call_frame_type =
             LLVMStructTypeInContext(c.llvm_ctx, fields, field_count.to<LlvmCount>(), 0);
@@ -5615,15 +6354,36 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
                 (c.call_frame && c.call_frame_fields[inst.result.id]))
                 continue;
             const auto kPhiSlot = range_int{inst.result.id}.scaled_by<2>();
-            LLVMValueRef values[] = {
-                c.call_frame ? c.call_phi_incoming[kPhiSlot.index()]
-                             : c.get_value(inst.operands[0]),
-                c.call_frame ? c.call_phi_incoming[(kPhiSlot + range_constant<1>()).index()]
-                             : c.get_value(inst.operands[1])};
             LLVMBasicBlockRef incoming[] = {exits[inst.imm.block_targets[0].id],
                                             exits[inst.imm.block_targets[1].id]};
-            if (!values[0] || !values[1] || !incoming[0] || !incoming[1]) return false;
-            LLVMAddIncoming(c.get_value(inst.result), values, incoming, 2);
+            if (!incoming[0] || !incoming[1]) return false;
+            const bool kIsIntPhi = fn.values[inst.result.id].type &&
+                                   fn.values[inst.result.id].type->kind == rir::TypeKind::Int;
+            const IntRepr kPhiRepr = c.value_int_repr(inst.result);
+            auto resolve_phi_incoming = [&](range_int<0, 2> edge_idx) -> LLVMValueRef {
+                if (c.call_frame) {
+                    return c.call_phi_incoming[(kPhiSlot + edge_idx).index()];
+                }
+                const auto op_id = inst.operands[edge_idx.index()];
+                if (!kIsIntPhi) return c.get_value(op_id);
+                const IntRepr in_repr = c.value_int_repr(op_id);
+                LLVMValueRef raw = c.get_value_raw(op_id);
+                if (!raw || in_repr == kPhiRepr) return raw;
+                LLVMValueRef term = LLVMGetBasicBlockTerminator(incoming[edge_idx.index()]);
+                if (term)
+                    LLVMPositionBuilderBefore(c.builder, term);
+                else
+                    LLVMPositionBuilderAtEnd(c.builder, incoming[edge_idx.index()]);
+                if (kPhiRepr == IntRepr::I128) {
+                    return LLVMBuildSExt(
+                        c.builder, raw, LLVMInt128TypeInContext(c.llvm_ctx), "phi.widen");
+                }
+                return LLVMBuildTrunc(c.builder, raw, c.i64_ty, "phi.narrow");
+            };
+            LLVMValueRef values[] = {resolve_phi_incoming(range_constant<0>()),
+                                     resolve_phi_incoming(range_constant<1>())};
+            if (!values[0] || !values[1]) return false;
+            LLVMAddIncoming(c.get_value_raw(inst.result), values, incoming, 2);
         }
     }
 
