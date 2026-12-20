@@ -1282,6 +1282,86 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             h2->hpack_enc = staged;
         h2_close_stream(h2, stream_id);
     } else if (body_len != 0 && !bodyless_status) {
+        if (conn->active_compress.enabled() &&
+            conn->negotiated_encoding != HttpEncoding::Identity && body != nullptr) {
+            const HttpCompressPolicy policy = conn->active_compress.to_policy();
+            HttpResponseCompressMeta meta{};
+            meta.status_code = static_cast<i32>(o.status_code);
+            meta.is_head_request = is_head;
+            meta.has_content_length = true;
+            meta.content_length = static_cast<i64>(body_len);
+            bool has_ct = false;
+            Str vary_val{};
+            i64 etag_idx = -1;
+            for (i64 i = 0; i < nhdrs.value(); ++i) {
+                const auto& h = hdrs[i];
+                if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-type", 12)) {
+                    meta.content_type = h.value;
+                    has_ct = true;
+                } else if (http_header_name_eq_ci(
+                               h.name.ptr, h.name.len.value(), "content-encoding", 16)) {
+                    meta.content_encoding = h.value;
+                } else if (http_header_name_eq_ci(
+                               h.name.ptr, h.name.len.value(), "cache-control", 13)) {
+                    meta.cache_control = h.value;
+                } else if (http_header_name_eq_ci(
+                               h.name.ptr, h.name.len.value(), "content-range", 13)) {
+                    meta.content_range = h.value;
+                } else if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "vary", 4)) {
+                    vary_val = h.value;
+                } else if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "etag", 4)) {
+                    etag_idx = i;
+                }
+            }
+            if (!has_ct) meta.content_type = lit_str("text/plain");
+            constexpr i64 kMaxH2CompBuf = 65536;
+            if (http_should_compress_response(meta, policy) &&
+                static_cast<i64>(body_len) <= kMaxH2CompBuf) {
+                u8 comp_buf[kMaxH2CompBuf];
+                i64 comp_len = 0;
+                if (http_compress_oneshot(conn->negotiated_encoding,
+                                          policy,
+                                          body,
+                                          static_cast<i64>(body_len),
+                                          comp_buf,
+                                          kMaxH2CompBuf,
+                                          &comp_len,
+                                          true) &&
+                    comp_len > 0 && comp_len <= 0x7fffffffLL) {
+                    hpack::Header out_hdrs[kMaxEffectiveHeaders + 2];
+                    i64 out_n = 0;
+                    char weak_etag[256];
+                    i64 weak_etag_len = 0;
+                    for (i64 i = 0; i < nhdrs.value() && out_n < kMaxEffectiveHeaders + 2; ++i) {
+                        out_hdrs[out_n] = hdrs[i];
+                        if (i == etag_idx &&
+                            http_compress_weaken_etag(hdrs[i].value,
+                                                      weak_etag,
+                                                      static_cast<i64>(sizeof(weak_etag)),
+                                                      &weak_etag_len)) {
+                            out_hdrs[out_n].value = Str(weak_etag, weak_etag_len);
+                        }
+                        ++out_n;
+                    }
+                    if (out_n < kMaxEffectiveHeaders + 2) {
+                        out_hdrs[out_n++] = {lit_str("content-encoding"),
+                                             http_encoding_token(conn->negotiated_encoding)};
+                    }
+                    if (!http_vary_covers_accept_encoding(vary_val) &&
+                        out_n < kMaxEffectiveHeaders + 2) {
+                        out_hdrs[out_n++] = {lit_str("vary"), lit_str("accept-encoding")};
+                    }
+                    h2_emit_response(d,
+                                     stream_id,
+                                     o.status_code,
+                                     out_hdrs,
+                                     out_n,
+                                     comp_buf,
+                                     static_cast<u32>(comp_len));
+                    return;
+                }
+            }
+        }
         if (!h2_stage_owned_response(d,
                                      stream_id,
                                      o.status_code,
@@ -2237,6 +2317,19 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     if (kWebsocket) {
         h2_ptr->find_stream(stream_id)->websocket_route_ref =
             (config != nullptr && route != nullptr) ? config->route_ref_of(route) : 0;
+    }
+    conn->active_compress = route ? route->compress : RouteCompressConfig{};
+    conn->negotiated_encoding = HttpEncoding::Identity;
+    if (conn->active_compress.enabled()) {
+        Str ae{};
+        for (i64 hi = 0; hi < nheaders; ++hi) {
+            if (http_header_name_eq_ci(
+                    headers[hi].name.ptr, headers[hi].name.len.value(), "accept-encoding", 15)) {
+                ae = headers[hi].value;
+                break;
+            }
+        }
+        conn->negotiated_encoding = http_negotiate_encoding(ae, conn->active_compress.to_policy());
     }
     switch (route->action) {
         case RouteAction::Static:

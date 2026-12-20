@@ -1,3 +1,10 @@
+#include "rut/compiler/analyze.h"
+#include "rut/compiler/lexer.h"
+#include "rut/compiler/lower_rir.h"
+#include "rut/compiler/mir_build.h"
+#include "rut/compiler/parser.h"
+#include "rut/compiler/verifier.h"
+#include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/http_compress.h"
 #include "test.h"
 #include <cstring>
@@ -9,6 +16,7 @@
 #define ZLIB_CONST
 #include <zconf.h>
 #include <zlib.h>
+#undef compress
 
 using namespace rut;
 
@@ -257,6 +265,106 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
     REQUIRE(http_compress_oneshot(
         HttpEncoding::Gzip, policy, tiny, sizeof(tiny), out, sizeof(out), &out_len, false));
     REQUIRE(out_len > 0);
+}
+
+TEST(http_compress, rut_compress_decorator_compiles_to_rir) {
+    static constexpr const char kSource[] = R"(
+listen :8080
+
+@compress
+route GET "/default" {
+    return response(200, body: "hello")
+}
+
+@compress(minSize: 64, gzip: true, br: false, zstd: true, deflate: true, level: 4)
+route GET "/custom" {
+    return response(200, body: "hello")
+}
+)";
+    auto tokens = lex(Str(kSource, static_cast<i64>(strlen(kSource))));
+    REQUIRE(tokens.has_value());
+    auto ast = parse_file(tokens.value());
+    REQUIRE(ast.has_value());
+    auto hir = analyze_file(*ast.value());
+    REQUIRE(hir.has_value());
+    auto mir = build_mir(*hir.value());
+    REQUIRE(mir.has_value());
+    FrontendRirModule rir_out{};
+    REQUIRE(rir_out.init(8));
+    auto lowered = lower_to_rir(*mir.value(), rir_out);
+    REQUIRE(lowered.has_value());
+    REQUIRE(rir::verify_module(rir_out.module).ok);
+    REQUIRE(rir_out.module.func_count == 2u);
+
+    const auto& f0 = rir_out.module.functions[0];
+    REQUIRE(f0.compress.enabled());
+    REQUIRE(f0.compress.enabled_mask == RouteCompressConfig::kDefaultMask);
+    REQUIRE(f0.compress.min_length == 1024u);
+    REQUIRE(f0.compress.gzip_level == 6u);
+    REQUIRE(f0.compress.brotli_quality == 4u);
+    REQUIRE(f0.compress.zstd_level == 3u);
+
+    const auto& f1 = rir_out.module.functions[1];
+    REQUIRE(f1.compress.enabled());
+    REQUIRE(f1.compress.enabled_mask == (RouteCompressConfig::kGzip | RouteCompressConfig::kZstd |
+                                         RouteCompressConfig::kDeflate));
+    REQUIRE(f1.compress.min_length == 64u);
+    REQUIRE(f1.compress.gzip_level == 4u);
+    REQUIRE(f1.compress.brotli_quality == 4u);
+    REQUIRE(f1.compress.zstd_level == 4u);
+    rir_out.destroy();
+
+    // Negative cases: all encodings disabled
+    static constexpr const char kNoEncodings[] = R"(
+listen :8080
+@compress(gzip: false, br: false, zstd: false)
+route GET "/bad" { return 200 }
+)";
+    auto bad_toks = lex(Str(kNoEncodings, static_cast<i64>(strlen(kNoEncodings))));
+    REQUIRE(bad_toks.has_value());
+    auto bad_ast = parse_file(bad_toks.value());
+    REQUIRE(!bad_ast.has_value());
+}
+
+TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
+    Connection conn{};
+    u8 send_storage[16384]{};
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
+    conn.active_compress.min_length = 64;
+    conn.negotiated_encoding =
+        http_negotiate_encoding(lit_str("gzip, br, zstd"), conn.active_compress.to_policy());
+    REQUIRE(conn.negotiated_encoding == HttpEncoding::Zstd);
+
+    const auto payload = make_http_json_payload(4096);
+    const ResponseHeaderKV hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+        {"ETag", 4, "\"v1\"", 4},
+    };
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     static_cast<u32>(payload.size()),
+                                                     hdrs,
+                                                     2,
+                                                     true));
+
+    const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t wire_len = static_cast<size_t>(conn.send_buf.len());
+    const char* sep = static_cast<const char*>(memmem(wire, wire_len, "\r\n\r\n", 4));
+    REQUIRE(sep != nullptr);
+    const size_t hdr_len = static_cast<size_t>(sep - wire);
+    REQUIRE(memmem(wire, hdr_len, "Content-Encoding: zstd\r\n", 24) != nullptr);
+    REQUIRE(memmem(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
+    REQUIRE(memmem(wire, hdr_len, "ETag: W/\"v1\"\r\n", 14) != nullptr);
+
+    const u8* comp_body = reinterpret_cast<const u8*>(sep + 4);
+    const size_t comp_len = wire_len - hdr_len - 4;
+    REQUIRE(comp_len > 0 && comp_len < payload.size() / 4);
+    std::vector<u8> restored;
+    REQUIRE(decompress_zstd(comp_body, comp_len, payload.size(), restored));
+    REQUIRE(restored == payload);
 }
 
 int main(int argc, char** argv) {

@@ -1673,6 +1673,151 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            bool fallback_headers_only = false,
                                            HttpVersion response_version = HttpVersion::Http11);
 
+inline Str find_h1_request_header(const u8* buf, i64 header_end, Str target_name) noexcept {
+    if (!buf || header_end <= 0 || target_name.len.value() == 0) return {};
+    i64 pos = 0;
+    // Skip request line.
+    while (pos < header_end && buf[pos] != '\n') ++pos;
+    if (pos < header_end) ++pos;
+    while (pos < header_end) {
+        i64 line_end = pos;
+        while (line_end < header_end && buf[line_end] != '\n') ++line_end;
+        i64 trimmed_end = line_end;
+        if (trimmed_end > pos && buf[trimmed_end - 1] == '\r') --trimmed_end;
+        if (trimmed_end == pos) break;
+        i64 colon = pos;
+        while (colon < trimmed_end && buf[colon] != ':') ++colon;
+        if (colon < trimmed_end && http_header_name_eq_ci(reinterpret_cast<const char*>(buf + pos),
+                                                          colon - pos,
+                                                          target_name.ptr,
+                                                          target_name.len.value())) {
+            i64 val_start = colon + 1;
+            while (val_start < trimmed_end && (buf[val_start] == ' ' || buf[val_start] == '\t'))
+                ++val_start;
+            i64 val_end = trimmed_end;
+            while (val_end > val_start && (buf[val_end - 1] == ' ' || buf[val_end - 1] == '\t'))
+                --val_end;
+            return Str(reinterpret_cast<const char*>(buf + val_start), val_end - val_start);
+        }
+        pos = line_end + 1;
+    }
+    return {};
+}
+
+inline bool format_h1_response_with_optional_compression(
+    Connection& conn,
+    u16 code,
+    const char* body_data,
+    u32 body_len,
+    const ResponseHeaderKV* headers,
+    u32 header_count,
+    bool keep_alive,
+    bool body_is_fallback_reason_phrase = false,
+    bool suppress_default_content_type = false,
+    bool headers_only = false,
+    bool fallback_headers_only = false,
+    HttpVersion response_version = HttpVersion::Http11) {
+    if (conn.active_compress.enabled() && conn.negotiated_encoding != HttpEncoding::Identity &&
+        !headers_only && !body_is_fallback_reason_phrase && body_data != nullptr && body_len > 0) {
+        const HttpCompressPolicy policy = conn.active_compress.to_policy();
+        HttpResponseCompressMeta meta{};
+        meta.status_code = static_cast<i32>(code);
+        meta.is_head_request = fallback_headers_only;
+        meta.has_content_length = true;
+        meta.content_length = static_cast<i64>(body_len);
+        bool has_ct = false;
+        Str vary_val{};
+        i64 etag_idx = -1;
+        for (u32 i = 0; i < header_count; ++i) {
+            const auto& h = headers[i];
+            if (http_header_name_eq_ci(h.key_data, h.key_len, "Content-Type", 12)) {
+                meta.content_type = Str(h.value_data, h.value_len);
+                has_ct = true;
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Content-Encoding", 16)) {
+                meta.content_encoding = Str(h.value_data, h.value_len);
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Cache-Control", 13)) {
+                meta.cache_control = Str(h.value_data, h.value_len);
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Content-Range", 13)) {
+                meta.content_range = Str(h.value_data, h.value_len);
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Vary", 4)) {
+                vary_val = Str(h.value_data, h.value_len);
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "ETag", 4)) {
+                etag_idx = static_cast<i64>(i);
+            }
+        }
+        if (!has_ct && !suppress_default_content_type) {
+            meta.content_type = lit_str("text/plain");
+        }
+        constexpr i64 kMaxCompBuf = 65536;
+        if (http_should_compress_response(meta, policy) &&
+            static_cast<i64>(body_len) <= kMaxCompBuf) {
+            u8 comp_buf[kMaxCompBuf];
+            i64 comp_len = 0;
+            if (http_compress_oneshot(conn.negotiated_encoding,
+                                      policy,
+                                      reinterpret_cast<const u8*>(body_data),
+                                      static_cast<i64>(body_len),
+                                      comp_buf,
+                                      kMaxCompBuf,
+                                      &comp_len,
+                                      true) &&
+                comp_len > 0 && comp_len <= 0x7fffffffLL) {
+                constexpr u32 kMaxOutHeaders =
+                    RouteConfig::kMaxHeadersPerSet + Connection::kMaxRespHeaderMutations + 2u;
+                ResponseHeaderKV out_hdrs[kMaxOutHeaders];
+                u32 out_count = 0;
+                char weak_etag[256];
+                i64 weak_etag_len = 0;
+                for (u32 i = 0; i < header_count && out_count < kMaxOutHeaders; ++i) {
+                    out_hdrs[out_count] = headers[i];
+                    if (static_cast<i64>(i) == etag_idx &&
+                        http_compress_weaken_etag(Str(headers[i].value_data, headers[i].value_len),
+                                                  weak_etag,
+                                                  static_cast<i64>(sizeof(weak_etag)),
+                                                  &weak_etag_len)) {
+                        out_hdrs[out_count].value_data = weak_etag;
+                        out_hdrs[out_count].value_len = weak_etag_len;
+                    }
+                    ++out_count;
+                }
+                const Str enc_tok = http_encoding_token(conn.negotiated_encoding);
+                if (out_count < kMaxOutHeaders) {
+                    out_hdrs[out_count++] = {
+                        "Content-Encoding", 16, enc_tok.ptr, enc_tok.len.value()};
+                }
+                if (!http_vary_covers_accept_encoding(vary_val) && out_count < kMaxOutHeaders) {
+                    out_hdrs[out_count++] = {"Vary", 4, "Accept-Encoding", 15};
+                }
+                return format_response_with_body_and_headers(
+                    conn,
+                    code,
+                    reinterpret_cast<const char*>(comp_buf),
+                    static_cast<u32>(comp_len),
+                    out_hdrs,
+                    out_count,
+                    keep_alive,
+                    false,
+                    suppress_default_content_type,
+                    false,
+                    fallback_headers_only,
+                    response_version);
+            }
+        }
+    }
+    return format_response_with_body_and_headers(conn,
+                                                 code,
+                                                 body_data,
+                                                 body_len,
+                                                 headers,
+                                                 header_count,
+                                                 keep_alive,
+                                                 body_is_fallback_reason_phrase,
+                                                 suppress_default_content_type,
+                                                 headers_only,
+                                                 fallback_headers_only,
+                                                 response_version);
+}
+
 inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, u16 policy_id);
 [[nodiscard]] inline bool materialize_request_target_transform(Connection& conn,
                                                                const RouteConfig& config);
@@ -4146,6 +4291,14 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                        conn.req_header_end);
     conn.throttle_down_bps = route ? route->throttle_down_bps : 0;
     conn.throttle_tat_ns = 0;
+    conn.active_compress = route ? route->compress : RouteCompressConfig{};
+    conn.negotiated_encoding = HttpEncoding::Identity;
+    if (conn.active_compress.enabled()) {
+        const Str ae = find_h1_request_header(conn.recv_buf.data(),
+                                              static_cast<i64>(conn.req_header_end),
+                                              lit_str("Accept-Encoding"));
+        conn.negotiated_encoding = http_negotiate_encoding(ae, conn.active_compress.to_policy());
+    }
 #if RUT_ENABLE_WEBSOCKET
     // Per-request terminate config from the matched route, set for EVERY request (not just
     // the Proxy branch) so stale state from a prior keep-alive request — e.g. a terminate
@@ -5263,28 +5416,28 @@ void handle_jit_outcome(Loop* loop,
                 u32 count = 0;
                 bool suppress_type = false;
                 u32 physical_body_len = 0;
-                const bool ok =
-                    conn.jit_response_body_valid &&
-                    conn.jit_response_body.len.to(&physical_body_len) &&
-                    collect_effective_response_headers(conn,
-                                                       cfg,
-                                                       outcome.response_headers_idx,
-                                                       headers,
-                                                       kMaxHeaders,
-                                                       &count,
-                                                       &suppress_type) &&
-                    format_response_with_body_and_headers(conn,
-                                                          outcome.status_code,
-                                                          conn.jit_response_body.ptr,
-                                                          physical_body_len,
-                                                          headers,
-                                                          count,
-                                                          effective_keep_alive,
-                                                          false,
-                                                          suppress_type,
-                                                          conn.jit_response_head,
-                                                          is_head,
-                                                          ordinary_local_response_version(conn));
+                const bool ok = conn.jit_response_body_valid &&
+                                conn.jit_response_body.len.to(&physical_body_len) &&
+                                collect_effective_response_headers(conn,
+                                                                   cfg,
+                                                                   outcome.response_headers_idx,
+                                                                   headers,
+                                                                   kMaxHeaders,
+                                                                   &count,
+                                                                   &suppress_type) &&
+                                format_h1_response_with_optional_compression(
+                                    conn,
+                                    outcome.status_code,
+                                    conn.jit_response_body.ptr,
+                                    physical_body_len,
+                                    headers,
+                                    count,
+                                    effective_keep_alive,
+                                    false,
+                                    suppress_type,
+                                    conn.jit_response_head,
+                                    is_head,
+                                    ordinary_local_response_version(conn));
                 if (!ok) {
                     conn.resp_status = 500;
                     conn.keep_alive = false;
@@ -5376,30 +5529,36 @@ void handle_jit_outcome(Loop* loop,
                         body_len = 0;
                     body_is_fallback = true;
                 }
-                response_formatted =
-                    format_response_with_body_and_headers(conn,
-                                                          outcome.status_code,
-                                                          body_data,
-                                                          body_len,
-                                                          kvs,
-                                                          header_count,
-                                                          effective_keep_alive,
-                                                          body_is_fallback,
-                                                          suppress_default_content_type,
-                                                          segmented_body || is_head,
-                                                          is_head,
-                                                          ordinary_local_response_version(conn));
+                response_formatted = format_h1_response_with_optional_compression(
+                    conn,
+                    outcome.status_code,
+                    body_data,
+                    body_len,
+                    kvs,
+                    header_count,
+                    effective_keep_alive,
+                    body_is_fallback,
+                    suppress_default_content_type,
+                    segmented_body || is_head,
+                    is_head,
+                    ordinary_local_response_version(conn));
             } else if (has_body) {
                 const auto& body =
                     cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
                                          1];
-                format_response_with_body(conn,
-                                          outcome.status_code,
-                                          body.data,
-                                          body.len,
-                                          effective_keep_alive,
-                                          segmented_body || is_head,
-                                          ordinary_local_response_version(conn));
+                response_formatted = format_h1_response_with_optional_compression(
+                    conn,
+                    outcome.status_code,
+                    body.data,
+                    body.len,
+                    nullptr,
+                    0,
+                    effective_keep_alive,
+                    false,
+                    false,
+                    segmented_body || is_head,
+                    is_head,
+                    ordinary_local_response_version(conn));
             } else {
                 format_static_response(conn,
                                        outcome.status_code,

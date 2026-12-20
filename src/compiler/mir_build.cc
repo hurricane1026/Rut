@@ -2099,6 +2099,7 @@ struct BlockPlan {
         fn.throttle_down_bps = source_route.throttle_down_bps;
         fn.request_body_limit = source_route.request_body_limit;
         fn.http_cache_ttl = source_route.http_cache_ttl;
+        fn.compress = source_route.compress;
         fn.is_ws_callback = source_route.is_ws_callback;
         fn.ws_callback_phase = source_route.ws_callback_phase;
         fn.is_timer = source_route.is_timer;

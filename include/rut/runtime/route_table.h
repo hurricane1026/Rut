@@ -25,6 +25,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/http_cache.h"
+#include "rut/runtime/http_compress.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/rate_limit_key.h"
 #include "rut/runtime/route_art.h"
@@ -223,6 +224,7 @@ struct RouteEntry {
     u32 throttle_down_bps = 0;
     NativeRouteSize request_body_limit = 0;
     u32 http_cache_ttl = 0;
+    RouteCompressConfig compress{};
     // WebSocket TERMINATE mode (Proxy or guarded JIT routes). When `ws_terminate` is set, a 101
     // upgrade enters frame-inspection mode instead of the raw passthrough tunnel: each
     // reassembled message is handed to `ws_frame_handler` (forward/drop/close), bounded by
@@ -1593,6 +1595,7 @@ public:
 
     // Attach bounded public GET caching (seconds, 0 disables).
     bool set_route_http_cache(u32 idx, u32 ttl);
+    bool set_route_compress(u32 idx, RouteCompressConfig compress);
     // Attach a per-route client-send byte rate (bytes/sec, 0 disables). Set by
     // the @throttle decorator via register_jit_routes. Returns false on a bad
     // index.

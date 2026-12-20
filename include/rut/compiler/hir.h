@@ -1690,6 +1690,7 @@ struct HirRoute {
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
     u32 http_cache_ttl = 0;
+    RouteCompressConfig compress{};
     // WebSocket terminate mode: `control.direct_term` is the ordinary HTTP
     // Direct ForwardUpstream to the configured WebSocket backend; `ws_handler`
     // separately carries the post-101 message verdict handler.
@@ -1735,6 +1736,7 @@ struct HirRoute {
           throttle_down_bps(other.throttle_down_bps),
           request_body_limit(other.request_body_limit),
           http_cache_ttl(other.http_cache_ttl),
+          compress(other.compress),
           is_ws_terminate(other.is_ws_terminate),
           is_ws_callback(other.is_ws_callback),
           ws_callback_phase(other.ws_callback_phase),
@@ -1770,6 +1772,7 @@ struct HirRoute {
         throttle_down_bps = other.throttle_down_bps;
         request_body_limit = other.request_body_limit;
         http_cache_ttl = other.http_cache_ttl;
+        compress = other.compress;
         is_ws_terminate = other.is_ws_terminate;
         is_ws_callback = other.is_ws_callback;
         ws_callback_phase = other.ws_callback_phase;
@@ -1805,6 +1808,7 @@ struct HirRoute {
           throttle_down_bps(other.throttle_down_bps),
           request_body_limit(other.request_body_limit),
           http_cache_ttl(other.http_cache_ttl),
+          compress(other.compress),
           is_ws_terminate(other.is_ws_terminate),
           is_ws_callback(other.is_ws_callback),
           ws_callback_phase(other.ws_callback_phase),
@@ -1840,6 +1844,7 @@ struct HirRoute {
         throttle_down_bps = other.throttle_down_bps;
         request_body_limit = other.request_body_limit;
         http_cache_ttl = other.http_cache_ttl;
+        compress = other.compress;
         is_ws_terminate = other.is_ws_terminate;
         is_ws_callback = other.is_ws_callback;
         ws_callback_phase = other.ws_callback_phase;

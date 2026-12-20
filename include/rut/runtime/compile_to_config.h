@@ -388,6 +388,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             }
             route.request_body_limit = fn.request_body_limit;
             if (!target.set_route_http_cache(route_index, fn.http_cache_ttl)) return false;
+            if (!target.set_route_compress(route_index, fn.compress)) return false;
             if (fn.throttle_down_bps > 0 &&
                 !target.set_route_throttle(route_index, fn.throttle_down_bps))
                 return false;

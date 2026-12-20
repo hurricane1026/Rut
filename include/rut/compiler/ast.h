@@ -16,6 +16,7 @@
 #include "rut/common/upstream_tls.h"
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/integer_type.h"
+#include "rut/runtime/http_compress.h"
 
 namespace rut {
 
@@ -644,6 +645,7 @@ struct AstDecorator {
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
     u32 http_cache_ttl = 0;
+    RouteCompressConfig compress{};
 };
 
 enum class AstChainStepKind : u8 {

@@ -6307,6 +6307,109 @@ struct Parser {
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, kDetail);
             return deco;
         }
+        if (deco.name.eq(lit_str("compress"))) {
+            constexpr Str kDetail = lit_str(
+                "@compress accepts optional minSize, gzip, br, zstd, deflate, and level arguments");
+            RouteCompressConfig cfg{};
+            cfg.enabled_mask = RouteCompressConfig::kDefaultMask;
+            if (cur().type == TokenType::LParen) {
+                advance();
+                bool seen_min_size = false;
+                bool seen_gzip = false;
+                bool seen_br = false;
+                bool seen_zstd = false;
+                bool seen_deflate = false;
+                bool seen_level = false;
+                while (cur().type != TokenType::RParen) {
+                    auto label = expect(TokenType::Ident);
+                    if (!label || !expect(TokenType::Colon))
+                        return frontend_error(FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                    const Str key = label.value()->text;
+                    if (key.eq(lit_str("minSize"))) {
+                        if (seen_min_size)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        seen_min_size = true;
+                        auto num = expect(TokenType::IntLit);
+                        if (!num) return core::make_unexpected(num.error());
+                        auto parsed_res =
+                            parse_integer_literal<RouteCompressConfig::kMaxMinLength>(*num.value());
+                        if (!parsed_res) return core::make_unexpected(parsed_res.error());
+                        cfg.min_length = parsed_res.value().template to<u32>();
+                    } else if (key.eq(lit_str("level"))) {
+                        if (seen_level)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        seen_level = true;
+                        auto num = expect(TokenType::IntLit);
+                        if (!num) return core::make_unexpected(num.error());
+                        auto parsed_res = parse_integer_literal<9>(*num.value());
+                        if (!parsed_res) return core::make_unexpected(parsed_res.error());
+                        const i64 parsed = parsed_res.value().template to<i64>();
+                        if (parsed < 1)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        cfg.gzip_level = static_cast<u8>(parsed);
+                        cfg.brotli_quality = static_cast<u8>(parsed);
+                        cfg.zstd_level = static_cast<u8>(parsed > 5 ? 5 : parsed);
+                    } else {
+                        u8 bit = 0;
+                        bool* seen = nullptr;
+                        if (key.eq(lit_str("gzip"))) {
+                            bit = RouteCompressConfig::kGzip;
+                            seen = &seen_gzip;
+                        } else if (key.eq(lit_str("br"))) {
+                            bit = RouteCompressConfig::kBrotli;
+                            seen = &seen_br;
+                        } else if (key.eq(lit_str("zstd"))) {
+                            bit = RouteCompressConfig::kZstd;
+                            seen = &seen_zstd;
+                        } else if (key.eq(lit_str("deflate"))) {
+                            bit = RouteCompressConfig::kDeflate;
+                            seen = &seen_deflate;
+                        } else {
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        }
+                        if (*seen)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        *seen = true;
+                        bool flag = false;
+                        if (cur().type == TokenType::KwTrue) {
+                            flag = true;
+                            advance();
+                        } else if (cur().type == TokenType::KwFalse) {
+                            flag = false;
+                            advance();
+                        } else {
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                        }
+                        if (flag)
+                            cfg.enabled_mask = static_cast<u8>(cfg.enabled_mask | bit);
+                        else
+                            cfg.enabled_mask = static_cast<u8>(cfg.enabled_mask & ~bit);
+                    }
+                    if (cur().type == TokenType::Comma) {
+                        advance();
+                        if (cur().type == TokenType::RParen)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, deco.span, kDetail);
+                    } else if (cur().type != TokenType::RParen) {
+                        return frontend_error(FrontendError::UnexpectedToken, deco.span, kDetail);
+                    }
+                }
+                if (!expect(TokenType::RParen))
+                    return frontend_error(FrontendError::UnexpectedToken, deco.span, kDetail);
+            }
+            if (!cfg.enabled() || !cfg.valid())
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      deco.span,
+                                      lit_str("@compress requires at least one enabled encoding"));
+            deco.compress = cfg;
+            return deco;
+        }
         if (deco.name.eq({"rateLimit", 9})) {
             // @rateLimit(limit: <IntLit>, window: <DurLit>)
             if (!expect(TokenType::LParen))

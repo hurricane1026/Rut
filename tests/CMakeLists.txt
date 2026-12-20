@@ -1558,7 +1558,7 @@ set_tests_properties(test_ws_deflate PROPERTIES LABELS "unit;network")
 
 find_library(RUT_TEST_HTTP_ZSTD_LIB NAMES zstd REQUIRED)
 add_executable(test_http_compress test_http_compress.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
-target_link_libraries(test_http_compress rut_runtime rut_ws_zlib rut_brotli_dec_test ${RUT_TEST_HTTP_ZSTD_LIB})
+target_link_libraries(test_http_compress rut_compiler rut_runtime rut_ws_zlib rut_brotli_dec_test ${RUT_TEST_HTTP_ZSTD_LIB})
 target_include_directories(test_http_compress PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/testing

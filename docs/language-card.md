@@ -3333,6 +3333,30 @@ route GET "/assets" {
 Handlers, guards and rate limits run before lookup. Only forwarded responses
 are cached; local `return` responses are not cached.
 
+## HTTP response compression (implemented)
+
+```rut
+@compress
+route GET "/api/data" {
+    return response(200, body: payload, headers: {"Content-Type": "application/json"})
+}
+
+@compress(minSize: 512, gzip: true, br: true, zstd: true, deflate: false, level: 4)
+route GET "/api/custom" {
+    return response(200, body: payload, headers: {"Content-Type": "application/json"})
+}
+```
+
+`@compress` is a built-in route decorator (no new keyword) enabling RFC 9110
+`Accept-Encoding` negotiation (`zstd > br > gzip > deflate` tie-break) and
+response compression on local HTTP/1.1 and HTTP/2 responses. Optional named
+arguments: `minSize` (`0..16777216`, default `1024`), `gzip` (default `true`),
+`br` (default `true`), `zstd` (default `true`), `deflate` (default `false`),
+and `level` (`1..9`). At least one encoding must be enabled. Compressed
+responses automatically emit `Content-Encoding`, add `Vary: Accept-Encoding`
+when absent, weaken strong `ETag` values to `W/"..."`, and fall back to the
+uncompressed body if compression is not smaller.
+
 This is a bounded, per-shard, in-memory cache for public anonymous content.
 Requests with `Authorization`, `Proxy-Authorization`, `X-API-Key`, cookies,
 bodies, range/conditional headers, or `no-cache`/`no-store` bypass it. Use it

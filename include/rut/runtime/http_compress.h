@@ -23,6 +23,48 @@ struct HttpCompressPolicy {
     i32 gzip_level = 6;      // [1, 9]
 };
 
+// Compact 8-byte POD per-route compression configuration lowered from @compress.
+struct RouteCompressConfig {
+    static constexpr u8 kGzip = 1u << 0;
+    static constexpr u8 kBrotli = 1u << 1;
+    static constexpr u8 kZstd = 1u << 2;
+    static constexpr u8 kDeflate = 1u << 3;
+    static constexpr u8 kAllMask = kGzip | kBrotli | kZstd | kDeflate;
+    static constexpr u8 kDefaultMask = kGzip | kBrotli | kZstd;
+    static constexpr u32 kMaxMinLength = 16u * 1024u * 1024u;
+
+    u8 enabled_mask = 0;
+    u8 gzip_level = 6;
+    u8 brotli_quality = 4;
+    u8 zstd_level = 3;
+    u32 min_length = 1024;
+
+    [[nodiscard]] constexpr bool enabled() const noexcept { return enabled_mask != 0; }
+
+    [[nodiscard]] constexpr bool valid() const noexcept {
+        if (enabled_mask == 0) return true;
+        if ((enabled_mask & ~kAllMask) != 0) return false;
+        if (gzip_level < 1 || gzip_level > 9) return false;
+        if (brotli_quality > 11) return false;
+        if (zstd_level < 1 || zstd_level > 5) return false;
+        if (min_length > kMaxMinLength) return false;
+        return true;
+    }
+
+    [[nodiscard]] constexpr HttpCompressPolicy to_policy() const noexcept {
+        HttpCompressPolicy p{};
+        p.enable_gzip = (enabled_mask & kGzip) != 0;
+        p.enable_brotli = (enabled_mask & kBrotli) != 0;
+        p.enable_zstd = (enabled_mask & kZstd) != 0;
+        p.enable_deflate = (enabled_mask & kDeflate) != 0;
+        p.min_length = static_cast<i64>(min_length);
+        p.gzip_level = static_cast<i32>(gzip_level);
+        p.brotli_quality = static_cast<i32>(brotli_quality);
+        p.zstd_level = static_cast<i32>(zstd_level);
+        return p;
+    }
+};
+
 struct HttpResponseCompressMeta {
     i32 status_code = 200;
     bool is_head_request = false;
