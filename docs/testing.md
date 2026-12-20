@@ -528,6 +528,19 @@ The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../libs/safecpp/clang/fixtures/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.
 
+Rut marks leases, replaceable storage and pooled objects with `RUT_LEASE`,
+`RUT_SLOT` and `RUT_POOLED_OBJECT`. These map to the
+[safecpp resource annotations](../libs/safecpp/README.md#resource-lifetimes).
+The standalone tests exercise custom view and invalidation operations without
+Rut headers. The gate still recognizes the existing Rut names.
+
+In the Rut audit, the lease, slot and pooled object analysis runs on
+function definitions in `src/runtime/` and `include/rut/runtime/`. It skips
+dependent contexts and the trusted implementations listed in
+`is_cfg_tcb_record` in the [plugin](../libs/safecpp/clang/safecpp_plugin.cc).
+The file coverage report counts inputs compiled with the plugins. Individual
+checks have their own scope.
+
 The CFG gate follows direct calls through visible forwarding helpers. It
 maps pointer and reference parameters back to the caller, including reordered
 arguments and nested forwarders. It recognizes a single call, a returned call,

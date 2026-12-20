@@ -116,7 +116,7 @@ static_assert(generation_contract(),
 // Linear stack handle owning one object allocated from a generational SlabPool.
 // Enforced at compile time by Clang -Werror=consumed.
 template <typename T, typename Pool>
-class RUT_CONSUMABLE(unknown) SlabLease {
+class RUT_LEASE RUT_CONSUMABLE(unknown) SlabLease {
     struct Raw {
         PoolHandle<T> handle;
         T* ptr;
@@ -206,7 +206,7 @@ public:
 // Trivially constructible/destructible generational handle slot for SlabPool /
 // mmap-backed structs. Stores only an opaque PoolHandle<T> (no raw pointer).
 template <typename T>
-struct SlabSlot {
+struct RUT_SLOT SlabSlot {
     PoolHandle<T> slot_handle;
 
     [[nodiscard]] bool empty() const { return !slot_handle.valid(); }

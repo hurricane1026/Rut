@@ -81,6 +81,52 @@ checks escapes independently. The annotations generate no ownership or
 cleanup code. The class still implements storage management and its copy
 and move policy.
 
+## Resource lifetimes
+
+Use the annotations in `safecpp/linear_type.h` to describe which resource
+owns a view and which operation ends its lifetime.
+
+```cpp
+struct SAFECPP_LEASE Ticket {
+    SAFECPP_VIEW const char* inspect() const;
+    SAFECPP_INVALIDATES void yield();
+};
+
+struct SAFECPP_SLOT Cell {
+    SAFECPP_VIEW const char* inspect() const;
+};
+void replace(Cell& cell SAFECPP_INVALIDATES);
+
+struct SAFECPP_POOLED_OBJECT Session {};
+void retire(Session& peer, Session& target SAFECPP_INVALIDATES);
+```
+
+The CFG plugin tracks pointer and reference aliases returned by a
+`SAFECPP_VIEW` member of a lease or slot. An invalidating operation makes
+existing aliases stale. Passing a lease by value or rvalue reference also
+consumes it. A slot can provide a fresh view after replacement.
+
+Mark an invalidating member with `SAFECPP_INVALIDATES` to select its receiver,
+or put the annotation on the affected parameter. For pooled objects the
+checker also diagnoses subsequent use of the object itself. In the example,
+`retire` invalidates `target` and leaves a distinct `peer` live.
+
+After building the plugin, run the [resource tests](clang/fixtures/uaf_resource_cases.cc)
+with the matching Clang compiler from the repository root.
+
+```bash
+clang++ -std=c++23 -fsyntax-only -Ilibs/safecpp/include \
+  -Xclang -load -Xclang /tmp/build-safecpp/safecpp_plugin.so \
+  -Xclang -add-plugin -Xclang safecpp-uaf-cfg-gate -Xclang -verify \
+  libs/safecpp/clang/fixtures/uaf_resource_cases.cc
+```
+
+The standalone plugin emits warnings. The fixture uses `-verify` to check
+both missing and unexpected diagnostics. Analysis follows direct calls and
+simple visible forwarding functions within a translation unit. Existing
+Rut names and Clang typestate annotations remain supported. The attributes
+do not manage resources at runtime and expand to nothing outside Clang.
+
 ## Standalone Build & Test
 
 ```bash
@@ -89,6 +135,6 @@ cmake --build /tmp/build-safecpp
 ctest --test-dir /tmp/build-safecpp --output-on-failure
 ```
 
-To build the plugin and run its parameter contract tests, add
+To build the plugin and run its parameter and resource contract tests, add
 `-DSAFECPP_BUILD_CLANG_PLUGIN=ON` to the configure command. Use a Clang
 compiler matching the LLVM and Clang development packages.

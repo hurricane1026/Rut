@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "rut/common/types.h"
 #include "rut/runtime/grpc_proxy_state.h"
 #include "rut/runtime/hpack.h"
@@ -102,7 +103,7 @@ struct H2RouteParam {
     i64 value_len;
 };
 
-struct Http2Conn {
+struct RUT_POOLED_OBJECT Http2Conn {
     static constexpr u32 kMaxStreams = 64;
     static constexpr u32 kHeaderBlockCap = 16384;    // assembled HPACK fragments
     static constexpr u32 kHeaderScratchCap = 16384;  // decoded name/value bytes

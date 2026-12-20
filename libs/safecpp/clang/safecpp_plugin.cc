@@ -5198,11 +5198,31 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                name == "rut::PinnedConfigSlot";
     }
 
+    static bool annotated(const Decl* decl, llvm::StringRef tag) {
+        if (!decl || !decl->hasAttrs()) return false;
+        for (const auto* attr : decl->specific_attrs<AnnotateAttr>()) {
+            if (attr->getAnnotation() == tag) return true;
+        }
+        return false;
+    }
+
+    static bool annotated_record(const CXXRecordDecl* record, llvm::StringRef tag) {
+        if (const auto* definition = record->getDefinition()) record = definition;
+        if (annotated(record, tag)) return true;
+        // Explicit specializations need not inherit the primary template's attributes.
+        const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(record);
+        if (!spec) return false;
+        const auto* primary = spec->getSpecializedTemplate()->getTemplatedDecl();
+        if (const auto* definition = primary->getDefinition()) primary = definition;
+        return annotated(primary, tag);
+    }
+
     static bool is_tracked_lease_type(QualType type) {
         if (type.isNull()) return false;
         type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
         const auto* record = type->getAsCXXRecordDecl();
         if (!record) return false;
+        if (annotated_record(record, "safecpp.lease")) return true;
         const std::string name = record->getQualifiedNameAsString();
         return name == "rut::SliceLease" || name == "rut::SlabLease" || name == "rut::EpochLease";
     }
@@ -5214,6 +5234,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
         const auto* record = type->getAsCXXRecordDecl();
         if (!record) return false;
+        if (annotated_record(record, "safecpp.lease") || annotated_record(record, "safecpp.slot"))
+            return true;
         const std::string name = record->getQualifiedNameAsString();
         return name == "rut::SliceLease" || name == "rut::SliceSlot" ||
                name == "rut::ReceiveSlice" || name == "rut::SliceSlot::Link" ||
@@ -5228,6 +5250,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             type = ptr->getPointeeType().getCanonicalType().getUnqualifiedType();
         const auto* record = type->getAsCXXRecordDecl();
         if (!record) return false;
+        if (annotated_record(record, "safecpp.pooled_object")) return true;
         const std::string name = record->getQualifiedNameAsString();
         return name == "rut::Connection" || name == "rut::ConnectionBase" ||
                name == "rut::Http2Conn";
@@ -5318,7 +5341,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return (arg0 && is_tracked_owner_type(arg0->getType())) ? arg0 : nullptr;
     }
 
-    static bool is_alias_getter_method(llvm::StringRef name) {
+    static bool is_alias_getter_method(const CXXMethodDecl* method) {
+        if (annotated(method, "safecpp.view")) return true;
+        if (!method || !method->getIdentifier()) return false;
+        const auto name = method->getName();
         return name == "data" || name == "as" || name == "get" || name == "resolve" ||
                name == "config_ptr" || name == "config";
     }
@@ -5332,9 +5358,18 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                name == "unpin" || name == "set_borrowed";
     }
 
-    static bool is_conn_destroy_method(llvm::StringRef name) {
-        return name == "free_conn" || name == "free_conn_impl" || name == "close_conn" ||
-               name == "close_conn_if_live" || name == "close_conn_after_complete_response";
+    static bool uses_implicit_close_target(const FunctionDecl* callee) {
+        if (!callee || !callee->getIdentifier()) return false;
+        const auto name = callee->getName();
+        if (name != "free_conn" && name != "free_conn_impl" && name != "close_conn" &&
+            name != "close_conn_if_live" && name != "close_conn_after_complete_response")
+            return false;
+        // Only infer the first pooled argument when the contract leaves the target implicit.
+        for (const auto* param : callee->parameters()) {
+            if (annotated(param, "safecpp.invalidates") && is_tracked_conn_type(param->getType()))
+                return false;
+        }
+        return true;
     }
 
     bool path_has_prefix(llvm::StringRef path, llvm::StringRef sub) const {
@@ -5789,7 +5824,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
         if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
             const auto* method = mcall->getMethodDecl();
-            if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
+            if (is_alias_getter_method(method)) {
                 const Expr* obj = mcall->getImplicitObjectArgument();
                 if (obj && is_tracked_owner_type(obj->getType())) {
                     return owner_keys_with_enclosing(
@@ -5925,7 +5960,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
         if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
             const auto* method = mcall->getMethodDecl();
-            if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
+            if (is_alias_getter_method(method)) {
                 const Expr* obj = mcall->getImplicitObjectArgument();
                 if (obj && is_tracked_owner_type(obj->getType())) {
                     return derive_owner_conn_keys(obj, state);
@@ -6183,7 +6218,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
         if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
             const auto* method = mcall->getMethodDecl();
-            if (method && method->getIdentifier() && is_alias_getter_method(method->getName())) {
+            if (is_alias_getter_method(method)) {
                 const Expr* obj = mcall->getImplicitObjectArgument();
                 if (obj && is_tracked_owner_type(obj->getType())) {
                     DeadFlags out =
@@ -6366,11 +6401,21 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (const auto* set = method->getAttr<SetTypestateAttr>()) {
             if (set->getNewState() == SetTypestateAttr::Consumed) return true;
         }
-        return method->getIdentifier() && is_invalidation_method(method->getName());
+        return annotated(method, "safecpp.invalidates") ||
+               (method->getIdentifier() && is_invalidation_method(method->getName()));
     }
 
-    static bool is_consuming_lease_param(const ParmVarDecl* param) {
+    static bool invalidates_receiver(const CXXMemberCallExpr* call) {
+        const auto* obj = call->getImplicitObjectArgument();
+        if (!obj) return false;
+        const auto* method = call->getMethodDecl();
+        if (is_tracked_owner_type(obj->getType())) return is_consuming_method(method);
+        return annotated(method, "safecpp.invalidates") && is_tracked_conn_type(obj->getType());
+    }
+
+    static bool is_consuming_param(const ParmVarDecl* param) {
         if (!param) return false;
+        if (annotated(param, "safecpp.invalidates")) return true;
         if (const auto* ret = param->getAttr<ReturnTypestateAttr>()) {
             if (ret->getState() == ReturnTypestateAttr::Consumed) return true;
         }
@@ -6545,12 +6590,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         };
         auto record_receiver = [&](const Expr* expr) {
             const auto* member = dyn_cast_or_null<CXXMemberCallExpr>(strip_wrappers(expr));
-            if (!member || !is_consuming_method(member->getMethodDecl())) return;
-            const auto* obj = member->getImplicitObjectArgument();
-            if (obj && is_tracked_owner_type(obj->getType())) record(obj);
+            if (member && invalidates_receiver(member)) record(member->getImplicitObjectArgument());
         };
         record_receiver(call);
-        const bool closes = target->getIdentifier() && is_conn_destroy_method(target->getName());
+        const bool closes = uses_implicit_close_target(target);
         bool forwarded = false;
         for (unsigned i = 0; i < target->getNumParams() && i + offset < call->getNumArgs(); ++i) {
             const auto* arg = call->getArg(i + offset);
@@ -6560,8 +6603,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 record(arg);
                 break;
             }
-            if (is_consuming_lease_param(target->getParamDecl(i)))
-                record(unwrap_consuming_arg(arg));
+            if (is_consuming_param(target->getParamDecl(i))) record(unwrap_consuming_arg(arg));
             if (is_tracked_conn_type(arg->getType()) || is_tracked_owner_type(arg->getType()))
                 forwarded = true;
         }
@@ -6591,10 +6633,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
         const unsigned num_params = callee->getNumParams();
         for (unsigned i = 0; i < num_params && (i + arg_offset) < args.size(); ++i) {
-            if (!is_consuming_lease_param(callee->getParamDecl(i))) continue;
+            const auto* param = callee->getParamDecl(i);
+            if (!is_consuming_param(param)) continue;
             const Expr* raw_arg = unwrap_consuming_arg(args[i + arg_offset]);
             if (raw_arg && is_tracked_owner_type(raw_arg->getType())) {
                 invalidate_owners(extract_owner_keys(raw_arg, state), state, origin);
+            } else if (raw_arg && annotated(param, "safecpp.invalidates") &&
+                       is_tracked_conn_type(raw_arg->getType())) {
+                invalidate_conns_from_expr(raw_arg, state);
             }
         }
     }
@@ -6904,9 +6950,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     void invalidate_conn_destroy_call(const FunctionDecl* callee,
                                       llvm::ArrayRef<const Expr*> args,
                                       CfgState& state) {
-        if (!callee || !callee->getIdentifier() || !is_conn_destroy_method(callee->getName())) {
-            return;
-        }
+        if (!uses_implicit_close_target(callee)) return;
         for (const Expr* arg : args) {
             if (arg && is_tracked_conn_type(arg->getType())) {
                 invalidate_conns_from_expr(arg, state);
@@ -7112,8 +7156,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             const auto* method = mcall->getMethodDecl();
             if (method) {
                 const llvm::ArrayRef<const Expr*> args(mcall->getArgs(), mcall->getNumArgs());
-                if (obj && is_tracked_owner_type(obj->getType()) && is_consuming_method(method)) {
-                    invalidate_owners(extract_owner_keys(obj, state), state, mcall);
+                if (invalidates_receiver(mcall)) {
+                    if (is_tracked_conn_type(obj->getType()))
+                        invalidate_conns_from_expr(obj, state);
+                    else
+                        invalidate_owners(extract_owner_keys(obj, state), state, mcall);
                 } else {
                     invalidate_conn_destroy_call(method, args, state);
                 }
@@ -7310,22 +7357,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // Borrow guards only count live guards. Enforce the storage boundary in
     // every translation unit, including JIT, loaders and test code, independently
     // of the runtime-only lease CFG analysis.
-    static bool annotated_borrow_guard(const CXXRecordDecl* record) {
-        if (const auto* definition = record->getDefinition()) record = definition;
-        for (const auto* attr : record->specific_attrs<AnnotateAttr>()) {
-            if (attr->getAnnotation() == "safecpp.borrow_guard") return true;
-        }
-        return false;
-    }
-
     static bool is_borrow_guard(const CXXRecordDecl* record) {
         if (!record) return false;
-        if (annotated_borrow_guard(record)) return true;
-        // Explicit specializations need not inherit the primary template's attributes.
-        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(record)) {
-            if (annotated_borrow_guard(spec->getSpecializedTemplate()->getTemplatedDecl()))
-                return true;
-        }
+        if (annotated_record(record, "safecpp.borrow_guard")) return true;
         // Keep checking Rut headers predating the annotation.
         return record->getIdentifier() && record->getName() == "Borrow" &&
                (record->getQualifiedNameAsString() == "rut::Borrow" ||

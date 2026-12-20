@@ -49,7 +49,7 @@ inline void advance_shard_epoch(ShardEpoch* epoch) {
 //     epoch_leave) or transfer ownership into a `PinnedConfigSlot`.
 //   - Reading after release, double-releasing, or leaking an epoch pin on any
 //     branch is a compile error.
-class RUT_CONSUMABLE(unknown) EpochLease {
+class RUT_LEASE RUT_CONSUMABLE(unknown) EpochLease {
     struct Raw {
         ShardEpoch* epoch_slot;
         const RouteConfig* route_config;
@@ -127,7 +127,7 @@ public:
 // Keeps the RouteConfig pointer and its ShardEpoch leave responsibility bound
 // together in one atomic unit: a slot cannot hold a config pointer without
 // owning its matching leave, and `release()` is strictly idempotent.
-struct PinnedConfigSlot {
+struct RUT_SLOT PinnedConfigSlot {
     ShardEpoch* epoch_slot;
     const RouteConfig* route_config;
 

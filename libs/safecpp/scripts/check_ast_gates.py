@@ -1134,6 +1134,9 @@ def main():
                     str(args.plugin.resolve()), *uaf_cfg_verify_check, '-Xclang', '-verify',
                     *ISYSTEM_FLAGS, '-std=c++23',
                     FIXTURES_DIR / 'uaf_cfg_gate_cases.cc'], check=True)
+    verify_fixture([args.clang, *load_plugin, '-Xclang', '-add-plugin', '-Xclang',
+                    'safecpp-uaf-cfg-gate', '-Xclang', '-verify', '-std=c++23',
+                    '-I', SAFECPP_INCLUDE, FIXTURES_DIR / 'uaf_resource_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *cast_check, '-Xclang', '-verify',

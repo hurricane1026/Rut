@@ -30,6 +30,12 @@
 #define SAFECPP_EXCLUSIVE_GUARD __attribute__((scoped_lockable))
 #define SAFECPP_EXCLUSIVE_BEGIN(owner) __attribute__((acquire_capability(owner)))
 #define SAFECPP_EXCLUSIVE_END __attribute__((release_capability()))
+// Resource roles and operations for the CFG lifetime analysis.
+#define SAFECPP_LEASE [[clang::annotate("safecpp.lease")]]
+#define SAFECPP_SLOT [[clang::annotate("safecpp.slot")]]
+#define SAFECPP_POOLED_OBJECT [[clang::annotate("safecpp.pooled_object")]]
+#define SAFECPP_VIEW [[clang::annotate("safecpp.view")]]
+#define SAFECPP_INVALIDATES [[clang::annotate("safecpp.invalidates")]]
 #else
 #define SAFECPP_CONSUMABLE(state)
 #define SAFECPP_RETURN_TYPESTATE(state)
@@ -59,6 +65,11 @@
 #define SAFECPP_BORROW_BEGIN(owner)
 #define SAFECPP_BORROW_END
 #define SAFECPP_UNBORROWED(...)
+#define SAFECPP_LEASE
+#define SAFECPP_SLOT
+#define SAFECPP_POOLED_OBJECT
+#define SAFECPP_VIEW
+#define SAFECPP_INVALIDATES
 #endif
 
 // The CFG plugin recognizes the guard independently of Clang's support
