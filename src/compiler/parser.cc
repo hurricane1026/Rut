@@ -6365,19 +6365,19 @@ struct Parser {
                         if (!expect(TokenType::LBracket))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
-                        u8 list_mask = 0;
+                        u64 list_mask = 0;
                         while (cur().type != TokenType::RBracket) {
                             auto item = expect_policy_case(lit_str(".gzip .br .zstd .deflate"));
                             if (!item) return core::make_unexpected(item.error());
-                            u8 bit = 0;
+                            u64 bit = 0;
                             if (item.value()->text.eq(lit_str("gzip")))
-                                bit = RouteCompressConfig::kGzip;
+                                bit = range_int{RouteCompressConfig::kGzip}.to_u64();
                             else if (item.value()->text.eq(lit_str("br")))
-                                bit = RouteCompressConfig::kBrotli;
+                                bit = range_int{RouteCompressConfig::kBrotli}.to_u64();
                             else if (item.value()->text.eq(lit_str("zstd")))
-                                bit = RouteCompressConfig::kZstd;
+                                bit = range_int{RouteCompressConfig::kZstd}.to_u64();
                             else if (item.value()->text.eq(lit_str("deflate")))
-                                bit = RouteCompressConfig::kDeflate;
+                                bit = range_int{RouteCompressConfig::kDeflate}.to_u64();
                             if (bit == 0 || (list_mask & bit) != 0)
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax, deco.span, kDetail);
@@ -6392,10 +6392,12 @@ struct Parser {
                                     FrontendError::UnexpectedToken, deco.span, kDetail);
                             }
                         }
-                        if (!expect(TokenType::RBracket) || list_mask == 0)
+                        range_int<0, 256> narrowed_mask;
+                        if (!expect(TokenType::RBracket) || list_mask == 0 ||
+                            !narrowed_mask.try_set(list_mask))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
-                        cfg.enabled_mask = list_mask;
+                        cfg.enabled_mask = narrowed_mask.to<u8>();
                     } else if (key.eq(lit_str("minSize"))) {
                         if (seen_min_size)
                             return frontend_error(
