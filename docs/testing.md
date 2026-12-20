@@ -107,6 +107,22 @@ Missing, duplicate or unknown records and mismatched input paths fail the
 audit. Each compile variant must pass independently. Rebuild the plugin when
 updating the driver, since older binaries cannot emit these records.
 
+For each runtime definition selected by the CFG visitor, Clang must build
+a nonempty control-flow graph with at most 4096 basic blocks. The dataflow
+worklist must drain within `16 * block_count + 64` steps, and every
+reachable block must have an entry state. These rules also apply to selected
+lambda call operators and their template specializations. An incomplete
+analysis stops the audit with the function location and reason. The visitor
+withholds its completion record. This diagnostic reports a coverage failure
+and makes no claim that the function contains a use-after-free.
+
+Run the [CFG gate tests](../libs/safecpp/scripts/test_uaf_cfg_gate.py) with
+the same Clang version used to build the plugin.
+
+```bash
+python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-23
+```
+
 The report lists `seen` and `missing` files and separates `runtime_files`
 from `other_files`. All listed compilations load the four plugins and C++
 commands enforce Clang's consumed, thread-safety and return-stack-address

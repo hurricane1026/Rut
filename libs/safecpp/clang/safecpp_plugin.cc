@@ -7157,28 +7157,39 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
     }
 
-    void analyze_function(const FunctionDecl* fn) {
+    bool analyze_function(const FunctionDecl* fn) {
         if (!fn || !fn->doesThisDeclarationHaveABody() || fn->isDependentContext() ||
             decl_in_cfg_tcb(fn))
-            return;
-        if (!analyzed_functions.insert(fn).second) return;
+            return true;
+        if (!analyzed_functions.insert(fn).second) return true;
         const auto& source = context.getSourceManager();
         const SourceLocation loc = source.getExpansionLoc(fn->getLocation());
-        if (!is_runtime_location(loc)) return;
+        if (!is_runtime_location(loc)) return true;
+        // Once a definition is in scope, the visitor may only report completion
+        // after its dataflow analysis has reached a fixed point.
+        auto incomplete = [&](llvm::StringRef reason) {
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Error,
+                                                        "incomplete UAF CFG analysis for %0: %1");
+            diagnostics.Report(loc, id) << fn << reason;
+            return false;
+        };
         Stmt* body = fn->getBody();
-        if (!body) return;
+        if (!body) return incomplete("missing function body");
 
         llvm::DenseSet<const Stmt*> unevaluated_stmts;
-        UnevaluatedStmtCollector(unevaluated_stmts).TraverseStmt(body);
+        if (!UnevaluatedStmtCollector(unevaluated_stmts).TraverseStmt(body))
+            return incomplete("statement traversal failed");
 
         CFG::BuildOptions opts;
         opts.AddImplicitDtors = false;
         opts.AddTemporaryDtors = false;
         const std::unique_ptr<CFG> cfg = CFG::buildCFG(fn, body, &context, opts);
-        if (!cfg) return;
+        if (!cfg) return incomplete("CFG construction failed");
 
         const unsigned num_blocks = cfg->getNumBlockIDs();
-        if (num_blocks == 0 || num_blocks > 4096) return;
+        if (num_blocks == 0) return incomplete("empty CFG");
+        if (num_blocks > 4096) return incomplete("CFG exceeds 4096 blocks");
 
         // Compute reachable blocks from entry.
         llvm::BitVector reachable(num_blocks, false);
@@ -7233,7 +7244,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             worklist.pop_front();
             const unsigned bid = b->getBlockID();
             in_worklist.reset(bid);
-            if (!in_states[bid].initialized) continue;
+            if (!in_states[bid].initialized) return incomplete("missing block entry state");
 
             CfgState cur = in_states[bid];
             for (const CFGElement& elem : *b) {
@@ -7259,10 +7270,13 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             }
         }
 
+        if (!worklist.empty()) return incomplete("dataflow step limit reached");
+
         // Final diagnostic pass over converged block entry states.
         for (const CFGBlock* b : *cfg) {
-            if (!b || !reachable.test(b->getBlockID()) || !in_states[b->getBlockID()].initialized)
-                continue;
+            if (!b || !reachable.test(b->getBlockID())) continue;
+            if (!in_states[b->getBlockID()].initialized)
+                return incomplete("reachable block has no entry state");
             CfgState cur = in_states[b->getBlockID()];
             for (const CFGElement& elem : *b) {
                 if (const auto cfg_stmt = elem.getAs<CFGStmt>()) {
@@ -7278,6 +7292,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 }
             }
         }
+        return true;
     }
 
     // Borrow guards only count live guards. Enforce the storage boundary in
@@ -8004,10 +8019,7 @@ public:
         return true;
     }
 
-    bool VisitFunctionDecl(const FunctionDecl* fn) {
-        analyze_function(fn);
-        return true;
-    }
+    bool VisitFunctionDecl(const FunctionDecl* fn) { return analyze_function(fn); }
 
     bool VisitLambdaExpr(const LambdaExpr* lambda) {
         if (!lambda) return true;
@@ -8027,9 +8039,11 @@ public:
                 reject_borrow_escape(capture.getLocation());
         }
         if (const CXXMethodDecl* call_op = lambda->getCallOperator()) {
-            analyze_function(call_op);
+            if (!analyze_function(call_op)) return false;
             if (const FunctionTemplateDecl* ftd = call_op->getDescribedFunctionTemplate()) {
-                for (const FunctionDecl* spec : ftd->specializations()) analyze_function(spec);
+                for (const FunctionDecl* spec : ftd->specializations()) {
+                    if (!analyze_function(spec)) return false;
+                }
             }
         }
         return true;
