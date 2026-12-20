@@ -99,6 +99,14 @@ command. Clang include traces supply header coverage, including the
 generated header for `include/rut/native_build_id.h.in`. A new input missing
 from the platform build fails the job.
 
+For each Linux, kqueue and RE2 coverage command, the driver requires one
+completion record from each of the pointer, allocator, heap and CFG visitors.
+Each visitor reports Clang's actual main file after traversing the translation
+unit. The CFG visitor also finishes its borrow checks before reporting.
+Missing, duplicate or unknown records and mismatched input paths fail the
+audit. Each compile variant must pass independently. Rebuild the plugin when
+updating the driver, since older binaries cannot emit these records.
+
 The report lists `seen` and `missing` files and separates `runtime_files`
 from `other_files`. All listed compilations load the four plugins and C++
 commands enforce Clang's consumed, thread-safety and return-stack-address

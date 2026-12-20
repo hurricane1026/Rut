@@ -18,7 +18,39 @@ audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 
 
+GATES = ('pointer', 'allocator', 'heap', 'cfg')
+
+
+def completions(path, gates=GATES):
+    return ''.join(f'safecpp-uaf-complete: {name} {path}\n' for name in gates)
+
+
 class CoverageTests(unittest.TestCase):
+    def test_each_command_requires_all_visitors_on_the_actual_input(self):
+        source = ROOT / 'src/example file.cc'
+        verify = audit.verify_uaf_completion
+        verify(ROOT, source, completions('src/example file.cc', reversed(GATES)))
+        verify(ROOT, source, '. include/example.h\n' + completions(source))
+        for gate in GATES:
+            missing = completions(source, [name for name in GATES if name != gate])
+            for trace in (missing, missing + 'note: ' + completions(source, [gate]),
+                          completions(source) + completions(source, [gate]),
+                          missing + completions(ROOT / 'other.cc', [gate])):
+                with self.subTest(trace=trace), self.assertRaises(RuntimeError):
+                    verify(ROOT, source, trace)
+        for trace in ('', completions(source, [*GATES, 'unknown']), completions('')):
+            with self.subTest(trace=trace), self.assertRaises(RuntimeError):
+                verify(ROOT, source, trace)
+
+    def test_completion_reporting_is_opt_in_for_all_four_plugins(self):
+        self.assertNotIn('report-completion', audit.uaf_plugin_args(False))
+        flags = audit.uaf_plugin_args(True)
+        for gate in GATES:
+            plugin = f'rut-uaf-{gate}-gate'
+            self.assertEqual(flags.count(plugin), 1)
+            self.assertEqual(flags.count(f'-plugin-arg-{plugin}'), 2)
+        self.assertEqual(flags.count('report-completion'), 4)
+
     def test_new_directories_and_headers_require_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -95,7 +127,15 @@ class CoverageTests(unittest.TestCase):
             headers = ['re2/re2.h', 'util/strutil.h', 'util/utf.h']
             trace = ''.join(f'. {root}/{name}\n' for name in headers)
             result = subprocess.CompletedProcess([], 0, stderr=trace)
-            with patch.object(audit.subprocess, 'run', return_value=result) as clang, \
+            omitted = None
+
+            def compile_source(command, **kwargs):
+                source = Path(command[1])
+                markers = '' if source == omitted else completions(source)
+                return subprocess.CompletedProcess(command, result.returncode,
+                                                   stderr=result.stderr + markers)
+
+            with patch.object(audit.subprocess, 'run', side_effect=compile_source) as clang, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(audit.audit_re2(args, ['-fsyntax-only']))
                 self.assertEqual(json.loads(args.audit_re2.read_text())['missing'],
@@ -112,11 +152,15 @@ class CoverageTests(unittest.TestCase):
                 (root / 're2/new.h').unlink()
                 for flag in (*audit.BORROW_FLAGS, '-Werror=dangling'):
                     self.assertIn(flag, clang.call_args.args[0])
+                omitted = sources[1]
+                self.assertTrue(audit.audit_re2(args, []))
+                self.assertEqual(json.loads(args.audit_re2.read_text())['failed'], ['re2/runtime.cc'])
+                omitted = None
                 result.returncode = 1
                 self.assertTrue(audit.audit_re2(args, []))
                 self.assertEqual(len(json.loads(args.audit_re2.read_text())['failed']), 3)
                 result.returncode = 0
-                result.stderr = 'warning: ' + audit.UAF_CFG_MESSAGES[0]
+                result.stderr = trace + 'warning: ' + audit.UAF_CFG_MESSAGES[0] + '\n'
                 self.assertTrue(audit.audit_re2(args, []))
                 manifest.write_text(f'{root}\n{sources[0]}\n')
                 with self.assertRaisesRegex(SystemExit, 'rut_re2_runtime'):
