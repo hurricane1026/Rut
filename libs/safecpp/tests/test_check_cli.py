@@ -83,6 +83,71 @@ void acquire(SlicePool& pool) { pool.alloc(); }
         self.assertIn('allocator=1', result)
         self.assertIn('2 commands checked, 2 failed', result)
 
+    def test_incremental_invalidation(self):
+        cache = self.root / 'shared cache'
+        header = self.root / 'actual.h'
+        header.write_text('#define ENABLED 0\n')
+        (self.root / 'outer.h').write_text('#include "actual.h"\n')
+        self.source.write_text('#include "outer.h"\n#if ENABLED\nstruct Storage {void* p;};\n#endif\n')
+        options = ['--incremental', '--cache-dir', cache, self.source]
+        self.assertIn('0 cached', self.run_cli(0, *options))
+        self.assertIn('1 cached', self.run_cli(0, *options))
+        self.assertIn('0 cached', self.run_cli(0, *options, '--', '-DVARIANT'))
+        self.assertIn('0 cached', self.run_cli(0, '--checks', 'heap', *options))
+        header.write_text('#define ENABLED 1\n')
+        for _ in range(2):
+            self.assertIn('pointer=1', self.run_cli(1, *options))
+        header.unlink()
+        self.assertIn('Clang failed', self.run_cli(1, *options))
+
+    def test_cached_compiler_warnings_and_invalid_cache(self):
+        self.source.write_text('#warning ordinary compiler warning\n')
+        cache = self.root / 'cache'
+        args = ['--cache-dir', cache, '--incremental', self.source]
+        for expected in (0, 1):
+            result = self.run_cli(0, *args)
+            self.assertIn('ordinary compiler warning', result)
+            self.assertIn(f'{expected} cached', result)
+        next(cache.iterdir()).write_bytes(b'{')
+        self.assertIn('0 cached', self.run_cli(0, *args))
+
+    def test_sarif_parallel_and_serial_agree(self):
+        report = self.root / 'artifacts' / 'results.sarif'
+        other = self.root / 'other.cc'
+        other.write_text('struct Storage {void* p;};\n')
+        args = ['--sarif', report, other, self.source, '--', '-DTEST_HEAP']
+        self.run_cli(1, '-j', '2', *args)
+        parallel = report.read_bytes()
+        self.run_cli(1, '-j1', *args)
+        self.assertEqual(parallel, report.read_bytes())
+        data = json.loads(parallel)
+        self.assertEqual(data['version'], '2.1.0')
+        run = data['runs'][0]
+        self.assertEqual([r['ruleId'] for r in run['results']], ['safecpp/heap', 'safecpp/pointer'])
+        where = run['results'][0]['locations'][0]['physicalLocation']
+        self.assertEqual(where['artifactLocation']['uri'], 'check%20me.cc')
+        self.assertGreater(where['region']['startLine'], 1)
+        self.run_cli(0, '--sarif', report, self.source)
+        self.assertEqual(json.loads(report.read_text())['runs'][0]['results'], [])
+        self.run_cli(2, '-j0', self.source)
+        self.run_cli(2, '--sarif', self.source, self.source)
+
+    def test_sarif_preserves_suppressed_findings_and_errors(self):
+        report = self.root / 'results.sarif'
+        def run(*flags):
+            self.run_cli(1, '--sarif', report, self.source, '--', *flags)
+            return json.loads(report.read_text())['runs'][0]
+
+        hidden = run('-w', '-DTEST_ALLOCATOR')
+        self.assertEqual(hidden['results'][0]['ruleId'], 'safecpp/allocator')
+        borrow = run('-DTEST_BORROW')['results'][0]
+        self.assertEqual(borrow['ruleId'], 'safecpp/borrow')
+        self.assertIn('retains stack storage', borrow['message']['text'])
+        self.source.write_text('void broken(')
+        failed = run()
+        self.assertFalse(failed['invocations'][0]['executionSuccessful'])
+        self.assertEqual(failed['results'][0]['ruleId'], 'safecpp/clang')
+
     def test_rut_scope_is_explicit_and_field_specific(self):
         repo = self.root / 'rut'
         self.run_cli(2, '--rut-root', repo, self.source)
@@ -108,7 +173,12 @@ void acquire(SlicePool& pool) { pool.alloc(); }
                 compiler.write_text('#!/bin/sh\n' + ''.join(
                     f'echo "safecpp-uaf-complete: {gate} 0 check me.cc" >&2\n' for gate in gates))
                 compiler.chmod(0o755)
-                self.assertIn(diagnostic, self.run_cli(2, '--clang', compiler, self.source))
+                report = self.root / 'incomplete.sarif'
+                args = ['--clang', compiler, '--sarif', report, self.source]
+                self.assertIn(diagnostic, self.run_cli(2, *args))
+                invocation = json.loads(report.read_text())['runs'][0]['invocations'][0]
+                self.assertFalse(invocation['executionSuccessful'])
+                self.assertIn(diagnostic, invocation['toolExecutionNotifications'][0]['message']['text'])
 
 
 if __name__ == '__main__':

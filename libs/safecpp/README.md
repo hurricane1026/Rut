@@ -67,6 +67,28 @@ file inventory and runs platform-specific builds.
 To reuse an existing plugin build directly, run
 `libs/safecpp/scripts/safecpp check --plugin PATH --clang CLANG++ FILE`.
 
+### Parallel checks, incremental runs and SARIF
+
+```bash
+build/safecpp/safecpp check -p build -j 4 --incremental --sarif build/lifetimes.sarif
+```
+
+- `-j N` runs up to N Clang processes concurrently. The default is one.
+  Diagnostics and report entries follow the input order even with parallel jobs.
+- `--incremental` reuses successful checks from `.cache/safecpp`. Set
+  `--cache-dir DIR` to store them elsewhere. Clang expands includes again
+  on each run. The cache compares the expanded input, working directory,
+  command, selected checks, environment and tool fingerprints. It replays
+  ordinary compiler warnings. Failed and incomplete checks are never cached.
+  Inputs such as explicit PCH files, module flags and response files run
+  without reuse. Use a trusted local cache and leave incremental mode off
+  for independent CI verification.
+- `--sarif FILE` writes SARIF 2.1.0 and keeps the usual exit status.
+  Paths are relative to the Rut root or working directory when possible.
+  Repeated diagnostics at the same location appear once. Suppressed findings
+  still appear in the report with a file-level count. The command does
+  not upload the report.
+
 ## Components
 
 ### 1. Freestanding C++23 Safety Primitives (`include/safecpp/`)

@@ -129,7 +129,7 @@ point it at the native compilation database. From the Rut root, use
 `--rut-root .` to select Rut's path filters and C ABI rules.
 
 ```bash
-build/safecpp/safecpp check --rut-root . -p build src/runtime/http_parser.cc
+build/safecpp/safecpp check --rut-root . -p build -j 4 --sarif build/lifetimes.sarif src/runtime/http_parser.cc
 ```
 
 Run the [CFG gate tests](../libs/safecpp/scripts/test_uaf_cfg_gate.py) with

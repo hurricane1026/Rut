@@ -2,12 +2,15 @@
 """Command line driver for the safecpp lifetime checks."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+
+from safecpp_results import Result, SuccessCache, write_sarif
 
 INCLUDE = Path(__file__).resolve().parents[1] / 'include'
 GATES = ('cfg', 'pointer', 'heap', 'allocator')
@@ -84,14 +87,21 @@ def commands(database, files):
         raise ValueError('missing compile commands for ' + ', '.join(map(str, sorted(requested - seen))))
 
 
-def check(compiler, plugin, gates, checkout, cwd, source, flags):
-    command = [compiler, *flags, '-I', INCLUDE, '-fsyntax-only', '-fno-color-diagnostics',
+def check(compiler, plugin, gates, checkout, cwd, source, flags, cache):
+    flags = [*flags, '-I', str(INCLUDE)]
+    command = [compiler, *flags, '-fsyntax-only', '-fno-color-diagnostics',
                '-Xclang', '-load', '-Xclang', plugin, *gate_flags(gates, checkout)]
-    result = subprocess.run(command, cwd=cwd, stderr=subprocess.PIPE, text=True)
+    receipt = None
+    if cache:
+        receipt, hit = cache.lookup(cwd, source, command, flags)
+        if hit is not None:
+            return Result(cwd, source, hit, {}, cached=True)
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+    lines = []
     counts = {}
     for line in result.stderr.splitlines():
         if not line.startswith(COMPLETION):
-            print(line, file=sys.stderr)
+            lines.append(line)
             continue
         gate, _, details = line[len(COMPLETION):].partition(' ')
         count, _, filename = details.partition(' ')
@@ -100,16 +110,18 @@ def check(compiler, plugin, gates, checkout, cwd, source, flags):
             raise ValueError(f'unexpected {gate.upper()} completion for {source}: {line}')
         counts[gate] = int(count)
     if result.returncode:
-        print(f'{source}: Clang failed ({result.returncode})', file=sys.stderr)
-        return False
+        lines.append(f'{source}: Clang failed ({result.returncode})')
+        return Result(cwd, source, lines, counts, result.returncode)
     for gate in gates:
         if gate not in counts:
             raise ValueError(f'{source}: expected one {gate.upper()} completion, got 0')
     # Clang may suppress warning text. The visitor counts are authoritative.
     findings = [f'{gate}={counts[gate]}' for gate in gates if counts[gate]]
     if findings:
-        print(f'{source}: ' + ', '.join(findings), file=sys.stderr)
-    return not findings
+        lines.append(f'{source}: ' + ', '.join(findings))
+    elif receipt:
+        cache.save(receipt, lines)
+    return Result(cwd, source, lines, counts)
 
 
 def main(argv, *, cfg_only=False):
@@ -127,6 +139,12 @@ def main(argv, *, cfg_only=False):
     parser.add_argument('files', nargs='*', metavar='FILE', help='C++ source files')
     parser.add_argument('-p', '--build-path', type=Path,
                         help='compile_commands.json or its directory (default to all C++ entries)')
+    parser.add_argument('-j', '--jobs', type=int, default=1, help='concurrent Clang jobs (default: 1)')
+    parser.add_argument('--incremental', action='store_true',
+                        help='reuse clean results after checking compiler inputs')
+    parser.add_argument('--cache-dir', type=Path, default=Path('.cache/safecpp'),
+                        help='local incremental cache directory (default: .cache/safecpp)')
+    parser.add_argument('--sarif', type=Path, metavar='FILE', help='write a SARIF 2.1.0 report')
     parser.add_argument('--rut-root', type=Path, metavar='DIR',
                         help='use Rut CI path scopes and ABI rules for this checkout')
     parser.add_argument('--clang', default=os.environ.get('SAFECPP_CLANG', 'clang++'),
@@ -137,6 +155,8 @@ def main(argv, *, cfg_only=False):
     split = argv.index('--') if '--' in argv else len(argv)
     args = root.parse_args(argv[:split])
     extra = argv[split + 1:]
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     if not args.files and not args.build_path:
         parser.error('provide source files or -p BUILD_DIR')
     if not args.plugin.is_file():
@@ -156,15 +176,44 @@ def main(argv, *, cfg_only=False):
                 if repo not in source.parents:
                     parser.error(f'{source} is outside the Rut checkout {repo}')
             checkout = str(repo)
-        for cwd, source, flags in jobs:
-            if not check(compiler, args.plugin.resolve(), args.checks, checkout,
-                         cwd, source, [*flags, *extra]):
-                failed += 1
+        plugin = args.plugin.resolve()
+        if args.sarif:
+            output = args.sarif.resolve()
+            protected = {plugin, *(source for _, source, _ in jobs)}
+            if args.build_path:
+                database = args.build_path
+                if database.is_dir():
+                    database = database / 'compile_commands.json'
+                protected.add(database.resolve())
+            if output in protected:
+                parser.error('SARIF output must differ from the plugin, database and input files')
+        cache = SuccessCache(args.cache_dir, compiler, plugin) if args.incremental else None
+
+        def run(job):
+            cwd, source, flags = job
+            return check(compiler, plugin, args.checks, checkout, cwd, source, [*flags, *extra], cache)
+
+        results = []
+        report_root = Path(checkout or '.').resolve()
+        try:
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                for result in pool.map(run, jobs):
+                    results.append(result)
+                    for line in result.lines:
+                        print(line, file=sys.stderr)
+                    failed += result.failed
+        except (ValueError, OSError) as error:
+            if args.sarif:
+                write_sarif(args.sarif, results, report_root, str(error))
+            raise
+        if args.sarif:
+            write_sarif(args.sarif, results, report_root)
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.error(str(error))
     noun = 'command' if len(jobs) == 1 else 'commands'
     labels = ', '.join('cfg+borrow' if g == 'cfg' else g for g in args.checks)
     scope = f' (Rut checkout {checkout})' if checkout else ''
-    print(f'{parser.prog}: {len(jobs)} {noun} checked, {failed} failed [{labels}]{scope}',
+    reused = f', {sum(r.cached for r in results)} cached' if cache else ''
+    print(f'{parser.prog}: {len(jobs)} {noun} checked, {failed} failed{reused} [{labels}]{scope}',
           file=sys.stderr)
     return int(failed != 0)
