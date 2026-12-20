@@ -104,7 +104,8 @@ non-`Int` storage, etc.) keep their existing `map_type` LLVM types unchanged.
 
 Before emitting LLVM IR for a `rir::Function`, `codegen.cc` runs a bounded
 worklist / RPO fixed-point pass over `fn.blocks` using an `Arena`-allocated
-interval table (`IntInterval* intervals` sized to `fn.value_count`):
+definition-level interval table (`IntInterval* def_intervals` sized to
+`fn.value_count`):
 
 1. **Initialization**:
    - Every `TypeKind::Int` value starts at `Bottom` (unvisited), except
@@ -125,19 +126,36 @@ interval table (`IntInterval* intervals` sized to `fn.value_count`):
      enforced at runtime.
    - `Phi` / `Select`: join (`[min(lo_i), max(hi_i)]`) over all reachable
      incoming operands.
-   - Branch/guard refinement: if the RIR carries a narrower `IntRange` on a
-     refined value (or dominating `ICmp` guard on a branch edge), intersect the
-     interval with the refined range.
-3. **Loop Termination & Soundness (Widening Operator)**:
-   - Each `Phi` tracks its update count. On a loop backedge, if a `Phi`'s
-     interval strictly expands after the first backedge evaluation and is not
-     bounded by an explicit verified loop range (`for i in 0..<n` with
-     `n <= 1024` or a narrower `res_type` `IntRange`), apply standard widening:
+   - **Definition-level vs. block/edge-local refinement**: `def_intervals[id]`
+     stores only **globally valid** bounds at the value's definition and is the
+     sole input to `select_int_repr(def_intervals[id])`. A branch-edge `ICmp`
+     guard (e.g., `guard x >= INT64_MIN && x <= 1000`) MUST NOT mutate
+     `def_intervals[id]` — otherwise an `I128` value used both inside and
+     outside the guarded branch would be unsoundly truncated at its definition
+     or on the sibling branch. Instead, branch-edge guards refine either a
+     distinct refined SSA value or a **block-local** interval map
+     `local_interval(block, id)`; when `interval_fits_i64(local_interval(block, id))`
+     holds inside the dominated region, codegen may materialize a local
+     `trunc i128 -> i64` cached for that dominated region while keeping the
+     original `ValueId` as `I128` elsewhere.
+3. **Loop Termination & Soundness (Closed-Form Seeding + Widening)**:
+   - Do **not** exempt loop `Phi`s from widening by iterating step-by-step
+     (`[0,0] -> [0,1] -> ... -> [0,1024]`).
+   - Instead, when a loop header `Phi` is a verifier-bounded induction variable
+     (e.g., `for i in lo..<hi` with verifier-proven trip count `<= 1024`) or
+     carries a narrower verified `res_type` `IntRange`, **seed** its interval
+     in one shot from the closed-form bound (e.g., `[min(lo), max(hi)]`, or
+     `[entry_lo + min_step * 1024, entry_hi + max_step * 1024]` for constant/
+     bounded additive accumulators) and verify that the backedge transfer is a
+     fixed point of that seeded interval.
+   - For every `Phi` (seeded or unseeded), enforce a hard per-`Phi` update
+     budget of **at most 2 expansions**; if a backedge still expands the
+     interval past the budget, immediately widen the expanding side(s):
      - expanding lower bound -> `INT128_MIN`
      - expanding upper bound -> `INT128_MAX`
-   - This guarantees convergence in at most 2 updates per `Phi` (strictly linear
-     in CFG size) while preserving exact bounds for bounded loop induction
-     variables (`0..<1024` stays `[0, 1024]` -> `I64`).
+   - This guarantees at most 2 updates per `Phi` (strictly linear `O(V)`
+     convergence) with zero step-by-step iteration and sound fallback to
+     `I128`.
 
 ### 4.3 Coercion Rules at `I64` / `I128` Boundaries
 
@@ -145,10 +163,13 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
 
 - `I64 -> I64` or `I128 -> I128`: zero instructions (pass through).
 - `I64 -> I128`: `LLVMBuildSExt(builder, val, i128_ty, ...)`.
-- `I128 -> I64`: **only legal when `select_int_repr(intervals[id]) == I64`**
-  (e.g., after a dominating range guard or proven narrowing); emits
-  `LLVMBuildTrunc(builder, val, i64_ty, ...)`. Never emitted without a static
-  proof that the runtime value lies in `[INT64_MIN, INT64_MAX]`.
+- `I128 -> I64`: **only legal when the value is statically proven to lie in
+  `[INT64_MIN, INT64_MAX]` at that use site** — either globally via
+  `select_int_repr(def_intervals[id]) == I64`, or locally inside a dominated
+  region via `interval_fits_i64(local_interval(block, id))` (emitting a
+  region-local `trunc i128 -> i64` without changing the definition's `I128`
+  representation). Never emitted without a static proof of both lower and upper
+  `i64` bounds.
 
 ### 4.4 Codegen Rules per Instruction Kind
 
@@ -252,7 +273,11 @@ In Phase 2:
    - `INT64_MAX + 1` and `INT64_MAX * INT64_MAX` -> auto-widen to `i128` with
      exact results and `.overflow == false`.
    - `INT128_MAX + 1` -> `.overflow == true` (or 500 when unguarded).
-   - `i64 + i64` narrowed back via `guard sum <= 1000` -> re-narrows to `I64`.
+   - `i64 + i64` narrowed back via `guard sum >= INT64_MIN && sum <= 1000` (and
+     separately for nonnegative `a >= 0 && b >= 0` with `guard sum <= 1000`) ->
+     re-narrows to `I64` inside the guarded region while keeping `sum` as
+     `I128` on the unguarded/sibling branch (plus a negative test verifying
+     `INT64_MIN + INT64_MIN` with only `guard sum <= 1000` remains `I128`).
    - Wrapping `int` `&+` / `&-` / `&*` -> preserves exact `2¹²⁸` wrap semantics.
    - Bounded `for i in 0..<n` with `int` counter & accumulator -> identical
      runtime results.
@@ -261,8 +286,10 @@ In Phase 2:
      assert:
      - Bounded `for i in 0..<n` with `int` locals emits `phi i64` and **zero
        `i128` instructions** and **zero `emit_wide_helper` calls**.
-     - `i64 + i64` followed by `guard sum <= 1000` emits `i128` only for the
-       intermediate `add` + compare, and `i64` for downstream uses.
+     - `i64 + i64` followed by `guard sum >= INT64_MIN && sum <= 1000` (or
+       nonnegative operands with `guard sum <= 1000`) emits `i128` only for the
+       intermediate `add` + compare, and `i64` for downstream uses inside the
+       guarded region.
      - (Phase 2) Persistent `int` local proven in `i64` across `wait` reserves
        1 frame slot instead of 2.
 3. **Full Gate & CI Suite**:
