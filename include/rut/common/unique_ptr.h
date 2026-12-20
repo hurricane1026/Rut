@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "safecpp/unique_ptr.h"
 
 namespace rut {

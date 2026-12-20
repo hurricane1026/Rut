@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "rut/common/types.h"
 #include "rut/jit/regex_owner.h"
 #include "rut/runtime/mapped_array.h"
