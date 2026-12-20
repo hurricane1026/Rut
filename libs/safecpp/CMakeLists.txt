@@ -29,6 +29,15 @@ if(SAFECPP_BUILD_CLANG_PLUGIN)
     find_package(LLVM REQUIRED CONFIG)
     find_package(Clang REQUIRED CONFIG)
     add_library(safecpp_clang_plugin MODULE clang/safecpp_plugin.cc)
+    set(_safecpp_clang "${LLVM_TOOLS_BINARY_DIR}/clang++")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(_safecpp_clang "${CMAKE_CXX_COMPILER}")
+    endif()
+    set(_safecpp_cfg "$<TARGET_FILE_DIR:safecpp_clang_plugin>/safecpp-cfg")
+    file(GENERATE OUTPUT "${_safecpp_cfg}"
+        CONTENT "#!/bin/sh\nexec \"${CMAKE_CURRENT_SOURCE_DIR}/scripts/safecpp-cfg\" --clang \"${_safecpp_clang}\" --plugin \"$<TARGET_FILE:safecpp_clang_plugin>\" \"$@\"\n"
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+    )
     set_target_properties(safecpp_clang_plugin PROPERTIES
         PREFIX ""
         OUTPUT_NAME "safecpp_plugin"
@@ -102,6 +111,11 @@ if(SAFECPP_BUILD_TESTS)
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        if(SAFECPP_BUILD_CLANG_PLUGIN)
+            add_test(NAME test_safecpp_cfg_cli COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cfg_cli.py
+                "${_safecpp_cfg}")
+        endif()
         add_test(NAME test_safecpp_tlc_runner
             COMMAND ${Python3_EXECUTABLE} -m unittest discover
                 -s ${CMAKE_CURRENT_SOURCE_DIR}/tests

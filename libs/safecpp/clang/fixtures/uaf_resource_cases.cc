@@ -15,6 +15,11 @@ struct Ticket<int> {
 };
 
 struct SAFECPP_SLOT Cell {
+    char byte;
+    const char* wrong(const Cell& other SAFECPP_VIEW) const {
+        // expected-error@+1 {{returned view borrows from the receiver}}
+        return inspect();
+    }
     SAFECPP_VIEW const char* inspect() const;
     const char* get(const Cell& source SAFECPP_VIEW) const;
 };
@@ -33,6 +38,29 @@ void inspect_only(const char*);
 const char* read_cell(const Cell& peer, const Cell* source SAFECPP_VIEW);
 const char* read_cell(const Cell&, const Cell*);
 const char& choose(const Cell& left SAFECPP_VIEW, const Cell& right SAFECPP_VIEW);
+
+const char* checked(const Cell& first SAFECPP_VIEW, const Cell& second SAFECPP_VIEW, bool flag) {
+    if (flag) return &first.byte;
+    return second.inspect();
+}
+
+const char* wrong_source(const Cell& declared SAFECPP_VIEW, const Cell& other, bool flag) {
+    const char* value = declared.inspect();
+    if (flag) value = read_cell(declared, &other);
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return value;
+}
+
+const char& wrong_field(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return other.byte;
+}
+
+const char* wrong_local(const Cell& declared SAFECPP_VIEW) {
+    Cell local{};
+    // expected-error@+1 {{returned view borrows from local resource 'local'}}
+    return local.inspect();
+}
 
 void parameter_view(Cell& first, Cell& second) {
     const char* bytes = read_cell(first, &second);

@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Exercise the actual CFG launcher, its compiler and its completion check."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = sys.argv[1:] if __name__ == "__main__" else []
+
+
+@unittest.skipUnless(CLI, 'requires the built plugin and launcher supplied by CTest')
+class CfgCli(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source = self.root / 'source file.cc'
+        self.source.write_text('''#include "safecpp/linear_type.h"
+struct SAFECPP_SLOT Cell { SAFECPP_VIEW const char* read() const; };
+void replace(Cell& source SAFECPP_INVALIDATES);
+char use(Cell& source) {
+    const auto* value = source.read();
+#ifdef REPLACE
+    replace(source);
+#endif
+    return *value;
+}
+''')
+
+    def run_cli(self, status, *args):
+        run = subprocess.run([*CLI, *args], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(run.returncode, status, run.stderr)
+        return run.stderr
+
+    def test_single_and_extra_flags(self):
+        self.run_cli(0, self.source)
+        self.assertIn('after owning lease/slot', self.run_cli(1, self.source, '--', '-DREPLACE'))
+        self.source.write_text('void broken(')
+        self.assertIn('Clang failed', self.run_cli(1, self.source))
+
+    def test_database_variants(self):
+        build = self.root / 'build'
+        build.mkdir()
+        obj, dep = build / 'test.o', build / 'test.d'
+        for path in obj, dep:
+            path.write_text('preserve')
+        entry = {'file': '../source file.cc', 'directory': str(build)}
+        database = build / 'compile_commands.json'
+        database.write_text(json.dumps([
+            dict(entry, command='ccache c++ -std=c++23 -c "../source file.cc" -o test.o -MD -MFtest.d'),
+            dict(entry, arguments=['clang++', '-std=c++23', '-DREPLACE', '../source file.cc']),
+        ]))
+        self.assertIn('2 commands checked, 1 failed', self.run_cli(1, '-p', build))
+        self.run_cli(1, '-p', database, self.source)
+        self.run_cli(2, '-p', build, 'absent.cc')
+        for path in obj, dep:
+            self.assertEqual(path.read_text(), 'preserve')
+        database.write_text('[]')
+        self.run_cli(2, '-p', build)
+
+    def test_require_completion_for_requested_input(self):
+        self.assertIn('expected one CFG completion', self.run_cli(2, '--clang', '/usr/bin/true', self.source))
+        database = self.root / 'compile_commands.json'
+        (self.root / 'other.cc').write_text('int other;')
+        database.write_text(json.dumps([dict(directory=str(self.root), file=self.source.name,
+                                             arguments=['clang++', '-c', 'other.cc'])]))
+        self.assertIn('unexpected CFG completion', self.run_cli(2, '-p', database))
+
+
+if __name__ == '__main__':
+    unittest.main(argv=sys.argv[:1])

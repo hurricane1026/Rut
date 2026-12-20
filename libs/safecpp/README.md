@@ -2,6 +2,49 @@
 
 `safecpp` is a standalone, freestanding C++23 safety toolkit combining compile-time safe types, Clang AST / UAF / CFG static enforcement plugins, and TLA+ formal verification helpers.
 
+## Check C++ lifetimes with `safecpp-cfg`
+
+Use Python 3, CMake and a Clang compiler matching the LLVM and Clang
+development packages. From the repository root, build the plugin once.
+
+```bash
+cmake -S libs/safecpp -B build/safecpp -DCMAKE_CXX_COMPILER=clang++ -DSAFECPP_BUILD_CLANG_PLUGIN=ON
+cmake --build build/safecpp --target safecpp_clang_plugin
+```
+
+The launcher next to the plugin selects the compiler and plugin paths.
+It includes safecpp headers automatically. For individual files it uses
+C++23 and accepts extra compiler flags after `--`.
+
+```bash
+build/safecpp/safecpp-cfg example.cc -- -Iinclude -DDEBUG
+```
+
+For a project configured with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, pass
+the build directory or the path to `compile_commands.json`. File names
+on the command line are relative to the current directory.
+
+```bash
+build/safecpp/safecpp-cfg -p build src/runtime/http_parser.cc
+build/safecpp/safecpp-cfg -p build
+```
+
+With no file filter, the tool checks C++ entries in the database. Each
+selected command runs in its original directory, including repeated builds
+of the same file. Use a trusted Clang-compatible compilation database. The
+tool runs syntax checks and emits Clang diagnostics to standard error.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | All selected invocations completed with no CFG findings or compiler errors. |
+| 1 | At least one invocation reported a CFG finding or failed compilation. |
+| 2 | Invalid input, a missing command, or missing or inconsistent plugin completion. |
+
+The standalone checker analyzes non-system code, including project headers.
+Rut CI also runs separate pointer, heap and allocator gates with project
+coverage requirements. To reuse an existing plugin build directly, run
+`libs/safecpp/scripts/safecpp-cfg --plugin PATH --clang CLANG++ FILE`.
+
 ## Components
 
 ### 1. Freestanding C++23 Safety Primitives (`include/safecpp/`)
@@ -118,8 +161,11 @@ method, marking the method itself includes the receiver as a source.
 Put `SAFECPP_VIEW` and `SAFECPP_INVALIDATES` on the first declaration in a
 shared header. This lets the caller track resources without seeing the
 function body. The plugin rejects late annotations on redeclarations in
-the same translation unit. It trusts the declared relationship and cannot
-compare declarations in separate translation units.
+the same translation unit. In an analyzed definition with a view contract,
+the checker follows known return sources through getters, fields and local
+aliases. It reports undeclared source parameters, an undeclared receiver
+and views of local resources. A null result is valid. Unknown origins remain
+unchecked, and the plugin cannot compare declarations across translation units.
 
 Mark an invalidating member with `SAFECPP_INVALIDATES` to select its receiver,
 or put the annotation on the affected parameter. For pooled objects the

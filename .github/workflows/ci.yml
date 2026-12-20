@@ -367,6 +367,8 @@ jobs:
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-23
+          python3 libs/safecpp/tests/test_cfg_cli.py "$PWD/libs/safecpp/scripts/safecpp-cfg" \
+            --plugin "$PWD/build/check_u64_to_i64.so" --clang clang++-23
           audit_args=()
           if ! git cat-file -e "$ARITHMETIC_PROOF_MIGRATION_BASE^{commit}"; then
             git fetch --no-tags origin "$ARITHMETIC_PROOF_MIGRATION_BASE"

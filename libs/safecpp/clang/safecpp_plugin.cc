@@ -5617,6 +5617,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
         if (!expr) return {};
         if (fields.empty()) {
+            if (isa<CXXThisExpr>(expr) && is_tracked_owner_type(expr->getType()))
+                return {make_owner_key(nullptr, nullptr, fields)};
             if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
                 const auto* var = dyn_cast<VarDecl>(ref->getDecl());
                 if (!var) return {};
@@ -5838,6 +5840,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
         if (const auto* mem = dyn_cast<MemberExpr>(expr)) {
             if (require_address) return {};
+            if (is_tracked_owner_type(mem->getBase()->getType()))
+                return owner_keys_with_enclosing(mem->getBase(), state, mem->isArrow(), depth);
             return derive_owners_from_expr(mem->getBase(), state, mem->isArrow(), depth + 1);
         }
         if (const auto* call = dyn_cast<CallExpr>(expr)) {
@@ -7187,6 +7191,49 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         }
     }
 
+    static bool has_view_contract(const FunctionDecl* fn) {
+        if (annotated(fn, "safecpp.view")) return true;
+        for (const auto* param : fn->parameters())
+            if (annotated(param, "safecpp.view")) return true;
+        return false;
+    }
+
+    // Use the same joined alias sets as the lifetime check. An empty set can
+    // denote a null result or an unknown origin, so diagnose only known roots.
+    void check_returned_view(const FunctionDecl* fn, const ReturnStmt* ret, const CfgState& state) {
+        const auto* value = ret->getRetValue();
+        if (!value) return;
+        for (const auto& key :
+             derive_owners_from_expr(value, state, fn->getReturnType()->isPointerType())) {
+            if (!key.valid) continue;
+            const auto* param = dyn_cast_or_null<ParmVarDecl>(key.base);
+            if (param && (param->getDeclContext() != fn || annotated(param, "safecpp.view")))
+                continue;
+            if (!key.base && annotated(fn, "safecpp.view")) continue;
+            if (key.base && !param &&
+                (!key.base->hasLocalStorage() || key.base->getType()->isPointerType() ||
+                 key.base->getType()->isReferenceType()))
+                continue;
+            auto& diagnostics = context.getDiagnostics();
+            if (param) {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error,
+                    "returned view borrows from parameter %0 missing SAFECPP_VIEW");
+                diagnostics.Report(ret->getReturnLoc(), id) << param;
+            } else if (!key.base) {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error,
+                    "returned view borrows from the receiver missing SAFECPP_VIEW");
+                diagnostics.Report(ret->getReturnLoc(), id);
+            } else {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error, "returned view borrows from local resource %0");
+                diagnostics.Report(ret->getReturnLoc(), id) << key.base;
+            }
+            break;
+        }
+    }
+
     bool analyze_function(const FunctionDecl* fn) {
         if (!fn || !fn->doesThisDeclarationHaveABody() || fn->isDependentContext() ||
             decl_in_cfg_tcb(fn))
@@ -7303,6 +7350,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (!worklist.empty()) return incomplete("dataflow step limit reached");
 
         // Final diagnostic pass over converged block entry states.
+        const bool check_views = has_view_contract(fn);
         for (const CFGBlock* b : *cfg) {
             if (!b || !reachable.test(b->getBlockID())) continue;
             if (!in_states[b->getBlockID()].initialized)
@@ -7312,6 +7360,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 if (const auto cfg_stmt = elem.getAs<CFGStmt>()) {
                     const Stmt* cfg_s = cfg_stmt->getStmt();
                     if (!unevaluated_stmts.count(cfg_s)) {
+                        if (check_views) {
+                            if (const auto* ret = dyn_cast<ReturnStmt>(cfg_s))
+                                check_returned_view(fn, ret, cur);
+                        }
                         eval_expr(cfg_s, cur, true, cfg_stmts, unevaluated_stmts, true);
                     }
                 }
