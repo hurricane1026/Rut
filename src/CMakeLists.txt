@@ -2,11 +2,10 @@
 set(SIMD_ARCH "auto" CACHE STRING "SIMD architecture: auto, scalar, sse2, avx2, avx512, neon, sve")
 set_property(CACHE SIMD_ARCH PROPERTY STRINGS auto scalar sse2 avx2 avx512 neon sve)
 
-# Pinned static TLS/crypto libraries; never use the host OpenSSL installation.
+# Pinned static TLS/crypto and HTTP/WebSocket compression libraries.
 include(${PROJECT_SOURCE_DIR}/cmake/RutOpenSSL.cmake)
-if(RUT_ENABLE_WEBSOCKET)
-    include(${PROJECT_SOURCE_DIR}/cmake/RutWebSocketZlib.cmake)
-endif()
+include(${PROJECT_SOURCE_DIR}/cmake/RutWebSocketZlib.cmake)
+include(${PROJECT_SOURCE_DIR}/cmake/RutBrotli.cmake)
 
 if(SIMD_ARCH STREQUAL "auto")
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
@@ -170,6 +169,7 @@ add_library(rut_runtime STATIC
     runtime/signed_request.cc
     runtime/memory_http_cache_store.cc
     runtime/http_tokens.cc
+    runtime/http_compress.cc
     runtime/http_cache.cc
     runtime/rs256_policy.cc
     runtime/remote_jwks.cc
@@ -262,9 +262,7 @@ target_link_libraries(rut_runtime PUBLIC
     crypto
     Threads::Threads
 )
-if(RUT_ENABLE_WEBSOCKET)
-    target_link_libraries(rut_runtime PRIVATE rut_ws_zlib)
-endif()
+target_link_libraries(rut_runtime PRIVATE rut_ws_zlib rut_brotli_enc)
 
 # Shared project harness contracts. This layer intentionally has no compiler,
 # JIT, or runtime dependency beyond common/handler ABI value types.
