@@ -56,7 +56,7 @@ jobs:
         run: ./dev.sh test
       - name: Configure native audit and prepare pinned OpenSSL
         run: |
-          llvm_prefix="$(brew --prefix llvm@20)"
+          llvm_prefix="$(brew --prefix llvm)"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           cmake -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
@@ -100,7 +100,7 @@ jobs:
         run: |
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           python3 scripts/check_u64_to_i64.py build build-policy/check_u64_to_i64.so \
-            --clang "$(brew --prefix llvm@20)/bin/clang" --audit-re2 re2-uaf-coverage.json
+            --clang "$(brew --prefix llvm)/bin/clang" --audit-re2 re2-uaf-coverage.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

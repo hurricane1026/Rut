@@ -151,21 +151,23 @@ const JitEngine::RegexSlot* JitEngine::regex_slot(i64 index) const& noexcept {
 }
 
 JitEngine::RegexSlot* JitEngine::alloc_regex_slot() {
-    if (regex_slot_count_ >= kMaxRegexSlots) return nullptr;
+    range_int<0, kMaxRegexSlots> slot;
+    if (!slot.try_set(regex_slot_count_)) return nullptr;
 
     const auto location = locate_regex_slot(regex_slot_count_);
     auto& chunk = regex_chunks_[location.chunk.index()];
     if (!chunk.initialized() && !chunk.init_lazy(location.chunk_size.to<decltype(chunk.size())>()))
         return nullptr;
     chunk.construct_to((location.offset + range_constant<1>()).to<decltype(chunk.size())>());
-    ++regex_slot_count_;
+    regex_slot_count_ = (slot + range_constant<1>()).value();
     return &chunk[location.offset.to<decltype(chunk.size())>()];
 }
 
 void JitEngine::rollback_regex_symbols(i64 start_count) {
     if (start_count < 0 || start_count > regex_slot_count_) return;
-    while (regex_slot_count_ > start_count) {
-        --regex_slot_count_;
+    range_int<1, kMaxRegexSlots + 1> count;
+    while (count.try_set(regex_slot_count_) && count > start_count) {
+        regex_slot_count_ = (count - range_constant<1>()).value();
         const auto location = locate_regex_slot(regex_slot_count_);
         auto& chunk = regex_chunks_[location.chunk.index()];
         auto& slot = chunk[location.offset.to<decltype(chunk.size())>()];

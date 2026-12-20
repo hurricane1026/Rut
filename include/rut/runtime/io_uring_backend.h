@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/buffer.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/linear_type.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/types.h"
@@ -763,8 +764,11 @@ public:
                 return true;
             constexpr EventCount limit = 32;
             const auto count = available < limit ? available : limit;
-            for (EventCount i = 0; i < count; ++i, ++head) {
-                const auto& cqe = ring.cq_entries[head.slot(*ring.cq_ring_mask)];
+            checked_index_range<limit> positions;
+            if (!decltype(positions)::try_make(count, &positions)) return true;
+            for (const auto position : positions) {
+                const auto& cqe = ring.cq_entries[head.advanced_by(position.to<EventCount>())
+                                                      .slot(*ring.cq_ring_mask)];
                 if (is_ordinary(CompletionUserData{cqe.user_data}, cqe.res < 0)) return true;
             }
             return available > count;

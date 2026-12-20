@@ -3436,11 +3436,10 @@ static bool register_regex_handle(RegexHandle* handle) {
 
 static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
     pthread_mutex_lock(&handle->mutex);
-    if (handle->closing || !handle->db || handle->active_scans == INT64_MAX) {
+    if (handle->closing || !handle->db || !try_add_to(&handle->active_scans, 1)) {
         pthread_mutex_unlock(&handle->mutex);
         return false;
     }
-    handle->active_scans++;
     *db = handle->db.get();
     pthread_mutex_unlock(&handle->mutex);
     return true;
@@ -3464,8 +3463,7 @@ public:
     explicit RegexScanPin(RegexHandle& handle) {
         pthread_mutex_lock(&handle.mutex);
         if (!handle.closing && (handle.capture_program || handle.db) &&
-            handle.active_scans < INT64_MAX) {
-            handle.active_scans++;
+            try_add_to(&handle.active_scans, 1)) {
             handle_ = &handle;
         }
         pthread_mutex_unlock(&handle.mutex);

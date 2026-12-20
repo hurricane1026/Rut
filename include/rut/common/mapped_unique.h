@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/placement_new.h"
+#include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/unique_ptr.h"
 
 #include <pthread.h>
@@ -26,8 +28,12 @@ inline constexpr bool kCacheMappings = true;
 #endif
 inline constexpr size_t kMaxCachedMapping = size_t{20} * 1024 * 1024;
 
-[[nodiscard]] constexpr size_t mapping_capacity(i64 index) noexcept {
-    return index == kLargeMappingIndex ? kMaxCachedMapping : kMinimumMapping << index;
+using MappingSlots = checked_index_range<kLargeMappingIndex + 1>;
+inline constexpr auto kMappingSlots = MappingSlots::constant<kLargeMappingIndex + 1>();
+
+[[nodiscard]] constexpr size_t mapping_capacity(MappingSlots::index_type index) noexcept {
+    return index == kLargeMappingIndex ? kMaxCachedMapping
+                                       : ModularBits{kMinimumMapping}.shift_left(index).bits();
 }
 
 inline pthread_key_t mapping_key{};
@@ -43,10 +49,9 @@ inline thread_local MappingCache* local_mappings = nullptr;
 inline void destroy_mappings(void* storage) noexcept {
     auto* cache = reinterpret_cast<MappingCache*>(storage);
     local_mappings = nullptr;
-    i64 index = 0;
-    for (void* slot : cache->slots) {
+    for (const auto index : kMappingSlots) {
+        void* slot = index.at(cache->slots);
         if (slot) munmap(slot, mapping_capacity(index));
-        ++index;
     }
     cache->~MappingCache();
     munmap(storage, sizeof(MappingCache));
@@ -73,19 +78,18 @@ inline void create_mapping_key() noexcept {
 template <typename T>
 struct ObjectMapping {
     static constexpr bool cached = kCacheMappings && sizeof(T) <= kMaxCachedMapping;
-    static constexpr i64 index = [] {
-        i64 result = 0;
-        if constexpr (cached) {
-            while (mapping_capacity(result) < sizeof(T)) ++result;
+    static constexpr auto index = [] {
+        for (const auto slot : kMappingSlots) {
+            if (mapping_capacity(slot) >= sizeof(T)) return slot;
         }
-        return result;
+        return MappingSlots::index_type{};
     }();
     static constexpr size_t bytes = cached ? mapping_capacity(index) : sizeof(T);
 
     [[nodiscard]] static void* acquire() noexcept {
         if constexpr (cached) {
             if (local_mappings) {
-                void*& slot = local_mappings->slots[index];
+                void*& slot = local_mappings->slots[index.index()];
                 if (void* ptr = slot) {
                     slot = nullptr;
                     return ptr;
@@ -98,8 +102,8 @@ struct ObjectMapping {
     static void recycle(void* ptr) noexcept {
         if constexpr (cached) {
             auto* cache = local_mappings ? local_mappings : initialize_mappings();
-            if (cache && !cache->slots[index]) {
-                cache->slots[index] = ptr;
+            if (cache && !cache->slots[index.index()]) {
+                cache->slots[index.index()] = ptr;
                 return;
             }
         }

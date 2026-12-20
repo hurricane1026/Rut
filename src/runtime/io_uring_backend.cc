@@ -3399,10 +3399,10 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             RUT_TRAP("io_uring shutdown enter failed: %d", rc.error().code);
         }
         IoUringPosition head{__atomic_load_n(cq_head, __ATOMIC_RELAXED)};
-        const auto tail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
-        if (head.distance_to(tail) > cq_ring_entries) RUT_TRAP("invalid shutdown CQ span");
+        const IoUringPosition end{__atomic_load_n(cq_tail, __ATOMIC_ACQUIRE)};
+        if (head.distance_to(end.value) > cq_ring_entries) RUT_TRAP("invalid shutdown CQ span");
         bool drained = false;
-        while (head.value != tail) {
+        while (head != end) {
             const auto& cqe = cq_entries[head.slot(*cq_ring_mask)];
             if (cqe.user_data == drain_tag) {
                 if (pending || cqe.res != 0 || cqe.flags != 0)

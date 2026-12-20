@@ -23,16 +23,14 @@ namespace rut {
 namespace {
 constexpr i64 kMaxPasswordScopeDepth = 16;
 thread_local detail::PasswordBinding* current_scope = nullptr;
-thread_local i64 scope_depth = 0;
+thread_local range_int<0, kMaxPasswordScopeDepth + 1> scope_depth;
 }  // namespace
 
 void detail::PasswordBinding::enter() {
     if (!gateway && !current_scope) return;
-    if (scope_depth >= kMaxPasswordScopeDepth)
-        RUT_TRAP("PasswordHandlerScope nesting depth exceeded");
+    if (!scope_depth.try_increment()) RUT_TRAP("PasswordHandlerScope nesting depth exceeded");
     previous = current_scope;
     current_scope = this;
-    ++scope_depth;
     engaged = true;
 }
 
@@ -51,7 +49,7 @@ void detail::PasswordBinding::leave() {
         }
     }
     current_scope = previous;
-    --scope_depth;
+    if (!scope_depth.try_decrement()) RUT_TRAP("PasswordHandlerScope depth underflow");
 }
 
 core::Expected<void, Error> PasswordGateway::start() {

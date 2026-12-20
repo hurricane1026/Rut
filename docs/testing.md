@@ -121,7 +121,7 @@ plugin in a JIT build with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, use
 
 ```bash
 python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
-  --clang clang-22 --audit-re2 re2-uaf-coverage.json
+  --clang clang-23 --audit-re2 re2-uaf-coverage.json
 ```
 
 ### Ownership rules

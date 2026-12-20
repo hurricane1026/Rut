@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_types.h"
 #include "rut/common/linear_type.h"
 #include "rut/common/trap.h"
@@ -40,9 +41,8 @@ class RUT_BORROW_GUARD Borrow {
         : state_(owner.state_) {
         if (!state_.ptr) [[unlikely]]
             RUT_TRAP("Borrow from empty UniquePtr");
-        if (state_.readers == INT64_MAX) [[unlikely]]
+        if (!try_add_to(&state_.readers, 1)) [[unlikely]]
             RUT_TRAP("UniquePtr borrow count exhausted");
-        ++state_.readers;
     }
 
 public:
@@ -50,7 +50,10 @@ public:
     [[nodiscard]] Borrow& operator=(const Borrow&) = delete;
     Borrow(Borrow&&) = delete;
     [[nodiscard]] Borrow& operator=(Borrow&&) = delete;
-    ~Borrow() RUT_BORROW_END { --state_.readers; }
+    ~Borrow() RUT_BORROW_END {
+        if (state_.readers <= 0 || !try_add_to(&state_.readers, -1)) [[unlikely]]
+            RUT_TRAP("UniquePtr borrow count underflow");
+    }
 
     [[nodiscard]] const T* operator->() const& noexcept RUT_LIFETIMEBOUND { return state_.ptr; }
     [[nodiscard]] const T& operator*() const& noexcept RUT_LIFETIMEBOUND { return *state_.ptr; }

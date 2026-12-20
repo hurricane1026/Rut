@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/byte_span.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <cerrno>
@@ -127,8 +128,9 @@ class HandlerTimerOwners {
                                              bool cancel) {
         if (generation == 0 || generation > latest || latest > kHandlerTimerMax) return 0;
         if (cancel) return generation == latest ? kClose : 0;
-        const i64 age = (range_int{latest} - range_int{generation}).value();
-        return age < 31 ? Bits{1} << age : 0;
+        range_int<0, 31> age;
+        if (!age.try_set((range_int{latest} - range_int{generation}).value())) return 0;
+        return ModularBits{Bits{1}}.shift_left(age).bits();
     }
 
 public:
@@ -138,7 +140,7 @@ public:
     }
     [[nodiscard]] constexpr bool record_target() {
         if (!can_submit()) return false;
-        bits = (bits << 1) | Bits{1};
+        bits = ModularBits{bits}.shift_left<1>().bits() | Bits{1};
         return true;
     }
     [[nodiscard]] constexpr bool record_close() {
@@ -296,12 +298,17 @@ class UpstreamFlight {
     friend struct IoUringBackend;
     // Partial writes and empty-ring retries replace a target without changing pending_ops.
     [[nodiscard]] constexpr bool advance_target(UpstreamGeneration current) {
-        if (state != (current | kTarget) || current == kMax) return false;
-        state = kTarget | (current + 1u);
+        if (current != generation()) return false;
+        const auto next = replacement();
+        if (!next) return false;
+        state = kTarget | next;
         return true;
     }
     [[nodiscard]] constexpr UpstreamGeneration replacement() const {
-        return state == (generation() | kTarget) && generation() < kMax ? generation() + 1u : 0;
+        auto current = generation();
+        UpstreamGeneration next = 0;
+        if (state != (current | kTarget) || !allocate_io_generation(current, next, kMax)) return 0;
+        return next;
     }
     constexpr void retire(u8 aux) { state &= ~owner(aux); }
 
