@@ -7359,6 +7359,32 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return false;
     }
 
+    // Call sites can bind to an earlier prototype. A retention requirement
+    // introduced by a later declaration cannot protect those calls.
+    void check_parameter_contracts(const FunctionDecl* fn) {
+        for (unsigned i = 0; i < fn->getNumParams(); ++i) {
+            const auto* param = fn->getParamDecl(i);
+            if (!retained_async(param)) continue;
+            const auto* first = fn->getFirstDecl();
+            auto& diagnostics = context.getDiagnostics();
+            if (param->hasAttr<NoEscapeAttr>()) {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error,
+                    "a parameter cannot be both noescape and asynchronously retained");
+                diagnostics.Report(param->getLocation(), id);
+            } else if (first != fn &&
+                       (i >= first->getNumParams() || !retained_async(first->getParamDecl(i)))) {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error,
+                    "asynchronous retention must be declared on the first declaration of %0");
+                diagnostics.Report(param->getLocation(), id) << fn;
+                const auto note = diagnostics.getCustomDiagID(DiagnosticsEngine::Note,
+                                                              "first declaration is here");
+                diagnostics.Report(first->getLocation(), note);
+            }
+        }
+    }
+
     // Follow storage, not merely the local variable holding a pointer.
     // In particular, &p is stack-backed even when p points into a pool.
     llvm::DenseSet<const VarDecl*> stack_pointers;
@@ -7971,13 +7997,14 @@ public:
         return true;
     }
 
-    void finish_borrows() {
+    bool finish_borrows() {
         while (!pending_bodies.empty()) {
             auto* body = pending_bodies.pop_back_val();
             checking_receiver = receiver_bodies.contains(body);
-            TraverseStmt(body);
+            if (!TraverseStmt(body)) return false;
         }
         checking_receiver = false;
+        return true;
     }
 
     bool VisitCXXThisExpr(const CXXThisExpr* self) {
@@ -8032,7 +8059,10 @@ public:
         return true;
     }
 
-    bool VisitFunctionDecl(const FunctionDecl* fn) { return analyze_function(fn); }
+    bool VisitFunctionDecl(const FunctionDecl* fn) {
+        check_parameter_contracts(fn);
+        return analyze_function(fn);
+    }
 
     bool VisitLambdaExpr(const LambdaExpr* lambda) {
         if (!lambda) return true;
@@ -8065,7 +8095,7 @@ public:
 
 // In coverage mode the driver needs positive evidence from each visitor,
 // even when the translation unit produces no diagnostics.
-template <typename Visitor, void (Visitor::*Finish)() = nullptr>
+template <typename Visitor, bool (Visitor::*Finish)() = nullptr>
 class UafGateAction : public PluginASTAction {
     std::string checkout;
     bool report_completion = false;
@@ -8081,7 +8111,9 @@ class UafGateAction : public PluginASTAction {
         void HandleTranslationUnit(ASTContext& context) override {
             Visitor visitor(context, checkout);
             if (!visitor.TraverseDecl(context.getTranslationUnitDecl())) return;
-            if constexpr (Finish != nullptr) (visitor.*Finish)();
+            if constexpr (Finish != nullptr) {
+                if (!(visitor.*Finish)()) return;
+            }
             if (!report_completion) return;
             const auto& source = context.getSourceManager();
             const auto file = source.getFileEntryRefForID(source.getMainFileID());

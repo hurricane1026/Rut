@@ -223,6 +223,15 @@ contracts.
 
 ### Asynchronous buffer lifetime
 
+Rut exposes the [safecpp parameter lifetime contracts](../libs/safecpp/README.md#parameter-lifetimes)
+as `RUT_NOESCAPE` and `RUT_ASYNC_RETAINED`. Use the same header for the
+declaration and definition. The CFG plugin checks that the first declaration
+visible in the translation unit specifies retention for each retained
+parameter. A later definition may inherit it. A parameter cannot promise
+synchronous use and asynchronous retention together. Rebuild the plugin
+when updating the headers. The plugin also recognizes the older
+`rut.async_retained` annotation.
+
 `RUT_ASYNC_RETAINED` marks a parameter whose address the operation can keep
 after the call. The event loop and backend send paths use it for payloads,
 including upstream sends. The io_uring backend also marks the direct receive

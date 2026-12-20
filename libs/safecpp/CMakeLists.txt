@@ -59,6 +59,15 @@ if(SAFECPP_BUILD_TESTS)
     add_test(NAME test_safecpp_headers COMMAND test_safecpp_headers)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        if(SAFECPP_BUILD_CLANG_PLUGIN)
+            add_test(NAME test_safecpp_uaf_contracts
+                COMMAND ${CMAKE_CXX_COMPILER} -std=c++23 -fsyntax-only
+                    -I${CMAKE_CURRENT_SOURCE_DIR}/include
+                    -Xclang -load -Xclang $<TARGET_FILE:safecpp_clang_plugin>
+                    -Xclang -add-plugin -Xclang safecpp-uaf-cfg-gate
+                    -Xclang -verify ${CMAKE_CURRENT_SOURCE_DIR}/clang/fixtures/uaf_contract_cases.cc
+            )
+        endif()
         add_test(NAME test_safecpp_linear_compile_fail
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=${CMAKE_CXX_COMPILER}

@@ -31,6 +31,28 @@ Zero C++ standard library runtime dependencies, no exceptions, no RTTI, no heap 
 - `acquire_tla2tools.py`: Pinned, SHA-256 verified, atomic downloader for `tla2tools.jar`.
 - `tlc_runner.py`: Reusable TLC model-checking runner and verdict classifier (`success`, `safety`, `liveness`, `error`).
 
+## Parameter lifetimes
+
+Include `safecpp/linear_type.h` and load the `safecpp-uaf-cfg-gate` Clang plugin
+to check parameter contracts.
+
+```cpp
+void inspect(const char* data SAFECPP_NOESCAPE);
+void queue_send(const char* data SAFECPP_ASYNC_RETAINED);
+```
+
+`SAFECPP_NOESCAPE` promises that the callee uses the borrowed storage only
+during the call. `SAFECPP_ASYNC_RETAINED` means that the operation may still
+use the storage after returning. Keep it alive until completion. Declare
+retention on the first declaration visible in the translation unit. The
+plugin rejects both contracts on a single parameter and diagnoses known
+stack addresses passed to retained parameters. It cannot compare declarations
+that are never visible together. Put the contract in a shared header.
+
+The annotations expand to nothing on non-Clang compilers. The standalone
+[contract tests](clang/fixtures/uaf_contract_cases.cc) use only safecpp headers.
+The plugin also includes Rut-specific checks for its resource types.
+
 ## Standalone Build & Test
 
 ```bash
@@ -38,3 +60,7 @@ cmake -S libs/safecpp -B /tmp/build-safecpp -DCMAKE_CXX_COMPILER=clang++ -DSAFEC
 cmake --build /tmp/build-safecpp
 ctest --test-dir /tmp/build-safecpp --output-on-failure
 ```
+
+To build the plugin and run its parameter contract tests, add
+`-DSAFECPP_BUILD_CLANG_PLUGIN=ON` to the configure command. Use a Clang
+compiler matching the LLVM and Clang development packages.
