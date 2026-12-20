@@ -129,7 +129,7 @@ rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
     static const uint8_t empty = 0;
     const size_t written = EVP_EncodeBlock(output, input ? input : &empty, (size_t)length);
     if (written != (size_t)needed) return 0;
-    const uint32_t written_u32 = (uint32_t)written;
-    __builtin_memcpy(output_len, &written_u32, sizeof(*output_len));
+    const int written_int = (int)written;
+    __builtin_memcpy(output_len, &written_int, sizeof(*output_len));
     return 1;
 }
