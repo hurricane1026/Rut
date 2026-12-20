@@ -15,9 +15,9 @@ struct DummyObj {
 };
 
 static_assert(__is_trivially_constructible(DummyObj));
-static_assert(__is_trivially_destructible(DummyObj));
+static_assert(kTriviallyDestructible<DummyObj>);
 static_assert(__is_trivially_constructible(SlabSlot<DummyObj>));
-static_assert(__is_trivially_destructible(SlabSlot<DummyObj>));
+static_assert(kTriviallyDestructible<SlabSlot<DummyObj>>);
 
 struct MockH2Loop {
     SlabPool<Http2Conn, 4> h2_pool;

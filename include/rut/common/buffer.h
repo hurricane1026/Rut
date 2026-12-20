@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -349,7 +350,7 @@ using SliceBuffer = BasicBuffer<u32>;
 
 static_assert(__is_trivially_copyable(View::Borrowed),
               "View::Borrowed must remain trivially copyable");
-static_assert(__is_trivially_destructible(View::Borrowed),
+static_assert(kTriviallyDestructible<View::Borrowed>,
               "View::Borrowed must remain trivially destructible");
 
 }  // namespace rut
