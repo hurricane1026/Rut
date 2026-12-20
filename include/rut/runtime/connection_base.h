@@ -758,6 +758,8 @@ struct ConnectionBase {
     // or close). `upstream_slot_uid` records which backend's gauge to decrement.
     bool upstream_slot_held;
     u16 upstream_slot_uid;
+    HttpEncoding negotiated_encoding = HttpEncoding::Identity;
+    bool negotiated_identity_acceptable = true;
 
     HttpCache::Token http_cache_token{};
     u32 http_cache_ttl = 0;
@@ -765,8 +767,6 @@ struct ConnectionBase {
     u64 http_cache_config = 0;
     u64 http_cache_mutation_host = 0;
     RouteCompressConfig active_compress{};
-    HttpEncoding negotiated_encoding = HttpEncoding::Identity;
-    bool negotiated_identity_acceptable = true;
 
     // Persistent io_uring fields use alignment gaps in the connection layout.
     UpstreamFlight connect_flight;
