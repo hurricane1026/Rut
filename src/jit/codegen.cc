@@ -1656,7 +1656,19 @@ static void compute_int_width_plan(const rir::Function& fn,
                     // so custom IntRange narrowing cannot hide i64 wraparound.
                     out.raw = {res.lo, res.hi, true};
                     if (inst.checked_arithmetic_result) {
-                        out.post = out.raw;
+                        const auto* res_type = fn.values[id].type;
+                        if (res_type && res_type->kind != rir::TypeKind::Int &&
+                            integer_bits(res_type->kind) > 0) {
+                            const auto storage_iv = interval_from_range(
+                                canonical_int_range(int_storage_from_kind(res_type->kind)));
+                            const bool can_overflow =
+                                out.raw.lo < storage_iv.lo || out.raw.hi > storage_iv.hi;
+                            out.post = (can_overflow || res.may_div_zero) ? storage_iv : out.raw;
+                        } else if (res_type && res_type->kind == rir::TypeKind::Int) {
+                            out.post = res.may_div_zero ? kFullI128 : out.raw;
+                        } else {
+                            out.post = kFullI128;
+                        }
                     } else {
                         const auto narrowed = interval_intersect(out.raw, ty_iv);
                         out.post = narrowed.known ? narrowed : out.raw;

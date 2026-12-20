@@ -40956,6 +40956,103 @@ route GET "/selfdep" {
         }
         engine.shutdown();
     }
+
+    // 7. Checked fixed-width arithmetic can produce a wrapped payload when a
+    //    direct RIR consumer reads it without guarding ArithmeticOverflow.
+    //    `i64(INT64_MAX) + i64(1)` stores `INT64_MIN`; casting to `Int` and
+    //    subtracting `2^63` must yield `-2^64` (I128), not truncated `0` (I64).
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(lit("checked_i64_wrap_to_int"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto max_i64 = V(b.emit_const_i64(INT64_MAX, {}));
+        auto one_i64 = V(b.emit_const_i64(1, {}));
+        auto wrapped = V(b.emit_arith(Opcode::Add, max_i64, one_i64, {}, true, false, false));
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto widened = V(b.emit_integer_cast(full_int, wrapped, {}));
+        auto bias = V(b.emit_integer(full_int, __int128{1} << 63, {}));
+        auto diff = V(b.emit_arith(Opcode::Sub, widened, bias, {}, false, false, false));
+        auto expected = V(b.emit_integer(full_int, -(__int128{1} << 64), {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, diff, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_checked_i64_wrap_to_int"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 8. Checked `Int` division whose divisor interval contains 0 (`[-2, 0]`)
+    //    can fall back to `a / 1 = a` at runtime on the `i64` fast path, which
+    //    falls outside the non-zero mathematical quotient range. `out.post`
+    //    must widen to `kFullI128` when `may_div_zero` is true so `q + 10`
+    //    selects `I128` instead of wrapping in `I64`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn = V(b.create_function(lit("checked_int_div_zero_fallback"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto a = V(b.emit_integer(full_int, INT64_MAX, {}));
+        auto cond = V(b.emit_const_bool(true, {}));
+        auto b_zero = V(b.emit_integer(full_int, 0, {}));
+        auto b_neg2 = V(b.emit_integer(full_int, -2, {}));
+        auto b_val = V(b.emit_select(cond, b_zero, b_neg2, {}));
+        auto q = V(b.emit_arith(Opcode::Div, a, b_val, {}, true, false, false));
+        auto ten = V(b.emit_integer(full_int, 10, {}));
+        auto sum = V(b.emit_arith(Opcode::Add, q, ten, {}, false, false, false));
+        auto expected = V(b.emit_integer(full_int, __int128{INT64_MAX} + 10, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, sum, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler =
+            reinterpret_cast<HandlerFn>(engine.lookup("handler_checked_int_div_zero_fallback"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
 }
 
 TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {
