@@ -34,6 +34,26 @@ void publish(const char* first SAFECPP_ASYNC_RETAINED, const char* second);
 // expected-error@+1 {{asynchronous retention must be declared on the first declaration}}
 void publish(const char*, const char* second SAFECPP_ASYNC_RETAINED) {}
 
+struct SAFECPP_SLOT Cell {};
+
+// expected-note@+1 {{first declaration is here}}
+const char* peek(const Cell&, const Cell&);
+// expected-error@+1 {{resource contract must be declared on the first declaration}}
+const char* peek(const Cell&, const Cell& source SAFECPP_VIEW);
+
+// expected-note@+1 {{first declaration is here}}
+void replace(Cell&);
+// expected-error@+1 {{resource contract must be declared on the first declaration}}
+void replace(Cell& target SAFECPP_INVALIDATES);
+
+// expected-error@+1 {{view source must be a pointer or reference to a lease or slot}}
+const char* copy(Cell source SAFECPP_VIEW);
+// expected-error@+1 {{view requires a pointer or reference return type}}
+char value(Cell& source SAFECPP_VIEW);
+
+// expected-error@+1 {{resource contract requires an implicit receiver or an annotated parameter}}
+SAFECPP_VIEW const char* misplaced(Cell&);
+
 struct Queue {
     void push(const char* data SAFECPP_ASYNC_RETAINED);
 };

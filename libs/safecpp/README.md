@@ -96,6 +96,8 @@ struct SAFECPP_SLOT Cell {
     SAFECPP_VIEW const char* inspect() const;
 };
 void replace(Cell& cell SAFECPP_INVALIDATES);
+const char* read_cell(const Cell& peer, const Cell* source SAFECPP_VIEW);
+const char& choose(const Cell& left SAFECPP_VIEW, const Cell& right SAFECPP_VIEW);
 
 struct SAFECPP_POOLED_OBJECT Session {};
 void retire(Session& peer, Session& target SAFECPP_INVALIDATES);
@@ -105,6 +107,19 @@ The CFG plugin tracks pointer and reference aliases returned by a
 `SAFECPP_VIEW` member of a lease or slot. An invalidating operation makes
 existing aliases stale. Passing a lease by value or rvalue reference also
 consumes it. A slot can provide a fresh view after replacement.
+
+For a direct call, put `SAFECPP_VIEW` on each lease or slot parameter that
+can supply the returned pointer or reference. Pass each source by pointer
+or reference. The result of `read_cell` depends on `source`. Replacing a
+distinct `peer` leaves it valid. The result of `choose` may refer to either
+argument, so replacing either one invalidates the view. On an instance
+method, marking the method itself includes the receiver as a source.
+
+Put `SAFECPP_VIEW` and `SAFECPP_INVALIDATES` on the first declaration in a
+shared header. This lets the caller track resources without seeing the
+function body. The plugin rejects late annotations on redeclarations in
+the same translation unit. It trusts the declared relationship and cannot
+compare declarations in separate translation units.
 
 Mark an invalidating member with `SAFECPP_INVALIDATES` to select its receiver,
 or put the annotation on the affected parameter. For pooled objects the

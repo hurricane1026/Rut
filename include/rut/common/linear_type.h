@@ -14,6 +14,7 @@
 #define RUT_ASYNC_RETAINED SAFECPP_ASYNC_RETAINED
 #define RUT_LEASE SAFECPP_LEASE
 #define RUT_SLOT SAFECPP_SLOT
+#define RUT_VIEW SAFECPP_VIEW
 #define RUT_POOLED_OBJECT SAFECPP_POOLED_OBJECT
 #if defined(__clang__)
 #define RUT_EXCLUSIVE_OWNER __attribute__((capability("exclusive owner")))

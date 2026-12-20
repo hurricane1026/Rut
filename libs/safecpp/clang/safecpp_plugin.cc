@@ -5332,21 +5332,39 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return nullptr;
     }
 
-    static const Expr* pinned_config_ptr_arg(const CallExpr* call) {
-        if (!call || call->getNumArgs() != 1) return nullptr;
-        const FunctionDecl* callee = call->getDirectCallee();
-        if (!callee || !callee->getIdentifier() || callee->getName() != "pinned_config_ptr")
-            return nullptr;
-        const Expr* arg0 = call->getArg(0);
-        return (arg0 && is_tracked_owner_type(arg0->getType())) ? arg0 : nullptr;
-    }
+    // Recover all possible owners of a returned view from the visible declaration.
+    // An operator call can carry an implicit receiver in its argument list.
+    static llvm::SmallVector<const Expr*, 2> view_sources(const CallExpr* call) {
+        llvm::SmallVector<const Expr*, 2> sources;
+        const auto* callee = call->getDirectCallee();
+        if (!callee) return sources;
+        auto add = [&](const Expr* source) {
+            if (source && is_tracked_owner_type(source->getType())) sources.push_back(source);
+        };
+        const unsigned offset = call_arg_offset(call, callee);
+        for (unsigned i = 0; i < callee->getNumParams() && i + offset < call->getNumArgs(); ++i) {
+            if (annotated(callee->getParamDecl(i), "safecpp.view")) add(call->getArg(i + offset));
+        }
 
-    static bool is_alias_getter_method(const CXXMethodDecl* method) {
-        if (annotated(method, "safecpp.view")) return true;
-        if (!method || !method->getIdentifier()) return false;
-        const auto name = method->getName();
-        return name == "data" || name == "as" || name == "get" || name == "resolve" ||
-               name == "config_ptr" || name == "config";
+        // An explicit parameter contract takes precedence over legacy getter names.
+        const auto* member = dyn_cast<CXXMemberCallExpr>(call);
+        const auto* op = dyn_cast<CXXOperatorCallExpr>(call);
+        const auto name = callee->getIdentifier() ? callee->getName() : llvm::StringRef();
+        if (member) {
+            if (annotated(callee, "safecpp.view") ||
+                (sources.empty() &&
+                 (name == "data" || name == "as" || name == "get" || name == "resolve" ||
+                  name == "config_ptr" || name == "config")))
+                add(member->getImplicitObjectArgument());
+        } else if (op && op->getNumArgs()) {
+            if ((offset && annotated(callee, "safecpp.view")) ||
+                (sources.empty() &&
+                 (op->getOperator() == OO_Star || op->getOperator() == OO_Arrow)))
+                add(op->getArg(0));
+        } else if (sources.empty() && name == "pinned_config_ptr" && call->getNumArgs() == 1) {
+            add(call->getArg(0));
+        }
+        return sources;
     }
 
     static bool is_invalidation_method(llvm::StringRef name) {
@@ -5822,40 +5840,23 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (require_address) return {};
             return derive_owners_from_expr(mem->getBase(), state, mem->isArrow(), depth + 1);
         }
-        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
-            const auto* method = mcall->getMethodDecl();
-            if (is_alias_getter_method(method)) {
-                const Expr* obj = mcall->getImplicitObjectArgument();
-                if (obj && is_tracked_owner_type(obj->getType())) {
-                    return owner_keys_with_enclosing(
-                        obj, state, obj->getType()->isPointerType(), depth);
-                }
+        if (const auto* call = dyn_cast<CallExpr>(expr)) {
+            std::set<OwnerKey> keys;
+            for (const auto* source : view_sources(call)) {
+                const auto owners = owner_keys_with_enclosing(
+                    source, state, source->getType()->isPointerType(), depth);
+                keys.insert(owners.begin(), owners.end());
             }
-            if (is_conn_buffer_getter_call(mcall)) {
-                const Expr* obj = mcall->getImplicitObjectArgument();
-                std::set<OwnerKey> keys = derive_buffer_backing_slot_keys(obj, state);
-                std::set<OwnerKey> enclosing =
+            if (const auto* member = dyn_cast<CXXMemberCallExpr>(call);
+                member && is_conn_buffer_getter_call(member)) {
+                const Expr* obj = member->getImplicitObjectArgument();
+                const auto backing = derive_buffer_backing_slot_keys(obj, state);
+                keys.insert(backing.begin(), backing.end());
+                const auto enclosing =
                     derive_owners_from_expr(obj, state, obj->getType()->isPointerType(), depth + 1);
                 keys.insert(enclosing.begin(), enclosing.end());
-                return keys;
             }
-            return {};
-        }
-        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
-            if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
-                ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
-                const Expr* arg0 = ocall->getArg(0);
-                return owner_keys_with_enclosing(
-                    arg0, state, arg0->getType()->isPointerType(), depth);
-            }
-            return {};
-        }
-        if (const auto* call = dyn_cast<CallExpr>(expr)) {
-            if (const Expr* arg0 = pinned_config_ptr_arg(call)) {
-                return owner_keys_with_enclosing(
-                    arg0, state, arg0->getType()->isPointerType(), depth);
-            }
-            return {};
+            return keys;
         }
         if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
             if (const auto* var = dyn_cast<VarDecl>(ref->getDecl())) {
@@ -5958,22 +5959,13 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             targets.insert(false_targets.begin(), false_targets.end());
             return targets;
         }
-        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
-            const auto* method = mcall->getMethodDecl();
-            if (is_alias_getter_method(method)) {
-                const Expr* obj = mcall->getImplicitObjectArgument();
-                if (obj && is_tracked_owner_type(obj->getType())) {
-                    return derive_owner_conn_keys(obj, state);
-                }
+        if (const auto* call = dyn_cast<CallExpr>(expr)) {
+            std::set<ConnKey> keys;
+            for (const auto* source : view_sources(call)) {
+                const auto owners = derive_owner_conn_keys(source, state);
+                keys.insert(owners.begin(), owners.end());
             }
-            return {};
-        }
-        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
-            if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
-                ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
-                return derive_owner_conn_keys(ocall->getArg(0), state);
-            }
-            return {};
+            return keys;
         }
         if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
             const auto* var = dyn_cast<VarDecl>(ref->getDecl());
@@ -6216,47 +6208,26 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (require_address) return flags;
             return expr_dead_deps(mem->getBase(), state, mem->isArrow(), depth + 1);
         }
-        if (const auto* mcall = dyn_cast<CXXMemberCallExpr>(expr)) {
-            const auto* method = mcall->getMethodDecl();
-            if (is_alias_getter_method(method)) {
-                const Expr* obj = mcall->getImplicitObjectArgument();
-                if (obj && is_tracked_owner_type(obj->getType())) {
-                    DeadFlags out =
-                        expr_dead_deps(obj, state, obj->getType()->isPointerType(), depth + 1);
-                    if (is_tracked_conn_type(mcall->getType()) ||
-                        is_record_ptr_or_ref_type(mcall->getType())) {
-                        for (const ConnKey& ck : derive_owner_conn_keys(obj, state)) {
-                            if (state.dead_owner_conns.count(ck)) out.conn = true;
-                        }
-                    }
-                    return out;
-                }
-            }
-            if (is_conn_buffer_getter_call(mcall)) {
-                const Expr* obj = mcall->getImplicitObjectArgument();
-                return expr_dead_deps(obj, state, obj->getType()->isPointerType(), depth + 1);
-            }
-            return flags;
-        }
-        if (const auto* ocall = dyn_cast<CXXOperatorCallExpr>(expr)) {
-            if ((ocall->getOperator() == OO_Star || ocall->getOperator() == OO_Arrow) &&
-                ocall->getNumArgs() >= 1 && is_tracked_owner_type(ocall->getArg(0)->getType())) {
-                const Expr* arg0 = ocall->getArg(0);
-                DeadFlags out =
-                    expr_dead_deps(arg0, state, arg0->getType()->isPointerType(), depth + 1);
-                if (is_tracked_conn_type(ocall->getType()) ||
-                    is_record_ptr_or_ref_type(ocall->getType())) {
-                    for (const ConnKey& ck : derive_owner_conn_keys(arg0, state)) {
-                        if (state.dead_owner_conns.count(ck)) out.conn = true;
-                    }
-                }
-                return out;
-            }
-            return flags;
-        }
         if (const auto* call = dyn_cast<CallExpr>(expr)) {
-            if (const Expr* arg0 = pinned_config_ptr_arg(call)) {
-                return expr_dead_deps(arg0, state, arg0->getType()->isPointerType(), depth + 1);
+            for (const auto* source : view_sources(call)) {
+                const auto deps =
+                    expr_dead_deps(source, state, source->getType()->isPointerType(), depth + 1);
+                flags.alias |= deps.alias;
+                flags.conn |= deps.conn;
+                if (is_tracked_conn_type(call->getType()) ||
+                    is_record_ptr_or_ref_type(call->getType())) {
+                    for (const ConnKey& ck : derive_owner_conn_keys(source, state)) {
+                        if (state.dead_owner_conns.count(ck)) flags.conn = true;
+                    }
+                }
+            }
+            if (const auto* member = dyn_cast<CXXMemberCallExpr>(call);
+                member && is_conn_buffer_getter_call(member)) {
+                const auto* obj = member->getImplicitObjectArgument();
+                const auto deps =
+                    expr_dead_deps(obj, state, obj->getType()->isPointerType(), depth + 1);
+                flags.alias |= deps.alias;
+                flags.conn |= deps.conn;
             }
             return flags;
         }
@@ -7409,13 +7380,66 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return false;
     }
 
-    // Call sites can bind to an earlier prototype. A retention requirement
-    // introduced by a later declaration cannot protect those calls.
+    void check_resource_contract(const FunctionDecl* fn,
+                                 const Decl* subject,
+                                 const Decl* original) {
+        const bool view = annotated(subject, "safecpp.view");
+        const bool invalidates = annotated(subject, "safecpp.invalidates");
+        if (!view && !invalidates) return;
+        auto& diagnostics = context.getDiagnostics();
+        const auto* first = fn->getFirstDecl();
+        if (first != fn && ((view && !annotated(original, "safecpp.view")) ||
+                            (invalidates && !annotated(original, "safecpp.invalidates")))) {
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Error,
+                "resource contract must be declared on the first declaration of %0");
+            diagnostics.Report(subject->getLocation(), id) << fn;
+            const auto note =
+                diagnostics.getCustomDiagID(DiagnosticsEngine::Note, "first declaration is here");
+            diagnostics.Report(first->getLocation(), note);
+            return;
+        }
+        if (const auto* param = dyn_cast<ParmVarDecl>(subject)) {
+            const auto type = param->getType();
+            if (view && !type->isDependentType() &&
+                ((!type->isPointerType() && !type->isReferenceType()) ||
+                 !is_tracked_owner_type(type))) {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error,
+                    "view source must be a pointer or reference to a lease or slot");
+                diagnostics.Report(subject->getLocation(), id);
+                return;
+            }
+        } else {
+            const auto* method = dyn_cast<CXXMethodDecl>(fn);
+            if (!method || !method->isImplicitObjectMemberFunction()) {
+                const auto id = diagnostics.getCustomDiagID(
+                    DiagnosticsEngine::Error,
+                    "resource contract requires an implicit receiver or an annotated parameter");
+                diagnostics.Report(subject->getLocation(), id);
+                return;
+            }
+        }
+        const auto result = fn->getReturnType();
+        if (view && !result->isDependentType() && !result->isUndeducedType() &&
+            !result->isPointerType() && !result->isReferenceType()) {
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Error, "view requires a pointer or reference return type");
+            diagnostics.Report(subject->getLocation(), id);
+        }
+    }
+
+    // Call sites can bind to an earlier prototype. A contract introduced by
+    // a later declaration cannot protect those calls.
     void check_parameter_contracts(const FunctionDecl* fn) {
+        const auto* first = fn->getFirstDecl();
+        if (fn->hasAttrs()) check_resource_contract(fn, fn, first);
         for (unsigned i = 0; i < fn->getNumParams(); ++i) {
             const auto* param = fn->getParamDecl(i);
+            if (param->hasAttrs())
+                check_resource_contract(
+                    fn, param, i < first->getNumParams() ? first->getParamDecl(i) : nullptr);
             if (!retained_async(param)) continue;
-            const auto* first = fn->getFirstDecl();
             auto& diagnostics = context.getDiagnostics();
             if (param->hasAttr<NoEscapeAttr>()) {
                 const auto id = diagnostics.getCustomDiagID(

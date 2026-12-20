@@ -16,6 +16,7 @@ struct Ticket<int> {
 
 struct SAFECPP_SLOT Cell {
     SAFECPP_VIEW const char* inspect() const;
+    const char* get(const Cell& source SAFECPP_VIEW) const;
 };
 
 struct SAFECPP_POOLED_OBJECT Session {
@@ -27,6 +28,66 @@ void consume(Ticket<char>&&);
 void replace(Cell& cell SAFECPP_INVALIDATES);
 void close_conn(Session& other, Session& target SAFECPP_INVALIDATES);
 void inspect_only(const char*);
+
+// A shared declaration supplies the owner even when the body is in another TU.
+const char* read_cell(const Cell& peer, const Cell* source SAFECPP_VIEW);
+const char* read_cell(const Cell&, const Cell*);
+const char& choose(const Cell& left SAFECPP_VIEW, const Cell& right SAFECPP_VIEW);
+
+void parameter_view(Cell& first, Cell& second) {
+    const char* bytes = read_cell(first, &second);
+    replace(first);
+    inspect_only(bytes);
+    replace(second);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+    inspect_only(read_cell(first, &second));
+}
+
+char either_source(Cell& first, Cell& second) {
+    const char& a = choose(first, second);
+    const char& b = choose(second, first);
+    replace(first);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(&a);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    return b;
+}
+
+struct Reader {
+    const char* operator()(const Cell& peer, const Cell& source SAFECPP_VIEW) const;
+};
+
+void operator_view(Reader read, Cell& first, Cell& second) {
+    const auto* bytes = read(first, second);
+    replace(first);
+    inspect_only(bytes);
+    replace(second);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void named_getter(Cell& first, Cell& second) {
+    const auto* bytes = first.get(second);
+    replace(first);
+    inspect_only(bytes);
+    replace(second);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+Session* session_from(Cell& source SAFECPP_VIEW);
+
+void pooled_view(Cell& source) {
+    Session* session = session_from(source);
+    session->retire();
+    Session* same = session_from(source);
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    same->state = 1;
+    replace(source);
+    Session* fresh = session_from(source);
+    fresh->state = 2;
+}
 
 void direct(Ticket<char>& ticket) {
     const auto* bytes = ticket.inspect();

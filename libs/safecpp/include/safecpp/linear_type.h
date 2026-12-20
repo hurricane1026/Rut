@@ -34,6 +34,7 @@
 #define SAFECPP_LEASE [[clang::annotate("safecpp.lease")]]
 #define SAFECPP_SLOT [[clang::annotate("safecpp.slot")]]
 #define SAFECPP_POOLED_OBJECT [[clang::annotate("safecpp.pooled_object")]]
+// Mark the member for a view of its receiver, or each parameter supplying the view.
 #define SAFECPP_VIEW [[clang::annotate("safecpp.view")]]
 #define SAFECPP_INVALIDATES [[clang::annotate("safecpp.invalidates")]]
 #else

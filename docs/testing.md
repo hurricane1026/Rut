@@ -532,7 +532,10 @@ Rut marks leases, replaceable storage and pooled objects with `RUT_LEASE`,
 `RUT_SLOT` and `RUT_POOLED_OBJECT`. These map to the
 [safecpp resource annotations](../libs/safecpp/README.md#resource-lifetimes).
 The standalone tests exercise custom view and invalidation operations without
-Rut headers. The gate still recognizes the existing Rut names.
+Rut headers. The `RUT_VIEW` parameter on
+[`pinned_config_ptr`](../include/rut/runtime/epoch_pin.h) ties the returned
+configuration pointer to its slot. The gate still recognizes the existing
+Rut names for compatibility.
 
 In the Rut audit, the lease, slot and pooled object analysis runs on
 function definitions in `src/runtime/` and `include/rut/runtime/`. It skips
