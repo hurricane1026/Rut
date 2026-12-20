@@ -2499,8 +2499,10 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 prior_send |= prior.conn_id == conn_id && prior.type == IoEventType::Send &&
                               (prior.non_upstream_generation == 0 ||
                                (conns != nullptr && conn_id < max_conns &&
-                                conns[conn_id].response_read_deadline_state ==
-                                    ResponseReadDeadlineState::BodyComplete));
+                                (conns[conn_id].response_read_deadline_state ==
+                                     ResponseReadDeadlineState::None ||
+                                 conns[conn_id].response_read_deadline_state ==
+                                     ResponseReadDeadlineState::BodyComplete)));
             }
             if (prior_send) break;
         }

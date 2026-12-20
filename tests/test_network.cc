@@ -47487,10 +47487,18 @@ struct RawDownstreamRecvBatch {
         __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
     }
 
-    void append_send(Connection& conn, i32 result) {
+    void append_send(Connection& conn, i32 result, u32 generation = 0) {
         u32 cursor = tail();
         auto& cqe = guard.loop->backend.cq_entries[cursor & *guard.loop->backend.cq_ring_mask];
-        cqe.user_data = encode_non_upstream_user_data({conn.id, IoEventType::Send, 0});
+        if (generation != 0) {
+            auto& send = guard.loop->backend.send_state[conn.id];
+            send.generation = generation;
+            send.remaining = result > 0 ? range_int{result}.to<u32>() : 0;
+            send.offset = 0;
+            send.fd = conn.fd;
+            send.type = IoEventType::Send;
+        }
+        cqe.user_data = encode_non_upstream_user_data({conn.id, IoEventType::Send, generation});
         cqe.res = result;
         cqe.flags = 0;
         __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
@@ -47808,20 +47816,45 @@ TEST(iouring_downstream_send_boundary, response_before_next_request_preserves_bu
     CHECK_EQ(fixture.guard.loop->backend.failure_code(), 0);
 }
 
+TEST(iouring_downstream_send_boundary, tagged_ordinary_response_preserves_buffer) {
+    RawDownstreamRecvBatch fixture;
+    if (!fixture.init()) SKIP("io_uring unavailable");
+    Connection& conn = *fixture.conns[0];
+    const u8 previous[] = "old";
+    const u8 next[] = "GET /next HTTP/1.1\r\nHost: client.example\r\n\r\n";
+    REQUIRE_EQ(conn.recv_buf.write(previous, sizeof(previous) - 1), sizeof(previous) - 1);
+    fixture.append_send(conn, 16, 1);
+    REQUIRE(fixture.append_recv(conn, next, sizeof(next) - 1, true));
+    IoEvent events[8]{};
+    REQUIRE_EQ(fixture.wait(events), 1u);
+    CHECK_EQ(events[0].type, IoEventType::Send);
+    CHECK_EQ(events[0].non_upstream_generation, 1u);
+    CHECK_EQ(conn.recv_buf.len(), sizeof(previous) - 1);
+    conn.reset_request_receive_buffer();
+    REQUIRE_EQ(fixture.wait(events), 1u);
+    CHECK_EQ(events[0].type, IoEventType::Recv);
+    CHECK_EQ(conn.recv_buf.len(), sizeof(next) - 1);
+    CHECK_EQ(memcmp(conn.recv_buf.data(), next, sizeof(next) - 1), 0);
+    CHECK_EQ(fixture.guard.loop->backend.failure_code(), 0);
+}
+
 TEST(iouring_downstream_send_boundary, response_before_fin_or_error_is_dispatched_first) {
-    for (const i32 terminal : {0, -ECONNRESET}) {
-        RawDownstreamRecvBatch fixture;
-        if (!fixture.init()) SKIP("io_uring unavailable");
-        Connection& conn = *fixture.conns[0];
-        fixture.append_send(conn, 1024);
-        fixture.append_terminal(conn, terminal);
-        IoEvent events[8]{};
-        REQUIRE_EQ(fixture.wait(events), 1u);
-        CHECK_EQ(events[0].type, IoEventType::Send);
-        REQUIRE_EQ(fixture.wait(events), 1u);
-        CHECK_EQ(events[0].type, IoEventType::Recv);
-        CHECK_EQ(events[0].result, terminal);
-        CHECK_EQ(fixture.guard.loop->backend.failure_code(), 0);
+    for (const u32 generation : {0u, 1u}) {
+        for (const i32 terminal : {0, -ECONNRESET}) {
+            RawDownstreamRecvBatch fixture;
+            if (!fixture.init()) SKIP("io_uring unavailable");
+            Connection& conn = *fixture.conns[0];
+            fixture.append_send(conn, 1024, generation);
+            fixture.append_terminal(conn, terminal);
+            IoEvent events[8]{};
+            REQUIRE_EQ(fixture.wait(events), 1u);
+            CHECK_EQ(events[0].type, IoEventType::Send);
+            CHECK_EQ(events[0].non_upstream_generation, generation);
+            REQUIRE_EQ(fixture.wait(events), 1u);
+            CHECK_EQ(events[0].type, IoEventType::Recv);
+            CHECK_EQ(events[0].result, terminal);
+            CHECK_EQ(fixture.guard.loop->backend.failure_code(), 0);
+        }
     }
 }
 

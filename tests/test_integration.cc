@@ -30238,7 +30238,9 @@ struct ScopedIoUringProxyRequestCompletionBarrier {
             const bool downstream_backend_neutral =
                 send.fd == conn.fd && send.src.data() == conn.send_buf.data() && send.offset > 0 &&
                 send.remaining == 0 && send.type == IoEventType::Send &&
-                send.upstream_episode == 0 && send.generation == 0;
+                send.upstream_episode == 0 &&
+                (send.generation == 0 ||
+                 send.generation == conn.response_read_deadline_send_generation);
             const bool upstream_neutral =
                 conn.upstream_fd < 0 && !conn.upstream_connect_armed && !conn.upstream_send_armed &&
                 !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&

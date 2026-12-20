@@ -174,7 +174,8 @@ inline constexpr IoRecvGeneration kRecvTargetMask = 0x3fffffffu;
 // Reserve the one-byte control tags. A close cancel uses the target's
 // generation plus this bias, so it never aliases the target or a pause.
 inline constexpr IoRecvGeneration kRecvCloseBias = 0xffu;
-inline constexpr IoRecvGeneration kRecvGenerationMax = kRecvTargetMask - kRecvCloseBias;
+inline constexpr IoRecvGeneration kRecvGenerationMax =
+    (range_constant<kRecvTargetMask>() - range_constant<kRecvCloseBias>()).to<IoRecvGeneration>();
 
 [[nodiscard]] inline constexpr IoRecvGeneration recv_target_tag(IoRecvGeneration generation) {
     return generation == 0 ? 0 : kRecvTargetBit | generation;

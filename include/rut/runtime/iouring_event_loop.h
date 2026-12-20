@@ -4542,7 +4542,9 @@ public:
                     token.aux != 0 || failed || token.conn_id >= slots_initialized) {
                     const auto tag = bounded_remainder<256>(user_data).value();
                     constexpr i64 unknown =
-                        sizeof(study_yield_types) / sizeof(study_yield_types[0]) - 1;
+                        range_constant<sizeof(study_yield_types) / sizeof(study_yield_types[0])>()
+                            .to<i64>() -
+                        1;
                     TelemetryCounter<u64>::increment(
                         &study_yield_types[tag < unknown ? tag : unknown]);
                     return true;
