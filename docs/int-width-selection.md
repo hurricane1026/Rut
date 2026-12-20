@@ -201,11 +201,16 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
      (so it cannot overflow `i64` or `i128`). Emit a single `LLVMBuildAdd` /
      `Sub` / `Mul` on `i64` with `nsw` (no `trunc`, no `sext`, no `i64`/`i128`
      overflow check). If `res_type` carries a narrower custom `IntRange`
-     (e.g., `int<10...20>`) and the mathematical result interval is not proven
-     to lie within `res_type`'s declared range (and `!inst.proven_safe_arithmetic`),
-     still emit `emit_range_oob_check` in `i64` against `res_type`'s range and
-     propagate it to `.overflow` / `fail_on_arithmetic_error`; otherwise
-     `.overflow` folds to constant `false`.
+     `[R_min, R_max]` (e.g., `int<10...20>` or `int<0...2^100>`) and the
+     mathematical result interval is not proven to lie within `[R_min, R_max]`
+     (and `!inst.proven_safe_arithmetic`), emit a width-safe `i64` range OOB
+     check (`emit_i64_range_oob_check`, NOT raw truncation of `R_min`/`R_max`
+     to `i64`):
+     - If `R_max < INT64_MIN || R_min > INT64_MAX`: unconditionally out of range (`true`).
+     - Emit `v < i64(R_min)` **only if `R_min > INT64_MIN`** (otherwise `v >= R_min` is trivially satisfied for all `i64`).
+     - Emit `v > i64(R_max)` **only if `R_max < INT64_MAX`** (otherwise `v <= R_max` is trivially satisfied for all `i64`).
+     Propagate the result to `.overflow` / `fail_on_arithmetic_error`; when no
+     custom range check is needed, `.overflow` folds to constant `false`.
    - **Case B (`lhs_repr == I64`, `rhs_repr == I64`, `result_repr == I128`)**:
      For `Add`, `Sub`, and `Mul`, any two signed 64-bit values satisfy:
      - `a + b ∈ [−2⁶⁴, 2⁶⁴ − 2] ⊂ i128`
@@ -226,8 +231,9 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
    - Therefore `Neg` may stay `I64` **only if `lo(x) > INT64_MIN`**. When
      `lo(x) == INT64_MIN`, `result_repr` is `I128` (`sext x -> i128`, then
      `sub i128 0, x`, which cannot overflow `i128`). In both cases, preserve
-     `emit_range_oob_check` whenever `res_type` carries a narrower custom
-     `IntRange` not statically proven by the negated interval.
+     custom `IntRange` OOB checking (`emit_i64_range_oob_check` in `I64`,
+     `emit_range_oob_check` in `I128`) whenever `res_type` carries a narrower
+     custom `IntRange` not statically proven by the negated interval.
 3. **`Div` / `Mod` — Critical `INT64_MIN / -1` Edge Case**:
    - In 128-bit `int`, `INT64_MIN / -1 == +2⁶³` and `INT64_MIN % -1 == 0` (both
      valid in `i128`, whereas 64-bit `sdiv`/`srem` traps with `SIGFPE` on
@@ -238,9 +244,10 @@ Emit helper `get_int_value(Ctx& c, ValueId id, IntRepr target)`:
         `(lhs == INT64_MIN && rhs == -1)` is statically impossible).
    - If `0 ∉ rhs` is also proven, emit direct `LLVMBuildSDiv`/`SRem` on `i64`
      with zero div-by-zero check; if `0 ∈ rhs` is possible, emit only the
-     `rhs == 0` guard in `i64`. As in Case A, preserve `emit_range_oob_check`
-     whenever `res_type` carries a narrower custom `IntRange` not statically
-     proven by the result interval.
+     `rhs == 0` guard in `i64`. As in Case A, preserve custom `IntRange` OOB
+     checking (`emit_i64_range_oob_check` in `I64`, `emit_range_oob_check` in
+     `I128`) whenever `res_type` carries a narrower custom `IntRange` not
+     statically proven by the result interval.
    - If `(INT64_MIN, -1)` cannot be excluded statically, widen both operands to
      `I128` and use the existing `i128` division helper (`emit_wide_helper`).
 4. **Comparisons (`ICmp`)**:
