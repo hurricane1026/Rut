@@ -45,7 +45,7 @@ def mutate(include, overlay, header, before, after):
 
 
 def check(compiler, root, overlay, diagnostic=None, source="src/compiler/handler_verifier.cc"):
-    command = [compiler, "-std=c++23", "-fsyntax-only", "-I", str(overlay),
+    command = [*compiler, "-std=c++23", "-fsyntax-only", "-I", str(overlay),
                "-I", str(root / "include"), "-I", str(root / "libs/safecpp/include"),
                str(root / source)]
     # A new shadow header must invalidate the positive control on every run.
