@@ -6320,6 +6320,14 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         for (const OwnerKey& key : keys) invalidate_owner(key, state, origin);
     }
 
+    void invalidate_owners_from_expr(const Expr* expr, CfgState& state, const Stmt* origin) {
+        if (!expr) return;
+        invalidate_owners(
+            owner_keys_with_enclosing(expr, state, expr->getType()->isPointerType(), 0),
+            state,
+            origin);
+    }
+
     static bool owner_belongs_to_conn(const OwnerKey& owner, const ConnKey& key) {
         if (!owner.valid || !key.is_valid()) return false;
         if (key.root) return owner.base == key.root && owner.base_origin == key.origin;
@@ -6626,7 +6634,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (is_tracked_conn_type(arg->getType()))
                 invalidate_conns_from_expr(arg, state);
             else if (is_tracked_owner_type(arg->getType()))
-                invalidate_owners(extract_owner_keys(arg, state), state, origin);
+                invalidate_owners_from_expr(arg, state, origin);
         }
         const unsigned num_params = callee->getNumParams();
         for (unsigned i = 0; i < num_params && (i + arg_offset) < args.size(); ++i) {
@@ -6634,7 +6642,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (!is_consuming_param(param)) continue;
             const Expr* raw_arg = unwrap_consuming_arg(args[i + arg_offset]);
             if (raw_arg && is_tracked_owner_type(raw_arg->getType())) {
-                invalidate_owners(extract_owner_keys(raw_arg, state), state, origin);
+                invalidate_owners_from_expr(raw_arg, state, origin);
             } else if (raw_arg && annotated(param, "safecpp.invalidates") &&
                        is_tracked_conn_type(raw_arg->getType())) {
                 invalidate_conns_from_expr(raw_arg, state);
@@ -7157,7 +7165,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                     if (is_tracked_conn_type(receiver->getType()))
                         invalidate_conns_from_expr(receiver, state);
                     else
-                        invalidate_owners(extract_owner_keys(receiver, state), state, mcall);
+                        invalidate_owners_from_expr(receiver, state, mcall);
                 } else {
                     invalidate_conn_destroy_call(method, args, state);
                 }
@@ -7177,10 +7185,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                     if (is_tracked_conn_type(receiver->getType()))
                         invalidate_conns_from_expr(receiver, state);
                     else
-                        invalidate_owners(extract_owner_keys(receiver, state), state, ocall);
+                        invalidate_owners_from_expr(receiver, state, ocall);
                 } else if (ocall->getOperator() == OO_Equal && ocall->getNumArgs() >= 1 &&
                            is_tracked_owner_type(ocall->getArg(0)->getType())) {
-                    invalidate_owners(extract_owner_keys(ocall->getArg(0), state), state, ocall);
+                    invalidate_owners_from_expr(ocall->getArg(0), state, ocall);
                 }
             }
             if (callee) {

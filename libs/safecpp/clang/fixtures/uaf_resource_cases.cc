@@ -22,6 +22,16 @@ struct SAFECPP_SLOT Cell {
     }
     SAFECPP_VIEW const char* inspect() const;
     const char* get(const Cell& source SAFECPP_VIEW) const;
+    const Cell* receiver_source(const Cell& source SAFECPP_VIEW) const {
+        // expected-error@+1 {{returned view borrows from the receiver missing SAFECPP_VIEW}}
+        return this;
+    }
+    const Cell& receiver_reference(const Cell& source SAFECPP_VIEW) const {
+        // expected-error@+1 {{returned view borrows from the receiver missing SAFECPP_VIEW}}
+        return *this;
+    }
+    SAFECPP_VIEW const Cell* receiver_source_valid() const { return this; }
+    SAFECPP_VIEW const Cell& receiver_reference_valid() const { return *this; }
     SAFECPP_VIEW const Cell& self() const { return *this; }
 };
 
@@ -46,6 +56,7 @@ struct SAFECPP_SLOT PassiveCallableCell {
 
 void consume(Ticket<char>&&);
 void replace(Cell& cell SAFECPP_INVALIDATES);
+Cell& select(Cell& source SAFECPP_VIEW);
 void close_conn(Session& other, Session& target SAFECPP_INVALIDATES);
 void inspect_only(const char*);
 
@@ -141,6 +152,34 @@ void parameter_view(Cell& first, Cell& second) {
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     inspect_only(bytes);
     inspect_only(read_cell(first, &second));
+}
+
+void replace_selected(Cell& cell) {
+    const char* bytes = cell.inspect();
+    replace(select(cell));
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void replace_selected_alias(Cell& cell) {
+    Cell& alias = select(cell);
+    const char* bytes = cell.inspect();
+    replace(alias);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void stale_bound_view(Cell& cell) {
+    Cell& alias = select(cell);
+    replace(cell);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(alias.inspect());
+}
+
+void unrelated_selected(Cell& first, Cell& second) {
+    const char* bytes = first.inspect();
+    replace(select(second));
+    inspect_only(bytes);
 }
 
 char either_source(Cell& first, Cell& second) {

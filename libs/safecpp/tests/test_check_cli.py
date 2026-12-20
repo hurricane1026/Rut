@@ -119,6 +119,25 @@ void acquire(SlicePool& pool) { pool.alloc(); }
                 macros.write_text('#define VALUE 2\n')
                 self.assertIn('static assertion failed', self.run_cli(1, *options))
 
+    def test_incremental_clang_config_rebuild(self):
+        config = self.root / 'checker.cfg'
+        self.source.write_text('static_assert(VALUE == 1);\n')
+        ordinary = self.root / 'ordinary.cc'
+        ordinary.write_text('static_assert(true);\n')
+        ordinary_options = ['--incremental', '--cache-dir', self.root / 'ordinary-cache', ordinary]
+        self.assertIn('0 cached', self.run_cli(0, *ordinary_options))
+        self.assertIn('1 cached', self.run_cli(0, *ordinary_options))
+        for config_flags in ([f'--config={config}'], ['--config', str(config)]):
+            with self.subTest(config_flags=config_flags):
+                config.write_text('-DVALUE=1\n')
+                options = ['--incremental', '--cache-dir',
+                           self.root / config_flags[0].replace('-', ''), self.source, '--',
+                           *config_flags]
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                config.write_text('-DVALUE=2\n')
+                self.assertIn('static assertion failed', self.run_cli(1, *options))
+
     def test_incremental_implicit_pch_rebuild(self):
         header = self.root / 'config.h'
         pch = self.root / 'config.h.pch'
