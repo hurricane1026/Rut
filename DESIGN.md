@@ -11664,6 +11664,30 @@ an asynchronous submission/completion adapter, owned operation buffers,
 connection cancellation and a shared namespace/invalidation design. This
 refactor adds no language syntax or runtime backend-selection configuration.
 
+### HTTP response compression (`@compress`)
+
+Implemented `@compress` as a built-in route decorator (no new keyword), lowered
+as a compact POD `RouteCompressConfig` through AST/HIR/MIR/RIR into
+`RouteEntry::compress` and applied on local HTTP/1.1 and HTTP/2 responses.
+Supported encodings are `zstd` (vendored `third_party/zstd`), `br` (pinned
+`google/brotli`), and `gzip`/`deflate` (safecpp-hardened `rutlang-ai/zlib-ng`),
+all using custom pool-backed allocators (`SlicePool` bulk slices) with zero
+process-heap `malloc`/`calloc` on the hot path and deterministic reclamation on
+`destroy()`.
+
+`http_negotiate_encoding` implements RFC 9110 `Accept-Encoding` negotiation
+with `q`-values, `identity` weighting, `*` wildcard, `zstd > br > gzip >
+deflate` tie-breaking, and `HttpEncoding::NotAcceptable` when all codings and
+`identity` are excluded. Eligible responses emit `Content-Encoding`, weaken
+strong `ETag` values to `W/"..."` (falling back to uncompressed if weakening
+cannot fit), check every `Cache-Control` field for `no-transform`, and emit
+`Vary: Accept-Encoding` (without duplication) on both compressed and negotiable
+identity fallback responses. Over HTTP/2, compressed bodies are staged through
+`h2_stage_owned_response` (`H2OutboundBodySource::JitDynamic`) and per-stream
+compression policy/encoding is preserved across deferred-body and async-timer
+suspensions. See [the language card](docs/language-card.md#http-response-compression-implemented)
+for decorator syntax and defaults.
+
 ### Configuration-owned asymmetric public keys
 
 `RsaPublicKey` in `rut_runtime` is a noncopyable configuration resource. It parses

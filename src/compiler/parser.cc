@@ -6335,7 +6335,7 @@ struct Parser {
                         auto parsed_res =
                             parse_integer_literal<RouteCompressConfig::kMaxMinLength>(*num.value());
                         if (!parsed_res) return core::make_unexpected(parsed_res.error());
-                        cfg.min_length = parsed_res.value().template to<u32>();
+                        cfg.min_length = parsed_res.value().template to<i64>();
                     } else if (key.eq(lit_str("level"))) {
                         if (seen_level)
                             return frontend_error(
@@ -6349,9 +6349,10 @@ struct Parser {
                         if (parsed < 1)
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
-                        cfg.gzip_level = static_cast<u8>(parsed);
-                        cfg.brotli_quality = static_cast<u8>(parsed);
-                        cfg.zstd_level = static_cast<u8>(parsed > 5 ? 5 : parsed);
+                        cfg.gzip_level = parsed_res.value().template to<u8>();
+                        cfg.brotli_quality = parsed_res.value().template to<u8>();
+                        cfg.zstd_level =
+                            parsed_res.value().min(range_constant<5>()).template to<u8>();
                     } else {
                         u8 bit = 0;
                         bool* seen = nullptr;
@@ -6387,9 +6388,9 @@ struct Parser {
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
                         }
                         if (flag)
-                            cfg.enabled_mask = static_cast<u8>(cfg.enabled_mask | bit);
+                            cfg.enabled_mask |= bit;
                         else
-                            cfg.enabled_mask = static_cast<u8>(cfg.enabled_mask & ~bit);
+                            cfg.enabled_mask &= ~bit;
                     }
                     if (cur().type == TokenType::Comma) {
                         advance();

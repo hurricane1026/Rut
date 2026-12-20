@@ -33,6 +33,35 @@ enum class Http2StreamState : u8 {
 enum class H2AsyncKind : u8 { None, Timer, Proxy };
 enum class H2OutboundBodySource : u8 { None, RouteConfig, ProxySynth, JitDynamic };
 
+// Trivially constructible snapshot of per-stream compression state for SlabPool<Http2Conn>.
+struct H2CompressSnapshot {
+    u8 enabled_mask;
+    u8 gzip_level;
+    u8 brotli_quality;
+    u8 zstd_level;
+    i64 min_length;
+    HttpEncoding negotiated_encoding;
+
+    [[nodiscard]] constexpr RouteCompressConfig to_config() const noexcept {
+        RouteCompressConfig c{};
+        c.enabled_mask = enabled_mask;
+        c.gzip_level = gzip_level;
+        c.brotli_quality = brotli_quality;
+        c.zstd_level = zstd_level;
+        c.min_length = min_length;
+        return c;
+    }
+
+    [[nodiscard]] static constexpr H2CompressSnapshot from(RouteCompressConfig c,
+                                                           HttpEncoding enc) noexcept {
+        return {c.enabled_mask, c.gzip_level, c.brotli_quality, c.zstd_level, c.min_length, enc};
+    }
+
+    [[nodiscard]] static constexpr H2CompressSnapshot empty() noexcept {
+        return {0, 6, 4, 3, 1024, HttpEncoding::Identity};
+    }
+};
+
 struct Http2Stream {
     u32 id;
     Http2StreamState state;
@@ -169,6 +198,7 @@ struct Http2Conn {
     // NAMES point into the snapshotted RouteConfig and stay valid.
     H2RouteParam pending_route_params[kMaxRouteParams];
     u32 pending_route_param_count;
+    H2CompressSnapshot pending_compress;
     u8 pending_synth[kBodySynthCap];
 
     // A local JIT ReturnStatus on a gRPC request with declared Content-Length
@@ -239,6 +269,7 @@ struct Http2Conn {
     u32 pending_http_cache_route;
     u32 async_http_cache_ttl;
     u32 async_http_cache_route;
+    H2CompressSnapshot async_compress;
     u32 async_resp_len;
 
     // One response body owner is staged at a time. The body remains a borrowed

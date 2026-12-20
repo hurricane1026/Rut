@@ -800,8 +800,8 @@ bool RouteConfig::set_route_throttle(u32 idx, u32 down_bps) {
     return true;
 }
 
-bool RouteConfig::set_route_compress(u32 idx, RouteCompressConfig compress) {
-    if (idx >= route_count || !compress.valid()) return false;
+[[nodiscard]] bool RouteConfig::set_route_compress(i64 idx, RouteCompressConfig compress) {
+    if (idx < 0 || idx >= range_int{route_count}.value() || !compress.valid()) return false;
     routes[idx].compress = compress;
     return true;
 }

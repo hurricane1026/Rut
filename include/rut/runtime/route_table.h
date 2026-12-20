@@ -1595,7 +1595,7 @@ public:
 
     // Attach bounded public GET caching (seconds, 0 disables).
     bool set_route_http_cache(u32 idx, u32 ttl);
-    bool set_route_compress(u32 idx, RouteCompressConfig compress);
+    [[nodiscard]] bool set_route_compress(i64 idx, RouteCompressConfig compress);
     // Attach a per-route client-send byte rate (bytes/sec, 0 disables). Set by
     // the @throttle decorator via register_jit_routes. Returns false on a bad
     // index.

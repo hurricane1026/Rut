@@ -1,8 +1,11 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "rut/runtime/slice_lease.h"
 
 namespace rut {
+
+struct SlicePool;
 
 enum class HttpEncoding : u8 {
     Identity = 0,
@@ -10,6 +13,7 @@ enum class HttpEncoding : u8 {
     Deflate = 2,
     Brotli = 3,
     Zstd = 4,
+    NotAcceptable = 5,
 };
 
 struct HttpCompressPolicy {
@@ -18,12 +22,12 @@ struct HttpCompressPolicy {
     bool enable_gzip = true;
     bool enable_deflate = false;
     i64 min_length = 1024;
-    i32 zstd_level = 3;      // [1, 5] (fast / doubleFast strategies)
-    i32 brotli_quality = 4;  // [0, 11] (low-latency online default: 4)
-    i32 gzip_level = 6;      // [1, 9]
+    i64 zstd_level = 3;      // [1, 5] (fast / doubleFast strategies)
+    i64 brotli_quality = 4;  // [0, 11] (low-latency online default: 4)
+    i64 gzip_level = 6;      // [1, 9]
 };
 
-// Compact 8-byte POD per-route compression configuration lowered from @compress.
+// Compact POD per-route compression configuration lowered from @compress.
 struct RouteCompressConfig {
     static constexpr u8 kGzip = 1u << 0;
     static constexpr u8 kBrotli = 1u << 1;
@@ -31,13 +35,13 @@ struct RouteCompressConfig {
     static constexpr u8 kDeflate = 1u << 3;
     static constexpr u8 kAllMask = kGzip | kBrotli | kZstd | kDeflate;
     static constexpr u8 kDefaultMask = kGzip | kBrotli | kZstd;
-    static constexpr u32 kMaxMinLength = 16u * 1024u * 1024u;
+    static constexpr i64 kMaxMinLength = 16LL * 1024LL * 1024LL;
 
     u8 enabled_mask = 0;
     u8 gzip_level = 6;
     u8 brotli_quality = 4;
     u8 zstd_level = 3;
-    u32 min_length = 1024;
+    i64 min_length = 1024;
 
     [[nodiscard]] constexpr bool enabled() const noexcept { return enabled_mask != 0; }
 
@@ -47,7 +51,7 @@ struct RouteCompressConfig {
         if (gzip_level < 1 || gzip_level > 9) return false;
         if (brotli_quality > 11) return false;
         if (zstd_level < 1 || zstd_level > 5) return false;
-        if (min_length > kMaxMinLength) return false;
+        if (min_length < 0 || min_length > kMaxMinLength) return false;
         return true;
     }
 
@@ -57,18 +61,19 @@ struct RouteCompressConfig {
         p.enable_brotli = (enabled_mask & kBrotli) != 0;
         p.enable_zstd = (enabled_mask & kZstd) != 0;
         p.enable_deflate = (enabled_mask & kDeflate) != 0;
-        p.min_length = static_cast<i64>(min_length);
-        p.gzip_level = static_cast<i32>(gzip_level);
-        p.brotli_quality = static_cast<i32>(brotli_quality);
-        p.zstd_level = static_cast<i32>(zstd_level);
+        p.min_length = min_length;
+        p.gzip_level = range_int{gzip_level}.value();
+        p.brotli_quality = range_int{brotli_quality}.value();
+        p.zstd_level = range_int{zstd_level}.value();
         return p;
     }
 };
 
 struct HttpResponseCompressMeta {
-    i32 status_code = 200;
+    i64 status_code = 200;
     bool is_head_request = false;
     bool has_content_length = false;
+    bool has_no_transform = false;
     i64 content_length = 0;
     Str content_type{};
     Str content_encoding{};
@@ -79,10 +84,15 @@ struct HttpResponseCompressMeta {
 [[nodiscard]] Str http_encoding_token(HttpEncoding encoding) noexcept;
 
 // Parse RFC 9110 Accept-Encoding with q-values (0.000..1.000), explicit q=0
-// rejections, and '*' wildcard, selecting the highest-weight enabled coding
-// (tie-break preference: zstd > br > gzip > deflate).
+// rejections, identity weighting, and '*' wildcard, selecting the highest-weight
+// enabled coding (tie-break preference: zstd > br > gzip > deflate).
+// Returns HttpEncoding::NotAcceptable when no enabled coding and not identity
+// are acceptable (e.g. "*;q=0" or "*;q=0, identity;q=0").
 [[nodiscard]] HttpEncoding http_negotiate_encoding(Str accept_encoding,
                                                    const HttpCompressPolicy& policy) noexcept;
+
+// Check whether a single Cache-Control header value contains "no-transform".
+[[nodiscard]] bool http_cache_control_has_no_transform(Str cache_control) noexcept;
 
 // Evaluate RFC 9110 response eligibility for compression (status, method,
 // existing Content-Encoding, Cache-Control: no-transform, Content-Range,
@@ -109,19 +119,23 @@ enum class HttpCompressStatus : u8 {
 
 // Streaming HTTP response compressor supporting gzip/deflate (safecpp zlib-ng),
 // zstd (vendored zstd_compress), and br (pinned upstream google/brotli).
+// All codec state is allocated from a caller-provided SlicePool (never heap
+// malloc/calloc on the hot path) and deterministically released on destroy().
 class HttpStreamCompressor {
 public:
     HttpStreamCompressor() noexcept = default;
     ~HttpStreamCompressor() noexcept;
 
     HttpStreamCompressor(const HttpStreamCompressor&) = delete;
-    HttpStreamCompressor& operator=(const HttpStreamCompressor&) = delete;
+    [[nodiscard]] HttpStreamCompressor& operator=(const HttpStreamCompressor&) = delete;
 
-    [[nodiscard]] bool init(HttpEncoding encoding, const HttpCompressPolicy& policy) noexcept;
+    [[nodiscard]] bool init(SlicePool& pool,
+                            HttpEncoding encoding,
+                            const HttpCompressPolicy& policy) noexcept;
     void destroy() noexcept;
 
     [[nodiscard]] HttpEncoding encoding() const noexcept { return encoding_; }
-    [[nodiscard]] bool active() const noexcept { return state_ != nullptr; }
+    [[nodiscard]] bool active() const noexcept { return !storage_.empty(); }
 
     // Compress a chunk of input bytes into out[0..out_cap).
     [[nodiscard]] HttpCompressStatus compress_chunk(const u8* in,
@@ -140,13 +154,16 @@ public:
 
 private:
     HttpEncoding encoding_ = HttpEncoding::Identity;
-    void* state_ = nullptr;
+    SlicePool* pool_ = nullptr;
+    SliceSlot storage_{};
 };
 
-// One-shot bounded compression helper. Returns false if compression fails,
-// output capacity is exceeded, or the compressed representation is not smaller
-// than the uncompressed input (when require_smaller is true).
-[[nodiscard]] bool http_compress_oneshot(HttpEncoding encoding,
+// One-shot bounded compression helper backed by SlicePool. Returns false if
+// compression fails, output capacity is exceeded, or the compressed
+// representation is not smaller than the uncompressed input (when
+// require_smaller is true).
+[[nodiscard]] bool http_compress_oneshot(SlicePool& pool,
+                                         HttpEncoding encoding,
                                          const HttpCompressPolicy& policy,
                                          const u8* in,
                                          i64 in_len,

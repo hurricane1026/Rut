@@ -53,7 +53,7 @@ add_library(rut_brotli_enc STATIC
     ${_rut_brotli_c_dir}/enc/utf8_util.c
 )
 target_include_directories(rut_brotli_enc SYSTEM PUBLIC "${_rut_brotli_c_dir}/include")
-target_compile_options(rut_brotli_enc PRIVATE -O2 -DNDEBUG -ffunction-sections -fdata-sections)
+target_compile_options(rut_brotli_enc PRIVATE -O2 -DNDEBUG -DBROTLI_ENCODER_CLEANUP_ON_OOM -ffunction-sections -fdata-sections)
 target_link_libraries(rut_brotli_enc PUBLIC rut_brotli_common m)
 set_target_properties(rut_brotli_enc PROPERTIES LINKER_LANGUAGE C)
 

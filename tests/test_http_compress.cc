@@ -5,9 +5,12 @@
 #include "rut/compiler/parser.h"
 #include "rut/compiler/verifier.h"
 #include "rut/runtime/callbacks_impl.h"
+#include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http_compress.h"
+#include "rut/runtime/slice_pool.h"
 #include "test.h"
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include <brotli/decode.h>
@@ -22,7 +25,27 @@ using namespace rut;
 
 namespace {
 
-std::vector<u8> make_http_json_payload(size_t size) {
+using TestExtent = range_int<0, UINT32_MAX + 1LL>;
+
+struct TestPool {
+    SlicePool pool;
+    [[nodiscard]] bool init() { return pool.init(64, 0, 0, 16).has_value(); }
+    ~TestPool() { pool.destroy(); }
+};
+
+[[nodiscard]] i64 to_i64_extent(size_t n) {
+    TestExtent ext;
+    if (!ext.try_set(n)) return 0;
+    return ext.value();
+}
+
+[[nodiscard]] size_t to_size_extent(i64 n) {
+    TestExtent ext;
+    if (!ext.try_set(n)) return 0;
+    return ext.to_u64();
+}
+
+[[nodiscard]] std::vector<u8> make_http_json_payload(size_t size) {
     static constexpr char kSample[] =
         "{\"status\":\"ok\",\"gateway\":\"rut\",\"items\":["
         "{\"id\":1,\"path\":\"/v1/users\",\"cache\":\"public, max-age=60\"},"
@@ -30,16 +53,21 @@ std::vector<u8> make_http_json_payload(size_t size) {
     std::vector<u8> out(size);
     const size_t n = sizeof(kSample) - 1;
     for (size_t i = 0; i < size; ++i) {
-        out[i] = static_cast<u8>(kSample[i % n]);
+        out[i] = byte_value(kSample[i % n]);
     }
     return out;
 }
 
-bool decompress_zlib_or_gzip(const u8* data, size_t len, int wbits, std::vector<u8>& out) {
+[[nodiscard]] bool decompress_zlib_or_gzip(const u8* data,
+                                           size_t len,
+                                           int wbits,
+                                           std::vector<u8>& out) {
+    TestExtent len_ext;
+    if (!len_ext.try_set(len)) return false;
     z_stream strm{};
     if (inflateInit2(&strm, wbits) != Z_OK) return false;
     strm.next_in = data;
-    strm.avail_in = static_cast<uInt>(len);
+    strm.avail_in = len_ext.to<uInt>();
     out.clear();
     u8 chunk[4096];
     int rc = Z_OK;
@@ -57,7 +85,10 @@ bool decompress_zlib_or_gzip(const u8* data, size_t len, int wbits, std::vector<
     return inflateEnd(&strm) == Z_OK;
 }
 
-bool decompress_brotli(const u8* data, size_t len, size_t expected_size, std::vector<u8>& out) {
+[[nodiscard]] bool decompress_brotli(const u8* data,
+                                     size_t len,
+                                     size_t expected_size,
+                                     std::vector<u8>& out) {
     out.assign(expected_size + 64, 0);
     size_t decoded_size = out.size();
     const auto rc = BrotliDecoderDecompress(len, data, &decoded_size, out.data());
@@ -66,7 +97,10 @@ bool decompress_brotli(const u8* data, size_t len, size_t expected_size, std::ve
     return true;
 }
 
-bool decompress_zstd(const u8* data, size_t len, size_t expected_size, std::vector<u8>& out) {
+[[nodiscard]] bool decompress_zstd(const u8* data,
+                                   size_t len,
+                                   size_t expected_size,
+                                   std::vector<u8>& out) {
     out.assign(expected_size + 64, 0);
     const size_t decoded = ZSTD_decompress(out.data(), out.size(), data, len);
     if (ZSTD_isError(decoded)) return false;
@@ -74,19 +108,20 @@ bool decompress_zstd(const u8* data, size_t len, size_t expected_size, std::vect
     return true;
 }
 
-bool compress_streaming_small_chunks(HttpEncoding enc,
-                                     const HttpCompressPolicy& policy,
-                                     const std::vector<u8>& input,
-                                     i64 in_chunk_size,
-                                     i64 out_chunk_size,
-                                     std::vector<u8>& compressed) {
+[[nodiscard]] bool compress_streaming_small_chunks(SlicePool& pool,
+                                                   HttpEncoding enc,
+                                                   const HttpCompressPolicy& policy,
+                                                   const std::vector<u8>& input,
+                                                   i64 in_chunk_size,
+                                                   i64 out_chunk_size,
+                                                   std::vector<u8>& compressed) {
     HttpStreamCompressor comp;
-    if (!comp.init(enc, policy)) return false;
+    if (!comp.init(pool, enc, policy)) return false;
     compressed.clear();
-    std::vector<u8> out_buf(static_cast<size_t>(out_chunk_size));
+    std::vector<u8> out_buf(to_size_extent(out_chunk_size));
 
     i64 in_pos = 0;
-    const i64 total_in = static_cast<i64>(input.size());
+    const i64 total_in = to_i64_extent(input.size());
     while (in_pos < total_in) {
         const i64 take = (total_in - in_pos > in_chunk_size) ? in_chunk_size : (total_in - in_pos);
         i64 sub_pos = 0;
@@ -119,7 +154,16 @@ bool compress_streaming_small_chunks(HttpEncoding enc,
         }
     }
     comp.destroy();
+    // Verify destroy() is idempotent.
+    comp.destroy();
     return true;
+}
+
+[[nodiscard]] const char* find_bytes(const char* haystack,
+                                     size_t haystack_len,
+                                     const char* needle,
+                                     size_t needle_len) {
+    return reinterpret_cast<const char*>(memmem(haystack, haystack_len, needle, needle_len));
 }
 
 }  // namespace
@@ -140,6 +184,23 @@ TEST(http_compress, accept_encoding_negotiation_and_qvalues) {
             HttpEncoding::Gzip);
     REQUIRE(http_negotiate_encoding(lit_str("gzip;q=0, br;q=0, zstd;q=0"), policy) ==
             HttpEncoding::Identity);
+
+    // Identity quality participates in negotiation (RFC 9110 §12.5.3).
+    REQUIRE(http_negotiate_encoding(lit_str("identity;q=1, gzip;q=0.1"), policy) ==
+            HttpEncoding::Identity);
+    REQUIRE(http_negotiate_encoding(lit_str("identity;q=0.5, gzip;q=0.8"), policy) ==
+            HttpEncoding::Gzip);
+    REQUIRE(http_negotiate_encoding(lit_str("*;q=0, identity;q=1"), policy) ==
+            HttpEncoding::Identity);
+
+    // Explicit exclusion of all codings and identity returns NotAcceptable.
+    REQUIRE(http_negotiate_encoding(lit_str("*;q=0, identity;q=0"), policy) ==
+            HttpEncoding::NotAcceptable);
+    REQUIRE(http_negotiate_encoding(lit_str("*;q=0"), policy) == HttpEncoding::NotAcceptable);
+    REQUIRE(http_negotiate_encoding(lit_str("identity;q=0"), policy) ==
+            HttpEncoding::NotAcceptable);
+    REQUIRE(http_negotiate_encoding(lit_str("gzip;q=0.5, identity;q=0"), policy) ==
+            HttpEncoding::Gzip);
 
     // Deflate only selected when enabled.
     policy.enable_deflate = true;
@@ -181,6 +242,10 @@ TEST(http_compress, response_eligibility_vary_and_etag) {
     meta.cache_control = lit_str("public, max-age=60");
     REQUIRE(http_should_compress_response(meta, policy));
 
+    meta.has_no_transform = true;
+    REQUIRE(!http_should_compress_response(meta, policy));
+    meta.has_no_transform = false;
+
     meta.content_range = lit_str("bytes 0-100/4096");
     REQUIRE(!http_should_compress_response(meta, policy));
     meta.content_range = {};
@@ -208,47 +273,68 @@ TEST(http_compress, response_eligibility_vary_and_etag) {
 }
 
 TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
+    TestPool tp;
+    REQUIRE(tp.init());
     HttpCompressPolicy policy{};
     policy.enable_deflate = true;
     const auto input = make_http_json_payload(64 * 1024);
 
-    // 1. Gzip (rutlang-ai/zlib-ng safecpp)
+    // 1. Gzip (rutlang-ai/zlib-ng safecpp, pool-backed)
     {
         std::vector<u8> gz;
         std::vector<u8> restored;
-        REQUIRE(compress_streaming_small_chunks(HttpEncoding::Gzip, policy, input, 113, 64, gz));
+        REQUIRE(compress_streaming_small_chunks(
+            tp.pool, HttpEncoding::Gzip, policy, input, 113, 64, gz));
         REQUIRE(gz.size() > 18 && gz.size() < input.size() / 4);
         REQUIRE(gz[0] == 0x1f && gz[1] == 0x8b);
         REQUIRE(decompress_zlib_or_gzip(gz.data(), gz.size(), 15 + 16, restored));
         REQUIRE(restored == input);
     }
 
-    // 2. Deflate (rutlang-ai/zlib-ng safecpp)
+    // 2. Deflate (rutlang-ai/zlib-ng safecpp, pool-backed)
     {
         std::vector<u8> def;
         std::vector<u8> restored;
-        REQUIRE(
-            compress_streaming_small_chunks(HttpEncoding::Deflate, policy, input, 257, 96, def));
+        REQUIRE(compress_streaming_small_chunks(
+            tp.pool, HttpEncoding::Deflate, policy, input, 257, 96, def));
         REQUIRE(def.size() > 6 && def.size() < input.size() / 4);
         REQUIRE(decompress_zlib_or_gzip(def.data(), def.size(), 15, restored));
         REQUIRE(restored == input);
     }
 
-    // 3. Brotli (google/brotli v1.2.1)
+    // 3. Brotli (google/brotli v1.2.1, strictly SlicePool-backed)
     {
         std::vector<u8> br;
         std::vector<u8> restored;
-        REQUIRE(compress_streaming_small_chunks(HttpEncoding::Brotli, policy, input, 199, 64, br));
+        REQUIRE(compress_streaming_small_chunks(
+            tp.pool, HttpEncoding::Brotli, policy, input, 4096, 64, br));
         REQUIRE(br.size() > 4 && br.size() < input.size() / 4);
         REQUIRE(decompress_brotli(br.data(), br.size(), input.size(), restored));
         REQUIRE(restored == input);
+
+        std::vector<u8> br_oneshot(input.size());
+        i64 br_len = 0;
+        REQUIRE(http_compress_oneshot(tp.pool,
+                                      HttpEncoding::Brotli,
+                                      policy,
+                                      input.data(),
+                                      to_i64_extent(input.size()),
+                                      br_oneshot.data(),
+                                      to_i64_extent(br_oneshot.size()),
+                                      &br_len,
+                                      true));
+        REQUIRE(br_len > 4 && to_size_extent(br_len) < input.size() / 4);
+        REQUIRE(
+            decompress_brotli(br_oneshot.data(), to_size_extent(br_len), input.size(), restored));
+        REQUIRE(restored == input);
     }
 
-    // 4. Zstd (third_party/zstd 1.5.7)
+    // 4. Zstd (third_party/zstd 1.5.7, strictly SlicePool-backed)
     {
         std::vector<u8> zst;
         std::vector<u8> restored;
-        REQUIRE(compress_streaming_small_chunks(HttpEncoding::Zstd, policy, input, 311, 64, zst));
+        REQUIRE(compress_streaming_small_chunks(
+            tp.pool, HttpEncoding::Zstd, policy, input, 311, 64, zst));
         REQUIRE(zst.size() > 8 && zst.size() < input.size() / 4);
         // Zstd magic number: 0xFD2FB528 little-endian
         REQUIRE(zst[0] == 0x28 && zst[1] == 0xb5 && zst[2] == 0x2f && zst[3] == 0xfd);
@@ -261,9 +347,16 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
     u8 out[128]{};
     i64 out_len = 0;
     REQUIRE(!http_compress_oneshot(
-        HttpEncoding::Gzip, policy, tiny, sizeof(tiny), out, sizeof(out), &out_len, true));
-    REQUIRE(http_compress_oneshot(
-        HttpEncoding::Gzip, policy, tiny, sizeof(tiny), out, sizeof(out), &out_len, false));
+        tp.pool, HttpEncoding::Gzip, policy, tiny, sizeof(tiny), out, sizeof(out), &out_len, true));
+    REQUIRE(http_compress_oneshot(tp.pool,
+                                  HttpEncoding::Gzip,
+                                  policy,
+                                  tiny,
+                                  sizeof(tiny),
+                                  out,
+                                  sizeof(out),
+                                  &out_len,
+                                  false));
     REQUIRE(out_len > 0);
 }
 
@@ -281,7 +374,7 @@ route GET "/custom" {
     return response(200, body: "hello")
 }
 )";
-    auto tokens = lex(Str(kSource, static_cast<i64>(strlen(kSource))));
+    auto tokens = lex(Str(kSource, to_i64_extent(strlen(kSource))));
     REQUIRE(tokens.has_value());
     auto ast = parse_file(tokens.value());
     REQUIRE(ast.has_value());
@@ -299,7 +392,7 @@ route GET "/custom" {
     const auto& f0 = rir_out.module.functions[0];
     REQUIRE(f0.compress.enabled());
     REQUIRE(f0.compress.enabled_mask == RouteCompressConfig::kDefaultMask);
-    REQUIRE(f0.compress.min_length == 1024u);
+    REQUIRE(f0.compress.min_length == 1024);
     REQUIRE(f0.compress.gzip_level == 6u);
     REQUIRE(f0.compress.brotli_quality == 4u);
     REQUIRE(f0.compress.zstd_level == 3u);
@@ -308,7 +401,7 @@ route GET "/custom" {
     REQUIRE(f1.compress.enabled());
     REQUIRE(f1.compress.enabled_mask == (RouteCompressConfig::kGzip | RouteCompressConfig::kZstd |
                                          RouteCompressConfig::kDeflate));
-    REQUIRE(f1.compress.min_length == 64u);
+    REQUIRE(f1.compress.min_length == 64);
     REQUIRE(f1.compress.gzip_level == 4u);
     REQUIRE(f1.compress.brotli_quality == 4u);
     REQUIRE(f1.compress.zstd_level == 4u);
@@ -320,14 +413,42 @@ listen :8080
 @compress(gzip: false, br: false, zstd: false)
 route GET "/bad" { return 200 }
 )";
-    auto bad_toks = lex(Str(kNoEncodings, static_cast<i64>(strlen(kNoEncodings))));
+    auto bad_toks = lex(Str(kNoEncodings, to_i64_extent(strlen(kNoEncodings))));
     REQUIRE(bad_toks.has_value());
     auto bad_ast = parse_file(bad_toks.value());
     REQUIRE(!bad_ast.has_value());
 }
 
+TEST(http_compress, h2_compress_snapshot_round_trip) {
+    static_assert(__is_trivially_constructible(H2CompressSnapshot));
+    static_assert(__is_trivially_constructible(Http2Conn));
+
+    RouteCompressConfig cfg{};
+    cfg.enabled_mask = RouteCompressConfig::kGzip | RouteCompressConfig::kBrotli;
+    cfg.gzip_level = 7;
+    cfg.brotli_quality = 5;
+    cfg.zstd_level = 4;
+    cfg.min_length = 256;
+
+    const H2CompressSnapshot snap = H2CompressSnapshot::from(cfg, HttpEncoding::Brotli);
+    const RouteCompressConfig restored = snap.to_config();
+    REQUIRE(restored.enabled_mask == cfg.enabled_mask);
+    REQUIRE(restored.gzip_level == cfg.gzip_level);
+    REQUIRE(restored.brotli_quality == cfg.brotli_quality);
+    REQUIRE(restored.zstd_level == cfg.zstd_level);
+    REQUIRE(restored.min_length == cfg.min_length);
+    REQUIRE(snap.negotiated_encoding == HttpEncoding::Brotli);
+
+    const H2CompressSnapshot cleared = H2CompressSnapshot::empty();
+    REQUIRE(!cleared.to_config().enabled());
+    REQUIRE(cleared.negotiated_encoding == HttpEncoding::Identity);
+}
+
 TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
+    TestPool tp;
+    REQUIRE(tp.init());
     Connection conn{};
+    conn.json_arena.backend.pool = &tp.pool;
     u8 send_storage[16384]{};
     conn.send_buf.bind(send_storage, sizeof(send_storage));
     conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
@@ -345,19 +466,19 @@ TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
         format_h1_response_with_optional_compression(conn,
                                                      200,
                                                      reinterpret_cast<const char*>(payload.data()),
-                                                     static_cast<u32>(payload.size()),
+                                                     to_i64_extent(payload.size()),
                                                      hdrs,
                                                      2,
                                                      true));
 
     const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
-    const size_t wire_len = static_cast<size_t>(conn.send_buf.len());
-    const char* sep = static_cast<const char*>(memmem(wire, wire_len, "\r\n\r\n", 4));
+    const size_t wire_len = to_size_extent(conn.send_buf.len());
+    const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
     REQUIRE(sep != nullptr);
-    const size_t hdr_len = static_cast<size_t>(sep - wire);
-    REQUIRE(memmem(wire, hdr_len, "Content-Encoding: zstd\r\n", 24) != nullptr);
-    REQUIRE(memmem(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
-    REQUIRE(memmem(wire, hdr_len, "ETag: W/\"v1\"\r\n", 14) != nullptr);
+    const size_t hdr_len = to_size_extent(sep - wire);
+    REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding: zstd\r\n", 24) != nullptr);
+    REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
+    REQUIRE(find_bytes(wire, hdr_len, "ETag: W/\"v1\"\r\n", 14) != nullptr);
 
     const u8* comp_body = reinterpret_cast<const u8*>(sep + 4);
     const size_t comp_len = wire_len - hdr_len - 4;
@@ -365,6 +486,138 @@ TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
     std::vector<u8> restored;
     REQUIRE(decompress_zstd(comp_body, comp_len, payload.size(), restored));
     REQUIRE(restored == payload);
+}
+
+TEST(http_compress, h1_identity_fallback_emits_vary_without_duplication) {
+    TestPool tp;
+    REQUIRE(tp.init());
+    Connection conn{};
+    conn.json_arena.backend.pool = &tp.pool;
+    u8 send_storage[16384]{};
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
+    conn.active_compress.min_length = 64;
+    conn.negotiated_encoding = HttpEncoding::Identity;
+
+    const auto payload = make_http_json_payload(2048);
+    const ResponseHeaderKV hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+    };
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs,
+                                                     1,
+                                                     true));
+
+    const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t wire_len = to_size_extent(conn.send_buf.len());
+    const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
+    REQUIRE(sep != nullptr);
+    const size_t hdr_len = to_size_extent(sep - wire);
+    REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding:", 17) == nullptr);
+    REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
+    REQUIRE(wire_len - hdr_len - 4 == payload.size());
+
+    // When Vary already covers Accept-Encoding, do not duplicate it.
+    conn.send_buf.reset();
+    const ResponseHeaderKV hdrs_with_vary[] = {
+        {"Content-Type", 12, "application/json", 16},
+        {"Vary", 4, "Origin, Accept-Encoding", 23},
+    };
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs_with_vary,
+                                                     2,
+                                                     true));
+    const char* wire2 = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t wire2_len = to_size_extent(conn.send_buf.len());
+    const char* sep2 = find_bytes(wire2, wire2_len, "\r\n\r\n", 4);
+    REQUIRE(sep2 != nullptr);
+    const size_t hdr2_len = to_size_extent(sep2 - wire2);
+    REQUIRE(find_bytes(wire2, hdr2_len, "Vary: Origin, Accept-Encoding\r\n", 31) != nullptr);
+    REQUIRE(find_bytes(wire2, hdr2_len, "Vary: Accept-Encoding\r\n", 23) == nullptr);
+}
+
+TEST(http_compress, h1_multiple_cache_control_headers_honor_no_transform) {
+    TestPool tp;
+    REQUIRE(tp.init());
+    Connection conn{};
+    conn.json_arena.backend.pool = &tp.pool;
+    u8 send_storage[16384]{};
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
+    conn.active_compress.min_length = 64;
+    conn.negotiated_encoding = HttpEncoding::Gzip;
+
+    const auto payload = make_http_json_payload(2048);
+    // Earlier Cache-Control carries no-transform; a later Cache-Control must not mask it.
+    const ResponseHeaderKV hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+        {"Cache-Control", 13, "no-transform", 12},
+        {"Cache-Control", 13, "public, max-age=60", 18},
+    };
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs,
+                                                     3,
+                                                     true));
+
+    const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t wire_len = to_size_extent(conn.send_buf.len());
+    const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
+    REQUIRE(sep != nullptr);
+    const size_t hdr_len = to_size_extent(sep - wire);
+    REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding:", 17) == nullptr);
+    REQUIRE(wire_len - hdr_len - 4 == payload.size());
+}
+
+TEST(http_compress, h1_oversized_strong_etag_falls_back_to_uncompressed) {
+    TestPool tp;
+    REQUIRE(tp.init());
+    Connection conn{};
+    conn.json_arena.backend.pool = &tp.pool;
+    u8 send_storage[16384]{};
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    conn.active_compress.enabled_mask = RouteCompressConfig::kDefaultMask;
+    conn.active_compress.min_length = 64;
+    conn.negotiated_encoding = HttpEncoding::Zstd;
+
+    // Strong ETag > 254 bytes cannot be weakened into the 256-byte buffer.
+    std::string long_etag = "\"" + std::string(260, 'a') + "\"";
+    const auto payload = make_http_json_payload(2048);
+    const ResponseHeaderKV hdrs[] = {
+        {"Content-Type", 12, "application/json", 16},
+        {"ETag", 4, long_etag.data(), to_i64_extent(long_etag.size())},
+    };
+    REQUIRE(
+        format_h1_response_with_optional_compression(conn,
+                                                     200,
+                                                     reinterpret_cast<const char*>(payload.data()),
+                                                     to_i64_extent(payload.size()),
+                                                     hdrs,
+                                                     2,
+                                                     true));
+
+    const char* wire = reinterpret_cast<const char*>(conn.send_buf.data());
+    const size_t wire_len = to_size_extent(conn.send_buf.len());
+    const char* sep = find_bytes(wire, wire_len, "\r\n\r\n", 4);
+    REQUIRE(sep != nullptr);
+    const size_t hdr_len = to_size_extent(sep - wire);
+    // Must NOT publish compressed bytes with an unchanged strong ETag.
+    REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding:", 17) == nullptr);
+    REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
+    REQUIRE(find_bytes(wire, hdr_len, long_etag.data(), long_etag.size()) != nullptr);
+    REQUIRE(wire_len - hdr_len - 4 == payload.size());
+    REQUIRE(memcmp(sep + 4, payload.data(), payload.size()) == 0);
 }
 
 int main(int argc, char** argv) {
