@@ -138,24 +138,41 @@ definition-level interval table (`IntInterval* def_intervals` sized to
      holds inside the dominated region, codegen may materialize a local
      `trunc i128 -> i64` cached for that dominated region while keeping the
      original `ValueId` as `I128` elsewhere.
-3. **Loop Termination & Soundness (Closed-Form Seeding + Widening)**:
+3. **Loop Termination & Soundness (Inductive Closed-Form Seeding + Widening)**:
    - Do **not** exempt loop `Phi`s from widening by iterating step-by-step
      (`[0,0] -> [0,1] -> ... -> [0,1024]`).
-   - Instead, when a loop header `Phi` is a verifier-bounded induction variable
-     (e.g., `for i in lo..<hi` with verifier-proven trip count `<= 1024`) or
-     carries a narrower verified `res_type` `IntRange`, **seed** its interval
-     in one shot from the closed-form bound (e.g., `[min(lo), max(hi)]`, or
-     `[entry_lo + min_step * 1024, entry_hi + max_step * 1024]` for constant/
-     bounded additive accumulators) and verify that the backedge transfer is a
-     fixed point of that seeded interval.
-   - For every `Phi` (seeded or unseeded), enforce a hard per-`Phi` update
+   - Instead, recognize **verifier-bounded loop headers** (those with a
+     verifier-proven maximum trip count `N <= 1024`, i.e., at most `N`
+     backedge executions) and prove closed-form bounds inductively over all
+     iteration prefixes `0 <= k <= N`:
+     - **Induction variable (`for i in lo..<hi` / `lo...hi`)**: pin the header
+       `Phi` directly to `[min(lo), max(hi)]` (covering all `k ∈ [0, N]`) when
+       verified against the loop exit condition and constant unit step.
+     - **Additive accumulator (`phi_next = phi + delta`, `phi - delta`, or
+       pass-through `phi` on branches)** where `delta` is independent of `phi`
+       and has static interval `[step_lo, step_hi]` over `0 <= k <= N`
+       iterations:
+       - Header `Phi` (after `k ∈ [0, N]` updates) is inductively bounded by:
+         `[entry_lo + min(0, step_lo) * N, entry_hi + max(0, step_hi) * N]`
+         (using `i128` overflow-checked math; falling back to `Top` if the
+         closed-form bound overflows `i128`).
+       - The body update `phi + delta` executes at most on iterations
+         `k ∈ [0, N - 1]`, so its result lies within the same `[0, N]` prefix
+         interval.
+       - Because soundness is established inductively from the verified trip
+         count `N` and the structural recurrence form, the pinned closed-form
+         interval is **not** re-joined with the non-relational backedge
+         expression `header_interval + [step_lo, step_hi]` (which would
+         otherwise overshoot by one step and spuriously trigger widening).
+   - For every other `Phi` (not matching a verified bounded-trip-count
+     inductive form), run the standard forward join with a hard per-`Phi`
      budget of **at most 2 expansions**; if a backedge still expands the
      interval past the budget, immediately widen the expanding side(s):
      - expanding lower bound -> `INT128_MIN`
      - expanding upper bound -> `INT128_MAX`
-   - This guarantees at most 2 updates per `Phi` (strictly linear `O(V)`
-     convergence) with zero step-by-step iteration and sound fallback to
-     `I128`.
+   - This guarantees at most 2 updates per non-inductive `Phi` and 1 closed-form
+     evaluation per inductive `Phi` (strictly linear `O(V)` convergence) with
+     zero step-by-step iteration and sound fallback to `I128`.
 
 ### 4.3 Coercion Rules at `I64` / `I128` Boundaries
 
