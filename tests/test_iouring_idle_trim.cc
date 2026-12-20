@@ -1297,7 +1297,10 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // saves 120 bytes in both WebSocket build configurations.
     // Two codec slots, a shared route index and removal of the duplicate
     // direct-receive node pointer save a further 8 bytes.
-    CHECK_EQ(sizeof(Connection), 6816u);
+    // Per-request @compress policy (16-byte RouteCompressConfig) adds 16 bytes;
+    // negotiated_encoding and negotiated_identity_acceptable fit existing
+    // alignment padding after upstream_slot_uid.
+    CHECK_EQ(sizeof(Connection), 6832u);
 }
 
 TEST(iouring_idle_trim,

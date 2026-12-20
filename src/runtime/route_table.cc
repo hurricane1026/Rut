@@ -800,6 +800,12 @@ bool RouteConfig::set_route_throttle(u32 idx, u32 down_bps) {
     return true;
 }
 
+[[nodiscard]] bool RouteConfig::set_route_compress(i64 idx, RouteCompressConfig compress) {
+    if (idx < 0 || idx >= range_int{route_count}.value() || !compress.valid()) return false;
+    routes[idx].compress = compress;
+    return true;
+}
+
 bool RouteConfig::set_upstream_max_inflight(u32 uid, u32 max_inflight) {
     if (uid >= upstream_count) return false;
     upstreams[uid].max_inflight = max_inflight;

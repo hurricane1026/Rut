@@ -24,6 +24,7 @@
 #include "rut/runtime/direct_body_recv_phase.h"
 #include "rut/runtime/epoch_pin.h"
 #include "rut/runtime/http_cache.h"
+#include "rut/runtime/http_compress.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/io_timespec.h"
@@ -757,12 +758,15 @@ struct ConnectionBase {
     // or close). `upstream_slot_uid` records which backend's gauge to decrement.
     bool upstream_slot_held;
     u16 upstream_slot_uid;
+    HttpEncoding negotiated_encoding = HttpEncoding::Identity;
+    bool negotiated_identity_acceptable = true;
 
     HttpCache::Token http_cache_token{};
     u32 http_cache_ttl = 0;
     u32 http_cache_route = 0;
     u64 http_cache_config = 0;
     u64 http_cache_mutation_host = 0;
+    RouteCompressConfig active_compress{};
 
     // Persistent io_uring fields use alignment gaps in the connection layout.
     UpstreamFlight connect_flight;
@@ -2482,6 +2486,8 @@ struct ConnectionBase {
         http_cache_route = 0;
         http_cache_config = 0;
         http_cache_mutation_host = 0;
+        active_compress = {};
+        negotiated_encoding = HttpEncoding::Identity;
         throttle_down_bps = 0;
         throttle_tat_ns = 0;
         throttle_paused = false;

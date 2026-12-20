@@ -544,6 +544,7 @@ struct MirFunction {
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
     u32 http_cache_ttl = 0;
+    RouteCompressConfig compress{};
     // Timer function: a `timer name, every: D {...}` periodic task (path holds the
     // name). Carried to the RIR Function so config registers it into the timer
     // table instead of the route table.
@@ -575,6 +576,7 @@ struct MirFunction {
           throttle_down_bps(other.throttle_down_bps),
           request_body_limit(other.request_body_limit),
           http_cache_ttl(other.http_cache_ttl),
+          compress(other.compress),
           is_ws_callback(other.is_ws_callback),
           ws_callback_phase(other.ws_callback_phase),
           is_timer(other.is_timer),
@@ -606,6 +608,7 @@ struct MirFunction {
         throttle_down_bps = other.throttle_down_bps;
         request_body_limit = other.request_body_limit;
         http_cache_ttl = other.http_cache_ttl;
+        compress = other.compress;
         is_ws_callback = other.is_ws_callback;
         ws_callback_phase = other.ws_callback_phase;
         is_timer = other.is_timer;
@@ -635,6 +638,7 @@ struct MirFunction {
           throttle_down_bps(other.throttle_down_bps),
           request_body_limit(other.request_body_limit),
           http_cache_ttl(other.http_cache_ttl),
+          compress(other.compress),
           is_ws_callback(other.is_ws_callback),
           ws_callback_phase(other.ws_callback_phase),
           is_timer(other.is_timer),
@@ -666,6 +670,7 @@ struct MirFunction {
         throttle_down_bps = other.throttle_down_bps;
         request_body_limit = other.request_body_limit;
         http_cache_ttl = other.http_cache_ttl;
+        compress = other.compress;
         is_ws_callback = other.is_ws_callback;
         ws_callback_phase = other.ws_callback_phase;
         is_timer = other.is_timer;

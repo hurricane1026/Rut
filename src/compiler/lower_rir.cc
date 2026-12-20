@@ -6489,6 +6489,7 @@ template <typename Predicate>
         fn.value()->throttle_down_bps = mir.functions[i].throttle_down_bps;
         fn.value()->request_body_limit = mir.functions[i].request_body_limit;
         fn.value()->http_cache_ttl = mir.functions[i].http_cache_ttl;
+        fn.value()->compress = mir.functions[i].compress;
         fn.value()->is_timer = mir.functions[i].is_timer;
         fn.value()->timer_interval_ms = mir.functions[i].timer_interval_ms;
         fn.value()->timer_one_shot = mir.functions[i].timer_one_shot;

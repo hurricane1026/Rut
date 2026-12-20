@@ -807,6 +807,7 @@ bool load_native_program(const char* source,
         if (range_int{r.http_cache_ttl}.value() > HttpCache::kMaxTtl ||
             (r.http_cache_ttl && r.method != kRouteMethodGet))
             return fail("invalid native HTTP cache policy");
+        if (!r.compress.valid()) return fail("invalid native HTTP compress policy");
         if (r.path_len >= RouteEntry::kMaxPathLen || r.path[r.path_len] != '\0' ||
             !RouteConfig::is_routable_path(r.path) || !c.populate_dispatch_state(r))
             return fail("cannot rebuild native route index");

@@ -845,6 +845,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     for (u32 i = 0; i < kMaxRouteParams; i++) {
         h2.pending_route_params[i] = {};
     }
+    h2.pending_compress = H2CompressSnapshot::empty();
     h2.pending_local_outcome = false;
     h2.pending_local_status = 0;
     h2.pending_local_body_idx = 0;
@@ -896,6 +897,11 @@ template <typename Loop>
     h2.pending_local_headers_idx = o.response_headers_idx;
     h2.pending_local_is_head = is_head;
     h2.pending_local_cfg = PinnedConfigSlot::borrowed(cfg);
+    h2.pending_compress = replace_owned_async
+                              ? h2.async_compress
+                              : H2CompressSnapshot::from(conn->active_compress,
+                                                         conn->negotiated_encoding,
+                                                         conn->negotiated_identity_acceptable);
     h2.pending_local_mutation_count = 0;
     h2.pending_local_mutation_overflow =
         conn->resp_header_mutation_overflow || conn->resp_header_mutation_pending_overflow;
@@ -1076,6 +1082,8 @@ template <typename Loop>
                                         .to<decltype(h2->pending_route_param_count)>();
     h2->pending_stream = stream_id;
     h2->pending_is_head = req.method == HttpMethod::HEAD;
+    h2->pending_compress = H2CompressSnapshot::from(
+        conn->active_compress, conn->negotiated_encoding, conn->negotiated_identity_acceptable);
     return true;
 }
 
@@ -1254,39 +1262,217 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
     // one over HTTP/2 too, matching the ordinary HTTP/1 formatter.
     const bool bodyless_status =
         o.status_code < 200 || o.status_code == 204 || o.status_code == 205 || o.status_code == 304;
-    if (body_len != 0 && !bodyless_status && is_head) {
-        hpack::Encoder staged = d.owned_hpack_pending ? d.owned_hpack_after : h2->hpack_enc;
-        H2WriteWindow window;
-        if (!window.open(d.resp_cap(), d.resp_len)) {
-            d.overflow = true;
-            return;
-        }
-        const i64 n = http2_write_head_response_headers(d.resp() + d.resp_len,
-                                                        window.room.value(),
-                                                        staged,
-                                                        stream_id,
-                                                        o.status_code,
-                                                        hdrs,
-                                                        nhdrs.value(),
-                                                        body_len);
-        if (n == 0 || !window.commit(n, &d.resp_len)) {
-            if (d.resp_len != 0)
+    if (body_len != 0 && !bodyless_status) {
+        auto emit_h2_head = [&](const hpack::Header* h, i64 nh, i64 clen) {
+            hpack::Encoder staged = d.owned_hpack_pending ? d.owned_hpack_after : h2->hpack_enc;
+            H2WriteWindow window;
+            if (!window.open(d.resp_cap(), d.resp_len)) {
                 d.overflow = true;
+                return;
+            }
+            const i64 n = http2_write_head_response_headers(d.resp() + d.resp_len,
+                                                            window.room.value(),
+                                                            staged,
+                                                            stream_id,
+                                                            o.status_code,
+                                                            h,
+                                                            nh,
+                                                            clen);
+            if (n == 0 || !window.commit(n, &d.resp_len)) {
+                if (d.resp_len != 0)
+                    d.overflow = true;
+                else
+                    h2_emit_status(d, stream_id, 500);
+                return;
+            }
+            if (d.owned_hpack_pending)
+                d.owned_hpack_after = staged;
             else
-                h2_emit_status(d, stream_id, 500);
+                h2->hpack_enc = staged;
+            h2_close_stream(h2, stream_id);
+        };
+
+        constexpr i64 kMaxCompOutHeaders =
+            (range_constant<kMaxEffectiveHeaders>() + range_constant<2>()).value();
+        hpack::Header out_hdrs[kMaxCompOutHeaders];
+        const hpack::Header* emit_hdrs = hdrs;
+        i64 emit_nhdrs = nhdrs.value();
+
+        if (conn->active_compress.enabled() && body != nullptr) {
+            const HttpCompressPolicy policy = conn->active_compress.to_policy();
+            HttpResponseCompressMeta meta{};
+            meta.status_code = range_int{o.status_code}.value();
+            meta.is_head_request = false;
+            meta.has_content_length = true;
+            meta.content_length = range_int{body_len}.value();
+            bool has_ct = false;
+            bool has_vary_ae = false;
+            i64 etag_idx = -1;
+            for (range_int<0, kMaxEffectiveHeaders> i{}; i.value() < nhdrs.value();) {
+                const auto& h = i.at(hdrs);
+                if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-type", 12)) {
+                    meta.content_type = h.value;
+                    has_ct = true;
+                } else if (http_header_name_eq_ci(
+                               h.name.ptr, h.name.len.value(), "content-encoding", 16)) {
+                    if (meta.content_encoding.empty() ||
+                        !http_header_name_eq_ci(h.value.ptr, h.value.len.value(), "identity", 8)) {
+                        meta.content_encoding = h.value;
+                    }
+                } else if (http_header_name_eq_ci(
+                               h.name.ptr, h.name.len.value(), "cache-control", 13)) {
+                    if (http_cache_control_has_no_transform(h.value)) {
+                        meta.has_no_transform = true;
+                    }
+                } else if (http_header_name_eq_ci(
+                               h.name.ptr, h.name.len.value(), "content-range", 13)) {
+                    meta.content_range = h.value;
+                } else if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "vary", 4)) {
+                    if (http_vary_covers_accept_encoding(h.value)) {
+                        has_vary_ae = true;
+                    }
+                } else if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "etag", 4)) {
+                    etag_idx = i.value();
+                }
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            if (!has_ct) meta.content_type = lit_str("text/plain");
+            if (http_should_compress_response(meta, policy)) {
+                auto emit_not_acceptable = [&]() {
+                    const hpack::Header na_hdrs[1] = {
+                        {lit_str("vary"), lit_str("accept-encoding")}};
+                    h2_emit_response(d, stream_id, 406, na_hdrs, 1, nullptr, 0);
+                };
+                if (conn->negotiated_encoding == HttpEncoding::NotAcceptable) {
+                    emit_not_acceptable();
+                    return;
+                }
+                constexpr i64 kMaxH2CompIn = 65536;
+                constexpr i64 kMaxH2CompOut = SlicePool::kSliceSize;
+                char weak_etag[256];
+                i64 weak_etag_len = 0;
+                bool etag_ok = true;
+                if (etag_idx >= 0) {
+                    range_int<0, kMaxEffectiveHeaders> etag_slot;
+                    if (!etag_slot.try_set(etag_idx)) {
+                        etag_ok = false;
+                    } else {
+                        etag_ok =
+                            http_compress_weaken_etag(etag_slot.at(hdrs).value,
+                                                      weak_etag,
+                                                      range_constant<sizeof(weak_etag)>().value(),
+                                                      &weak_etag_len);
+                    }
+                }
+                if (etag_ok && conn->negotiated_encoding != HttpEncoding::Identity &&
+                    conn->json_arena.backend.pool != nullptr &&
+                    range_int{body_len}.value() <= kMaxH2CompIn) {
+                    u8 comp_buf[kMaxH2CompOut];
+                    i64 comp_len = 0;
+                    const bool require_smaller = conn->negotiated_identity_acceptable;
+                    if (http_compress_oneshot(*conn->json_arena.backend.pool,
+                                              conn->negotiated_encoding,
+                                              policy,
+                                              body,
+                                              range_int{body_len}.value(),
+                                              comp_buf,
+                                              kMaxH2CompOut,
+                                              &comp_len,
+                                              require_smaller) &&
+                        comp_len > 0) {
+                        range_int<0, kMaxCompOutHeaders + 1> out_n{};
+                        for (range_int<0, kMaxEffectiveHeaders> i{};
+                             i.value() < nhdrs.value() && out_n.value() < kMaxCompOutHeaders;) {
+                            range_int<0, kMaxCompOutHeaders> dst_slot;
+                            if (!dst_slot.try_set(out_n.value())) break;
+                            dst_slot.at(out_hdrs) = i.at(hdrs);
+                            if (i.value() == etag_idx) {
+                                dst_slot.at(out_hdrs).value = Str(weak_etag, weak_etag_len);
+                            }
+                            if (!out_n.try_set((out_n + range_constant<1>()).value())) break;
+                            if (!i.try_set((i + range_constant<1>()).value())) break;
+                        }
+                        if (out_n.value() < kMaxCompOutHeaders) {
+                            range_int<0, kMaxCompOutHeaders> dst_slot;
+                            if (dst_slot.try_set(out_n.value())) {
+                                dst_slot.at(out_hdrs) = {
+                                    lit_str("content-encoding"),
+                                    http_encoding_token(conn->negotiated_encoding)};
+                                if (!out_n.try_set((out_n + range_constant<1>()).value())) {
+                                    h2_emit_status(d, stream_id, 500);
+                                    return;
+                                }
+                            }
+                        }
+                        if (!has_vary_ae && out_n.value() < kMaxCompOutHeaders) {
+                            range_int<0, kMaxCompOutHeaders> dst_slot;
+                            if (dst_slot.try_set(out_n.value())) {
+                                dst_slot.at(out_hdrs) = {lit_str("vary"),
+                                                         lit_str("accept-encoding")};
+                                if (!out_n.try_set((out_n + range_constant<1>()).value())) {
+                                    h2_emit_status(d, stream_id, 500);
+                                    return;
+                                }
+                            }
+                        }
+                        if (is_head) {
+                            emit_h2_head(out_hdrs, out_n.value(), comp_len);
+                            return;
+                        }
+                        if (!h2_stage_owned_response(d,
+                                                     stream_id,
+                                                     o.status_code,
+                                                     out_hdrs,
+                                                     out_n.value(),
+                                                     comp_buf,
+                                                     comp_len,
+                                                     H2OutboundBodySource::JitDynamic,
+                                                     cfg)) {
+                            if (!d.overflow) h2_emit_status(d, stream_id, 500);
+                        }
+                        return;
+                    }
+                }
+                if (!conn->negotiated_identity_acceptable) {
+                    emit_not_acceptable();
+                    return;
+                }
+                // Eligible negotiable response fell back to identity (uncompressed):
+                // still emit Vary: Accept-Encoding if not already covered.
+                if (!has_vary_ae && nhdrs.value() < kMaxCompOutHeaders) {
+                    range_int<0, kMaxCompOutHeaders + 1> out_n{};
+                    for (range_int<0, kMaxEffectiveHeaders> i{};
+                         i.value() < nhdrs.value() && out_n.value() < kMaxCompOutHeaders;) {
+                        range_int<0, kMaxCompOutHeaders> dst_slot;
+                        if (!dst_slot.try_set(out_n.value())) break;
+                        dst_slot.at(out_hdrs) = i.at(hdrs);
+                        if (!out_n.try_set((out_n + range_constant<1>()).value())) break;
+                        if (!i.try_set((i + range_constant<1>()).value())) break;
+                    }
+                    if (out_n.value() < kMaxCompOutHeaders) {
+                        range_int<0, kMaxCompOutHeaders> dst_slot;
+                        if (dst_slot.try_set(out_n.value())) {
+                            dst_slot.at(out_hdrs) = {lit_str("vary"), lit_str("accept-encoding")};
+                            if (!out_n.try_set((out_n + range_constant<1>()).value())) {
+                                h2_emit_status(d, stream_id, 500);
+                                return;
+                            }
+                        }
+                    }
+                    emit_hdrs = out_hdrs;
+                    emit_nhdrs = out_n.value();
+                }
+            }
+        }
+        if (is_head) {
+            emit_h2_head(emit_hdrs, emit_nhdrs, range_int{body_len}.value());
             return;
         }
-        if (d.owned_hpack_pending)
-            d.owned_hpack_after = staged;
-        else
-            h2->hpack_enc = staged;
-        h2_close_stream(h2, stream_id);
-    } else if (body_len != 0 && !bodyless_status) {
         if (!h2_stage_owned_response(d,
                                      stream_id,
                                      o.status_code,
-                                     hdrs,
-                                     nhdrs.value(),
+                                     emit_hdrs,
+                                     emit_nhdrs,
                                      body,
                                      body_len,
                                      o.response_body_idx == 0xffffu
@@ -1348,6 +1534,7 @@ inline void h2_clear_async(Http2Conn& h2) {
     h2.async_fn = nullptr;
     h2.async_state = 0;
     h2.async_load_balance = {};
+    h2.async_compress = H2CompressSnapshot::empty();
     h2.async_upstream_id = 0;
     h2.async_http_cache_ttl = 0;
     h2.async_http_cache_route = 0;
@@ -1435,6 +1622,8 @@ template <typename Loop>
     h2->async_timer_ms = o.timer_ms;
     h2->async_fn = fn;
     h2->async_state = o.next_state;
+    h2->async_compress = H2CompressSnapshot::from(
+        conn->active_compress, conn->negotiated_encoding, conn->negotiated_identity_acceptable);
     return true;
 }
 
@@ -1774,6 +1963,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         const u16 headers_idx = h2->pending_local_headers_idx;
         const bool is_head = h2->pending_local_is_head;
         const ForwardLoadBalance load_balance = h2->pending_load_balance;
+        const H2CompressSnapshot saved_compress = h2->pending_compress;
         const RouteConfig* cfg = h2->pending_local_cfg.config_ptr();
         bool mutation_overflow =
             h2->pending_local_mutation_overflow ||
@@ -1833,8 +2023,12 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         outcome.response_headers_idx = headers_idx;
         if (mutation_overflow)
             h2_emit_status(d, stream_id, 500);
-        else
+        else {
+            conn->active_compress = saved_compress.to_config();
+            conn->negotiated_encoding = saved_compress.negotiated_encoding;
+            conn->negotiated_identity_acceptable = saved_compress.identity_acceptable;
             h2_emit_outcome(d, stream_id, outcome, cfg, is_head);
+        }
         h2_reset_request_mutations(*conn);
         return;
     }
@@ -1914,6 +2108,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         route && route->h2_buffer_forward_body && h2->pending_buffer_body;
     const bool kRequestBodyFollowed = h2->pending_body_len != 0;
     const bool kRequestForwardable = h2->pending_request_forwardable;
+    const H2CompressSnapshot kPendingCompress = h2->pending_compress;
     const u32 kRouteParamCount = h2->pending_route_param_count;
     RouteParam route_params[kMaxRouteParams];
     for (u32 i = 0; i < kRouteParamCount; i++) {
@@ -1926,6 +2121,9 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         h2_emit_status(d, stream_id, 500);
         return;
     }
+    conn->active_compress = kPendingCompress.to_config();
+    conn->negotiated_encoding = kPendingCompress.negotiated_encoding;
+    conn->negotiated_identity_acceptable = kPendingCompress.identity_acceptable;
     // No rate-limit charge here: #131 pins the matched route/config at HEADERS
     // time (h2->pending_route*), so the deferred body dispatches to exactly the
     // route metered at HEADERS time — h2_dispatch_request charges body routes
@@ -2237,6 +2435,25 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     if (kWebsocket) {
         h2_ptr->find_stream(stream_id)->websocket_route_ref =
             (config != nullptr && route != nullptr) ? config->route_ref_of(route) : 0;
+    }
+    conn->active_compress = route ? route->compress : RouteCompressConfig{};
+    conn->negotiated_encoding = HttpEncoding::Identity;
+    conn->negotiated_identity_acceptable = true;
+    if (conn->active_compress.enabled()) {
+        HttpAcceptEncodingState ae_state{};
+        range_int<0, UINT32_MAX + 1LL> total_hdrs;
+        if (total_hdrs.try_set(nheaders)) {
+            for (range_int<0, UINT32_MAX + 1LL> hi{}; hi.value() < total_hdrs.value();) {
+                const auto& h = *(headers + hi.index());
+                if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "accept-encoding", 15)) {
+                    ae_state.feed(h.value);
+                }
+                if (!hi.try_set((hi + range_constant<1>()).value())) break;
+            }
+        }
+        const HttpNegotiationResult neg = ae_state.finalize(conn->active_compress.to_policy());
+        conn->negotiated_encoding = neg.encoding;
+        conn->negotiated_identity_acceptable = neg.identity_acceptable;
     }
     switch (route->action) {
         case RouteAction::Static:
@@ -3269,6 +3486,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                 kOutcome.response_headers_idx = 0;
             }
         }
+        conn.active_compress = h2->async_compress.to_config();
+        conn.negotiated_encoding = h2->async_compress.negotiated_encoding;
+        conn.negotiated_identity_acceptable = h2->async_compress.identity_acceptable;
         h2_emit_outcome(d, kStreamId, kOutcome, async_cfg, kIsHead);
     } else {
         h2_emit_status(d, kStreamId, 503);  // forward / event-yield over h2: follow-up

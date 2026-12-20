@@ -1147,6 +1147,8 @@ VerifyResult verify_module_impl(const Module& mod,
         if (fn.http_cache_ttl > 86400 || (fn.http_cache_ttl && (fn.http_method != kRouteMethodGet ||
                                                                 fn.is_timer || fn.yield_count)))
             return verify_fail(summary, VerifyIssueCode::InvalidHttpCachePolicy, fi);
+        if (!fn.compress.valid())
+            return verify_fail(summary, VerifyIssueCode::InvalidHttpCachePolicy, fi);
         const ForwardPreflightMode preflight_mode = fn.forward_preflight_mode;
         const u16 preflight_id = fn.preflight_forward_policy_bundle_id;
         if (!forward_preflight_mode_valid(preflight_mode) ||

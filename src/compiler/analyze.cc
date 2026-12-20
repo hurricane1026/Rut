@@ -35239,6 +35239,16 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 route.http_cache_ttl = ast_deco.http_cache_ttl;
                 continue;
             }
+            if (ast_deco.name.eq(lit_str("compress"))) {
+                if (route.compress.enabled() || !ast_deco.compress.enabled() ||
+                    !ast_deco.compress.valid())
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        ast_deco.span,
+                        lit_str("@compress is supported once per route with valid settings"));
+                route.compress = ast_deco.compress;
+                continue;
+            }
             if (ast_deco.name.eq({"rateLimit", 9})) {
                 // Every configured rule must fit; dropping one weakens the policy.
                 const i64 kRuleIdx = route.rate_limit.add_rule(ast_deco.rate_limit_max,

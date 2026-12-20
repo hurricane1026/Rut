@@ -765,6 +765,8 @@ struct ReasonPhrase {
             return "Not Found";
         case 405:
             return "Method Not Allowed";
+        case 406:
+            return "Not Acceptable";
         case 429:
             return "Too Many Requests";
         case 500:

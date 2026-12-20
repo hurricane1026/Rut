@@ -1673,6 +1673,286 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            bool fallback_headers_only = false,
                                            HttpVersion response_version = HttpVersion::Http11);
 
+[[nodiscard]] inline HttpNegotiationResult negotiate_h1_accept_encoding(
+    const u8* buf, i64 header_end, const HttpCompressPolicy& policy) noexcept {
+    using HdrExtent = range_int<0, UINT32_MAX + 1LL>;
+    HdrExtent limit;
+    if (!buf || header_end <= 0 || !limit.try_set(header_end)) return {};
+    HttpAcceptEncodingState state{};
+    HdrExtent pos{};
+    // Skip request line.
+    while (pos.value() < limit.value() && *(buf + pos.index()) != '\n') {
+        if (!pos.try_set((pos + range_constant<1>()).value())) return state.finalize(policy);
+    }
+    if (pos.value() < limit.value()) {
+        if (!pos.try_set((pos + range_constant<1>()).value())) return state.finalize(policy);
+    }
+    while (pos.value() < limit.value()) {
+        HdrExtent line_end = pos;
+        while (line_end.value() < limit.value() && *(buf + line_end.index()) != '\n') {
+            if (!line_end.try_set((line_end + range_constant<1>()).value())) break;
+        }
+        HdrExtent trimmed_end = line_end;
+        if (trimmed_end.value() > pos.value()) {
+            HdrExtent prev;
+            if (prev.try_set((trimmed_end - range_constant<1>()).value()) &&
+                *(buf + prev.index()) == '\r') {
+                trimmed_end = prev;
+            }
+        }
+        if (trimmed_end.value() == pos.value()) break;
+        HdrExtent colon = pos;
+        while (colon.value() < trimmed_end.value() && *(buf + colon.index()) != ':') {
+            if (!colon.try_set((colon + range_constant<1>()).value())) break;
+        }
+        if (colon.value() < trimmed_end.value() &&
+            http_header_name_eq_ci(reinterpret_cast<const char*>(buf + pos.index()),
+                                   (colon - pos).value(),
+                                   "Accept-Encoding",
+                                   15)) {
+            HdrExtent val_start;
+            if (val_start.try_set((colon + range_constant<1>()).value())) {
+                while (val_start.value() < trimmed_end.value() &&
+                       (*(buf + val_start.index()) == ' ' || *(buf + val_start.index()) == '\t')) {
+                    if (!val_start.try_set((val_start + range_constant<1>()).value())) break;
+                }
+                HdrExtent val_end = trimmed_end;
+                while (val_end.value() > val_start.value()) {
+                    HdrExtent prev;
+                    if (!prev.try_set((val_end - range_constant<1>()).value())) break;
+                    const u8 ch = *(buf + prev.index());
+                    if (ch != ' ' && ch != '\t') break;
+                    val_end = prev;
+                }
+                state.feed(Str(reinterpret_cast<const char*>(buf + val_start.index()),
+                               (val_end - val_start).value()));
+            }
+        }
+        if (line_end.value() >= limit.value()) break;
+        if (!pos.try_set((line_end + range_constant<1>()).value())) break;
+    }
+    return state.finalize(policy);
+}
+
+[[nodiscard]] inline bool format_h1_response_with_optional_compression(
+    Connection& conn,
+    u16 code,
+    const char* body_data,
+    i64 body_len,
+    const ResponseHeaderKV* headers,
+    i64 header_count,
+    bool keep_alive,
+    bool body_is_fallback_reason_phrase = false,
+    bool suppress_default_content_type = false,
+    bool headers_only = false,
+    bool fallback_headers_only = false,
+    HttpVersion response_version = HttpVersion::Http11) {
+    using WireLen = decltype(Connection::send_progress);
+    using HdrExtent = range_int<0, UINT32_MAX + 1LL>;
+    HdrExtent wire_body_len;
+    HdrExtent wire_header_count;
+    if (!wire_body_len.try_set(body_len) || !wire_header_count.try_set(header_count)) return false;
+
+    // A HEAD request has headers_only == true && fallback_headers_only == true;
+    // compute the negotiated representation so HEAD emits the same Content-Length,
+    // Content-Encoding, Vary, and weak ETag as GET while sending zero body bytes.
+    const bool segmented_only = headers_only && !fallback_headers_only;
+    if (conn.active_compress.enabled() && !segmented_only && !body_is_fallback_reason_phrase &&
+        body_data != nullptr && body_len > 0) {
+        const HttpCompressPolicy policy = conn.active_compress.to_policy();
+        HttpResponseCompressMeta meta{};
+        meta.status_code = range_int{code}.value();
+        meta.is_head_request = false;
+        meta.has_content_length = true;
+        meta.content_length = body_len;
+        bool has_ct = false;
+        bool has_vary_ae = false;
+        i64 etag_idx = -1;
+        for (HdrExtent i{}; i.value() < wire_header_count.value();) {
+            const auto& h = *(headers + i.index());
+            if (http_header_name_eq_ci(h.key_data, h.key_len, "Content-Type", 12)) {
+                meta.content_type = Str(h.value_data, h.value_len);
+                has_ct = true;
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Content-Encoding", 16)) {
+                const Str ce(h.value_data, h.value_len);
+                if (meta.content_encoding.empty() ||
+                    !http_header_name_eq_ci(h.value_data, h.value_len, "identity", 8)) {
+                    meta.content_encoding = ce;
+                }
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Cache-Control", 13)) {
+                if (http_cache_control_has_no_transform(Str(h.value_data, h.value_len))) {
+                    meta.has_no_transform = true;
+                }
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Content-Range", 13)) {
+                meta.content_range = Str(h.value_data, h.value_len);
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "Vary", 4)) {
+                if (http_vary_covers_accept_encoding(Str(h.value_data, h.value_len))) {
+                    has_vary_ae = true;
+                }
+            } else if (http_header_name_eq_ci(h.key_data, h.key_len, "ETag", 4)) {
+                etag_idx = i.value();
+            }
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        if (!has_ct && !suppress_default_content_type) {
+            meta.content_type = lit_str("text/plain");
+        }
+        if (http_should_compress_response(meta, policy)) {
+            auto emit_not_acceptable = [&]() -> bool {
+                conn.resp_status = 406;
+                const ResponseHeaderKV na_hdrs[1] = {{"Vary", 4, "Accept-Encoding", 15}};
+                return format_response_with_body_and_headers(conn,
+                                                             406,
+                                                             nullptr,
+                                                             0,
+                                                             na_hdrs,
+                                                             1,
+                                                             keep_alive,
+                                                             false,
+                                                             true,
+                                                             headers_only,
+                                                             fallback_headers_only,
+                                                             response_version);
+            };
+            if (conn.negotiated_encoding == HttpEncoding::NotAcceptable) {
+                return emit_not_acceptable();
+            }
+            constexpr i64 kMaxOutHeaders =
+                (range_constant<RouteConfig::kMaxHeadersPerSet>() +
+                 range_constant<Connection::kMaxRespHeaderMutations>() + range_constant<2>())
+                    .value();
+            constexpr i64 kMaxCompBuf = 65536;
+            char weak_etag[256];
+            i64 weak_etag_len = 0;
+            bool etag_ok = true;
+            if (etag_idx >= 0) {
+                HdrExtent etag_slot{};
+                if (!etag_slot.try_set(etag_idx)) {
+                    etag_ok = false;
+                } else {
+                    const auto& eh = *(headers + etag_slot.index());
+                    etag_ok = http_compress_weaken_etag(Str(eh.value_data, eh.value_len),
+                                                        weak_etag,
+                                                        range_constant<sizeof(weak_etag)>().value(),
+                                                        &weak_etag_len);
+                }
+            }
+            if (etag_ok && conn.negotiated_encoding != HttpEncoding::Identity &&
+                conn.json_arena.backend.pool != nullptr && body_len <= kMaxCompBuf) {
+                u8 comp_buf[kMaxCompBuf];
+                i64 comp_len = 0;
+                HdrExtent wire_comp_len;
+                const bool require_smaller = conn.negotiated_identity_acceptable;
+                if (http_compress_oneshot(*conn.json_arena.backend.pool,
+                                          conn.negotiated_encoding,
+                                          policy,
+                                          reinterpret_cast<const u8*>(body_data),
+                                          body_len,
+                                          comp_buf,
+                                          kMaxCompBuf,
+                                          &comp_len,
+                                          require_smaller) &&
+                    comp_len > 0 && wire_comp_len.try_set(comp_len)) {
+                    ResponseHeaderKV out_hdrs[kMaxOutHeaders];
+                    range_int<0, kMaxOutHeaders + 1> out_count{};
+                    for (HdrExtent i{}; i.value() < wire_header_count.value() &&
+                                        out_count.value() < kMaxOutHeaders;) {
+                        range_int<0, kMaxOutHeaders> dst_slot;
+                        if (!dst_slot.try_set(out_count.value())) break;
+                        dst_slot.at(out_hdrs) = *(headers + i.index());
+                        if (i.value() == etag_idx) {
+                            dst_slot.at(out_hdrs).value_data = weak_etag;
+                            dst_slot.at(out_hdrs).value_len = weak_etag_len;
+                        }
+                        if (!out_count.try_set((out_count + range_constant<1>()).value())) break;
+                        if (!i.try_set((i + range_constant<1>()).value())) break;
+                    }
+                    const Str enc_tok = http_encoding_token(conn.negotiated_encoding);
+                    if (out_count.value() < kMaxOutHeaders) {
+                        range_int<0, kMaxOutHeaders> dst_slot;
+                        if (dst_slot.try_set(out_count.value())) {
+                            dst_slot.at(out_hdrs) = {
+                                "Content-Encoding", 16, enc_tok.ptr, enc_tok.len.value()};
+                            if (!out_count.try_set((out_count + range_constant<1>()).value()))
+                                return false;
+                        }
+                    }
+                    if (!has_vary_ae && out_count.value() < kMaxOutHeaders) {
+                        range_int<0, kMaxOutHeaders> dst_slot;
+                        if (dst_slot.try_set(out_count.value())) {
+                            dst_slot.at(out_hdrs) = {"Vary", 4, "Accept-Encoding", 15};
+                            if (!out_count.try_set((out_count + range_constant<1>()).value()))
+                                return false;
+                        }
+                    }
+                    return format_response_with_body_and_headers(
+                        conn,
+                        code,
+                        reinterpret_cast<const char*>(comp_buf),
+                        wire_comp_len.to<WireLen>(),
+                        out_hdrs,
+                        out_count.to<WireLen>(),
+                        keep_alive,
+                        false,
+                        suppress_default_content_type,
+                        headers_only,
+                        fallback_headers_only,
+                        response_version);
+                }
+            }
+            if (!conn.negotiated_identity_acceptable) {
+                return emit_not_acceptable();
+            }
+            // Eligible negotiable response fell back to identity (uncompressed):
+            // still emit Vary: Accept-Encoding if not already covered.
+            if (!has_vary_ae && header_count < kMaxOutHeaders) {
+                ResponseHeaderKV out_hdrs[kMaxOutHeaders];
+                range_int<0, kMaxOutHeaders + 1> out_count{};
+                for (HdrExtent i{};
+                     i.value() < wire_header_count.value() && out_count.value() < kMaxOutHeaders;) {
+                    range_int<0, kMaxOutHeaders> dst_slot;
+                    if (!dst_slot.try_set(out_count.value())) break;
+                    dst_slot.at(out_hdrs) = *(headers + i.index());
+                    if (!out_count.try_set((out_count + range_constant<1>()).value())) break;
+                    if (!i.try_set((i + range_constant<1>()).value())) break;
+                }
+                if (out_count.value() < kMaxOutHeaders) {
+                    range_int<0, kMaxOutHeaders> dst_slot;
+                    if (dst_slot.try_set(out_count.value())) {
+                        dst_slot.at(out_hdrs) = {"Vary", 4, "Accept-Encoding", 15};
+                        if (!out_count.try_set((out_count + range_constant<1>()).value()))
+                            return false;
+                    }
+                }
+                return format_response_with_body_and_headers(conn,
+                                                             code,
+                                                             body_data,
+                                                             wire_body_len.to<WireLen>(),
+                                                             out_hdrs,
+                                                             out_count.to<WireLen>(),
+                                                             keep_alive,
+                                                             body_is_fallback_reason_phrase,
+                                                             suppress_default_content_type,
+                                                             headers_only,
+                                                             fallback_headers_only,
+                                                             response_version);
+            }
+        }
+    }
+    return format_response_with_body_and_headers(conn,
+                                                 code,
+                                                 body_data,
+                                                 wire_body_len.to<WireLen>(),
+                                                 headers,
+                                                 wire_header_count.to<WireLen>(),
+                                                 keep_alive,
+                                                 body_is_fallback_reason_phrase,
+                                                 suppress_default_content_type,
+                                                 headers_only,
+                                                 fallback_headers_only,
+                                                 response_version);
+}
+
 inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, u16 policy_id);
 [[nodiscard]] inline bool materialize_request_target_transform(Connection& conn,
                                                                const RouteConfig& config);
@@ -4146,6 +4426,17 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                        conn.req_header_end);
     conn.throttle_down_bps = route ? route->throttle_down_bps : 0;
     conn.throttle_tat_ns = 0;
+    conn.active_compress = route ? route->compress : RouteCompressConfig{};
+    conn.negotiated_encoding = HttpEncoding::Identity;
+    conn.negotiated_identity_acceptable = true;
+    if (conn.active_compress.enabled()) {
+        const HttpNegotiationResult neg =
+            negotiate_h1_accept_encoding(conn.recv_buf.data(),
+                                         range_int{conn.req_header_end}.value(),
+                                         conn.active_compress.to_policy());
+        conn.negotiated_encoding = neg.encoding;
+        conn.negotiated_identity_acceptable = neg.identity_acceptable;
+    }
 #if RUT_ENABLE_WEBSOCKET
     // Per-request terminate config from the matched route, set for EVERY request (not just
     // the Proxy branch) so stale state from a prior keep-alive request — e.g. a terminate
@@ -5263,28 +5554,28 @@ void handle_jit_outcome(Loop* loop,
                 u32 count = 0;
                 bool suppress_type = false;
                 u32 physical_body_len = 0;
-                const bool ok =
-                    conn.jit_response_body_valid &&
-                    conn.jit_response_body.len.to(&physical_body_len) &&
-                    collect_effective_response_headers(conn,
-                                                       cfg,
-                                                       outcome.response_headers_idx,
-                                                       headers,
-                                                       kMaxHeaders,
-                                                       &count,
-                                                       &suppress_type) &&
-                    format_response_with_body_and_headers(conn,
-                                                          outcome.status_code,
-                                                          conn.jit_response_body.ptr,
-                                                          physical_body_len,
-                                                          headers,
-                                                          count,
-                                                          effective_keep_alive,
-                                                          false,
-                                                          suppress_type,
-                                                          conn.jit_response_head,
-                                                          is_head,
-                                                          ordinary_local_response_version(conn));
+                const bool ok = conn.jit_response_body_valid &&
+                                conn.jit_response_body.len.to(&physical_body_len) &&
+                                collect_effective_response_headers(conn,
+                                                                   cfg,
+                                                                   outcome.response_headers_idx,
+                                                                   headers,
+                                                                   kMaxHeaders,
+                                                                   &count,
+                                                                   &suppress_type) &&
+                                format_h1_response_with_optional_compression(
+                                    conn,
+                                    outcome.status_code,
+                                    conn.jit_response_body.ptr,
+                                    physical_body_len,
+                                    headers,
+                                    count,
+                                    effective_keep_alive,
+                                    false,
+                                    suppress_type,
+                                    conn.jit_response_head,
+                                    is_head,
+                                    ordinary_local_response_version(conn));
                 if (!ok) {
                     conn.resp_status = 500;
                     conn.keep_alive = false;
@@ -5376,30 +5667,36 @@ void handle_jit_outcome(Loop* loop,
                         body_len = 0;
                     body_is_fallback = true;
                 }
-                response_formatted =
-                    format_response_with_body_and_headers(conn,
-                                                          outcome.status_code,
-                                                          body_data,
-                                                          body_len,
-                                                          kvs,
-                                                          header_count,
-                                                          effective_keep_alive,
-                                                          body_is_fallback,
-                                                          suppress_default_content_type,
-                                                          segmented_body || is_head,
-                                                          is_head,
-                                                          ordinary_local_response_version(conn));
+                response_formatted = format_h1_response_with_optional_compression(
+                    conn,
+                    outcome.status_code,
+                    body_data,
+                    body_len,
+                    kvs,
+                    header_count,
+                    effective_keep_alive,
+                    body_is_fallback,
+                    suppress_default_content_type,
+                    segmented_body || is_head,
+                    is_head,
+                    ordinary_local_response_version(conn));
             } else if (has_body) {
                 const auto& body =
                     cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
                                          1];
-                format_response_with_body(conn,
-                                          outcome.status_code,
-                                          body.data,
-                                          body.len,
-                                          effective_keep_alive,
-                                          segmented_body || is_head,
-                                          ordinary_local_response_version(conn));
+                response_formatted = format_h1_response_with_optional_compression(
+                    conn,
+                    outcome.status_code,
+                    body.data,
+                    body.len,
+                    nullptr,
+                    0,
+                    effective_keep_alive,
+                    false,
+                    false,
+                    segmented_body || is_head,
+                    is_head,
+                    ordinary_local_response_version(conn));
             } else {
                 format_static_response(conn,
                                        outcome.status_code,

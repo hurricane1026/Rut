@@ -16,6 +16,7 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/integer_type.h"
 #include "rut/runtime/arena.h"
+#include "rut/runtime/http_compress.h"
 
 namespace rut {
 namespace rir {
@@ -593,6 +594,7 @@ struct Function {
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
     u32 http_cache_ttl = 0;
+    RouteCompressConfig compress{};
     // Named background callback (route_pattern holds its name), registered
     // by register_jit_timers in RouteConfig.timers[]. A zero timer_interval_ms
     // registers a manual callback without automatic dispatch.
