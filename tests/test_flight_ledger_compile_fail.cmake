@@ -14,6 +14,9 @@ endif()
 if(NOT SAFECPP_INCLUDE_DIR)
     message(FATAL_ERROR "SAFECPP_INCLUDE_DIR must be provided")
 endif()
+if(NOT CRYPTO_INCLUDE_DIR)
+    message(FATAL_ERROR "CRYPTO_INCLUDE_DIR must be provided")
+endif()
 
 set(test_dir "${CMAKE_CURRENT_BINARY_DIR}/flight_ledger_compile_fail_test")
 file(REMOVE_RECURSE "${test_dir}")
@@ -468,6 +471,7 @@ set(common_flags
     -Werror=thread-safety
     "-I${INCLUDE_DIR}"
     "-I${SAFECPP_INCLUDE_DIR}"
+    "-I${CRYPTO_INCLUDE_DIR}"
     "-I${CMAKE_CURRENT_LIST_DIR}"
     -fsyntax-only
     "${src_file}"

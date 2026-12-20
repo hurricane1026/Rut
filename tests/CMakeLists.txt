@@ -931,6 +931,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
             -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
+            -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_linear_lease_compile_fail.cmake
     )
     add_test(NAME test_linear_lease_compile_fail
@@ -938,6 +939,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
             -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
+            -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_linear_lease_compile_fail.cmake)
     set_tests_properties(test_linear_lease_compile_fail PROPERTIES LABELS "unit" TIMEOUT 30)
 
@@ -945,12 +947,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         COMMAND ${CMAKE_COMMAND}
             -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+            -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
+            -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_flight_ledger_compile_fail.cmake
     )
     add_test(NAME test_flight_ledger_compile_fail
         COMMAND ${CMAKE_COMMAND}
             -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+            -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
+            -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_flight_ledger_compile_fail.cmake)
     set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()
