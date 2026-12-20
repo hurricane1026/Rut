@@ -55,10 +55,14 @@ set_source_files_properties(${_rut_zstd_compress_sources} ${_rut_zstd_decompress
 add_library(zstd_compress STATIC ${_rut_zstd_compress_sources})
 target_include_directories(zstd_compress SYSTEM PUBLIC "${_rut_zstd_lib_dir}" "${_rut_zstd_lib_dir}/common")
 target_include_directories(zstd_compress SYSTEM PRIVATE "${_rut_zstd_safecpp_include}")
+# Disable zstd's manual ASan workspace poisoning: our SlicePool custom allocator
+# zeroes bulk slices on release, which would otherwise trigger use-after-poison
+# when ASan instruments zstd_compress.
 target_compile_definitions(zstd_compress PRIVATE
     ZSTD_USE_SAFECPP=1
     XXH_NAMESPACE=ZSTD_
     ZSTD_LEGACY_SUPPORT=0
+    ZSTD_ASAN_DONT_POISON_WORKSPACE=1
 )
 target_compile_options(zstd_compress PRIVATE
     -O2 -DNDEBUG
@@ -81,6 +85,7 @@ target_compile_definitions(rut_zstd_dec_test PRIVATE
     XXH_NAMESPACE=ZSTD_
     ZSTD_LEGACY_SUPPORT=0
     ZSTD_DISABLE_ASM=1
+    ZSTD_ASAN_DONT_POISON_WORKSPACE=1
 )
 target_compile_options(rut_zstd_dec_test PRIVATE -O2 -DNDEBUG -ffunction-sections -fdata-sections)
 target_link_libraries(rut_zstd_dec_test PUBLIC zstd_compress)
