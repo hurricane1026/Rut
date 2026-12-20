@@ -40821,4 +40821,175 @@ route GET "/range" {
         engine.shutdown();
         rir.destroy();
     }
+
+    // 4. Recurrence dependency stabilization: `a_next = a * 2`, `b_next = b + a_next`
+    //    over 65 iterations must widen `b` to `i128` instead of freezing it at `[0, 2048]`.
+    {
+        const char* source = R"rut(
+route GET "/recurrence" {
+    var a = 1
+    var b = 0
+    for i in 0..<65 {
+        let next_a = a * 2
+        guard !next_a.overflow else { return 500 }
+        a = next_a.value
+        let next_b = b + a
+        guard !next_b.overflow else { return 500 }
+        b = next_b.value
+    }
+    if a == 36893488147419103232 && b == 73786976294838206462 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "phi i128") != nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto conn = std::make_unique<Connection>();
+        conn->reset();
+        auto* ctx = conn->reset_jit_ctx();
+        const auto req = lit_str("GET /recurrence HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto res = HandlerResult::unpack(handler(
+            conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 5. Transitive self-dependence in inductive step (`d = b + 1; b = b + d`)
+    //    over 65 iterations must widen `b` to `i128` and produce `2^65 - 1`.
+    {
+        const char* source = R"rut(
+route GET "/selfdep" {
+    var b = 0
+    for i in 0..<65 {
+        let d = b + 1
+        guard !d.overflow else { return 500 }
+        let next_b = b + d
+        guard !next_b.overflow else { return 500 }
+        b = next_b.value
+    }
+    if b == 36893488147419103231 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "phi i128") != nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto conn = std::make_unique<Connection>();
+        conn->reset();
+        auto* ctx = conn->reset_jit_ctx();
+        const auto req = lit_str("GET /selfdep HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto res = HandlerResult::unpack(handler(
+            conn.get(), ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 6. Pre-check custom-range arithmetic bounds: two i64-represented operands
+    //    in `[-2^32, 0]` multiplying into `Int<-2^100...10>` produce `[0, 2^64]`.
+    //    The planner must keep the pre-check interval (I128) so `(-2^32)*(-2^32)`
+    //    detects overflow instead of wrapping to 0 in i64 and passing the check.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        const IntRange src_range = make_int_range(-__int128{4294967296}, 0, IntStorage::I64);
+        const IntRange target_range = make_int_range(-(__int128{1} << 100), 10, IntStorage::Int);
+
+        auto add_custom_mul_fn =
+            [&](const char* name, __int128 lhs_val, __int128 rhs_val, bool checked) {
+                auto* fn = V(b.create_function(lit(name), lit("/"), 'G'));
+                auto entry = V(b.create_block(fn, lit("entry")));
+                b.set_insert_point(fn, entry);
+                auto cond = V(b.emit_const_bool(true, {}));
+                auto a_lo = V(b.emit_integer(src_range, lhs_val, {}));
+                auto a_hi = V(b.emit_integer(src_range, 0, {}));
+                auto a_src = V(b.emit_select(cond, a_lo, a_hi, {}));
+                auto b_lo = V(b.emit_integer(src_range, rhs_val, {}));
+                auto b_hi = V(b.emit_integer(src_range, 0, {}));
+                auto b_src = V(b.emit_select(cond, b_lo, b_hi, {}));
+                auto a = V(b.emit_integer_cast(target_range, a_src, {}));
+                auto c = V(b.emit_integer_cast(target_range, b_src, {}));
+                auto prod = V(b.emit_arith(Opcode::Mul, a, c, {}, checked, false, false));
+                if (checked) {
+                    auto ovf = V(b.emit_arithmetic_overflow(prod, {}));
+                    auto ovf_blk = V(b.create_block(fn, lit("ovf")));
+                    auto ok_blk = V(b.create_block(fn, lit("ok")));
+                    VOK(b.emit_br(ovf, ovf_blk, ok_blk, {}));
+                    b.set_insert_point(fn, ovf_blk);
+                    VOK(b.emit_ret_status(422));
+                    b.set_insert_point(fn, ok_blk);
+                    VOK(b.emit_ret_status(200));
+                } else {
+                    VOK(b.emit_ret_status(200));
+                }
+                REQUIRE(verify_function(fn).ok);
+            };
+        add_custom_mul_fn(
+            "mul_wrap_unchecked", -__int128{4294967296}, -__int128{4294967296}, false);
+        add_custom_mul_fn("mul_wrap_checked", -__int128{4294967296}, -__int128{4294967296}, true);
+        add_custom_mul_fn("mul_ok_unchecked", -1, -1, false);
+        add_custom_mul_fn("mul_ok_checked", -1, -1, true);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+        struct CustomMulCase {
+            const char* name;
+            u16 expected;
+        };
+        static constexpr CustomMulCase kCases[] = {
+            {"handler_mul_wrap_unchecked", 500},
+            {"handler_mul_wrap_checked", 422},
+            {"handler_mul_ok_unchecked", 200},
+            {"handler_mul_ok_checked", 200},
+        };
+        for (const auto& item : kCases) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(item.name));
+            REQUIRE(handler != nullptr);
+            const auto res =
+                HandlerResult::unpack(handler(nullptr,
+                                              nullptr,
+                                              reinterpret_cast<const u8*>(kGetApiRequest),
+                                              sizeof(kGetApiRequest) - 1,
+                                              nullptr));
+            CHECK_EQ(res.status_code, item.expected);
+        }
+        engine.shutdown();
+    }
 }
