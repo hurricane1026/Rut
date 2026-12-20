@@ -36,6 +36,11 @@ python3 scripts/run_ci_shard.py --build-dir build --shard 1 --shards 4 --plan-on
 python3 -m unittest discover -s tests -p 'test_ci_*.py'
 ```
 
+The Clang Debug job on shard 2 also runs the
+[required gateway regressions](nginx-security-regressions.md) whenever the
+native matrix is selected. Each listed case must run once under its full name,
+pass and execute at least one check.
+
 The primary matrix uses ccache for C/C++ objects. Keys separate OS,
 architecture, compiler and configuration; compiler contents, flags and
 included files determine reuse. Configuration, linking and tests still run.
