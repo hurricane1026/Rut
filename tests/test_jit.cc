@@ -41277,6 +41277,57 @@ route GET "/selfdep" {
         CHECK_EQ(res.status_code, 200u);
         engine.shutdown();
     }
+
+    // 13. Div/Mod fast-path safety checks must read payload (`def`) intervals,
+    //     not pre-check `raw` intervals. Checked `Int(-1) / select(true, 0, -2)`
+    //     has `raw = [0, 1]` but returns `-1` via the zero-divisor fallback;
+    //     `Int(INT64_MIN) % q` must fall back to the wide helper instead of
+    //     emitting `srem i64 INT64_MIN, -1` poison/trap.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("checked_div_payload_into_min_rem_no_trap"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto neg_one = V(b.emit_integer(full_int, -1, {}));
+        auto cond = V(b.emit_const_bool(true, {}));
+        auto d_zero = V(b.emit_integer(full_int, 0, {}));
+        auto d_neg2 = V(b.emit_integer(full_int, -2, {}));
+        auto d_val = V(b.emit_select(cond, d_zero, d_neg2, {}));
+        auto q = V(b.emit_arith(Opcode::Div, neg_one, d_val, {}, true, false, false));
+        auto min_i64 = V(b.emit_integer(full_int, INT64_MIN, {}));
+        auto rem = V(b.emit_arith(Opcode::Mod, min_i64, q, {}, false, false, false));
+        auto zero = V(b.emit_integer(full_int, 0, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, rem, zero, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_checked_div_payload_into_min_rem_no_trap"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
 }
 
 TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {

@@ -6130,7 +6130,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     IntInterval* int_post_intervals = fn.value_cap <= 512
                                           ? small_int_intervals
                                           : maps.arena.alloc_array<IntInterval>(fn.value_cap);
-    c.int_def_intervals = int_raw_intervals;
+    c.int_def_intervals = int_post_intervals;
     c.int_reprs =
         fn.value_cap <= 512 ? small_int_reprs : maps.arena.alloc_array<IntRepr>(fn.value_cap);
     u8* phi_expansions =
