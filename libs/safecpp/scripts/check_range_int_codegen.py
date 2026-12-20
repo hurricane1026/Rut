@@ -9,7 +9,7 @@ import subprocess
 
 SAFECPP_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = SAFECPP_ROOT / 'clang/fixtures/range_int_codegen.cc'
-FUNCTION = re.compile(r'^(compare_\w+):')
+FUNCTION = re.compile(r'^_?(compare_\w+):')
 COMMENT = re.compile(r'//|#(?=\s|$)')
 
 

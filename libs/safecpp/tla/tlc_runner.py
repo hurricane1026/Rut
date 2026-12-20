@@ -41,6 +41,11 @@ def classify_tlc_output(
         and "No error has been found" in output
     ):
         return "success"
+    if (
+        returncode == 12
+        and f"Invariant {invariant} is violated by the initial state:" in output
+    ):
+        return "safety"
     if "State 1:" in output:
         if returncode == 12 and f"Invariant {invariant} is violated" in output:
             return "safety"

@@ -47,13 +47,19 @@ inline constexpr RangeProof kRangeProof{};
 template <typename Owner>
 struct RangeProofAccessor;
 
-constexpr __int128_t min_product(__int128_t a, __int128_t b, __int128_t c, __int128_t d) {
+[[nodiscard]] constexpr __int128_t min_product(__int128_t a,
+                                               __int128_t b,
+                                               __int128_t c,
+                                               __int128_t d) {
     const auto kFirst = a < b ? a : b;
     const auto kSecond = c < d ? c : d;
     return kFirst < kSecond ? kFirst : kSecond;
 }
 
-constexpr __int128_t max_product(__int128_t a, __int128_t b, __int128_t c, __int128_t d) {
+[[nodiscard]] constexpr __int128_t max_product(__int128_t a,
+                                               __int128_t b,
+                                               __int128_t c,
+                                               __int128_t d) {
     const auto kFirst = a > b ? a : b;
     const auto kSecond = c > d ? c : d;
     return kFirst > kSecond ? kFirst : kSecond;
@@ -101,7 +107,7 @@ public:
 
     template <i64 Value>
         requires(Begin <= Value && Value < End)
-    static consteval range_int constant() {
+    [[nodiscard]] static consteval range_int constant() {
         return range_int(detail::kRangeProof, Value);
     }
 
@@ -109,7 +115,7 @@ public:
         requires(Begin <= OtherBegin && OtherEnd <= End)
     constexpr range_int(range_int<OtherBegin, OtherEnd> other) : value_(other.value()) {}
 
-    static constexpr range_int count_leading_zeros(u64 value)
+    [[nodiscard]] static constexpr range_int count_leading_zeros(u64 value)
         requires(Begin <= 0 && End > 64)
     {
         return range_int(detail::kRangeProof, value == 0 ? 64 : __builtin_clzll(value));
@@ -117,14 +123,14 @@ public:
 
     template <typename T, size_t N>
         requires(Begin >= 0 && End <= N)
-    constexpr T& at(T (&array)[N]) const {
+    [[nodiscard]] constexpr T& at(T (&array)[N]) const {
         return array[value_];
     }
 
     template <i64 Factor>
         requires(Factor >= 0 && __int128_t{Begin} * Factor >= INT64_MIN &&
                  (End - 1) * Factor <= INT64_MAX)
-    constexpr auto scaled_by() const {
+    [[nodiscard]] constexpr auto scaled_by() const {
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the product of both endpoints.
         const i64 kResult = value_ * Factor;
         return range_int<Begin * Factor, (End - 1) * Factor + 1>(detail::kRangeProof, kResult);
@@ -197,7 +203,7 @@ public:
         return true;
     }
 
-    constexpr i64 value() const { return value_; }
+    [[nodiscard]] constexpr i64 value() const { return value_; }
 
     template <detail::RangeSetSource T>
     [[nodiscard]] constexpr int operator<=>(T other) const {
@@ -212,7 +218,7 @@ public:
     }
 
     template <i64 OtherBegin, __int128_t OtherEnd>
-    constexpr auto min(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto min(range_int<OtherBegin, OtherEnd> other) const {
         constexpr auto kLower = Begin < OtherBegin ? Begin : OtherBegin;
         constexpr auto kUpper = End < OtherEnd ? End : OtherEnd;
         return range_int<kLower, kUpper>(detail::kRangeProof,
@@ -220,7 +226,7 @@ public:
     }
 
     template <i64 OtherBegin, __int128_t OtherEnd>
-    constexpr auto max(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto max(range_int<OtherBegin, OtherEnd> other) const {
         constexpr auto kLower = Begin > OtherBegin ? Begin : OtherBegin;
         constexpr auto kUpper = End > OtherEnd ? End : OtherEnd;
         return range_int<kLower, kUpper>(detail::kRangeProof,
@@ -228,7 +234,7 @@ public:
     }
 
     // A pointer or container index must have a nonnegative lower bound.
-    constexpr i64 index() const
+    [[nodiscard]] constexpr i64 index() const
         requires(Begin >= 0)
     {
         return value_;
@@ -271,7 +277,7 @@ public:
 
     template <i64 Divisor>
         requires(Divisor > 0)
-    constexpr auto divided_by() const {
+    [[nodiscard]] constexpr auto divided_by() const {
         return range_int<Begin / Divisor, (End - 1) / Divisor + 1>(detail::kRangeProof,
                                                                    value_ / Divisor);
     }
@@ -333,7 +339,7 @@ public:
     template <i64 OtherBegin, __int128_t OtherEnd>
         requires(__int128_t{Begin} + OtherBegin >= INT64_MIN &&
                  End + OtherEnd - 1 <= kI64ExclusiveEnd)
-    constexpr auto operator+(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto operator+(range_int<OtherBegin, OtherEnd> other) const {
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the sum of both operand ranges.
         const i64 kResult = value_ + other.value();
         return range_int<Begin + OtherBegin, End + OtherEnd - 1>(detail::kRangeProof, kResult);
@@ -341,7 +347,7 @@ public:
 
     template <i64 OtherBegin, __int128_t OtherEnd>
         requires(Begin - (OtherEnd - 1) >= INT64_MIN && End - OtherBegin <= kI64ExclusiveEnd)
-    constexpr auto operator-(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto operator-(range_int<OtherBegin, OtherEnd> other) const {
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the difference of both operand ranges.
         const i64 kResult = value_ - other.value();
         return range_int<Begin - (OtherEnd - 1), End - OtherBegin>(detail::kRangeProof, kResult);
@@ -366,7 +372,7 @@ public:
     template <i64 OtherBegin, __int128_t OtherEnd>
         requires(detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMin >= INT64_MIN &&
                  detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMax <= INT64_MAX)
-    constexpr auto operator*(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto operator*(range_int<OtherBegin, OtherEnd> other) const {
         using Product = detail::ProductRange<Begin, End, OtherBegin, OtherEnd>;
         // SAFECPP_INTEGER_RANGE: the requires clause checks all four endpoint products.
         const i64 kResult = value_ * other.value();
@@ -398,7 +404,7 @@ range_int(T) -> range_int<detail::kRangeSourceBegin<T>, detail::kRangeSourceEnd<
 // A nonzero divisor bounds the unsigned remainder to [0, Divisor).
 template <u64 Divisor>
     requires(Divisor > 0 && Divisor <= (u64{1} << 63u))
-constexpr auto bounded_remainder(u64 value) {
+[[nodiscard]] constexpr auto bounded_remainder(u64 value) {
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wsign-conversion"
@@ -422,7 +428,7 @@ template <__int128_t End>
 // Division by two or more makes even the largest u64 quotient fit in i64.
 template <u64 Divisor>
     requires(Divisor >= 2)
-constexpr auto bounded_quotient(u64 value) {
+[[nodiscard]] constexpr auto bounded_quotient(u64 value) {
     return range_int<0, UINT64_MAX / Divisor + 1>(detail::kRangeProof, value / Divisor);
 }
 
