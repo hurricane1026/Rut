@@ -1426,7 +1426,7 @@ using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
 [[nodiscard]] static IntInterval collect_inductive_step_interval(const rir::Function& fn,
                                                                  rir::ValueId phi_id,
                                                                  rir::ValueId expr_id,
-                                                                 const IntInterval* raw_intervals,
+                                                                 const IntInterval* def_intervals,
                                                                  i64 depth) {
     if (depth > 4 || expr_id == rir::kNoValue || expr_id.id >= fn.value_count) return {};
     if (expr_id == phi_id) return {0, 0, true};
@@ -1442,25 +1442,30 @@ using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
             range_int<0, 5> d;
             if (!d.try_set(depth)) return {};
             return collect_inductive_step_interval(
-                fn, phi_id, field_src, raw_intervals, (d + range_constant<1>()).value());
+                fn, phi_id, field_src, def_intervals, (d + range_constant<1>()).value());
         }
         return {};
     }
-    if (inst.op == rir::Opcode::Add && inst.operand_count == 2 && !inst.wrapping_arithmetic) {
+    const auto* phi_ty = fn.values[phi_id.id].type;
+    const bool checked_fixed =
+        inst.checked_arithmetic_result && (!phi_ty || phi_ty->kind != rir::TypeKind::Int);
+    if (inst.op == rir::Opcode::Add && inst.operand_count == 2 && !inst.wrapping_arithmetic &&
+        !checked_fixed) {
         const auto delta = inst.operands[0] == phi_id   ? inst.operands[1]
                            : inst.operands[1] == phi_id ? inst.operands[0]
                                                         : rir::kNoValue;
         if (delta != rir::kNoValue && delta != phi_id && delta.id < fn.value_count &&
             !value_may_depend_on(fn, delta, phi_id)) {
-            return raw_intervals[delta.id];
+            return def_intervals[delta.id];
         }
         return {};
     }
-    if (inst.op == rir::Opcode::Sub && inst.operand_count == 2 && !inst.wrapping_arithmetic) {
+    if (inst.op == rir::Opcode::Sub && inst.operand_count == 2 && !inst.wrapping_arithmetic &&
+        !checked_fixed) {
         if (inst.operands[0] == phi_id && inst.operands[1] != phi_id &&
             inst.operands[1].id < fn.value_count &&
             !value_may_depend_on(fn, inst.operands[1], phi_id)) {
-            const auto d = raw_intervals[inst.operands[1].id];
+            const auto d = def_intervals[inst.operands[1].id];
             if (!d.known) return {};
             __int128 neg_hi = 0;
             __int128 neg_lo = 0;
@@ -1477,9 +1482,9 @@ using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
         if (!d.try_set(depth)) return {};
         const i64 next_d = (d + range_constant<1>()).value();
         const auto a =
-            collect_inductive_step_interval(fn, phi_id, inst.operands[1], raw_intervals, next_d);
+            collect_inductive_step_interval(fn, phi_id, inst.operands[1], def_intervals, next_d);
         const auto b =
-            collect_inductive_step_interval(fn, phi_id, inst.operands[2], raw_intervals, next_d);
+            collect_inductive_step_interval(fn, phi_id, inst.operands[2], def_intervals, next_d);
         if (a.known && b.known) return interval_union(a, b);
         return {};
     }
@@ -1489,9 +1494,9 @@ using U32Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
         if (!d.try_set(depth)) return {};
         const i64 next_d = (d + range_constant<1>()).value();
         const auto a =
-            collect_inductive_step_interval(fn, phi_id, inst.operands[0], raw_intervals, next_d);
+            collect_inductive_step_interval(fn, phi_id, inst.operands[0], def_intervals, next_d);
         const auto b =
-            collect_inductive_step_interval(fn, phi_id, inst.operands[1], raw_intervals, next_d);
+            collect_inductive_step_interval(fn, phi_id, inst.operands[1], def_intervals, next_d);
         if (a.known && b.known) return interval_union(a, b);
         return {};
     }
@@ -1625,8 +1630,24 @@ static void compute_int_width_plan(const rir::Function& fn,
                     const auto src = def_intervals[inst.operands[0].id];
                     if (!src.known) return {};
                     out.raw = src;
-                    const auto narrowed = interval_intersect(out.raw, ty_iv);
-                    out.post = narrowed.known ? narrowed : out.raw;
+                    out.post = out.raw;
+                    const auto* from_type = fn.values[inst.operands[0].id].type;
+                    const auto* to_type = fn.values[id].type;
+                    if (!inst.proven_safe_arithmetic && from_type && to_type) {
+                        const IntRange src_range = rir::resolved_int_range(from_type);
+                        const IntRange dst_range = rir::resolved_int_range(to_type);
+                        if (!range_is_subset(src_range, dst_range)) {
+                            if (src_range.min.value() < dst_range.min.value() &&
+                                out.post.lo < dst_range.min.value()) {
+                                out.post.lo = dst_range.min.value();
+                            }
+                            if (src_range.max.value() > dst_range.max.value() &&
+                                out.post.hi > dst_range.max.value()) {
+                                out.post.hi = dst_range.max.value();
+                            }
+                            if (out.post.lo > out.post.hi) out.post = out.raw;
+                        }
+                    }
                     return out;
                 }
                 return {kFullI128, kFullI128};
@@ -1669,6 +1690,8 @@ static void compute_int_width_plan(const rir::Function& fn,
                         } else {
                             out.post = kFullI128;
                         }
+                    } else if (inst.proven_safe_arithmetic) {
+                        out.post = out.raw;
                     } else {
                         const auto narrowed = interval_intersect(out.raw, ty_iv);
                         out.post = narrowed.known ? narrowed : out.raw;
@@ -1689,8 +1712,7 @@ static void compute_int_width_plan(const rir::Function& fn,
                                                 true}
                                   : IntInterval{
                                         a.lo > b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, true};
-                    const auto narrowed = interval_intersect(out.raw, ty_iv);
-                    out.post = narrowed.known ? narrowed : out.raw;
+                    out.post = out.raw;
                     return out;
                 }
                 return {kFullI128, kFullI128};
@@ -1731,9 +1753,9 @@ static void compute_int_width_plan(const rir::Function& fn,
                         }
                         if (entry_id != rir::kNoValue && entry_id.id < fn.value_count &&
                             backedge_id != rir::kNoValue && backedge_id.id < fn.value_count) {
-                            const auto entry = raw_intervals[entry_id.id];
+                            const auto entry = def_intervals[entry_id.id];
                             const auto step = collect_inductive_step_interval(
-                                fn, inst.result, backedge_id, raw_intervals, 0);
+                                fn, inst.result, backedge_id, def_intervals, 0);
                             if (entry.known && step.known) {
                                 IntInterval seeded{};
                                 if (compute_bounded_loop_interval(entry, step, &seeded)) {

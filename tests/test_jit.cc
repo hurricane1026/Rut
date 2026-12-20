@@ -41053,6 +41053,129 @@ route GET "/selfdep" {
         CHECK_EQ(res.status_code, 200u);
         engine.shutdown();
     }
+
+    // 9. MinInt/MaxInt perform no runtime range check, so they must preserve
+    //    out-of-range payloads from unguarded checked arithmetic instead of
+    //    intersecting `post` with `ty_iv`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("checked_mul_minmax_preserves_wide_payload"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        const IntRange custom = make_int_range(-(__int128{1} << 100), 10, IntStorage::Int);
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        auto cond = V(b.emit_const_bool(true, {}));
+        auto neg_2p32 = V(b.emit_integer(custom, -__int128{4294967296}, {}));
+        auto zero = V(b.emit_integer(custom, 0, {}));
+        auto a = V(b.emit_select(cond, neg_2p32, zero, {}));
+        auto p = V(b.emit_arith(Opcode::Mul, a, a, {}, true, false, false));
+        auto m = V(b.emit_arith(Opcode::MinInt, p, p, {}, false, false, false));
+        auto widened = V(b.emit_integer_cast(full_int, m, {}));
+        auto expected = V(b.emit_integer(full_int, __int128{1} << 64, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, widened, expected, {}));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_checked_mul_minmax_preserves_wide_payload"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
+
+    // 10. Bounded-loop inductive seeding must read `def_intervals` (payload
+    //     bounds), not `raw_intervals`. An unguarded checked `Div` step
+    //     `Int(10) / select(true, 0, -2)` has `raw = [-10, -5]` but `post =
+    //     kFullI128` due to the div-by-zero fallback `10`; seeding from `raw`
+    //     would narrow `acc` to `I64` and wrap `INT64_MAX + 10`.
+    {
+        TestContext tc;
+        REQUIRE(tc.init());
+        Builder b;
+        b.init(&tc.mod);
+        auto* fn =
+            V(b.create_function(lit("loop_checked_div_step_uses_payload_interval"), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        auto header = V(b.create_block(fn, lit("header")));
+        auto latch = V(b.create_block(fn, lit("latch")));
+        auto exit_blk = V(b.create_block(fn, lit("exit")));
+        auto ok_blk = V(b.create_block(fn, lit("ok")));
+        auto bad_blk = V(b.create_block(fn, lit("bad")));
+
+        const IntRange full_int = canonical_int_range(IntStorage::Int);
+        b.set_insert_point(fn, entry);
+        auto zero = V(b.emit_integer(full_int, 0, {}));
+        auto one = V(b.emit_integer(full_int, 1, {}));
+        auto limit = V(b.emit_integer(full_int, 1, {}));
+        auto init_acc = V(b.emit_integer(full_int, INT64_MAX, {}));
+        VOK(b.emit_jmp(header, {}));
+
+        b.set_insert_point(fn, header);
+        auto i_phi = V(b.emit_phi(zero, entry, zero, latch, {}));
+        auto acc_phi = V(b.emit_phi(init_acc, entry, init_acc, latch, {}));
+        auto loop_cond = V(b.emit_cmp(Opcode::CmpLt, i_phi, limit, {}));
+        VOK(b.emit_br(loop_cond, latch, exit_blk, {}));
+
+        b.set_insert_point(fn, latch);
+        auto ten = V(b.emit_integer(full_int, 10, {}));
+        auto sel_cond = V(b.emit_const_bool(true, {}));
+        auto d_zero = V(b.emit_integer(full_int, 0, {}));
+        auto d_neg2 = V(b.emit_integer(full_int, -2, {}));
+        auto d_val = V(b.emit_select(sel_cond, d_zero, d_neg2, {}));
+        auto q = V(b.emit_arith(Opcode::Div, ten, d_val, {}, true, false, false));
+        auto acc_next = V(b.emit_arith(Opcode::Add, acc_phi, q, {}, false, false, false));
+        auto i_next = V(b.emit_arith(Opcode::Add, i_phi, one, {}, false, false, false));
+        fn->blocks[header.id].insts[0].operands[1] = i_next;
+        fn->blocks[header.id].insts[1].operands[1] = acc_next;
+        VOK(b.emit_jmp(header, {}));
+
+        b.set_insert_point(fn, exit_blk);
+        auto expected = V(b.emit_integer(full_int, __int128{INT64_MAX} + 10, {}));
+        auto matches = V(b.emit_cmp(Opcode::CmpEq, acc_phi, expected, {}));
+        VOK(b.emit_br(matches, ok_blk, bad_blk, {}));
+
+        b.set_insert_point(fn, ok_blk);
+        VOK(b.emit_ret_status(200));
+        b.set_insert_point(fn, bad_blk);
+        VOK(b.emit_ret_status(500));
+        REQUIRE(verify_function(fn).ok);
+
+        auto cg = codegen(tc.mod);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(
+            engine.lookup("handler_loop_checked_div_step_uses_payload_interval"));
+        REQUIRE(handler != nullptr);
+        const auto res = HandlerResult::unpack(handler(nullptr,
+                                                       nullptr,
+                                                       reinterpret_cast<const u8*>(kGetApiRequest),
+                                                       sizeof(kGetApiRequest) - 1,
+                                                       nullptr));
+        CHECK_EQ(res.status_code, 200u);
+        engine.shutdown();
+    }
 }
 
 TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {
