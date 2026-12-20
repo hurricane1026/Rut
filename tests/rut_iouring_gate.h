@@ -93,7 +93,7 @@ static inline int rut_iouring_gate_recv_shape_matches(uint32_t flags,
  * generation in the high word.  Do not mistake upstream/control tokens for a
  * downstream owner merely because their low event byte is Recv. */
 static inline int rut_iouring_gate_recv_target_user_data_valid(uint64_t user_data) {
-    const uint32_t high = user_data >> 32;
+    const uint64_t high = user_data >> 32;
     return (user_data & UINT64_C(0xff)) == 1U &&
            (high & UINT32_C(0xc0000000)) == UINT32_C(0x40000000) &&
            (high & RUT_IOURING_GATE_RECV_TARGET_MASK) != 0 &&
