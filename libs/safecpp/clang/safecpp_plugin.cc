@@ -5649,6 +5649,50 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         return extract_member_owner_keys(expr, fields, state);
     }
 
+    // Resolve the owners a view expression actually selects. Keep this
+    // separate from derive_owners_from_expr, which also includes enclosing
+    // borrowed-lifetime dependencies needed for diagnostics.
+    static std::set<OwnerKey> resolve_exact_owner_targets(const Expr* expr,
+                                                          const CfgState& state,
+                                                          unsigned depth = 0) {
+        if (!expr || depth > 8) return {};
+        expr = strip_syntax_wrappers(expr);
+        if (!expr) return {};
+        if (const auto* cast = dyn_cast<CastExpr>(expr))
+            return resolve_exact_owner_targets(cast->getSubExpr(), state, depth + 1);
+        if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
+            std::set<OwnerKey> keys =
+                resolve_exact_owner_targets(cond->getTrueExpr(), state, depth + 1);
+            std::set<OwnerKey> other =
+                resolve_exact_owner_targets(cond->getFalseExpr(), state, depth + 1);
+            keys.insert(other.begin(), other.end());
+            return keys;
+        }
+        if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
+            if (bop->getOpcode() == BO_Comma)
+                return resolve_exact_owner_targets(bop->getRHS(), state, depth + 1);
+            if (bop->getOpcode() == BO_Assign) {
+                const Expr* selected =
+                    bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS();
+                return resolve_exact_owner_targets(selected, state, depth + 1);
+            }
+        }
+        if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
+            if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf)
+                return resolve_exact_owner_targets(uop->getSubExpr(), state, depth + 1);
+        }
+        if (const auto* call = dyn_cast<CallExpr>(expr)) {
+            std::set<OwnerKey> keys;
+            for (const Expr* source : view_sources(call)) {
+                std::set<OwnerKey> source_keys =
+                    resolve_exact_owner_targets(source, state, depth + 1);
+                keys.insert(source_keys.begin(), source_keys.end());
+            }
+            return keys;
+        }
+        return extract_owner_keys(expr, state, depth + 1);
+    }
+
     static const VarDecl* extract_direct_var(const Expr* expr) {
         expr = strip_wrappers(expr);
         while (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
@@ -6322,10 +6366,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
 
     void invalidate_owners_from_expr(const Expr* expr, CfgState& state, const Stmt* origin) {
         if (!expr) return;
-        invalidate_owners(
-            owner_keys_with_enclosing(expr, state, expr->getType()->isPointerType(), 0),
-            state,
-            origin);
+        const std::set<OwnerKey> keys = resolve_exact_owner_targets(expr, state);
+        invalidate_owners(keys, state, origin);
     }
 
     static bool owner_belongs_to_conn(const OwnerKey& owner, const ConnKey& key) {
@@ -6803,8 +6845,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             b.ptr_storage_targets = derive_ptr_storage_targets(init, state);
         }
         if (is_tracked_owner_type(var->getType())) {
-            b.owner_targets = extract_owner_keys(init, state);
-            for (const OwnerKey& target : b.owner_targets) b.owners.erase(target);
+            b.owner_targets = resolve_exact_owner_targets(init, state);
         } else if (is_tracked_conn_type(var->getType())) {
             b.conn_roots = derive_conns_from_expr(init, state);
             if (b.conn_roots.empty() && !is_null_ptr_expr(init)) {
@@ -6982,8 +7023,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                                        bool report_diagnostics) {
         if (!report_diagnostics || !base_expr || state.dead_owner_conns.empty()) return;
         const Expr* stripped = strip_wrappers(base_expr);
-        if (!stripped || (!isa<CXXMemberCallExpr>(stripped) && !isa<CXXOperatorCallExpr>(stripped)))
-            return;
+        if (!stripped || !isa<CallExpr>(stripped)) return;
         for (const ConnKey& ck : derive_conns_from_expr(stripped, state)) {
             if (state.dead_owner_conns.count(ck)) {
                 report_uaf(range.getBegin(),

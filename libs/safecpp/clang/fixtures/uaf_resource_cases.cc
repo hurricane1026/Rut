@@ -176,6 +176,25 @@ void stale_bound_view(Cell& cell) {
     inspect_only(alias.inspect());
 }
 
+struct SAFECPP_SLOT Bundle {
+    Cell inner;
+    Cell sibling;
+    SAFECPP_VIEW const char* inspect() const;
+};
+
+void nested_direct_bound_rebind(Bundle& bundle) {
+    Cell* selected = &bundle.sibling;
+    const char* sibling_bytes = selected->inspect();
+    const char* enclosing_bytes = bundle.inspect();
+    selected = &select(bundle.inner);
+    const char* inner_bytes = selected->inspect();
+    replace(*selected);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(inner_bytes);
+    inspect_only(sibling_bytes);
+    inspect_only(enclosing_bytes);
+}
+
 void unrelated_selected(Cell& first, Cell& second) {
     const char* bytes = first.inspect();
     replace(select(second));
@@ -225,6 +244,14 @@ void pooled_view(Cell& source) {
     replace(source);
     Session* fresh = session_from(source);
     fresh->state = 2;
+}
+
+void pooled_direct_expression(Cell& source) {
+    session_from(source)->retire();
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    session_from(source)->state = 6;
+    Cell other{};
+    session_from(other)->state = 7;
 }
 
 void direct(Ticket<char>& ticket) {
