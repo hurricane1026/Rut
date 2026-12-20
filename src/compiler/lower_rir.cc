@@ -7311,10 +7311,123 @@ template <typename Predicate>
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
         i64 frame_slots[MirFunction::kMaxLocals]{};
         i64 frame_overflow_slots[MirFunction::kMaxLocals]{};
+        bool frame_slot_compact[MirFunction::kMaxLocals]{};
         auto is_checked_frame_local = [](const MirLocal& local) {
             return local.type == MirTypeKind::Tuple && local.init.checked_arithmetic &&
                    local.init.tuple_len == 2 && integer_bits(local.init.tuple_types[0]) &&
                    local.init.tuple_types[1] == MirTypeKind::Bool;
+        };
+        auto mir_range_fits_i64 = [](const IntRange& range) -> bool {
+            if (range.storage == IntStorage::U64) {
+                return range.max.value() >= 0 && range.max.value() <= INT64_MAX;
+            }
+            if (range.storage != IntStorage::Int) return true;
+            const __int128 lo = range.min.value();
+            const __int128 hi = range.max.value();
+            return lo >= INT64_MIN && hi <= INT64_MAX;
+        };
+        auto mir_value_fits_i64 = [&](auto&& self,
+                                      const MirValue& val,
+                                      const MirFunction& fn,
+                                      range_int<0, 9> depth) -> bool {
+            if (depth >= 8) return false;
+            if (val.type != MirTypeKind::Int) {
+                return val.type != MirTypeKind::U64 && integer_bits(val.type) != 0;
+            }
+            if (val.wrapping_arithmetic || val.checked_arithmetic) return false;
+            range_int<0, 9> next_depth;
+            if (!next_depth.try_set((depth + range_constant<1>()).value())) return false;
+            switch (val.kind) {
+                case MirValueKind::IntConst: {
+                    const __int128 kVal = val.wide_value.value();
+                    return kVal >= INT64_MIN && kVal <= INT64_MAX;
+                }
+                case MirValueKind::IntegerCast:
+                    return val.lhs != nullptr && self(self, *val.lhs, fn, next_depth);
+                case MirValueKind::LocalRef: {
+                    using LocalIdx = range_int<0, __int128_t{MirFunction::kMaxLocals} + 1>;
+                    for (LocalIdx idx; idx < fn.locals.len;) {
+                        const auto& ref_local = fn.locals[idx.index()];
+                        if (ref_local.ref_index == val.local_index) {
+                            if (ref_local.may_nil || ref_local.may_error) return false;
+                            if (ref_local.type != MirTypeKind::Int) {
+                                return ref_local.type != MirTypeKind::U64 &&
+                                       integer_bits(ref_local.type) != 0;
+                            }
+                            return frame_slot_compact[idx.index()] ||
+                                   (ref_local.has_int_range &&
+                                    mir_range_fits_i64(ref_local.int_range));
+                        }
+                        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+                    }
+                    return false;
+                }
+                case MirValueKind::IfElse:
+                case MirValueKind::MinInt:
+                case MirValueKind::MaxInt:
+                    return val.lhs != nullptr && val.rhs != nullptr &&
+                           self(self, *val.lhs, fn, next_depth) &&
+                           self(self, *val.rhs, fn, next_depth);
+                case MirValueKind::Add:
+                case MirValueKind::Sub:
+                case MirValueKind::Mul:
+                case MirValueKind::Div:
+                case MirValueKind::Mod:
+                    return val.compute_in_i64 ||
+                           (val.has_int_range && mir_range_fits_i64(val.int_range));
+                default:
+                    return val.has_int_range && mir_range_fits_i64(val.int_range);
+            }
+        };
+        auto mir_local_fits_compact_i64 = [&](const MirFunction& fn,
+                                              range_int<0, MirFunction::kMaxLocals> li) -> bool {
+            const auto& local = fn.locals[li.index()];
+            if (local.type != MirTypeKind::Int || local.may_nil || local.may_error) return false;
+            if (local.has_int_range && mir_range_fits_i64(local.int_range)) return true;
+            if (!mir_value_fits_i64(mir_value_fits_i64, local.init, fn, range_int<0, 9>{}))
+                return false;
+            using BlockIdx = range_int<0, __int128_t{UINT32_MAX} + 1>;
+            using ElemIdx = range_int<0, __int128_t{UINT32_MAX} + 1>;
+            for (BlockIdx bi; bi < fn.blocks.len;) {
+                const auto& block = fn.blocks[bi.index()];
+                for (ElemIdx xi; xi < block.actions.len;) {
+                    const auto& action = block.actions[xi.index()];
+                    const bool targets_local =
+                        (action.local_slot >= 0 && action.local_slot == li.value()) ||
+                        action.local_ref_index == range_int{local.ref_index}.value();
+                    if (targets_local && action.kind != MirBlock::Action::Kind::Bind) {
+                        if (action.value_index < 0 ||
+                            action.value_index >= range_int{fn.values.len}.value())
+                            return false;
+                        range_int<0, __int128_t{UINT32_MAX} + 1> val_idx;
+                        if (!val_idx.try_set(action.value_index)) return false;
+                        if (!mir_value_fits_i64(mir_value_fits_i64,
+                                                fn.values[val_idx.index()],
+                                                fn,
+                                                range_int<0, 9>{}))
+                            return false;
+                    }
+                    if (!xi.try_set((xi + range_constant<1>()).value())) break;
+                }
+                for (ElemIdx ai; ai < block.assigns.len;) {
+                    const auto& assign = block.assigns[ai.index()];
+                    if (assign.local_ref_index == range_int{local.ref_index}.value()) {
+                        if (assign.value_index < 0 ||
+                            assign.value_index >= range_int{fn.values.len}.value())
+                            return false;
+                        range_int<0, __int128_t{UINT32_MAX} + 1> val_idx;
+                        if (!val_idx.try_set(assign.value_index)) return false;
+                        if (!mir_value_fits_i64(mir_value_fits_i64,
+                                                fn.values[val_idx.index()],
+                                                fn,
+                                                range_int<0, 9>{}))
+                            return false;
+                    }
+                    if (!ai.try_set((ai + range_constant<1>()).value())) break;
+                }
+                if (!bi.try_set((bi + range_constant<1>()).value())) break;
+            }
+            return true;
         };
         if (persistent_frame_locals) {
             using FrameCursor =
@@ -7323,8 +7436,11 @@ template <typename Predicate>
             using OverflowWidth = range_int<0, 2>;
             FrameCursor next_slot;
             static_assert(MirFunction::kMaxLocals <= kMaxPersistentScalarLocals);
-            for (u32 li = 0; li < mir.functions[i].locals.len; ++li) {
-                const auto& local = mir.functions[i].locals[li];
+            using LocalCursor = range_int<0, __int128_t{MirFunction::kMaxLocals} + 1>;
+            for (LocalCursor li; li < mir.functions[i].locals.len;) {
+                range_int<0, MirFunction::kMaxLocals> local_idx;
+                if (!local_idx.try_set(li.value())) break;
+                const auto& local = mir.functions[i].locals[local_idx.index()];
                 const bool scalar = !local.may_nil && !local.may_error &&
                                     (local.type == MirTypeKind::Bool || integer_bits(local.type));
                 const bool checked_result = is_checked_frame_local(local);
@@ -7335,21 +7451,30 @@ template <typename Predicate>
                         local.span,
                         lit_str("timer wait routes preserve only nonoptional "
                                 "Bool, integer, checked result and timer-handle locals"));
-                if (!scalar && !checked_result) continue;
-                const auto type = checked_result ? local.init.tuple_types[0] : local.type;
-                const auto scalar_slots = type == MirTypeKind::Int ? ScalarWidth::constant<2>()
-                                                                   : ScalarWidth::constant<1>();
-                const auto overflow_slots =
-                    checked_result ? OverflowWidth::constant<1>() : OverflowWidth::constant<0>();
-                const auto scalar_end = next_slot + scalar_slots;
-                FrameCursor end;
-                if (!end.try_set((scalar_end + overflow_slots).value()))
-                    return frontend_error(FrontendError::TooManyItems,
-                                          local.span,
-                                          lit_str("timer wait locals exceed the handler frame"));
-                frame_slots[li] = next_slot.value();
-                if (checked_result) frame_overflow_slots[li] = scalar_end.value();
-                next_slot = end;
+                if (scalar || checked_result) {
+                    const auto type = checked_result ? local.init.tuple_types[0] : local.type;
+                    const bool compact_i64 =
+                        !checked_result && type == MirTypeKind::Int &&
+                        mir_local_fits_compact_i64(mir.functions[i], local_idx);
+                    const auto scalar_slots = (type == MirTypeKind::Int && !compact_i64)
+                                                  ? ScalarWidth::constant<2>()
+                                                  : ScalarWidth::constant<1>();
+                    const auto overflow_slots = checked_result ? OverflowWidth::constant<1>()
+                                                               : OverflowWidth::constant<0>();
+                    const auto scalar_end = next_slot + scalar_slots;
+                    FrameCursor end;
+                    if (!end.try_set((scalar_end + overflow_slots).value()))
+                        return frontend_error(
+                            FrontendError::TooManyItems,
+                            local.span,
+                            lit_str("timer wait locals exceed the handler frame"));
+                    frame_slots[local_idx.index()] = next_slot.value();
+                    frame_slot_compact[local_idx.index()] = compact_i64;
+                    if (checked_result)
+                        frame_overflow_slots[local_idx.index()] = scalar_end.value();
+                    next_slot = end;
+                }
+                if (!li.try_set((li + range_constant<1>()).value())) break;
             }
         }
         const bool lexical_locals = callout_locals || timer_locals || lexical_checks;
@@ -8009,7 +8134,8 @@ template <typename Predicate>
             if (!slot.try_set(frame_slots[li]))
                 return frontend_error(FrontendError::OutOfMemory, local.span);
             if (!is_checked_frame_local(local)) {
-                if (!b.emit_ctx_store_scalar(slot.to<unsigned>(), value, location))
+                if (!b.emit_ctx_store_scalar(
+                        slot.to<unsigned>(), value, location, frame_slot_compact[li]))
                     return frontend_error(FrontendError::OutOfMemory, local.span);
                 return {};
             }
@@ -8104,7 +8230,8 @@ template <typename Predicate>
                         if (!ty) return core::make_unexpected(ty.error());
                         scalar_ty = ty.value();
                     }
-                    auto restored = b.emit_ctx_load_scalar(frame_slots[li], scalar_ty, location);
+                    auto restored = b.emit_ctx_load_scalar(
+                        frame_slots[li], scalar_ty, location, frame_slot_compact[li]);
                     if (!restored) return frontend_error(FrontendError::OutOfMemory, local.span);
                     local_vals[local.ref_index] = restored.value();
                     if (checked_result) {

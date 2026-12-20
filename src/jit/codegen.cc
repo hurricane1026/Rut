@@ -1577,6 +1577,19 @@ static void compute_int_width_plan(const rir::Function& fn,
             }
         }
         if (!analyzable) {
+            if (fn.blocks && v.def_block.id < fn.block_count &&
+                v.def_inst < fn.blocks[v.def_block.id].inst_count) {
+                const auto& inst = fn.blocks[v.def_block.id].insts[v.def_inst];
+                if (range_int{inst.result.id}.value() == vi.value() &&
+                    inst.op == rir::Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
+                    const IntInterval compact_iv{INT64_MIN, INT64_MAX, true};
+                    raw_intervals[vi.index()] = compact_iv;
+                    const auto narrowed = interval_intersect(compact_iv, ty_iv);
+                    def_intervals[vi.index()] = narrowed.known ? narrowed : compact_iv;
+                    pinned[vi.index()] = 1;
+                    continue;
+                }
+            }
             raw_intervals[vi.index()] = ty_iv;
             def_intervals[vi.index()] = ty_iv;
             pinned[vi.index()] = 1;
@@ -2451,10 +2464,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const bool load = inst.op == rir::Opcode::CtxLoadSlotScalar;
             auto id = load ? inst.result : inst.operands[0];
             auto type = c.cur_fn->values[id.id].type;
-            auto ty = c.map_type(type);
+            const bool compact_i64 = type->kind == rir::TypeKind::Int && inst.compact_i64_slot;
+            const bool two_slots =
+                rir::persistent_scalar_slot_width(type->kind, inst.compact_i64_slot) == 2;
+            auto ty = compact_i64 ? c.i64_ty : c.map_type(type);
             auto last = slot;
-            if (type->kind == rir::TypeKind::Int &&
-                !last.try_set((slot + range_constant<1>()).value()))
+            if (two_slots && !last.try_set((slot + range_constant<1>()).value()))
                 RUT_TRAP("JIT persistent scalar exceeds the handler frame");
             auto available = LLVMBuildICmp(c.builder,
                                            LLVMIntUGT,
@@ -2471,9 +2486,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildStore(c.builder, LLVMConstNull(ty), c.ctx_store_sink);
                 auto value = LLVMBuildLoad2(c.builder, ty, selected, "frame.scalar");
                 LLVMSetAlignment(value, 8);
+                if (compact_i64 && c.value_int_repr(id) == IntRepr::I128) {
+                    value = LLVMBuildSExt(
+                        c.builder, value, LLVMInt128TypeInContext(c.llvm_ctx), "frame.scalar.i128");
+                }
                 c.set_value(id, value);
             } else {
-                auto value = c.get_value(id);
+                auto value = compact_i64 ? c.get_int_value(id, IntRepr::I64) : c.get_value(id);
                 if (LLVMGetIntTypeWidth(ty) < 64)
                     value = LLVMBuildIntCast2(
                         c.builder,
@@ -6417,6 +6436,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                              rir::function_uses_http_call(fn) || rir::function_uses_http_race(fn)))
             return {nullptr, nullptr, false};
         if (fn.block_count > 0 && fn.blocks == nullptr) return {nullptr, nullptr, false};
+        if (!rir::valid_persistent_scalar_slots(fn)) return {nullptr, nullptr, false};
         for (u32 bi = 0; bi < fn.block_count; ++bi) {
             const rir::Block& block = fn.blocks[bi];
             if (block.inst_count > 0 && block.insts == nullptr) return {nullptr, nullptr, false};

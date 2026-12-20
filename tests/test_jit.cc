@@ -40957,3 +40957,167 @@ route GET "/selfdep" {
         engine.shutdown();
     }
 }
+
+TEST(jit, int_width_selection_phase2_wait_frame_slot_compaction) {
+    auto compile_source = [](const char* src, FrontendRirModule& out) -> bool {
+        auto tokens = lex(lit(src));
+        if (!tokens) return false;
+        auto ast = parse_file_heap(tokens.value());
+        if (!ast) return false;
+        auto hir = analyze_file_heap(ast.value());
+        if (!hir) return false;
+        auto mir = build_mir_heap(hir.value());
+        if (!mir) return false;
+        if (!lower_to_rir(mir.value(), out)) return false;
+        return rir::verify_module(out.module).ok;
+    };
+
+    // 1. Two persistent `int` locals proven to fit `i64` across `wait` must
+    //    each reserve 1 frame slot (compact_i64_slot == true) and preserve
+    //    INT64_MIN / INT64_MAX bit-exact across suspend/resume.
+    {
+        const char* source = R"rut(
+route GET "/compact-wait" {
+    let raw = parseInt64(req.query("x").or("-9223372036854775808")).or(i64(0))
+    let d = parseInt64(req.query("d").or("1")).or(i64(1))
+    let a: int = int(raw)
+    let b: int = 42
+    let chk = a / int(d)
+    wait(1000)
+    guard !chk.overflow else { return 500 }
+    guard a == int(raw) else { return 500 }
+    guard b == 42 else { return 500 }
+    if chk.value == a { return 200 } else { return 500 }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        REQUIRE(rir.module.func_count > 0);
+        const auto& fn = rir.module.functions[0];
+        i64 compact_store_slots[4]{};
+        i64 compact_store_count = 0;
+        i64 compact_load_count = 0;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < range_int{blk.inst_count}.value(); ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op == rir::Opcode::CtxStoreSlotScalar && inst.compact_i64_slot) {
+                    if (compact_store_count < 4) {
+                        compact_store_slots[compact_store_count] = inst.imm.i32_val;
+                    }
+                    ++compact_store_count;
+                }
+                if (inst.op == rir::Opcode::CtxLoadSlotScalar && inst.compact_i64_slot) {
+                    ++compact_load_count;
+                }
+            }
+        }
+        // `a` and `b` are both compacted to 1 slot each, adjacent in the frame.
+        CHECK_EQ(compact_store_count, 2);
+        CHECK(compact_load_count >= 2);
+        CHECK_EQ(compact_store_slots[1], compact_store_slots[0] + 1);
+
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        char* ir = LLVMPrintModuleToString(cg.mod);
+        REQUIRE(ir);
+        CHECK(strstr(ir, "load i64, ptr %frame.safe.ptr") != nullptr);
+        LLVMDisposeMessage(ir);
+
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        auto run_wait = [&](Str req) -> u16 {
+            TestHandlerCtxFrame frame{};
+            HandlerCtx& ctx = frame.ctx;
+            ctx.state = 0;
+            ctx.handler_idx = 0;
+            const auto r0 = HandlerResult::unpack(handler(
+                nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+            CHECK(r0.action == HandlerAction::Yield);
+            CHECK_EQ(r0.next_state, 1u);
+            ctx.state = 1;
+            const auto r1 = HandlerResult::unpack(handler(
+                nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+            CHECK(r1.action == HandlerAction::ReturnStatus);
+            return r1.status_code;
+        };
+        CHECK_EQ(run_wait(lit_str(
+                     "GET /compact-wait?x=-9223372036854775808 HTTP/1.1\r\nHost: x\r\n\r\n")),
+                 200u);
+        CHECK_EQ(run_wait(lit_str(
+                     "GET /compact-wait?x=9223372036854775807 HTTP/1.1\r\nHost: x\r\n\r\n")),
+                 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+
+    // 2. A persistent `int` local exceeding `i64` (`2^100`) must stay 2 slots
+    //    (compact_i64_slot == false), leaving a 2-slot gap before the next local,
+    //    and preserve its exact 128-bit value across suspend/resume.
+    {
+        const char* source = R"rut(
+route GET "/wide-wait" {
+    let d = parseInt64(req.query("d").or("1")).or(i64(1))
+    let big: int = 1267650600228229401496703205376
+    let after: int = 7
+    let chk = big / int(d)
+    wait(1000)
+    guard !chk.overflow else { return 500 }
+    guard big == 1267650600228229401496703205376 else { return 500 }
+    guard after == 7 else { return 500 }
+    if chk.value == big { return 200 } else { return 500 }
+}
+)rut";
+        FrontendRirModule rir{};
+        REQUIRE(compile_source(source, rir));
+        REQUIRE(rir.module.func_count > 0);
+        const auto& fn = rir.module.functions[0];
+        i64 wide_big_slot = -1;
+        i64 compact_after_slot = -1;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            const auto& blk = fn.blocks[bi];
+            for (i64 ii = 0; ii < range_int{blk.inst_count}.value(); ++ii) {
+                const auto& inst = blk.insts[ii];
+                if (inst.op != rir::Opcode::CtxStoreSlotScalar) continue;
+                const auto* ty = fn.values[inst.operands[0].id].type;
+                if (ty->kind != rir::TypeKind::Int) continue;
+                if (!inst.compact_i64_slot && wide_big_slot < 0) {
+                    wide_big_slot = inst.imm.i32_val;
+                } else if (inst.compact_i64_slot && compact_after_slot < 0) {
+                    compact_after_slot = inst.imm.i32_val;
+                }
+            }
+        }
+        CHECK(wide_big_slot >= kPersistentLocalSlotBase);
+        CHECK_EQ(compact_after_slot, wide_big_slot + 2);
+
+        auto cg = jit::codegen(rir.module);
+        REQUIRE(cg.ok);
+        jit::JitEngine engine;
+        REQUIRE(engine.init());
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<jit::HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+
+        TestHandlerCtxFrame frame{};
+        HandlerCtx& ctx = frame.ctx;
+        ctx.state = 0;
+        ctx.handler_idx = 0;
+        const auto req = lit_str("GET /wide-wait HTTP/1.1\r\nHost: x\r\n\r\n");
+        const auto r0 = HandlerResult::unpack(
+            handler(nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK(r0.action == HandlerAction::Yield);
+        CHECK_EQ(r0.next_state, 1u);
+        ctx.state = 1;
+        const auto r1 = HandlerResult::unpack(
+            handler(nullptr, &ctx, reinterpret_cast<const u8*>(req.ptr), req.len.value(), nullptr));
+        CHECK(r1.action == HandlerAction::ReturnStatus);
+        CHECK_EQ(r1.status_code, 200u);
+        engine.shutdown();
+        rir.destroy();
+    }
+}

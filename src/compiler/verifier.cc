@@ -793,6 +793,10 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
     }
     summary.yield_count = fn->yield_count;
 
+    if (!valid_persistent_scalar_slots(*fn)) {
+        return verify_fail(summary, VerifyIssueCode::InvalidCacheNotification, function_index);
+    }
+
     if (fn->yield_count > 0 && !fn->has_explicit_resume_blocks && !fn->state_zero_enters_entry) {
         return verify_fail(summary, VerifyIssueCode::MissingYieldResumeMapping, function_index);
     }

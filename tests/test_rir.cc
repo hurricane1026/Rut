@@ -4789,3 +4789,86 @@ TEST(RirVerifier, InternalRaceSsaAndCycleWalkRetainMaximumBlockDomain) {
     CHECK(result.issue.code == VerifyIssueCode::YieldMetadataMismatch);
     ctx.destroy();
 }
+
+TEST(RirVerifier, PersistentScalarSlotWidthConsistencyAndOverlap) {
+    // 1. Valid: two adjacent compact 1-slot Int locals + one at the final slot.
+    {
+        TestContext ctx;
+        REQUIRE(ctx.init());
+        Builder b;
+        b.init(&ctx.mod);
+        auto* fn = V(b.create_function(lit("compact_ok"), lit("/ok"), 1));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto v0 = V(b.emit_integer(TypeKind::Int, __int128{42}, {}));
+        auto v1 = V(b.emit_integer(TypeKind::Int, __int128{-7}, {}));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, v0, {}, true));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase + 1, v1, {}, true));
+        VOK(b.emit_ctx_store_scalar(kMaxJitHandlerSlots - 1, v0, {}, true));
+        V(b.emit_ctx_load_scalar(kPersistentLocalSlotBase, TypeKind::Int, {}, true));
+        V(b.emit_ctx_load_scalar(kPersistentLocalSlotBase + 1, TypeKind::Int, {}, true));
+        V(b.emit_ctx_load_scalar(kMaxJitHandlerSlots - 1, TypeKind::Int, {}, true));
+        VOK(b.emit_ret_status(200));
+        CHECK(verify_function(fn).ok);
+        ctx.destroy();
+    }
+
+    // 2. Reject: width mismatch on the same slot (1-slot store vs 2-slot load).
+    {
+        TestContext ctx;
+        REQUIRE(ctx.init());
+        Builder b;
+        b.init(&ctx.mod);
+        auto* fn = V(b.create_function(lit("mismatch"), lit("/mismatch"), 1));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto v0 = V(b.emit_integer(TypeKind::Int, __int128{42}, {}));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, v0, {}, true));
+        V(b.emit_ctx_load_scalar(kPersistentLocalSlotBase, TypeKind::Int, {}, false));
+        VOK(b.emit_ret_status(200));
+        auto res = verify_function(fn);
+        CHECK_FALSE(res.ok);
+        CHECK(res.issue.code == VerifyIssueCode::InvalidCacheNotification);
+        ctx.destroy();
+    }
+
+    // 3. Reject: 2-slot Int at slot N overlaps 1-slot scalar at slot N+1.
+    {
+        TestContext ctx;
+        REQUIRE(ctx.init());
+        Builder b;
+        b.init(&ctx.mod);
+        auto* fn = V(b.create_function(lit("overlap"), lit("/overlap"), 1));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto v0 = V(b.emit_integer(TypeKind::Int, __int128{42}, {}));
+        auto v1 = V(b.emit_const_i64(7));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, v0, {}, false));
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase + 1, v1, {}, false));
+        VOK(b.emit_ret_status(200));
+        auto res = verify_function(fn);
+        CHECK_FALSE(res.ok);
+        CHECK(res.issue.code == VerifyIssueCode::InvalidCacheNotification);
+        ctx.destroy();
+    }
+
+    // 4. Reject: compact_i64_slot set on non-Int scalar (builder & verifier).
+    {
+        TestContext ctx;
+        REQUIRE(ctx.init());
+        Builder b;
+        b.init(&ctx.mod);
+        auto* fn = V(b.create_function(lit("bad_flag"), lit("/bad"), 1));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto v0 = V(b.emit_const_i64(7));
+        CHECK_FALSE(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, v0, {}, true).has_value());
+        VOK(b.emit_ctx_store_scalar(kPersistentLocalSlotBase, v0, {}, false));
+        fn->blocks[0].insts[1].compact_i64_slot = true;
+        VOK(b.emit_ret_status(200));
+        auto res = verify_function(fn);
+        CHECK_FALSE(res.ok);
+        CHECK(res.issue.code == VerifyIssueCode::InvalidCacheNotification);
+        ctx.destroy();
+    }
+}
