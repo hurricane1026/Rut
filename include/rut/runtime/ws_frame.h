@@ -28,7 +28,7 @@ static constexpr u64 kWsMaxControlPayload = 125;
 
 // True for Close/Ping/Pong (the 0x8 opcode bit).
 [[nodiscard]] inline bool ws_opcode_is_control(WsOpcode op) {
-    const u32 code = std::to_underlying(op);
+    const u64 code = std::to_underlying(op);
     return (code & 0x8u) != 0;
 }
 

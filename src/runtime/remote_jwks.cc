@@ -356,7 +356,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     if ((fields & 255u) != 255u || !next.endpoint.valid() ||
         next.max_age_seconds <= next.refresh_seconds)
         return false;
-    constexpr u32 kDiscoveryOriginMask = 16384u | 32768u | 65536u | 131072u;
+    constexpr u64 kDiscoveryOriginMask = 16384u | 32768u | 65536u | 131072u;
     if (fields & kDiscoveryOriginMask) {
         constexpr decltype(fields) kRequiredDiscoveryOrigin = 16384u | 65536u | 131072u;
         if ((fields & kRequiredDiscoveryOrigin) != kRequiredDiscoveryOrigin) return false;
@@ -366,8 +366,8 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     } else {
         next.discovery_endpoint = next.endpoint;
     }
-    constexpr u32 kDnsTrustMask = 524288u | 1048576u;
-    constexpr u32 kDnsHttpsMask = 4194304u | 8388608u;
+    constexpr u64 kDnsTrustMask = 524288u | 1048576u;
+    constexpr u64 kDnsHttpsMask = 4194304u | 8388608u;
     if ((fields &
          (256u | 512u | 4096u | 8192u | 262144u | kDnsTrustMask | 2097152u | kDnsHttpsMask)) ||
         next.dns_cache_seconds || next.dns_timeout_seconds) {
@@ -551,7 +551,7 @@ u16 read16(const u8* data) {
         PacketSlot start;
         if (!start.try_set(cursor - packet)) return false;
         const u8 count = *cursor;
-        const u32 count_bits = count;
+        const u64 count_bits = count;
         cursor += range_constant<1>().index();
         if ((count_bits & 0xc0u) == 0xc0u) {
             if (cursor >= limit || !jumps.try_set((jumps + range_constant<1>()).value()))
@@ -702,7 +702,7 @@ bool jwks_dns_answer(Str packet,
     range_int<17, __int128_t{kJwksDnsMessageLimit} + 1> packet_size;
     if (!packet_size.try_set(packet.len.value())) return false;
     const auto* bytes = reinterpret_cast<const u8*>(packet.ptr);
-    const u32 flags = read16(bytes + 2);
+    const u64 flags = read16(bytes + 2);
     if (memcmp(packet.ptr, query.ptr, 2) != 0 || (flags & 0xfa4fu) != 0x8000u ||
         read16(bytes + 4) != 1 || read16(bytes + 8) || read16(bytes + 10) ||
         memcmp(packet.ptr + 12, query.ptr + 12, (query_size - range_int<12, 13>{}).to_u64()) != 0)

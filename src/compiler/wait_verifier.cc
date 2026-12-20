@@ -35,9 +35,9 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
         i.at(out.cancel_ack_actions) = kNoIndex;
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
-    const u32 first_mask = first_arms;
-    const u32 second_mask = second_arms;
-    if (!first_mask || !second_mask || ((first_mask | second_mask) & ~63u)) return false;
+    const u64 first_mask = first_arms;
+    const u64 second_mask = second_arms;
+    if (!first_mask || !second_mask || ((first_mask | second_mask) & ~u64{63})) return false;
     range_int<0, 7> counts[2];
     for (range_int<0, 6> bit;;) {
         if ((first_mask & (1u << bit.to_u64())) &&

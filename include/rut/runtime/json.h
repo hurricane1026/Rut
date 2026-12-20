@@ -317,19 +317,19 @@ namespace detail {
     }
     range_int<1, 4> n;
     range_int<0x80, 0x10001> minimum;
-    const u32 byte = c;
+    const u64 byte = c;
     if (c >= 0xc2 && c <= 0xdf) {
         n = range_constant<1>();
         minimum = range_constant<0x80>();
-        cp = byte & 31u;
+        cp = bounded_remainder<32>(byte).to<CodePoint>();
     } else if (c >= 0xe0 && c <= 0xef) {
         n = range_constant<2>();
         minimum = range_constant<0x800>();
-        cp = byte & 15u;
+        cp = bounded_remainder<16>(byte).to<CodePoint>();
     } else if (c >= 0xf0 && c <= 0xf4) {
         n = range_constant<3>();
         minimum = range_constant<0x10000>();
-        cp = byte & 7u;
+        cp = bounded_remainder<8>(byte).to<CodePoint>();
     } else
         return false;
     range_int<0, u64{1} << 21u> decoded;
@@ -337,7 +337,7 @@ namespace detail {
     for (range_int<0, 3> i;;) {
         if (p >= s.len.value()) return false;
         const auto d = byte_value(consume(s, p));
-        const u32 cont = d;
+        const u64 cont = d;
         if ((cont & 0xc0u) != 0x80u) return false;
         const auto tail = bounded_remainder<64>(range_int{d}.to_u64());
         if (!decoded.try_set((decoded.scaled_by<64>() + tail).value())) return false;

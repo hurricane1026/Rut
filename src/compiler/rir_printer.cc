@@ -753,7 +753,7 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
                     if (printable.try_set(c)) buf.put(printable.to<char>());
                 } else {
                     const char hex[] = "0123456789ABCDEF";
-                    const u32 byte = c;
+                    const u64 byte = c;
                     buf.put('\\');
                     buf.put('x');
                     buf.put(hex[(byte >> 4u) & 0x0Fu]);
@@ -791,7 +791,7 @@ static void print_redirect_body(PrintBuf& buf, Str body) {
                     range_int<0x20, 0x7f> printable;
                     if (printable.try_set(c)) buf.put(printable.to<char>());
                 } else {
-                    const u32 byte = c;
+                    const u64 byte = c;
                     buf.put_cstr("\\x");
                     buf.put(hex[(byte >> 4u) & 0x0Fu]);
                     buf.put(hex[byte & 0x0Fu]);

@@ -41,7 +41,7 @@ void write_u32(u8* p, i64 input) {
     p[3] = bounded_remainder<256>(v).to<u8>();
 }
 void write_u16(u8* p, u16 v) {
-    const u32 wide = v;
+    const u64 wide = v;
     p[0] = bounded_remainder<256>(wide >> 8u).to<u8>();
     p[1] = bounded_remainder<256>(wide).to<u8>();
 }

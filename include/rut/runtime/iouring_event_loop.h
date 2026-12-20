@@ -1874,11 +1874,12 @@ private:
                                                       u8 selected_targets,
                                                       bool detached_recv_callback,
                                                       bool transfer_live_state) {
-        constexpr u32 kOpConnect = kUpstreamOpConnect;
-        constexpr u32 kOpRecv = kUpstreamOpRecv;
-        constexpr u32 kOpSend = kUpstreamOpSend;
-        constexpr u8 kAllUpstreamOps = kOpConnect | kOpRecv | kOpSend;
-        const u32 selected = selected_targets;
+        constexpr u64 kOpConnect = kUpstreamOpConnect;
+        constexpr u64 kOpRecv = kUpstreamOpRecv;
+        constexpr u64 kOpSend = kUpstreamOpSend;
+        constexpr u8 kAllUpstreamOps =
+            bounded_remainder<256>(kOpConnect | kOpRecv | kOpSend).to<u8>();
+        const u64 selected = selected_targets;
         const u32 previous_tombstone = c.upstream_retiring_episode;
         const bool replaceable_tombstone =
             previous_tombstone == 0 ||
@@ -2265,10 +2266,10 @@ public:
                                                      Http1RequestBufferDisposition disposition,
                                                      u32 request_prefix_len,
                                                      const IoEvent* consumed_terminal = nullptr) {
-        constexpr u32 kOpConnect = kUpstreamOpConnect;
-        constexpr u32 kOpSend = kUpstreamOpSend;
-        constexpr u32 kOpRecv = kUpstreamOpRecv;
-        constexpr u8 kAllowed = kOpConnect | kOpSend | kOpRecv;
+        constexpr u64 kOpConnect = kUpstreamOpConnect;
+        constexpr u64 kOpSend = kUpstreamOpSend;
+        constexpr u64 kOpRecv = kUpstreamOpRecv;
+        constexpr u8 kAllowed = bounded_remainder<256>(kOpConnect | kOpSend | kOpRecv).to<u8>();
         const bool fixed_upload =
             response_read_deadline_profile_is_fixed_upload(c.http1_prebuilt_deadline_profile);
         const bool strict_head =

@@ -481,8 +481,8 @@ inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
     detail::BackendCount count;
     constexpr u8 kValidMasks[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
     if (target.failover_mask == 0 || !count.try_set(target.addr_count)) return 0;
-    const u32 kFailoverMask = target.failover_mask;
-    const u32 kValidMask = count.at(kValidMasks);
+    const u64 kFailoverMask = target.failover_mask;
+    const u64 kValidMask = count.at(kValidMasks);
     if ((kFailoverMask & ~kValidMask) != 0 || !upstream_capacity_available(target, uid, now))
         return 0;
     u8 regular = 0, backup = 0;
@@ -17111,7 +17111,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 ? wrap_seq<ClockSeqTag>(first_response_us)
                       .distance_since(wrap_seq<ClockSeqTag>(conn.upstream_start_us))
                 : 0;
-        conn.upstream_us = bounded_remainder<(u64{1} << 32u)>(kElapsedUs).template to<u32>();
+        conn.upstream_us = bounded_remainder<(u64{1} << 32u)>(kElapsedUs)
+                               .template to<decltype(conn.upstream_us)>();
         conn.upstream_start_us = 0;
         if constexpr (requires { loop->study_note_first_response(conn, first_response_us); }) {
             if (ev.result > 0 || conn.upstream_recv_buf.len() != 0)

@@ -32,9 +32,11 @@ static inline u64 load_u64(const u8* p) {
 }
 
 static constexpr u32 u32_lit(char a, char b, char c, char d) {
-    return range_int{byte_value(a)}.to<u32>() | (range_int{byte_value(b)}.to<u32>() << 8u) |
-           (range_int{byte_value(c)}.to<u32>() << 16u) |
-           (range_int{byte_value(d)}.to<u32>() << 24u);
+    using Word = u32;  // RUT_32BIT: PROTOCOL 4-byte packed HTTP token word matching load_u32.
+    return (range_int{byte_value(a)} + range_int{byte_value(b)}.scaled_by<256>() +
+            range_int{byte_value(c)}.scaled_by<65536>() +
+            range_int{byte_value(d)}.scaled_by<16777216>())
+        .to<Word>();
 }
 
 static constexpr u64 u64_lit(const char* s) {
@@ -80,8 +82,8 @@ template <size_t N>
         while (tail < kLength) {
             range_int<kTail, kLength> slot;
             if (!slot.try_set(tail.value())) return false;
-            const u32 lhs = a[slot.index()];
-            const u32 rhs = literal[slot.index()];
+            const u64 lhs = a[slot.index()];
+            const u64 rhs = literal[slot.index()];
             if ((lhs | 0x20u) != (rhs | 0x20u)) return false;
             tail = slot + range_constant<1>();
         }
@@ -269,7 +271,7 @@ inline void match_upgrade(const u8* data, FieldCursor cursor, ParsedRequest* req
 template <bool Response, typename Message>
 [[nodiscard]] inline bool apply_semantic_header(
     const u8* name, i64 name_len, const u8* value_data, FieldCursor value, Message* msg) {
-    const u32 first_byte = name[0];
+    const u64 first_byte = name[0];
     const u8 first = bounded_remainder<256>(first_byte | 0x20u).to<u8>();
     if (first == 'c' && name_len == 14 && str_ci_eq(name + 1, "ontent-length")) {
         // The integer parser accepts signs. HTTP Content-Length permits only digits.

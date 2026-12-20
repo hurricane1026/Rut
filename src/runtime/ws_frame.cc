@@ -12,8 +12,8 @@ namespace rut {
     const u8* buf, i64 len, bool require_mask, WsFrameHeader* out, bool allow_compressed) {
     if (len < 2) return ParseStatus::Incomplete;
 
-    const u32 b0 = buf[0];
-    const u32 b1 = buf[1];
+    const u64 b0 = buf[0];
+    const u64 b1 = buf[1];
 
     // RFC 7692 owns RSV1 only; no negotiated extension owns RSV2 or RSV3.
     if ((b0 & 0x30u) != 0) return ParseStatus::Error;
@@ -127,7 +127,7 @@ u32 ws_write_header(u8* out,
 
     const u64 flags = (fin ? u64{0x80} : 0) | (compressed ? u64{0x40} : 0);
     out[0] = bounded_remainder<256>(flags | range_int{std::to_underlying(op)}.to_u64()).to<u8>();
-    const u32 mask_bit = masked ? 0x80u : 0x00u;
+    const u64 mask_bit = masked ? 0x80u : 0x00u;
     u8 offset;
     if (payload_len <= 125) {
         out[1] = bounded_remainder<256>(mask_bit | payload_len).to<u8>();

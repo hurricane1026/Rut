@@ -266,7 +266,7 @@ namespace {
     if (!fn.has_explicit_resume_blocks || next_state >= Function::kMaxResumeBlocks) return false;
     const i64 resume_id = fn.resume_blocks[next_state];
     if (resume_id >= range_int{fn.block_count}.value() || !fn.blocks[resume_id].insts) return false;
-    u32 seen_fields = 0;
+    u64 seen_fields = 0;
     bool more_blocks = true;
     for (verifier_detail::NodeIndex bi; more_blocks && bi < fn.block_count;
          more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
@@ -284,7 +284,7 @@ namespace {
                     continue;
                 if (bi != resume_id || ii >= 3 || inst.op != Opcode::StructField || oi != 0)
                     return false;
-                u32 bit = 0;
+                u64 bit = 0;
                 if (inst.imm.struct_ref.name.eq(lit_str("outcome")))
                     bit = 1u;
                 else if (inst.imm.struct_ref.name.eq(lit_str("winner")))

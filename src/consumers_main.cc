@@ -49,7 +49,7 @@ struct GeneratedSecret {
         for (i64 i = 0; i < range_constant<sizeof(random)>().value(); ++i) {
             if (!index.try_set(i)) return false;
             const auto kOffset = index.scaled_by<2>();
-            const u32 byte = random[i];
+            const u64 byte = random[i];
             kOffset.at(hex) = kDigits[byte >> 4u];
             (kOffset + range_constant<1>()).at(hex) = kDigits[byte & 0x0fu];
         }

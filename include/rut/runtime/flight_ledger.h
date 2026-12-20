@@ -197,12 +197,12 @@ struct FlightStateModel {
         FlightQuiescenceInput in{};
         in.pending_ops = pending_ops.value();
         in.batch_reuse_pinned = batch_pinned;
-        const u32 target = target_mask;
-        const u32 cancel = cancel_mask;
-        const u32 retry = cancel_retry_mask;
-        const u32 upstream_bit = kUpstreamBit;
-        const u32 send_bit = kSendBit;
-        const u32 owned = target | cancel | retry;
+        const u64 target = target_mask;
+        const u64 cancel = cancel_mask;
+        const u64 retry = cancel_retry_mask;
+        const u64 upstream_bit = kUpstreamBit;
+        const u64 send_bit = kSendBit;
+        const u64 owned = target | cancel | retry;
         in.upstream_close_has_owned = (owned & upstream_bit) != 0;
         in.deadline_send_close_has_owned = closing && ((owned & send_bit) != 0);
         in.response_read_timer_neutral = !timer_owned;

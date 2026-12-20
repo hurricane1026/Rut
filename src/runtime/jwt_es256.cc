@@ -58,7 +58,7 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     range_int<0, 8> tail_bits;
     if (!tail_bits.try_set(bits.value())) return false;
     range_int<1, 129> mask_limit;
-    if (!mask_limit.try_set(1u << tail_bits.to<u32>())) return false;
+    if (!mask_limit.try_set(u64{1} << tail_bits.to_u64())) return false;
     const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
     if ((accumulator.to_u64() & mask) != 0) return false;
     *result_length = length.value();

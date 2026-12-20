@@ -197,7 +197,7 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
             for (range_int<0, 2> arm; validate_arms && arm < binding.arm_count;
                  validate_arms = arm.try_set((arm + range_constant<1>()).value())) {
                 const auto kMask = arm.at(binding.arms).arm_mask;
-                const u32 mask_bits = kMask;
+                const u64 mask_bits = kMask;
                 if (!mask_bits || (mask_bits & (mask_bits - 1u)) || (covered & kMask))
                     return verify_fail(summary,
                                        VerifyIssueCode::ConcurrentProtocolFailure,
@@ -206,8 +206,8 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
                 covered |= kMask;
             }
         } else {
-            const u32 wait_mask_bits = node.wait_arm_mask;
-            if (__builtin_popcount(wait_mask_bits) > 1)
+            const u64 wait_mask_bits = node.wait_arm_mask;
+            if (__builtin_popcountll(wait_mask_bits) > 1)
                 return verify_fail(summary,
                                    VerifyIssueCode::ConcurrentProtocolFailure,
                                    function_index,

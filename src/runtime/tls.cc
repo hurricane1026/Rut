@@ -324,7 +324,7 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     range_int<0, 32> i;
     do {
         const auto offset = i.scaled_by<2>();
-        const u32 byte = i.at(digest);
+        const u64 byte = i.at(digest);
         out_hex[offset.index()] = kHex[byte >> 4u];
         out_hex[(offset + kNext).index()] = kHex[byte & 0x0fu];
     } while (i.try_set((i + kNext).value()));
