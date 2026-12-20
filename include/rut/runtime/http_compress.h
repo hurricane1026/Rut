@@ -29,12 +29,12 @@ struct HttpCompressPolicy {
 
 // Compact POD per-route compression configuration lowered from @compress.
 struct RouteCompressConfig {
-    static constexpr u8 kGzip = 1u << 0;
-    static constexpr u8 kBrotli = 1u << 1;
-    static constexpr u8 kZstd = 1u << 2;
-    static constexpr u8 kDeflate = 1u << 3;
-    static constexpr u8 kAllMask = kGzip | kBrotli | kZstd | kDeflate;
-    static constexpr u8 kDefaultMask = kGzip | kBrotli | kZstd;
+    static constexpr u8 kGzip = 0x01u;
+    static constexpr u8 kBrotli = 0x02u;
+    static constexpr u8 kZstd = 0x04u;
+    static constexpr u8 kDeflate = 0x08u;
+    static constexpr u8 kAllMask = 0x0fu;
+    static constexpr u8 kDefaultMask = 0x07u;
     static constexpr i64 kMaxMinLength = 16LL * 1024LL * 1024LL;
 
     u8 enabled_mask = 0;
@@ -47,7 +47,7 @@ struct RouteCompressConfig {
 
     [[nodiscard]] constexpr bool valid() const noexcept {
         if (enabled_mask == 0) return true;
-        if ((enabled_mask & ~kAllMask) != 0) return false;
+        if ((range_int{enabled_mask}.to_u64() & ~range_int{kAllMask}.to_u64()) != 0) return false;
         if (gzip_level < 1 || gzip_level > 9) return false;
         if (brotli_quality > 11) return false;
         if (zstd_level < 1 || zstd_level > 5) return false;
@@ -57,10 +57,11 @@ struct RouteCompressConfig {
 
     [[nodiscard]] constexpr HttpCompressPolicy to_policy() const noexcept {
         HttpCompressPolicy p{};
-        p.enable_gzip = (enabled_mask & kGzip) != 0;
-        p.enable_brotli = (enabled_mask & kBrotli) != 0;
-        p.enable_zstd = (enabled_mask & kZstd) != 0;
-        p.enable_deflate = (enabled_mask & kDeflate) != 0;
+        const u64 mask = range_int{enabled_mask}.to_u64();
+        p.enable_gzip = (mask & range_int{kGzip}.to_u64()) != 0;
+        p.enable_brotli = (mask & range_int{kBrotli}.to_u64()) != 0;
+        p.enable_zstd = (mask & range_int{kZstd}.to_u64()) != 0;
+        p.enable_deflate = (mask & range_int{kDeflate}.to_u64()) != 0;
         p.min_length = min_length;
         p.gzip_level = range_int{gzip_level}.value();
         p.brotli_quality = range_int{brotli_quality}.value();

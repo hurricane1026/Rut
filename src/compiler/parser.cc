@@ -6387,10 +6387,13 @@ struct Parser {
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, deco.span, kDetail);
                         }
-                        if (flag)
-                            cfg.enabled_mask |= bit;
-                        else
-                            cfg.enabled_mask &= ~bit;
+                        const u64 cur_mask = range_int{cfg.enabled_mask}.to_u64();
+                        const u64 bit_mask = range_int{bit}.to_u64();
+                        range_int<0, 256> updated_mask;
+                        if (updated_mask.try_set(flag ? (cur_mask | bit_mask)
+                                                      : (cur_mask & ~bit_mask))) {
+                            cfg.enabled_mask = updated_mask.to<u8>();
+                        }
                     }
                     if (cur().type == TokenType::Comma) {
                         advance();
