@@ -11,6 +11,9 @@ endif()
 if(NOT INCLUDE_DIR)
     message(FATAL_ERROR "INCLUDE_DIR must be provided")
 endif()
+if(NOT SAFECPP_INCLUDE_DIR)
+    message(FATAL_ERROR "SAFECPP_INCLUDE_DIR must be provided")
+endif()
 
 set(test_dir "${CMAKE_CURRENT_BINARY_DIR}/flight_ledger_compile_fail_test")
 file(REMOVE_RECURSE "${test_dir}")
@@ -464,7 +467,8 @@ set(common_flags
     -Werror=consumed
     -Werror=thread-safety
     "-I${INCLUDE_DIR}"
-    "-I${INCLUDE_DIR}/../libs/safecpp/include"
+    "-I${SAFECPP_INCLUDE_DIR}"
+    "-I${CMAKE_CURRENT_LIST_DIR}"
     -fsyntax-only
     "${src_file}"
 )

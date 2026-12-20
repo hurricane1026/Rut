@@ -47492,8 +47492,10 @@ struct RawDownstreamRecvBatch {
         auto& cqe = guard.loop->backend.cq_entries[cursor & *guard.loop->backend.cq_ring_mask];
         if (generation != 0) {
             auto& send = guard.loop->backend.send_state[conn.id];
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_result;
+            if (!bounded_result.try_set(result > 0 ? result : 0)) return;
             send.generation = generation;
-            send.remaining = result > 0 ? range_int{result}.to<u32>() : 0;
+            send.remaining = bounded_result.to<u32>();
             send.offset = 0;
             send.fd = conn.fd;
             send.type = IoEventType::Send;
