@@ -18,7 +18,6 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -7363,6 +7362,8 @@ static bool exact_nginx_create_argv(const std::vector<std::string>& argv,
            std::find(argv.begin(), argv.end(), "-v") == argv.end();
 }
 
+}  // namespace
+
 struct ExactInputMountOwner {
     explicit ExactInputMountOwner(std::string token_value, std::string bytes_value)
         : bytes(std::move(bytes_value)), fixture(std::move(token_value)) {
@@ -7426,6 +7427,7 @@ struct ExactInputMountOwner {
     HeldTopologySnapshot builder_baseline;
 };
 
+namespace {
 static bool capture_rotation_terminal_tcp(ExactInputMountOwner& owner,
                                           ExactInputRotationTerminalTcpEvidence& evidence,
                                           std::int64_t deadline_ns,
@@ -10384,10 +10386,6 @@ static std::int64_t exact_mount_thread_id() {
 #endif
 }
 
-static ExactInputMountOwner* exact_mount_owner(std::uintptr_t cookie) {
-    return reinterpret_cast<ExactInputMountOwner*>(cookie);
-}
-
 static void exact_mount_fatal(const char* reason, const ExactInputMountRecoveryReceipt* receipt) {
     if (receipt == nullptr) {
         dprintf(STDERR_FILENO, "fatal exact-input mount controller: %s; no owner\n", reason);
@@ -10479,7 +10477,7 @@ static bool exact_mount_terminal_settlement(const ExactInputMountRecoveryReceipt
 }
 
 ExactInputMountRecoveryController::~ExactInputMountRecoveryController() {
-    ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* owner = owner_.get();
     const ExactInputMountRecoveryReceipt* receipt = owner == nullptr ? nullptr : &owner->receipt;
     if (borrowed_) exact_mount_fatal("destroyed with a live borrowed handle", receipt);
     if (exact_mount_thread_id() != construction_thread_)
@@ -10494,8 +10492,6 @@ ExactInputMountRecoveryController::~ExactInputMountRecoveryController() {
             exact_mount_fatal("bounded destructor recovery did not settle the graph",
                               &owner->receipt);
     }
-    delete owner;
-    owner_cookie_ = 0;
 }
 
 bool exact_input_mount_test_terminal_settlement(const ExactInputMountRecoveryReceipt& receipt) {
@@ -10538,15 +10534,12 @@ bool ExactInputMountRecoveryController::start(const void* bytes,
         diagnostic = {ExactInputMountPhase::Argument, EINVAL, "invalid exact-input start argument"};
         return false;
     }
-    ExactInputMountOwner* prior = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* prior = owner_.get();
     if (borrowed_ || (prior != nullptr && !prior->settled)) {
         diagnostic = {ExactInputMountPhase::Capacity, EBUSY, "the fixed exact-input slot is busy"};
         return false;
     }
-    if (prior != nullptr) {
-        delete prior;
-        owner_cookie_ = 0;
-    }
+    owner_.reset();
     if (generation_ == std::numeric_limits<std::uint64_t>::max()) {
         diagnostic = {ExactInputMountPhase::Lifecycle,
                       EOVERFLOW,
@@ -10561,15 +10554,15 @@ bool ExactInputMountRecoveryController::start(const void* bytes,
         return false;
     }
     std::string exact_bytes(static_cast<const char*>(bytes), size);
-    ExactInputMountOwner* owner =
-        new (std::nothrow) ExactInputMountOwner(std::move(token), std::move(exact_bytes));
+    owner_ = make_mapped<ExactInputMountOwner>(
+        [&] { return ExactInputMountOwner(std::move(token), std::move(exact_bytes)); });
+    auto* owner = owner_.get();
     if (owner == nullptr) {
         diagnostic = {
             ExactInputMountPhase::Capacity, ENOMEM, "exact-input owner allocation failed"};
         return false;
     }
     owner->options = options;
-    owner_cookie_ = reinterpret_cast<std::uintptr_t>(owner);
     ++generation_;
     owner->snapshot.generation = generation_;
     if (!setup_exact_input_mount(*owner, diagnostic)) return false;
@@ -10609,15 +10602,12 @@ bool ExactInputMountRecoveryController::start_with_topology_builder(
             ExactInputMountPhase::Argument, EINVAL, "invalid topology-builder start argument"};
         return false;
     }
-    ExactInputMountOwner* prior = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* prior = owner_.get();
     if (borrowed_ || (prior != nullptr && !prior->settled)) {
         diagnostic = {ExactInputMountPhase::Capacity, EBUSY, "the fixed exact-input slot is busy"};
         return false;
     }
-    if (prior != nullptr) {
-        delete prior;
-        owner_cookie_ = 0;
-    }
+    owner_.reset();
     if (generation_ == std::numeric_limits<std::uint64_t>::max()) {
         diagnostic = {ExactInputMountPhase::Lifecycle,
                       EOVERFLOW,
@@ -10631,15 +10621,15 @@ bool ExactInputMountRecoveryController::start_with_topology_builder(
                       "high-entropy topology-builder owner token generation failed"};
         return false;
     }
-    ExactInputMountOwner* owner =
-        new (std::nothrow) ExactInputMountOwner(std::move(token), std::string{});
+    owner_ = make_mapped<ExactInputMountOwner>(
+        [&] { return ExactInputMountOwner(std::move(token), std::string{}); });
+    auto* owner = owner_.get();
     if (owner == nullptr) {
         diagnostic = {
             ExactInputMountPhase::Capacity, ENOMEM, "topology-builder owner allocation failed"};
         return false;
     }
     owner->options = options;
-    owner_cookie_ = reinterpret_cast<std::uintptr_t>(owner);
     ++generation_;
     owner->snapshot.generation = generation_;
     reentry_attempted_.store(false, std::memory_order_release);
@@ -10698,7 +10688,7 @@ bool ExactInputMountRecoveryController::snapshot(const ExactInputMountHandle& ha
                                                  ExactInputMountDiagnostic& diagnostic) const {
     diagnostic = {};
     if (!validate_handle(handle, diagnostic)) return false;
-    const ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+    const ExactInputMountOwner* owner = owner_.get();
     if (owner == nullptr || owner->state != ExactInputMountState::ReadyForObservation) {
         diagnostic = {ExactInputMountPhase::Lifecycle,
                       EINVAL,
@@ -10714,7 +10704,7 @@ bool ExactInputMountRecoveryController::observe_input_read(const ExactInputMount
                                                            ExactInputMountDiagnostic& diagnostic) {
     diagnostic = {};
     if (!validate_handle(handle, diagnostic)) return false;
-    ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* owner = owner_.get();
     if (owner == nullptr) {
         diagnostic = {ExactInputMountPhase::Lifecycle, EINVAL, "exact-input owner is absent"};
         return false;
@@ -10822,7 +10812,7 @@ bool ExactInputMountRecoveryController::observe_input_write_refusal(
     ExactInputMountDiagnostic& diagnostic) {
     diagnostic = {};
     if (!validate_handle(handle, diagnostic)) return false;
-    ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* owner = owner_.get();
     if (owner == nullptr) {
         diagnostic = {ExactInputMountPhase::Lifecycle, EINVAL, "exact-input owner is absent"};
         return false;
@@ -11335,7 +11325,7 @@ bool ExactInputMountRecoveryController::observe_nginx_lifecycle(
     ExactInputMountDiagnostic& diagnostic) {
     diagnostic = {};
     if (!validate_handle(handle, diagnostic)) return false;
-    ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* owner = owner_.get();
     if (owner == nullptr) {
         diagnostic = {ExactInputMountPhase::Lifecycle, EINVAL, "exact-input owner is absent"};
         return false;
@@ -11363,7 +11353,7 @@ bool ExactInputMountRecoveryController::observe_nginx_lifecycle(
 
 void ExactInputMountRecoveryController::return_handle(ExactInputMountHandle& handle) noexcept {
     if (exact_mount_thread_id() != construction_thread_) {
-        ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+        ExactInputMountOwner* owner = owner_.get();
         exact_mount_fatal("handle custody returned on a foreign thread",
                           owner == nullptr ? nullptr : &owner->receipt);
     }
@@ -11381,7 +11371,7 @@ bool ExactInputMountRecoveryController::recover_impl(ExactInputMountRecoveryRece
         diagnostic = {ExactInputMountPhase::Lifecycle, EDEADLK, "controller recovery re-entry"};
         return false;
     }
-    ExactInputMountOwner* owner = exact_mount_owner(owner_cookie_);
+    ExactInputMountOwner* owner = owner_.get();
     if (owner == nullptr) {
         receipt = {};
         receipt.state = ExactInputMountState::Settled;
@@ -17055,3 +17045,5 @@ bool exact_input_rotation_pure_self_checks(std::uint32_t& mutation_rejections, s
 }
 
 }  // namespace rut::test::ipv4_topology
+
+template void rut::detail::destroy_mapped(rut::test::ipv4_topology::ExactInputMountOwner*) noexcept;

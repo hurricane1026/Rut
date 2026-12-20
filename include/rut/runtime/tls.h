@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/common/upstream_tls.h"
 #include "rut/runtime/error.h"
@@ -27,14 +28,27 @@ enum class AlpnProtocol : u8 {
 struct TlsServerContext {
     // Owns the BIO methods used by SSL objects created from this context.
     // Keep the context alive until every SSL/TlsEngine using it is freed.
-    SSL_CTX* ssl_ctx;
-    BIO_METHOD* socket_bio_method;
-    BIO_METHOD* bridge_bio_method;
+    static void free_method(BIO_METHOD* method) noexcept;
+    static void free_context(SSL_CTX* context) noexcept;
+    using Method = UniquePtr<BIO_METHOD, free_method>;
+    using Context = UniquePtr<SSL_CTX, free_context>;
+
+    // Reverse destruction releases SSL_CTX before either BIO method.
+    Method socket_bio_method;
+    Method bridge_bio_method;
+    Context ssl_ctx;
     // Whether the ALPN select callback advertises "h2". When false the server
     // only ever selects "http/1.1", so an h2-capable client downgrades.
-    bool offer_h2;
-    bool require_client_certificate;
+    bool offer_h2 = false;
+    bool require_client_certificate = false;
+
+    // OpenSSL retains this object's address as the ALPN callback argument.
+    TlsServerContext() = default;
+    TlsServerContext(const TlsServerContext&) = delete;
+    [[nodiscard]] TlsServerContext& operator=(const TlsServerContext&) = delete;
 };
+
+using TlsServerOwner = MappedUnique<TlsServerContext>;
 
 // One upstream session owns this context; no process-global mutable trust state.
 struct TlsClientContext {
@@ -66,16 +80,18 @@ bool tls_handshake_finished(SSL* ssl);
 // bundle and verifies its CRL signature before publishing the context.
 // offer_h2: advertise HTTP/2 over ALPN. Leave false until the HTTP/2 data
 // path is wired, otherwise an h2 client would be handed to the HTTP/1 parser.
-core::Expected<TlsServerContext*, Error> create_tls_server_context(
+[[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context(
     const char* cert_path,
     const char* key_path,
     bool offer_h2 = false,
     const char* client_ca_path = nullptr,
     const char* client_crl_path = nullptr,
     bool verify_crl_issuer = false);
-void destroy_tls_server_context(TlsServerContext* ctx);
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd);
-void destroy_tls_server_ssl(SSL* ssl);
+void destroy_tls_session(SSL* ssl) noexcept;
+// Pooled connections release sessions explicitly before slot reuse. Standalone
+// clients transfer ownership with take() and reset before freeing the context.
+using TlsSessionOwner = UniquePtr<SSL, destroy_tls_session>;
 
 // Pure ALPN selection: given the client's ALPN protocol list (wire format:
 // repeated 1-byte-length-prefixed names) pick the server-preferred protocol.

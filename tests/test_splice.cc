@@ -104,16 +104,18 @@ bool read_exact(i32 fd, u8* data, u32 len) {
 }
 
 bool pump_once(IoUringEventLoop& loop) {
-    IoEvent events[kMaxEventsPerWait]{};
+    IoUringEventLoop::CompletionBatch batch(loop);
     const bool runnable = loop.deferred_relay_read_count != 0;
-    const u32 count = loop.backend.wait(
-        events, kMaxEventsPerWait, loop.conns, IoUringEventLoop::kMaxConns, !runnable);
-    if (loop.backend.failure_code() != 0 || (count == 0 && !runnable)) return false;
+    const auto count = batch.wait(!runnable, 0);
+    if (loop.backend.failure_code()) {
+        batch.discard_failed();
+        return false;
+    }
     // Match the production run loop's fresh per-wait shared splice budget.
     loop.relay_budget_calls = IoUringEventLoop::kRelayTurnMaxCalls;
     loop.relay_budget_bytes = IoUringEventLoop::kRelayTurnMaxBytes;
-    loop.dispatch_batch(events, count);
-    return true;
+    batch.dispatch();
+    return count != 0 || runnable;
 }
 
 template <typename Done>

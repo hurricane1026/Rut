@@ -33,10 +33,27 @@ def check_manifest() -> None:
     anchors = {
         "include/rut/runtime/timer_wheel.h": ("operator++(Tick&", "node->detach()"),
         "include/rut/runtime/epoll_event_loop.h": ("schedule_yield_timer", "drain_yield_heap", "c.handler_gen != entry.handler_gen"),
-        "include/rut/runtime/iouring_event_loop.h": ("schedule_yield_timer",
-                                                     "const bool matching_generation =",
-                                                     "(range_int{ev.result} + range_constant<u64{1} << 32u>()).value()",
-                                                     "range_int{c.yield_timer_gen}.value()"),
+        "include/rut/runtime/iouring_event_loop.h": (
+            "schedule_yield_timer",
+            "c.yield_timer_owners.owns(c.yield_timer_gen, generation, cancel)",
+            "!cancel && c.yield_timeout_armed && generation == c.yield_timer_gen",
+        ),
+        "include/rut/runtime/flight_ledger.h": (
+            "if (!value.owned_by(conn)) value.slot = -1;",
+            "if (!id.owned_by(conn))",
+            "conn.yield_timer_owners.owns(conn.yield_timer_gen, generation, owner == Owner::TimerClose)",
+            "conn.yield_timer_owners.retire(conn.yield_timer_gen, id.generation, id.owner == Owner::TimerClose)",
+        ),
+        "src/runtime/io_uring_backend.cc": (
+            "conn.yield_timer_owners.record_target()",
+            "conn.yield_timer_owners.record_close()",
+            "yield_timer_gen | kHandlerTimerCancelBit",
+        ),
+        "tests/test_flight_ledger.cc": (
+            "handler_timer_close_and_target_drain_in_either_order_across_reuse",
+            "handler_timer_disarm_drains_without_consuming_successor",
+            "handler_timer_window_never_evicts_an_outstanding_target",
+        ),
         "src/runtime/timer_wheel.cc": ("slots[slot_after(seconds)]", "c->timer_node.detach()"),
         "tests/test_timer_model.cc": ("bounded_wheel_sequences", "heap_matches_deadline_oracle",
                                       "stale_uring_completion_preserves_successor",
@@ -44,6 +61,9 @@ def check_manifest() -> None:
     }
     for file, names in anchors.items():
         content = (ROOT / file).read_text()
+        if file == "include/rut/runtime/flight_ledger.h":
+            # Long timer calls may wrap immediately after the opening parenthesis.
+            content = re.sub(r"\(\s+", "(", content)
         for name in names:
             if name not in content:
                 raise RuntimeError(f"timer mapping missing: {file}: {name}")

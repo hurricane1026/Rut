@@ -264,7 +264,6 @@ static_assert(std::to_underlying(ConnState::Count) == 6u,
 // response chain. The CQE uses this immutable snapshot even after connection
 // teardown resets the logical response-deadline state.
 struct ChainDirectRecvOwner {
-    ResponseBodyChain::Node* node = nullptr;
     View::Borrowed dst{};
     u32 episode = 0;
     bool active = false;
@@ -300,6 +299,77 @@ struct RelayOwner {
     bool initial_declined = false;
     bool active() const { return phase != RelayPhase::Idle; }
 };
+
+struct ConnectionBase;
+template <typename Pool>
+[[nodiscard]] bool reserve_request_receive_headroom(Pool&, ConnectionBase&, i64);
+
+// Keep ownership operations out of ordinary callbacks. The event loops
+// preserve these slots across deferred close and release them at teardown.
+class ReceiveSlice {
+    SliceSlot storage;
+    friend struct ConnectionBase;
+    friend struct IoUringEventLoop;
+    friend struct EpollEventLoop;
+    friend struct KqueueEventLoop;
+    template <typename Backend>
+    friend struct EventLoop;
+    template <typename Pool>
+    friend bool reserve_request_receive_headroom(Pool&, ConnectionBase&, i64);
+    friend struct ReceiveSliceFixture;
+
+    ReceiveSlice(const ReceiveSlice&) = default;
+    [[nodiscard]] ReceiveSlice& operator=(const ReceiveSlice&) = default;
+    void restore(const ReceiveSlice& saved) {
+        if (!empty()) RUT_TRAP("restoring an occupied receive slice");
+        storage = saved.storage;
+    }
+    void release(SlicePool& pool) { storage.release(pool); }
+    [[nodiscard]] SliceLease take() { return storage.take(); }
+    void store(SlicePool& pool, RUT_CONSUME_PARAM SliceLease&& lease) {
+        storage.store(pool, lease.transfer());
+    }
+    void store_into_empty(RUT_CONSUME_PARAM SliceLease&& lease) {
+        storage.store_into_empty(lease.transfer());
+    }
+
+public:
+    ReceiveSlice() = default;
+    [[nodiscard]] bool empty() const { return storage.empty(); }
+    [[nodiscard]] explicit operator bool() const { return !empty(); }
+    [[nodiscard]] i64 capacity() const { return storage.capacity(); }
+    [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return storage.data(); }
+};
+static_assert(sizeof(ReceiveSlice) == sizeof(SliceSlot));
+static_assert(__is_trivially_copyable(ReceiveSlice));
+
+// Each send direction can hold multiple allocations through sendmsg.
+// Pins survive deferred close and retire only with the matching target.
+class SliceSends {
+    friend struct IoUringBackend;
+    friend struct FlightLedger;
+    friend struct ConnectionBase;
+    struct Sources {
+        bool request : 1 = false;
+        bool response : 1 = false;
+        bool relay : 1 = false;
+        [[nodiscard]] bool pending() const { return request || response || relay; }
+    };
+    Sources downstream{};
+    Sources upstream{};
+    [[nodiscard]] SliceSends& operator=(const SliceSends&) = default;
+
+public:
+    [[nodiscard]] bool pending() const { return downstream.pending() || upstream.pending(); }
+    [[nodiscard]] bool downstream_pending() const { return downstream.pending(); }
+    [[nodiscard]] bool request_pending() const { return downstream.request || upstream.request; }
+    [[nodiscard]] bool response_pending() const { return downstream.response || upstream.response; }
+    [[nodiscard]] bool relay_pending() const { return downstream.relay || upstream.relay; }
+    void require_request_unborrowed() const {
+        if (request_pending()) RUT_TRAP("rebinding a borrowed request slice");
+    }
+};
+static_assert(sizeof(SliceSends) == 2);
 
 struct ConnectionBase {
     static constexpr u16 kMetricsClientFlag = 1u;
@@ -694,6 +764,9 @@ struct ConnectionBase {
     u64 http_cache_config = 0;
     u64 http_cache_mutation_host = 0;
 
+    // Persistent io_uring fields use alignment gaps in the connection layout.
+    UpstreamFlight connect_flight;
+
     // @throttle downstream pacing — per-connection token bucket (virtual-time /
     // GCRA) for sends to the client. Set per request from the matched route. The
     // proxy body pump advances `throttle_tat_ns` by sent_bytes × 1e9 / bps (full
@@ -749,34 +822,20 @@ struct ConnectionBase {
     Str ws_negotiated_subprotocol{};  // borrowed from the retained owned 101 header
     WsDeflateAgreement ws_downstream_deflate{};
     WsDeflateAgreement ws_upstream_deflate{};
-    WsDeflateCodec* ws_downstream_codec = nullptr;
-    WsDeflateCodec* ws_upstream_codec = nullptr;
+    WsDeflateSlot ws_downstream_codec{};
+    WsDeflateSlot ws_upstream_codec{};
     WsMessageHandlerFn ws_open_handler = nullptr;
     WsMessageHandlerFn ws_close_handler = nullptr;
     bool ws_session_started = false;
     bool ws_session_close_notified = false;
     WsMessageHandlerFn ws_handler;  // per-message decision callback (route-supplied)
     i64 ws_max_message_size;        // configured bounded payload size
-    const WsTextRewrite* ws_forward_texts = nullptr;
-    u32 ws_forward_text_count = 0;
+    // Resolve both branch tables from the request's pinned config at inspection time.
+    i64 ws_policy_route_index = -1;
     WsHandlerOutput ws_handler_output{};
     WsTextRewrite ws_forward_text{};  // route-owned replacement view, pinned with the route config
-    bool ws_has_nonempty_rewrite() const {
-        if (ws_forward_text.source == WsTextSource::Dynamic ||
-            ws_forward_text.prefix.len.value() != 0 || ws_forward_text.suffix.len.value() != 0)
-            return true;
-        if (ws_forward_text_count > kWsMaxForwardTexts ||
-            (ws_forward_text_count != 0 && !ws_forward_texts))
-            return true;
-        for (u32 i = 0; i < ws_forward_text_count; i++)
-            if (ws_forward_texts[i].prefix.len.value() != 0 ||
-                ws_forward_texts[i].suffix.len.value() != 0)
-                return true;
-        return false;
-    }
-    Str ws_close_reason{};  // pinned route-owned close reason
-    const WsClosePolicy* ws_close_policies = nullptr;
-    u32 ws_close_policy_count = 0;
+    [[nodiscard]] bool ws_has_nonempty_rewrite() const;
+    Str ws_close_reason{};              // pinned route-owned close reason
     WsClosePayload ws_close_payload{};  // owned across inspector/receive-buffer retirement
     // Received peer statuses are independent of the initiating local policy.
     // Retain them even if an inspector or receive buffer is reset while draining.
@@ -791,6 +850,19 @@ struct ConnectionBase {
     SliceSlot ws_u2c_msg{};  // upstream->client reassembly slice
     SliceSlot ws_c2u_out{};  // client->upstream output, retained until send completion
     SliceSlot ws_u2c_out{};  // upstream->client output, retained until send completion
+    // Resolve both legs at the call boundary. The parser retains framing
+    // state across reads, never a codec or branch table from an earlier call.
+    [[nodiscard]] WsInspectStatus ws_inspect_direction(bool from_client,
+                                                       const u8* input,
+                                                       i64 length,
+                                                       i64 output_capacity,
+                                                       i64 message_capacity,
+                                                       void* context,
+                                                       i64* consumed,
+                                                       i64* produced);
+    [[nodiscard]] bool ws_receive_compressed(bool from_client) const {
+        return (from_client ? ws_downstream_codec : ws_upstream_codec).get() != nullptr;
+    }
     [[nodiscard]] i64 ws_buffer_capacity() const {
         return ws_max_message_size > kWsTerminateMessageCapacity ? SlicePool::kBulkSliceSize
                                                                  : SlicePool::kSliceSize;
@@ -807,11 +879,12 @@ struct ConnectionBase {
 #if RUT_ENABLE_WEBSOCKET
         const bool kCodecsMatch =
             (ws_downstream_deflate.enabled
-                 ? ws_downstream_codec && ws_deflate_matches(*ws_downstream_codec, kDownstream)
-                 : ws_downstream_codec == nullptr) &&
+                 ? ws_downstream_codec &&
+                       ws_deflate_matches(*ws_downstream_codec.get(), kDownstream)
+                 : !ws_downstream_codec) &&
             (ws_upstream_deflate.enabled
-                 ? ws_upstream_codec && ws_deflate_matches(*ws_upstream_codec, kUpstream)
-                 : ws_upstream_codec == nullptr);
+                 ? ws_upstream_codec && ws_deflate_matches(*ws_upstream_codec.get(), kUpstream)
+                 : !ws_upstream_codec);
 #else
         const bool kCodecsMatch = !ws_downstream_codec && !ws_upstream_codec;
         (void)kDownstream;
@@ -853,22 +926,15 @@ struct ConnectionBase {
             return false;
         }
 #if RUT_ENABLE_WEBSOCKET
-        WsDeflateCodec* const kDownstreamCodec =
-            ws_downstream_deflate.enabled ? ws_deflate_create(pool, kDownstream) : nullptr;
-        WsDeflateCodec* const kUpstreamCodec =
-            ws_upstream_deflate.enabled ? ws_deflate_create(pool, kUpstream) : nullptr;
-        if ((ws_downstream_deflate.enabled && !kDownstreamCodec) ||
-            (ws_upstream_deflate.enabled && !kUpstreamCodec)) {
-            ws_deflate_destroy(pool, kDownstreamCodec);
-            ws_deflate_destroy(pool, kUpstreamCodec);
+        if ((ws_downstream_deflate.enabled && !ws_downstream_codec.create(pool, kDownstream)) ||
+            (ws_upstream_deflate.enabled && !ws_upstream_codec.create(pool, kUpstream))) {
+            free_ws_codecs(pool);
             u2c_out.release(pool);
             c2u_out.release(pool);
             u2c_msg.release(pool);
             c2u_msg.release(pool);
             return false;
         }
-        ws_downstream_codec = kDownstreamCodec;
-        ws_upstream_codec = kUpstreamCodec;
 #endif
         ws_c2u_msg.store_into_empty(c2u_msg.transfer());
         ws_u2c_msg.store_into_empty(u2c_msg.transfer());
@@ -878,17 +944,11 @@ struct ConnectionBase {
     }
     void free_ws_codecs(SlicePool& pool) {
 #if RUT_ENABLE_WEBSOCKET
-        ws_deflate_destroy(pool, ws_downstream_codec);
-        ws_deflate_destroy(pool, ws_upstream_codec);
+        ws_downstream_codec.destroy(pool);
+        ws_upstream_codec.destroy(pool);
 #else
         (void)pool;
 #endif
-        ws_downstream_codec = nullptr;
-        ws_upstream_codec = nullptr;
-        ws_c2u.decoder = nullptr;
-        ws_c2u.encoder = nullptr;
-        ws_u2c.decoder = nullptr;
-        ws_u2c.encoder = nullptr;
     }
     i64 ws_c2u_consumed;  // recv_buf bytes consumed by the in-flight c->u send
     i64 ws_u2c_consumed;  // upstream_recv_buf bytes consumed by the in-flight u->c send
@@ -951,6 +1011,7 @@ struct ConnectionBase {
     jit::YieldKind pending_yield_kind;
     jit::YieldKind resume_event_kind;
     i32 resume_event_result;
+    IoUpstreamEpisode connect_flight_episode = 0;
     jit::HandlerCtx* handler_ctx;
     jit::HandlerFn pending_handler_fn;
     // Intrusive shard-ready continuation. The loop unlinks it before close/free.
@@ -1062,6 +1123,7 @@ struct ConnectionBase {
     ResponseReadDeadlinePostCommitPhase response_read_deadline_post_commit_phase;
     u32 response_read_deadline_post_commit_generation;
     u32 response_read_deadline_post_commit_episode;
+    UpstreamFlight send_flight;  // Persistent across slot reuse, like connect_flight.
     i64 response_read_deadline_post_commit_raw_header_end;
     i64 response_read_deadline_post_commit_declared_body;
     CompleteContentLengthResponseClass response_read_deadline_post_commit_response_class;
@@ -1123,6 +1185,9 @@ struct ConnectionBase {
     ResponseReadTimerPhase response_read_timer_phase = ResponseReadTimerPhase::None;
     bool response_read_timer_target_owned = false;
     bool response_read_timer_cancel_owned = false;
+
+    // Independent handler timer state fits the alignment gap before request_config.
+    HandlerTimerOwners yield_timer_owners;
 
     template <typename Self, typename Visitor>
     static void visit_response_read_timer_owner_fields(Self& c, Visitor&& visit) {
@@ -1208,7 +1273,7 @@ struct ConnectionBase {
         return next_non_upstream_send_generation(response_read_deadline_send_owner_generation);
     }
 
-    // One monotonically increasing token namespace covers strict plaintext and
+    // One monotonically increasing token namespace covers ordinary and strict plaintext and
     // raw TLS sends. Allocating a raw/logical TLS token must not overwrite the
     // active strict plaintext owner's generation.
     bool next_non_upstream_send_generation(u32& generation) {
@@ -1510,6 +1575,7 @@ struct ConnectionBase {
     // stable lifetime. Unused by the epoll backend (which uses a shared
     // yield_timer_fd + min-heap).
     IoTimespec yield_timespec;
+    // Per-slot identity survives reset until every delayed CQE has drained.
     u32 yield_timer_gen = 0;
 
     bool keep_alive;
@@ -1581,6 +1647,9 @@ struct ConnectionBase {
     bool tls_recv_paused_hw;   // upstream recv paused at the high watermark
     bool resp_fully_buffered;  // whole proxy body read+encrypted into tls_out_buf
     bool tls_proxy_stream;     // mid proxy-over-TLS body (vs single-shot / handshake)
+    // Persistent io_uring receive ownership uses the alignment gap here.
+    bool recv_terminal_harvested = false;
+    UpstreamFlight recv_flight;
     // Plaintext awaiting encryption for an app-data send. Encryption may need
     // several rounds when the ciphertext doesn't fit tls_out_buf in one shot; the
     // send-completion handler resumes from tls_send_off and only fires the real
@@ -1926,6 +1995,8 @@ struct ConnectionBase {
     // reused-socket retry predicate refuses it. Reset at the per-request boundary.
     bool req_body_streamed;
     BodyMode resp_body_mode;
+    // Per-slot pause counters survive reset. Both occupy existing alignment gaps.
+    IoPauseGeneration recv_pause_generation = 0;
     i64 resp_body_remaining;          // bytes left for Content-Length mode
     ChunkedParser resp_chunk_parser;  // for chunked mode end detection
     i64 resp_body_sent;               // total response body bytes sent (for access log)
@@ -1942,6 +2013,8 @@ struct ConnectionBase {
     bool upstream_send_armed;
     bool recv_paused_for_send;
     bool recv_pause_cancel_pending;
+    // The close cancel and its receive target drain independently.
+    bool recv_close_cancel_owned;
     // Independent ownership for the recv target while its pause cancel drains.
     // The cancel CQE and the target terminal may arrive in either order.
     bool recv_pause_target_inflight;
@@ -1993,6 +2066,7 @@ struct ConnectionBase {
     // successor episode binds the marker to this exact live slot generation.
     bool http1_boundary_deferred;
     bool http1_boundary_ready;
+    SliceSends slice_sends;
     u32 http1_boundary_successor_episode;
     // Internal, policy-agnostic prebuilt-header rendezvous. HeaderSend and
     // UpstreamRetirement are independently owned wait bits; request 2 is
@@ -2010,6 +2084,8 @@ struct ConnectionBase {
     u8 http1_prebuilt_deadline_route_method;
     u32 http1_prebuilt_deadline_generation;
     u16 http1_prebuilt_deadline_bundle_id;
+    // Persistent across reset and slot reuse, in the gap before the pinned config.
+    IoRecvGeneration recv_generation = 0;
     PinnedConfigSlot http1_prebuilt_deadline_config;
     ResponseReadDeadlineUploadProof http1_prebuilt_deadline_upload;
     u32 http1_prebuilt_header_end;
@@ -2080,12 +2156,13 @@ struct ConnectionBase {
     u32 upstream_us;
     sockaddr_in live_dns_address{};
     char upstream_name[kMaxUpstreamNameLen];
+    // Independent of downstream pauses, including during simultaneous drains.
+    IoPauseGeneration upstream_recv_pause_generation = 0;
     u64 upstream_start_us;
 
-    // Traffic capture: raw headers staged at on_header_received,
-    // written to CaptureRing at on_request_complete. Null when capture disabled.
-    CaptureSlice* capture_buf;
+    // Bytes staged in the owning loop's capture slice for this request.
     u16 capture_header_len;
+    IoUpstreamEpisode recv_flight_episode = 0;  // Persistent until the last owner drains.
 
     // Request timing (for access log)
     u64 req_start_us;
@@ -2116,24 +2193,11 @@ struct ConnectionBase {
     // The proper fix is to not re-arm multishot recv on keep-alive.
     u32 pending_ops;
 
-    void record_submitted_op() {
-        const auto next = range_int{pending_ops} + range_constant<1>();
-        if (!next.to(&pending_ops))
-            RUT_TRAP("pending operation count overflow for connection %u", id);
-    }
-
-    void record_completed_op() {
-        range_int<1, __int128_t{UINT32_MAX} + 1> current;
-        if (!current.try_set(pending_ops))
-            RUT_TRAP("pending operation count underflow for connection %u", id);
-        pending_ops = (current - range_constant<1>()).to<decltype(pending_ops)>();
-    }
-
     // Recv/send buffers — backed by SlicePool slices (16KB each).
     // Slices are allocated in EventLoop::alloc_conn_impl() and freed in free_conn_impl().
     // Free connections hold nullptr; a live idle connection keeps its slices bound
     // (the io_uring loop trims their dirty pages once idle for a few seconds).
-    SliceSlot recv_slice;
+    ReceiveSlice recv_slice;
     // Last actual origin write, used only by the opt-in upload idle timeout.
     i64 upstream_write_idle_progress_us = 0;
     SliceSlot send_slice;
@@ -2152,6 +2216,7 @@ struct ConnectionBase {
     // The local body's sealed memfd (fd, or -1) and its first byte, so a
     // chunk at local_body_cursor is file offset cursor - base.
     i32 local_body_file_fd = -1;
+    IoUpstreamEpisode send_flight_episode = 0;
     View::Borrowed local_body_base{};
     u32 local_response_size = 0;
     // Capacity declared when recv_slice was installed by the owning loop. Keep
@@ -2163,7 +2228,7 @@ struct ConnectionBase {
     // 2. Stale UpstreamRecv CQEs corrupting client request parsing
     // 3. Client Recv during response streaming polluting upstream body data
     // Lazy-allocated: only proxy connections pay the cost.
-    SliceSlot upstream_recv_slice;
+    ReceiveSlice upstream_recv_slice;
     SliceBuffer upstream_recv_buf;
     ResponseBodyChain response_body_tail{};
     ChainDirectRecvOwner chain_direct_recv_owner{};
@@ -2202,7 +2267,7 @@ struct ConnectionBase {
             response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr)
             return first.value();
-        const auto* next = response_body_tail.head->next;
+        const auto* next = response_body_tail.head->next.get();
         const auto second = range_int{next->len} - range_int{next->offset};
         return (first + second).value();
     }
@@ -2213,7 +2278,7 @@ struct ConnectionBase {
             response_body_tail.head == nullptr || response_body_tail.head->next == nullptr ||
             upstream_recv_buf.len() != 0)
             return false;
-        const auto* next = response_body_tail.head->next;
+        const auto* next = response_body_tail.head->next.get();
         return response_send_vector.first_source == buffered_response_data() &&
                response_send_vector.second_source ==
                    ResponseBodyChain::payload_at(next, next->offset) &&
@@ -2243,7 +2308,7 @@ struct ConnectionBase {
     // io_uring plaintext body relay: the second upstream receive slice. While
     // a client send reads one slice, the next upstream recv fills the other.
     // Owned like the other slices: freed only once no kernel op references it.
-    SliceSlot upstream_relay_slice;
+    ReceiveSlice upstream_relay_slice;
     u32 upstream_relay_send_len;  // bytes of upstream_relay_slice in flight; 0 = none
     // Nonzero while TLS overflow classification is deferred; also records the
     // copied prefix length. The high bit marks deferred classification.
@@ -2273,11 +2338,42 @@ struct ConnectionBase {
         if (!recv_pause_must_survive_send()) recv_paused_for_send = false;
     }
 
-    void bind_request_receive_buffer(u8* slice, u32 capacity) {
+    [[nodiscard]] static bool slice_contains_source(const ReceiveSlice& slice, const u8* source) {
+        i64 offset = 0;
+        return byte_span_offset_within(slice.data(), slice.capacity(), source, 1, &offset);
+    }
+
+    [[nodiscard]] SliceSends::Sources send_sources(const u8* first,
+                                                   const u8* second = nullptr) const {
+        const auto uses = [&](const ReceiveSlice& slice) {
+            return slice && (slice_contains_source(slice, first) ||
+                             (second && slice_contains_source(slice, second)));
+        };
+        return {uses(recv_slice), uses(upstream_recv_slice), uses(upstream_relay_slice)};
+    }
+
+    [[nodiscard]] bool tls_borrows_slice(const ReceiveSlice& slice) const {
+        return tls_send_src.valid() && slice_contains_source(slice, tls_send_src.data());
+    }
+
+    [[nodiscard]] bool upstream_recv_slice_borrowed() const {
+        return upstream_recv_direct_armed || slice_sends.response_pending() ||
+               tls_borrows_slice(upstream_recv_slice);
+    }
+
+    [[nodiscard]] bool upstream_relay_slice_borrowed() const {
+        return upstream_relay_send_len != 0 || slice_sends.relay_pending() ||
+               tls_borrows_slice(upstream_relay_slice);
+    }
+
+    void bind_request_receive_buffer(RUT_CONSUME_PARAM SliceLease&& storage) {
+        slice_sends.require_request_unborrowed();
+        recv_slice.store_into_empty(storage.transfer());
+        range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
+        if (!capacity.try_set(recv_slice.capacity())) RUT_TRAP("invalid receive slice capacity");
         clear_raw_request_target_witness();
-        recv_slice = SliceSlot::from_raw(slice, range_int{capacity}.value());
-        recv_slice_capacity = capacity;
-        recv_buf.bind(slice, capacity);
+        recv_slice_capacity = capacity.to<decltype(recv_slice_capacity)>();
+        recv_buf.bind(recv_slice.data(), capacity.value());
     }
 
     void clear_response_accounting() {
@@ -2412,8 +2508,8 @@ struct ConnectionBase {
         ws_negotiated_subprotocol = {};
         ws_downstream_deflate = {};
         ws_upstream_deflate = {};
-        ws_downstream_codec = nullptr;
-        ws_upstream_codec = nullptr;
+        ws_downstream_codec = {};
+        ws_upstream_codec = {};
         ws_handler = nullptr;
         ws_open_handler = nullptr;
         ws_close_handler = nullptr;
@@ -2421,8 +2517,6 @@ struct ConnectionBase {
         ws_session_close_notified = false;
         ws_max_message_size = 0;
         ws_close_reason = {};
-        ws_close_policies = nullptr;
-        ws_close_policy_count = 0;
         ws_close_payload = {};
         ws_client_close_payload = {};
         ws_upstream_close_payload = {};
@@ -2431,12 +2525,7 @@ struct ConnectionBase {
         ws_handler_output = {};
         ws_c2u.dynamic_output = nullptr;
         ws_u2c.dynamic_output = nullptr;
-        ws_c2u.decoder = nullptr;
-        ws_c2u.encoder = nullptr;
-        ws_u2c.decoder = nullptr;
-        ws_u2c.encoder = nullptr;
-        ws_forward_texts = nullptr;
-        ws_forward_text_count = 0;
+        ws_policy_route_index = -1;
         ws_c2u.reset();
         ws_u2c.reset();
         ws_c2u.message_len = {};
@@ -2491,9 +2580,7 @@ struct ConnectionBase {
         jit_ready_queued = false;
         jit_ready_generation = 0;
         jit_ready_state = 0;
-        yield_timespec.tv_sec = 0;
-        yield_timespec.tv_nsec = 0;
-        yield_timer_gen = 0;
+        if (yield_timer_owners.empty()) yield_timespec = {};
         keep_alive = false;
         tls_active = false;
         tls_handshake_complete = false;
@@ -2589,6 +2676,7 @@ struct ConnectionBase {
         upstream_send_armed = false;
         recv_paused_for_send = false;
         recv_pause_cancel_pending = false;
+        recv_close_cancel_owned = false;
         recv_pause_target_inflight = false;
         recv_pause_rearm_pending = false;
         upstream_recv_paused_for_send = false;
@@ -2628,13 +2716,12 @@ struct ConnectionBase {
         upstream_us = 0;
         upstream_name[0] = '\0';
         upstream_start_us = 0;
-        capture_buf = nullptr;
         capture_header_len = 0;
         req_start_us = 0;
         epoch_held = false;
         epoch_leave_deferred = false;
         pending_ops = 0;
-        recv_slice = {};
+        recv_slice.storage = {};
         recv_slice_capacity = 0;
         send_slice = {};
         recv_buf.bind(nullptr, 0);
@@ -2646,10 +2733,10 @@ struct ConnectionBase {
         local_body_file_fd = -1;
         local_body_base = {};
         local_response_size = 0;
-        upstream_recv_slice = {};
+        upstream_recv_slice.storage = {};
         upstream_recv_buf.bind(nullptr, 0);
         direct_write_completion_pending = false;
-        upstream_relay_slice = {};
+        upstream_relay_slice.storage = {};
         upstream_relay_send_len = 0;
     }
 };

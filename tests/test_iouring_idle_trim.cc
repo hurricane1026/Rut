@@ -7,6 +7,7 @@
 // with loop->dispatch() so no test sleeps for real seconds. The loop's own timerfd is
 // slowed to 10 s so a stray real tick cannot perturb the tick arithmetic.
 
+#include "receive_slice_fixture.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/route_table.h"
@@ -398,7 +399,7 @@ TEST(iouring_connect, invalid_signed_inputs_fail_before_reserving_sqe) {
 TEST(iouring_send, invalid_signed_inputs_fail_before_reserving_sqe) {
     IoUringBackend backend{};
     backend.connection_capacity = 1;
-    const u8 byte = 'x';
+    static const u8 byte = 'x';
     CHECK_FALSE(backend.add_send(-1, -1, &byte, 1));
     CHECK_FALSE(backend.add_send(-1, 0, &byte, -1));
     CHECK_FALSE(backend.add_send(-1, 0, &byte, 1LL << 31));
@@ -415,7 +416,7 @@ TEST(iouring_send, invalid_signed_inputs_fail_before_reserving_sqe) {
 TEST(iouring_send, invalid_direct_write_inputs_fail_before_reserving_sqe) {
     IoUringBackend backend{};
     backend.connection_capacity = 1;
-    const u8 byte = 'x';
+    static const u8 byte = 'x';
     CHECK_FALSE(backend.add_send_after_direct_write(-1, -1, &byte, 1, 0, 0));
     CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, -1, 0, 0));
     CHECK_FALSE(backend.add_send_after_direct_write(-1, 0, &byte, 1LL << 31, 0, 0));
@@ -918,7 +919,8 @@ TEST(iouring_idle_trim, discard_failure_does_not_mark_or_count_the_connection) {
     alignas(4096) static u8 foreign[2][SlicePool::kSliceSize];
     u8* const real_recv = c->recv_slice.data();
     u8* const real_send = c->send_slice.data();
-    c->recv_slice = SliceSlot::from_raw(foreign[0], SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->recv_slice) =
+        SliceSlot::from_raw(foreign[0], SlicePool::kSliceSize);
     c->send_slice = SliceSlot::from_raw(foreign[1], SlicePool::kSliceSize);
     c->recv_buf.bind(foreign[0], SlicePool::kSliceSize);
     c->send_buf.bind(foreign[1], SlicePool::kSliceSize);
@@ -927,7 +929,8 @@ TEST(iouring_idle_trim, discard_failure_does_not_mark_or_count_the_connection) {
     CHECK_EQ(loop.idle_trim_examined, 1u);
     CHECK_EQ(loop.idle_trim_madvise, 0u);
     CHECK_EQ(loop.idle_trim_conns, 0u);  // not counted as trimmed
-    c->recv_slice = SliceSlot::from_raw(real_recv, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->recv_slice) =
+        SliceSlot::from_raw(real_recv, SlicePool::kSliceSize);
     c->send_slice = SliceSlot::from_raw(real_send, SlicePool::kSliceSize);
     c->recv_buf.bind(real_recv, SlicePool::kSliceSize);
     c->send_buf.bind(real_send, SlicePool::kSliceSize);
@@ -1130,7 +1133,8 @@ TEST(iouring_idle_trim, upstream_recv_slice_is_trimmed_only_when_quiet) {
     REQUIRE(c != nullptr);
     u8* up = loop.pool.alloc();
     REQUIRE(up != nullptr);
-    c->upstream_recv_slice = SliceSlot::from_raw(up, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(up, SlicePool::kSliceSize);
     c->upstream_recv_buf.bind(up, SlicePool::kSliceSize);
     up[0] = 1;
     static const u8 kByte = 0;
@@ -1173,7 +1177,7 @@ TEST(iouring_idle_trim, upstream_recv_slice_is_trimmed_only_when_quiet) {
     CHECK_EQ(resident_pages(up, SlicePool::kSliceSize), 1u);
     c->upstream_recv_direct_armed = false;
     c->upstream_recv_buf.bind(nullptr, 0);
-    c->upstream_recv_slice = {};
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) = {};
     loop.pool.free(up);
 }
 
@@ -1210,7 +1214,8 @@ Connection* stage_idle_with_upstream(TrimRig& r, i32 fake_fd) {
     if (c == nullptr) return nullptr;
     u8* up = r.loop->pool.alloc();
     if (up == nullptr) return nullptr;
-    c->upstream_recv_slice = SliceSlot::from_raw(up, SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(up, SlicePool::kSliceSize);
     c->upstream_recv_buf.bind(up, SlicePool::kSliceSize);
     up[0] = 1;
     return c;
@@ -1288,7 +1293,11 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // +32), borrowed byte-slice (5 View::Borrowed, +40), and slice ownership
     // (12 SliceSlot, +96) pointers adds 168 bytes in either build without
     // adding alignment padding.
-    CHECK_EQ(sizeof(Connection), 6944u);
+    // Removing persistent aliases from the connection and its nested state
+    // saves 120 bytes in both WebSocket build configurations.
+    // Two codec slots, a shared route index and removal of the duplicate
+    // direct-receive node pointer save a further 8 bytes.
+    CHECK_EQ(sizeof(Connection), 6816u);
 }
 
 TEST(iouring_idle_trim,

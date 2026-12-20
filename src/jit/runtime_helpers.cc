@@ -16,6 +16,7 @@
 #include "rut/common/uri_normalize.h"
 #include "rut/common/ws_message.h"
 #include "rut/jit/handler_abi.h"
+#include "rut/jit/regex_owner.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/auth.h"
@@ -2994,6 +2995,25 @@ extern "C" void rut_helper_random_bytes(
     return found != nullptr;
 }
 
+namespace rut {
+namespace {
+void dispose_regex_database(hs_database_t* db) noexcept {
+    hs_free_database(db);
+}
+}  // namespace
+using RegexDatabaseOwner = UniquePtr<hs_database_t, dispose_regex_database>;
+
+struct RegexHandle {
+    CaptureRegexOwner capture_program;
+    RegexDatabaseOwner db;
+    u64 generation = 0;
+    i64 active_scans = 0;
+    bool closing = false;
+    pthread_mutex_t mutex = {};
+    pthread_cond_t no_active_scans = {};
+};
+}  // namespace rut
+
 [[nodiscard]] i32 rut_helper_str_cmp(const char* a, i64 a_len, const char* b, i64 b_len) {
     if (!valid_helper_span(a, a_len) || !valid_helper_span(b, b_len)) return 0;
     const i64 n = a_len < b_len ? a_len : b_len;
@@ -3013,21 +3033,6 @@ namespace {
 struct RegexMatchCtx {
     u32 len = 0;
     bool matched = false;
-};
-
-struct RegexHandle {
-    void* capture_program = nullptr;
-    hs_database_t* db = nullptr;
-    u64 generation = 0;
-    u32 active_scans = 0;
-    bool closing = false;
-    pthread_mutex_t mutex = {};
-    pthread_cond_t no_active_scans = {};
-
-    // Caller holds mutex.
-    [[nodiscard]] bool try_begin_scan() {
-        return (range_int{active_scans} + range_constant<1>()).to(&active_scans);
-    }
 };
 
 struct RegexScratchSlot {
@@ -3240,7 +3245,7 @@ struct RegexScratchCache {
             return nullptr;
         }
         hs_scratch_t* scratch = nullptr;
-        if (hs_alloc_scratch(handle->db, &scratch) != HS_SUCCESS || !scratch) return nullptr;
+        if (hs_alloc_scratch(handle->db.get(), &scratch) != HS_SUCCESS || !scratch) return nullptr;
         const auto current = checked_count();
         constexpr auto one = range_constant<1>();
         range_int<0, 1ULL << 30u> position;
@@ -3272,9 +3277,8 @@ using LiveRegexCount = range_int<0, __int128_t{UINT32_MAX} + 1>;
 thread_local RegexScratchCache* t_regex_scratch_cache = nullptr;
 u64 g_regex_generation = 1;
 
-LiveRegexHandle* g_regex_live_handles = nullptr;
+MappedArray<LiveRegexHandle> g_regex_live_handles;
 u32 g_regex_live_count = 0;
-u32 g_regex_live_cap = 0;
 pthread_mutex_t g_regex_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 RegexScratchCache* g_regex_caches = nullptr;
@@ -3408,46 +3412,42 @@ static bool register_regex_handle(RegexHandle* handle) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
         return false;
     }
-    const auto count = range_int{g_regex_live_count};
-    if (count == g_regex_live_cap) {
-        range_int<1, __int128_t{UINT32_MAX} + 1> next_cap;
-        const auto doubled = range_int{g_regex_live_cap}.scaled_by<2>();
-        void* p = nullptr;
-        if (next_cap.try_set(g_regex_live_cap == 0 ? 32 : doubled.value())) {
-            const auto bytes = next_cap.scaled_by<sizeof(LiveRegexHandle)>().to_u64();
-            if (bytes <= SIZE_MAX) p = realloc(g_regex_live_handles, bytes);
-        }
-        if (p) {
-            g_regex_live_handles = static_cast<LiveRegexHandle*>(p);
-            g_regex_live_cap = next_cap.to<decltype(g_regex_live_cap)>();
-        }
-    }
-    range_int<1, __int128_t{UINT32_MAX} + 1> appended;
-    if (appended.try_set_at_most(count + range_constant<1>(), range_int{g_regex_live_cap})) {
-        const auto slot = appended - range_constant<1>();
-        g_regex_live_handles[slot.index()] = {handle, handle->generation};
-        g_regex_live_count = appended.to<decltype(g_regex_live_count)>();
+    const auto kCapacity = range_int{g_regex_live_handles.size()};
+    const i64 kNextCapacity = kCapacity.value() ? kCapacity.scaled_by<2>().value() : 32;
+    if (range_int{g_regex_live_count}.value() == kCapacity.value() &&
+        !g_regex_live_handles.reserve_trivial(kNextCapacity)) {
         pthread_mutex_unlock(&g_regex_registry_mutex);
-        return true;
+        return false;
     }
+
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(g_regex_live_count)) {
+        pthread_mutex_unlock(&g_regex_registry_mutex);
+        return false;
+    }
+    const auto next_count = (index + range_constant<1>()).to<decltype(g_regex_live_count)>();
+    g_regex_live_handles.construct_to(next_count);
+    g_regex_live_handles[index.to<decltype(g_regex_live_handles.size())>()] = {handle,
+                                                                               handle->generation};
+    g_regex_live_count = next_count;
     pthread_mutex_unlock(&g_regex_registry_mutex);
-    return false;
+    return true;
 }
 
 static bool begin_regex_scan(RegexHandle* handle, hs_database_t** db) {
     pthread_mutex_lock(&handle->mutex);
-    if (handle->closing || !handle->db || !handle->try_begin_scan()) {
+    if (handle->closing || !handle->db || !try_add_to(&handle->active_scans, 1)) {
         pthread_mutex_unlock(&handle->mutex);
         return false;
     }
-    *db = handle->db;
+    *db = handle->db.get();
     pthread_mutex_unlock(&handle->mutex);
     return true;
 }
 
 static void end_regex_scan(RegexHandle* handle) {
     pthread_mutex_lock(&handle->mutex);
-    range_int<1, __int128_t{UINT32_MAX} + 1> active;
+    range_int<1, __int128_t{INT64_MAX} + 1> active;
     if (active.try_set(handle->active_scans))
         handle->active_scans = (active - range_constant<1>()).to<decltype(handle->active_scans)>();
     if (handle->closing && handle->active_scans == 0) {
@@ -3456,17 +3456,55 @@ static void end_regex_scan(RegexHandle* handle) {
     pthread_mutex_unlock(&handle->mutex);
 }
 
+// The caller keeps the handle alive through scan acquisition. Once acquired,
+// close waits for the pin before releasing the compiled program.
+class RegexScanPin {
+public:
+    explicit RegexScanPin(RegexHandle& handle) {
+        pthread_mutex_lock(&handle.mutex);
+        if (!handle.closing && (handle.capture_program || handle.db) &&
+            try_add_to(&handle.active_scans, 1)) {
+            handle_ = &handle;
+        }
+        pthread_mutex_unlock(&handle.mutex);
+    }
+
+    RegexScanPin(const RegexScanPin&) = delete;
+    [[nodiscard]] RegexScanPin& operator=(const RegexScanPin&) = delete;
+    ~RegexScanPin() {
+        if (handle_) end_regex_scan(handle_);
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept { return handle_ != nullptr; }
+    [[nodiscard]] bool has_capture() const noexcept { return handle_ && handle_->capture_program; }
+    [[nodiscard]] hs_database_t* database() const& RUT_LIFETIMEBOUND { return handle_->db.get(); }
+    [[nodiscard]] hs_database_t* database() const&& = delete;
+
+    [[nodiscard]] const CaptureRegexProgram& program() const& RUT_LIFETIMEBOUND {
+        return *handle_->capture_program;
+    }
+    [[nodiscard]] const CaptureRegexProgram& program() const&& = delete;
+
+private:
+    RegexHandle* handle_ = nullptr;
+};
+
+static void release_regex_handle(RegexHandle* handle) {
+    handle->~RegexHandle();
+    munmap(handle, sizeof(RegexHandle));
+}
+
 static void unregister_regex_handle(const RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
     const auto count = range_int{g_regex_live_count};
     for (LiveRegexCount cursor; cursor < count.value();) {
         range_int<0, UINT32_MAX> slot;
         if (!slot.try_set(cursor.value())) break;
-        auto& entry = g_regex_live_handles[slot.index()];
+        auto& entry = g_regex_live_handles.data()[slot.index()];
         if (entry.handle == handle && entry.generation == handle->generation) {
             const auto last = count.max(range_constant<1>()) - range_constant<1>();
             g_regex_live_count = last.to<decltype(g_regex_live_count)>();
-            if (slot != last.value()) entry = g_regex_live_handles[last.index()];
+            if (slot != last.value()) entry = g_regex_live_handles.data()[last.index()];
             break;
         }
         if (!cursor.try_set_at_most(slot + range_constant<1>(), count)) break;
@@ -3507,33 +3545,31 @@ static void regex_runtime_error(const char* msg) {
 }  // namespace
 
 void* rut_helper_regex_adopt(void* database) {
-    auto* db = static_cast<hs_database_t*>(database);
-    auto* handle = static_cast<RegexHandle*>(calloc(1, sizeof(RegexHandle)));
-    if (!handle) {
+    auto db = RegexDatabaseOwner::adopt(reinterpret_cast<hs_database_t*>(database));
+    void* storage = mmap(
+        nullptr, sizeof(RegexHandle), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (storage == MAP_FAILED) {
         regex_runtime_error("out of memory while allocating regex handle");
-        hs_free_database(db);
         return nullptr;
     }
-    handle->db = db;
+    auto* handle = new (storage) RegexHandle{};
+    handle->db = db.take();
     if (pthread_mutex_init(&handle->mutex, nullptr) != 0) {
         regex_runtime_error("regex mutex initialization failed");
-        hs_free_database(db);
-        free(handle);
+        release_regex_handle(handle);
         return nullptr;
     }
     if (pthread_cond_init(&handle->no_active_scans, nullptr) != 0) {
         regex_runtime_error("regex condition initialization failed");
         pthread_mutex_destroy(&handle->mutex);
-        hs_free_database(db);
-        free(handle);
+        release_regex_handle(handle);
         return nullptr;
     }
     if (!register_regex_handle(handle)) {
         regex_runtime_error("out of regex handle registry slots");
         pthread_cond_destroy(&handle->no_active_scans);
         pthread_mutex_destroy(&handle->mutex);
-        hs_free_database(db);
-        free(handle);
+        release_regex_handle(handle);
         return nullptr;
     }
     return handle;
@@ -3542,14 +3578,11 @@ void* rut_helper_regex_adopt(void* database) {
 [[nodiscard]] void* rut_helper_regex_capture_compile(const char* pattern, i64 length) {
     range_int<1, 1025> pattern_size;
     if (!pattern_size.try_set(length) || !pattern) return nullptr;
-    void* program = capture_regex_compile({pattern, length});
+    auto program = capture_regex_compile({pattern, length});
     if (!program) return nullptr;
     void* raw = rut_helper_regex_adopt(nullptr);
-    if (!raw) {
-        capture_regex_destroy(program);
-        return nullptr;
-    }
-    static_cast<RegexHandle*>(raw)->capture_program = program;
+    if (!raw) return nullptr;
+    reinterpret_cast<RegexHandle*>(raw)->capture_program = program.take();
     return raw;
 }
 
@@ -3566,21 +3599,14 @@ void* rut_helper_regex_adopt(void* database) {
     if (!connection || !db) return 2;
     Str input;
     if (!valid_helper_span(subject, length) || !Str::try_make(subject, length, &input)) return 2;
-    auto& handle = *static_cast<RegexHandle*>(db);
-    pthread_mutex_lock(&handle.mutex);
-    if (handle.closing || !handle.capture_program || !handle.try_begin_scan()) {
-        pthread_mutex_unlock(&handle.mutex);
-        return 2;
-    }
-    void* program = handle.capture_program;
-    pthread_mutex_unlock(&handle.mutex);
-    Str result;
-    auto& arena = static_cast<ConnectionBase*>(connection)->json_arena;
-    const u8 state = capture_regex_match(program, arena, input, group, &result);
-    end_regex_scan(&handle);
+    if (!reinterpret_cast<ConnectionBase*>(connection)->json_arena.backend.pool) return 2;
+    RegexScanPin scan(*reinterpret_cast<RegexHandle*>(db));
+    if (!scan.has_capture()) return 2;
+    CaptureRegexSpan span;
+    const u8 state = capture_regex_match(scan.program(), input, group, &span);
     if (state == 1) {
-        *output = result.ptr;
-        *output_length = result.len.value();
+        *output = input.ptr + span.begin.index();
+        *output_length = span.length.value();
     }
     return state;
 }
@@ -3599,21 +3625,14 @@ void* rut_helper_regex_adopt(void* database) {
         return 0;
     *output = nullptr;
     *output_length = 0;
-    auto* storage = static_cast<SliceArena*>(arena);
-    if (!storage && conn) storage = &static_cast<ConnectionBase*>(conn)->json_arena;
+    auto* storage = reinterpret_cast<SliceArena*>(arena);
+    if (!storage && conn) storage = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (!storage || !db) return 0;
-    auto& handle = *static_cast<RegexHandle*>(db);
-    pthread_mutex_lock(&handle.mutex);
-    if (handle.closing || !handle.capture_program || !handle.try_begin_scan()) {
-        pthread_mutex_unlock(&handle.mutex);
-        return 0;
-    }
-    void* program = handle.capture_program;
-    pthread_mutex_unlock(&handle.mutex);
+    RegexScanPin scan(*reinterpret_cast<RegexHandle*>(db));
+    if (!scan.has_capture()) return 0;
     Str result;
     const u8 state = capture_regex_replace(
-        program, *storage, {text, length}, {replacement, replacement_length}, &result);
-    end_regex_scan(&handle);
+        scan.program(), *storage, {text, length}, {replacement, replacement_length}, &result);
     if (state) {
         *output = result.ptr;
         *output_length = result.len.value();
@@ -3621,36 +3640,38 @@ void* rut_helper_regex_adopt(void* database) {
     return state;
 }
 
-void rut_helper_regex_serialized_free(void* db, char* bytes, u64 length) {
-    if (!bytes) return;
-    if (db && static_cast<RegexHandle*>(db)->capture_program)
-        munmap(bytes, length);
-    else
-        free(bytes);
+SerializedRegex::~SerializedRegex() {
+    reset();
 }
 
-bool rut_helper_regex_serialize(void* db, char** bytes, u64* length) {
-    if (!db || !bytes || !length) return false;
-    size_t n = 0;
-    auto* handle = static_cast<RegexHandle*>(db);
-    if (handle->capture_program) {
-        const Str pattern = capture_regex_pattern(handle->capture_program);
-        range_int<0, 1025> pattern_len;
-        if (!pattern_len.try_set(pattern.len.value())) return false;
-        *length = (range_constant<kCaptureRegexMarkerLength>() + pattern_len).to_u64();
-        void* region =
-            mmap(nullptr, *length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (region == MAP_FAILED) {
-            *length = 0;
-            return false;
-        }
-        *bytes = static_cast<char*>(region);
-        __builtin_memcpy(*bytes, kCaptureRegexMarker, kCaptureRegexMarkerLength);
-        __builtin_memcpy(*bytes + kCaptureRegexMarkerLength, pattern.ptr, pattern.len.to_u64());
+void SerializedRegex::reset() noexcept {
+    if (bytes_) {
+        if (mapped_)
+            munmap(bytes_, length_);
+        else
+            // Vectorscan uses its default miscellaneous heap allocator.
+            free(bytes_);
+    }
+    bytes_ = nullptr;
+    length_ = 0;
+    mapped_ = false;
+}
+
+[[nodiscard]] bool SerializedRegex::encode(void* database) {
+    reset();
+    if (!database) return false;
+    RegexScanPin scan(*reinterpret_cast<RegexHandle*>(database));
+    if (!scan) return false;
+    if (scan.has_capture()) {
+        if (!capture_regex_serialize(scan.program(), &bytes_, &length_)) return false;
+        mapped_ = true;
         return true;
     }
-    if (hs_serialize_database(handle->db, bytes, &n) != HS_SUCCESS) return false;
-    *length = n;
+    size_t n = 0;
+    char* encoded = nullptr;
+    if (hs_serialize_database(scan.database(), &encoded, &n) != HS_SUCCESS) return false;
+    bytes_ = encoded;
+    length_ = n;
     return true;
 }
 
@@ -3667,6 +3688,10 @@ void* rut_helper_regex_deserialize(const char* bytes, u64 length) {
     return rut_helper_regex_adopt(db);
 }
 
+void rut::detail::dispose_regex_handle(RegexHandle* handle) noexcept {
+    rut_helper_regex_free(handle);
+}
+
 void rut_helper_regex_free(void* db) {
     if (!db) return;
     auto* handle = static_cast<RegexHandle*>(db);
@@ -3675,16 +3700,12 @@ void rut_helper_regex_free(void* db) {
     while (handle->active_scans) {
         pthread_cond_wait(&handle->no_active_scans, &handle->mutex);
     }
-    hs_database_t* regex_db = handle->db;
-    handle->db = nullptr;
     pthread_mutex_unlock(&handle->mutex);
 
     unregister_regex_handle(handle);
-    if (regex_db) hs_free_database(regex_db);
-    if (handle->capture_program) capture_regex_destroy(handle->capture_program);
     pthread_cond_destroy(&handle->no_active_scans);
     pthread_mutex_destroy(&handle->mutex);
-    free(handle);
+    release_regex_handle(handle);
 }
 
 [[nodiscard]] static WsJsonStringScanResult regex_match_result(const char* s, i64 s_len, void* db) {

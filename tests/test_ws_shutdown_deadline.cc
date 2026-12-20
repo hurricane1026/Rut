@@ -657,8 +657,8 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 conn->ws_downstream_deflate.enabled = with_codecs;
                 conn->ws_upstream_deflate.enabled = with_codecs;
                 REQUIRE(loop->alloc_ws_terminate_bufs(*conn));
-                CHECK_EQ(conn->ws_downstream_codec != nullptr, with_codecs);
-                CHECK_EQ(conn->ws_upstream_codec != nullptr, with_codecs);
+                CHECK_EQ(conn->ws_downstream_codec.get() != nullptr, with_codecs);
+                CHECK_EQ(conn->ws_upstream_codec.get() != nullptr, with_codecs);
                 u8* const kOutput = conn->ws_c2u_out.data();
                 REQUIRE(kOutput != nullptr);
                 const u32 kLength = limit + kWsMaxHeaderSize;
@@ -680,21 +680,23 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK_EQ(loop->active_count(), 1u);
                 CHECK_EQ(loop->backend.count_ops(MockOp::Cancel), 1u);
                 // The parser's CPU storage is free, while both outputs remain owned.
-                CHECK(conn->ws_downstream_codec == nullptr);
-                CHECK(conn->ws_upstream_codec == nullptr);
+                CHECK(conn->ws_downstream_codec.get() == nullptr);
+                CHECK(conn->ws_upstream_codec.get() == nullptr);
                 CHECK_EQ(loop->pool.bulk_available(),
                          limit > kWsTerminateMessageCapacity ? kBulkBefore - 2u : kBulkBefore);
-                loop->dispatch(make_ev(kConnId,
-                                       IoEventType::Send,
-                                       cancel_first ? -ECANCELED : static_cast<i32>(kLength)));
+                auto target = make_ev(kConnId, IoEventType::Send, 0);
+                REQUIRE(range_int{kLength}.to(&target.result));
+                auto cancel = make_ev(kConnId, IoEventType::Send, -ECANCELED);
+                cancel.non_upstream_generation = kNonUpstreamSendCancelBit;
+                loop->dispatch(cancel_first ? cancel : target);
+                CHECK_EQ(conn->send_armed, cancel_first);
+                CHECK_EQ(conn->response_read_deadline_send_close_cancel_owned, !cancel_first);
                 CHECK_EQ(conn->pending_ops, 1u);
                 CHECK_EQ(conn->ws_c2u_out.data(), kOutput);
                 CHECK_EQ(loop->active_count(), 1u);
                 CHECK_EQ(kOutput[0], 0x5au);
                 CHECK_EQ(kOutput[kLength - 1], 0xa5u);
-                loop->dispatch(make_ev(kConnId,
-                                       IoEventType::Send,
-                                       cancel_first ? static_cast<i32>(kLength) : -ECANCELED));
+                loop->dispatch(cancel_first ? target : cancel);
                 CHECK_EQ(loop->active_count(), 0u);
                 CHECK_EQ(conn->ws_c2u_out.data(), nullptr);
                 CHECK_EQ(loop->pool.bulk_available(), kBulkBefore);

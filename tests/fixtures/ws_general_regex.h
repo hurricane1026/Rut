@@ -1,9 +1,9 @@
 #pragma once
+#include "rut/common/mapped_unique.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/slice_pool.h"
-#include <memory>
 #endif
 
 namespace rut::test::ws_general_regex {
@@ -58,7 +58,7 @@ void check(const Config& config, TestCase* _tc) {
     REQUIRE_EQ(config.route_count, 6u);
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto conn = std::make_unique<ConnectionBase>();
+    auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     struct Case {
         u32 route;

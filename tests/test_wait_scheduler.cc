@@ -1,7 +1,7 @@
 #include "rut/compiler/ast.h"
 #include "rut/compiler/verifier.h"
+#include "rut/runtime/mapped_array.h"
 #include "test_helpers.h"
-#include <memory>
 
 #include <sys/socket.h>
 
@@ -70,17 +70,17 @@ void publish(SmallLoop& loop, Connection& c, u32 id) {
 // backend's 64 socket slots. These handlers never submit kernel operations.
 struct Owners {
     SmallLoop loop;
-    std::unique_ptr<Connection[]> nodes;
-    u32 count;
-    explicit Owners(u32 n) : nodes(std::make_unique<Connection[]>(n)), count(n) {
+    rut::MappedArray<Connection> nodes;
+    explicit Owners(decltype(nodes.size()) n) {
+        if (!nodes.init(n)) RUT_TRAP("Failed to map test connections");
         loop.setup();
-        loop.setup_external_conns(nodes.get(), n);
+        loop.setup_external_conns(nodes.data(), n);
         calls = 0;
         for (u32 i = 0; i < n; ++i) publish(loop, nodes[i], i);
     }
     ~Owners() {
         loop.discard_ready_jit_handlers();
-        for (u32 i = 0; i < count; ++i) loop.timer.remove(&nodes[i]);
+        for (decltype(nodes.size()) i = 0; i < nodes.size(); ++i) loop.timer.remove(&nodes[i]);
     }
 };
 }  // namespace
@@ -184,12 +184,12 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
 #if defined(__linux__)
     constexpr u32 kOwners = 129;
     for (u32 prefill_count : {32u, EpollBackend::kPendingCap}) {
-        auto* loop = create_real_loop();
+        auto loop = make_mapped<RealLoop>();
         REQUIRE(loop != nullptr);
         REQUIRE(loop->init(0, -1, 0).has_value());
         i32 peers[kOwners];
         for (u32 i = 0; i < kOwners; ++i) peers[i] = -1;
-        u8 byte = 'x';
+        static const u8 byte = 'x';
         for (u32 i = 0; i < kOwners; ++i) {
             i32 sockets[2] = {-1, -1};
             REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets), 0);
@@ -319,7 +319,6 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         close(second_kernel_sockets[1]);
         for (i32 fd : peers)
             if (fd >= 0) close(fd);
-        destroy_real_loop(loop);
     }
 #endif
 }

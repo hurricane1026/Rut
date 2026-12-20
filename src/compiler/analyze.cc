@@ -43,8 +43,6 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <memory>
-#include <new>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -8232,12 +8230,11 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         if (replace) {
             if (expr.args[0]->kind == AstExprKind::RegexLit) {
                 pattern = expr.args[0]->str_value;
-                void* compiled = capture_regex_compile(pattern);
+                auto compiled = capture_regex_compile(pattern);
                 if (!compiled)
                     return frontend_error(FrontendError::InvalidRegex,
                                           expr.args[0]->span,
                                           lit_str("replace requires a bounded RE2 regex literal"));
-                capture_regex_destroy(compiled);
                 mode = 3;
             } else {
                 arg0_guard_begin = checked_guard_count(route->guards.len);
@@ -12267,7 +12264,8 @@ static FrontendResult<void> build_lexical_function_body(const AstStatement& sour
                                                         u32 error_variant_index) {
     fn.lexical_body_index = 0xffffffffu;
     if (fn.has_non_response_statement_effect) return {};
-    auto scratch = std::make_unique<HirRoute>();
+    auto scratch = make_mapped<HirRoute>();
+    if (!scratch) return frontend_error(FrontendError::OutOfMemory);
     scratch->is_helper_scratch = true;
     scratch->is_lexical_helper = true;
     scratch->allow_respond_effects = true;
@@ -12329,8 +12327,8 @@ static FrontendResult<void> build_lexical_function_body(const AstStatement& sour
 // infallible immutable values may be substituted; reached nullable/fallible
 // initializers retain their lexical evaluation and explicit carrier.
 struct WsCallbackScope {
-    std::unique_ptr<HirRoute> route = std::make_unique<HirRoute>();
-    std::unique_ptr<HirFunction> normalized = std::make_unique<HirFunction>();
+    MappedUnique<HirRoute> route = make_mapped<HirRoute>();
+    MappedUnique<HirFunction> normalized = make_mapped<HirFunction>();
     // Keep the existing admission capacity independent of the callback parameter
     // and locals in both the callback and its current terminal branch.
     FixedVec<HirLocal,
@@ -17795,11 +17793,9 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!subject || subject->type != HirTypeKind::Str || subject->may_nil ||
             subject->may_error || group < 0 || group > 8)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        void* compiled = capture_regex_compile(expr.args[1]->str_value);
+        auto compiled = capture_regex_compile(expr.args[1]->str_value);
         if (!compiled) return frontend_error(FrontendError::InvalidRegex, expr.span, detail);
-        const bool valid = range_int{group}.max(range_constant<0>()).to_u64() <=
-                           capture_regex_group_count(compiled);
-        capture_regex_destroy(compiled);
+        const bool valid = group <= capture_regex_group_count(*compiled);
         if (!valid) return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         HirExpr out{};
         out.kind = HirExprKind::RegexCapture;
@@ -24346,6 +24342,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         route->control.direct_term.upstream_index = upstream_index.value();
 
         WsCallbackScope scope{};
+        if (!scope.route || !scope.normalized)
+            return frontend_error(FrontendError::OutOfMemory, stmt.span);
         scope.route->is_ws_callback = true;
         HirLocal parameter{};
         parameter.name = route->ws_handler.parameter_name;
@@ -24393,6 +24391,8 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                                       u32& root) -> FrontendResult<void> {
             if (!body) return {};
             WsCallbackScope hook{};
+            if (!hook.route || !hook.normalized)
+                return frontend_error(FrontendError::OutOfMemory, stmt.span);
             hook.route->is_ws_callback = true;
             hook.route->ws_callback_phase = phase;
             hook.route->ws_handler.max_message_size = route->ws_handler.max_message_size;
@@ -24541,8 +24541,9 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         route->ws_handler = kHandler;
         route->exprs.len = kExprCount;
         if (kCaptureCount > HirRoute::kMaxLocals) return legacy;
-        auto generic = std::unique_ptr<WsCallbackScope>(new (std::nothrow) WsCallbackScope{});
-        if (!generic) return frontend_error(FrontendError::OutOfMemory, stmt.span);
+        auto generic = make_mapped<WsCallbackScope>();
+        if (!generic || !generic->route || !generic->normalized)
+            return frontend_error(FrontendError::OutOfMemory, stmt.span);
         generic->route->is_ws_callback = true;
         generic->route->ws_handler.max_message_size = kHandler.max_message_size;
         for (u32 i = 0; i < kCaptureCount; ++i)
@@ -24645,7 +24646,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
 
 }  // namespace
 
-static FrontendResult<HirModule*> analyze_file_internal(
+[[nodiscard]] static FrontendResult<MappedUnique<HirModule>> analyze_file_internal(
     const AstFile& file,
     Str source_path,
     std::vector<std::string>& import_stack,
@@ -26013,14 +26014,14 @@ func issueJwtHs256WithIdAndScope(_ subject: str, _ issuer: str, _ audience: str,
     jwtIssueHs256WithIdAndScope(subject, issuer, audience, tokenId, scope, key, ttl)
 )rut";
 
-static FrontendResult<void> load_imported_modules(
+[[nodiscard]] static FrontendResult<void> load_imported_modules(
     FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& out,
     const AstFile& file,
     Str source_path,
     std::deque<std::string>& owned_strings,
     HirGeneratedNames*& name_store,
     std::vector<std::string>& import_stack,
-    std::vector<std::unique_ptr<HirModule>>& imported_storage,
+    std::vector<MappedUnique<HirModule>>& imported_storage,
     const std::vector<Str>& route_decorator_names,
     SourceBudget* source_budget,
     bool internal_strict_local_response_propagation) {
@@ -26150,18 +26151,14 @@ static FrontendResult<void> load_imported_modules(
         // import below, once per nesting level. Keep the ~160 KiB token buffer
         // out of it: lex into mmap-backed storage and unmap it as soon as the
         // parse is done (the AST views the kept source, not the tokens).
-        std::unique_ptr<AstFile> ast_owned;
+        MappedUnique<AstFile> ast_owned;
         {
             MappedArray<LexedTokens> token_storage;
             auto lexed = lex_mapped(kept_source, token_storage);
             if (!lexed) return core::make_unexpected(lexed.error());
             auto ast = parse_file(*lexed.value());
             if (!ast) return core::make_unexpected(ast.error());
-            // parse_file returns a raw pointer via unique_ptr::release(); take
-            // ownership immediately so the imported AstFile is freed after
-            // analyze consumes it. Without this wrapper an import-heavy test
-            // suite leaks ~58 MB per imported file (confirmed via RSS growth).
-            ast_owned.reset(ast.value());
+            ast_owned = ast.value().take();
         }
         auto kept_path = stash_owned_string(owned_strings, normalized);
         g_import_analysis_counter = (range_int{g_import_analysis_counter} + range_constant<1>())
@@ -26178,7 +26175,7 @@ static FrontendResult<void> load_imported_modules(
                                               source_budget,
                                               internal_strict_local_response_propagation);
         if (!imported) return core::make_unexpected(imported.error());
-        std::unique_ptr<HirModule> imported_module(imported.value());
+        auto& imported_module = imported.value();
         if (imported_module->has_listener)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   item.import_decl.span,
@@ -26192,7 +26189,7 @@ static FrontendResult<void> load_imported_modules(
                 FrontendError::UnsupportedSyntax,
                 item.import_decl.span,
                 lit_str("strict local-response declarations must be in the main source"));
-        imported_storage.push_back(std::move(imported_module));
+        imported_storage.push_back(imported_module.take());
         ImportedModuleInfo info{};
         info.span = item.import_decl.span;
         info.path = kept_path;
@@ -29094,8 +29091,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         fn.respond_guards.len != 0)
         return frontend_error(FrontendError::UnsupportedSyntax, step.span, fn.name);
 
-    auto args = std::unique_ptr<HirExpr[]>(new (std::nothrow) HirExpr[AstExpr::kMaxArgs]{});
-    if (!args) return frontend_error(FrontendError::OutOfMemory, step.span);
+    MappedArray<HirExpr> args;
+    if (!args.init(AstExpr::kMaxArgs)) return frontend_error(FrontendError::OutOfMemory, step.span);
     range_int<0, AstFunctionDecl::kMaxParams + 1> response_params;
     for (u32 ai = 0; ai < fn.params.len; ai++) {
         const AstExpr& source = *step.call.args[ai];
@@ -29200,7 +29197,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 fn.exprs[fn.lexical_body_index].span,
                 lit_str("chain after helpers with checked lexical initializers are not supported"));
         auto initializer = instantiate_function_expr(
-            fn.exprs[fn.lexical_body_index], route, mod, args.get(), fn.params.len, nullptr, 0);
+            fn.exprs[fn.lexical_body_index], route, mod, args.data(), fn.params.len, nullptr, 0);
         if (!initializer) return core::make_unexpected(initializer.error());
         if (contains_checked_initializer(contains_checked_initializer, initializer.value()))
             return frontend_error(
@@ -29218,7 +29215,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
     for (u32 ei = 0; ei < fn.exprs.len; ei++) {
         if (!is_response_effect(fn.exprs[ei].kind)) continue;
         auto effect = instantiate_function_expr(
-            fn.exprs[ei], route, mod, args.get(), fn.params.len, nullptr, 0);
+            fn.exprs[ei], route, mod, args.data(), fn.params.len, nullptr, 0);
         if (!effect) return core::make_unexpected(effect.error());
         if (effect->lhs != nullptr &&
             reads_response_time_state(reads_response_time_state, *effect->lhs))
@@ -29238,7 +29235,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
     return {};
 }
 
-static FrontendResult<HirModule*> analyze_file_internal(
+[[nodiscard]] static FrontendResult<MappedUnique<HirModule>> analyze_file_internal(
     const AstFile& file,
     Str source_path,
     std::vector<std::string>& import_stack,
@@ -29247,7 +29244,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
     const std::vector<Str>& external_decorator_names,
     SourceBudget* source_budget,
     bool internal_strict_local_response_propagation) {
-    auto mod_ptr = std::make_unique<HirModule>();
+    auto mod_ptr = make_mapped<HirModule>();
+    if (!mod_ptr) return frontend_error(FrontendError::OutOfMemory);
     HirModule& mod = *mod_ptr;
     HirGeneratedNames*& name_store =
         shared_generated_names != nullptr ? *shared_generated_names : mod.generated_names;
@@ -29880,7 +29878,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
     if (!validated_chain_names) return core::make_unexpected(validated_chain_names.error());
     std::vector<Str> route_decorator_names = external_decorator_names;
     collect_route_decorator_names(file, route_decorator_names);
-    std::vector<std::unique_ptr<HirModule>> imported_storage;
+    std::vector<MappedUnique<HirModule>> imported_storage;
     FixedVec<ImportedModuleInfo, AstFile::kMaxItems> imported_modules;
     auto loaded_imports = load_imported_modules(imported_modules,
                                                 file,
@@ -31093,7 +31091,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // HirRoute is intentionally a large fixed-capacity analysis arena
         // (currently over 1 MiB). Keeping it in this import-recursive call
         // path can exhaust the 8 MiB thread stack after small layout growths.
-        auto scratch = std::unique_ptr<HirRoute>(new (std::nothrow) HirRoute{});
+        auto scratch = make_mapped<HirRoute>();
         if (!scratch) return frontend_error(FrontendError::OutOfMemory, span);
         scratch->is_helper_scratch = true;
         scratch->allow_respond_effects = true;
@@ -32773,7 +32771,8 @@ static FrontendResult<HirModule*> analyze_file_internal(
         HirFunction& fn = mod.functions[fn_index];
         // Keep the large helper-analysis arena off the analyze_file stack;
         // imported modules nest this frame recursively.
-        auto scratch_storage = std::make_unique<HirRoute>();
+        auto scratch_storage = make_mapped<HirRoute>();
+        if (!scratch_storage) return frontend_error(FrontendError::OutOfMemory, item.func.span);
         HirRoute& scratch = *scratch_storage;
         scratch.is_helper_scratch = true;
         scratch.allow_respond_effects = true;
@@ -33182,7 +33181,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
         // are rejected after analysis (validate_timer_route). Bound the timer
         // count here (deterministic DSL capacity error) rather than letting
         // RouteConfig::add_timer reject the surplus at load time.
-        std::unique_ptr<AstRouteDecl> timer_route_view;
+        MappedUnique<AstRouteDecl> timer_route_view;
         if (is_timer_item) {
             if (item.timer.name.len.value() == 0 || item.timer.name.len.value() > 31)
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -33193,7 +33192,7 @@ static FrontendResult<HirModule*> analyze_file_internal(
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           item.timer.span,
                                           lit_str("timer name is already declared"));
-            timer_route_view = std::unique_ptr<AstRouteDecl>(new (std::nothrow) AstRouteDecl{});
+            timer_route_view = make_mapped<AstRouteDecl>();
             if (!timer_route_view)
                 return frontend_error(FrontendError::OutOfMemory, item.timer.span);
             if (timer_count >= HirModule::kMaxTimers)
@@ -35470,16 +35469,17 @@ static FrontendResult<HirModule*> analyze_file_internal(
     }
 
     if (source_path.len.value() != 0 && !import_stack.empty()) import_stack.pop_back();
-    return mod_ptr.release();
+    return mod_ptr;
 }
 
-FrontendResult<HirModule*> analyze_file(const AstFile& file, Str source_path) {
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file(const AstFile& file,
+                                                                   Str source_path) {
     return analyze_file(file, source_path, nullptr);
 }
 
-FrontendResult<HirModule*> analyze_file(const AstFile& file,
-                                        Str source_path,
-                                        SourceBudget* source_budget) {
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file(const AstFile& file,
+                                                                   Str source_path,
+                                                                   SourceBudget* source_budget) {
     std::vector<std::string> import_stack;
     const std::vector<Str> external_decorator_names;
     return analyze_file_internal(file,
@@ -35492,11 +35492,12 @@ FrontendResult<HirModule*> analyze_file(const AstFile& file,
                                  false);
 }
 
-FrontendResult<HirModule*> analyze_file(const AstFile& file) {
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file(const AstFile& file) {
     return analyze_file(file, {});
 }
 
-FrontendResult<HirModule*> analyze_file_for_internal_propagation(const AstFile& file) {
+[[nodiscard]] FrontendResult<MappedUnique<HirModule>> analyze_file_for_internal_propagation(
+    const AstFile& file) {
     std::vector<std::string> import_stack;
     const std::vector<Str> external_decorator_names;
     return analyze_file_internal(

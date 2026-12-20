@@ -1,6 +1,8 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "rut/jit/regex_owner.h"
+#include "rut/runtime/mapped_array.h"
 
 #include <pthread.h>
 
@@ -54,16 +56,28 @@ struct JitEngine {
 
     pthread_mutex_t compile_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-    // Precompiled regex databases referenced by JIT modules. prepare_regex_symbols()
-    // writes each compiled database pointer directly into the corresponding LLVM
-    // global initializer; slots retain the handles so engine teardown can free them.
+    // Slots keep compiled databases alive until LLVM stops referencing them.
     struct RegexSlot {
-        char symbol[96];
-        void* db = nullptr;
+        char symbol[96]{};
+
+        [[nodiscard]] RegexHandle* database() const& noexcept RUT_LIFETIMEBOUND {
+            return db_.get();
+        }
+        [[nodiscard]] RegexHandle* database() const&& = delete;
+
+    private:
+        friend struct JitEngine;
+        RegexOwner db_;
     };
-    RegexSlot** regex_slots = nullptr;
-    u32 regex_slot_count = 0;
-    u32 regex_slot_cap = 0;
+
+    JitEngine() = default;
+    JitEngine(const JitEngine&) = delete;
+    [[nodiscard]] JitEngine& operator=(const JitEngine&) = delete;
+    ~JitEngine();
+
+    [[nodiscard]] i64 regex_slot_count() const noexcept { return regex_slot_count_; }
+    [[nodiscard]] const RegexSlot* regex_slot(i64 index) const& noexcept RUT_LIFETIMEBOUND;
+    [[nodiscard]] const RegexSlot* regex_slot(i64 index) const&& = delete;
 
     // IR optimization level for compile(). Set before calling compile();
     // defaults to O2. See OptLevel.
@@ -75,11 +89,29 @@ struct JitEngine {
     // Always takes ownership of both mod and ctx regardless of return value.
     bool compile(LLVMModuleRef mod, LLVMContextRef ctx);
     [[nodiscard]] RegexSlot* alloc_regex_slot();
-    bool prepare_regex_symbols(LLVMModuleRef mod, u32* out_start_count);
-    void rollback_regex_symbols(u32 start_count);
+    [[nodiscard]] bool prepare_regex_symbols(LLVMModuleRef mod, i64* out_start_count);
+    void rollback_regex_symbols(i64 start_count);
 
     void* lookup(const char* name);
     void shutdown();
+
+private:
+    // The first two chunks hold 16 slots each, then sizes double.
+    // Keep the existing maximum of 2^31 slots without relocating any chunk.
+    static constexpr i64 kInitialRegexSlots = 16;
+    static constexpr i64 kRegexChunks = 28;
+    static constexpr u64 kRegexScale = UINT64_C(1) << range_constant<kRegexChunks - 1>().to_u64();
+    static constexpr i64 kMaxRegexSlots = kInitialRegexSlots * kRegexScale;
+
+    struct RegexSlotLocation {
+        range_int<0, kRegexChunks> chunk;
+        range_int<0, kMaxRegexSlots> offset;
+        range_int<kInitialRegexSlots, kMaxRegexSlots> chunk_size;
+    };
+    [[nodiscard]] static RegexSlotLocation locate_regex_slot(i64 index) noexcept;
+
+    MappedArray<RegexSlot> regex_chunks_[kRegexChunks];
+    i64 regex_slot_count_ = 0;
 };
 
 }  // namespace rut::jit

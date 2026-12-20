@@ -62,15 +62,20 @@ bool fill_closes(WsH2Session& session) {
 }
 }  // namespace
 
-[[nodiscard]] WsH2Session* ws_h2_create(SlicePool& pool,
-                                        const RouteEntry& route,
-                                        const Connection& down) {
-    if (!route.ws_terminate || !route.ws_frame_handler ||
+[[nodiscard]] bool ws_h2_create(SlicePool& pool,
+                                GrpcExchange& exchange,
+                                const RouteEntry& route,
+                                const Connection& down,
+                                const RouteConfig* config,
+                                i64 route_index) {
+    const bool has_policies = route.ws_forward_text_count || route.ws_close_policy_count;
+    if (has_policies && (!config || config->route_at(route_index) != &route)) return false;
+    if (exchange.ws() || !route.ws_terminate || !route.ws_frame_handler ||
         !ws_valid_message_capacity(route.ws_max_message_size))
-        return nullptr;
+        return false;
     static_assert(sizeof(WsH2Session) <= SlicePool::kSliceSize);
     SliceLease storage = pool.alloc_lease();
-    if (!storage) return nullptr;
+    if (!storage) return false;
     auto* session = ::new (storage.data()) WsH2Session{};
     auto& c = session->callback;
     c.reset();
@@ -78,7 +83,11 @@ bool fill_closes(WsH2Session& session) {
     c.peer_port = down.peer_port;
     c.shard_id = down.shard_id;
     c.tls_active = down.tls_active;
-    c.request_config = down.request_config;
+    if (config)
+        c.request_config.set_borrowed(config);
+    else
+        c.request_config = down.request_config;
+    if (has_policies) c.ws_policy_route_index = route_index;
     c.json_arena.backend.pool = &pool;
     c.ws_handler = route.ws_frame_handler;
     c.ws_open_handler = route.ws_open_handler;
@@ -87,16 +96,15 @@ bool fill_closes(WsH2Session& session) {
     c.ws_max_message_size = route.ws_max_message_size;
     c.ws_close_code = route.ws_close_code;
     c.ws_close_reason = route.ws_close_reason;
-    c.ws_close_policies = route.ws_close_policies;
-    c.ws_close_policy_count = route.ws_close_policy_count;
     c.ws_forward_text = route.ws_forward_text;
-    c.ws_forward_texts = route.ws_forward_texts;
-    c.ws_forward_text_count = route.ws_forward_text_count;
-    return storage.release_ownership_as<WsH2Session>();
+    exchange.ws_storage.store_into_empty(storage.transfer());
+    return true;
 }
 
-void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
-    if (!session) return;
+void ws_h2_destroy(SlicePool& pool, GrpcExchange& exchange) {
+    SliceLease storage = exchange.ws_storage.take();
+    if (!storage) return;
+    auto* session = storage.as<WsH2Session>();
     auto& c = session->callback;
     if (c.ws_session_started && !c.ws_session_close_notified) {
         c.ws_session_close_notified = true;
@@ -110,8 +118,7 @@ void ws_h2_destroy(SlicePool& pool, WsH2Session* session) {
     c.ws_u2c_out.release(pool);
     c.response_header_slice.release(pool);
     session->~WsH2Session();
-    SliceLease lease = SliceLease::adopt_raw(reinterpret_cast<u8*>(session), SlicePool::kSliceSize);
-    if (lease) lease.release(pool);
+    storage.release(pool);
 }
 
 bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, ParsedRequest* out) {
@@ -178,17 +185,11 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     auto configure = [&](WsInspector& inspector, bool from_client) {
         inspector.reset();
         inspector.masked = inspector.from_client = from_client;
-        inspector.decoder = from_client ? c.ws_downstream_codec : c.ws_upstream_codec;
-        inspector.encoder = from_client ? c.ws_upstream_codec : c.ws_downstream_codec;
         inspector.max_message_size = message_cap.to_u64();
         inspector.dynamic_output = &c.ws_handler_output;
         inspector.forward_text = c.ws_forward_text;
-        inspector.forward_texts = c.ws_forward_texts;
-        inspector.forward_text_count = c.ws_forward_text_count;
         inspector.close_code = c.ws_close_code;
         inspector.close_reason = c.ws_close_reason;
-        inspector.close_policies = c.ws_close_policies;
-        inspector.close_policy_count = c.ws_close_policy_count;
     };
     configure(c.ws_c2u, true);
     configure(c.ws_u2c, false);
@@ -198,7 +199,7 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
 }
 
 void ws_h2_update_end(GrpcExchange& exchange) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     if (!c.ws_closing) return;
     exchange.deadline_us = session.close_deadline_us;
@@ -211,7 +212,7 @@ void ws_h2_update_end(GrpcExchange& exchange) {
 }
 
 bool ws_h2_open(GrpcExchange& exchange) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     if (!session.ready || c.ws_session_started) return session.ready;
     c.ws_session_started = true;
@@ -270,7 +271,7 @@ struct OutputWindow {
 }  // namespace
 
 bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     if (!ws_h2_valid_output(session, 0) || !ws_h2_valid_output(session, 1)) return false;
     auto& length = from_client ? exchange.upload_len : exchange.download_len;
@@ -287,17 +288,14 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(session.message_capacity())) return false;
         i64 produced = 0;
-        const auto kStatus = ws_inspect(inspector,
-                                        input,
-                                        parser_length,
-                                        from_client ? c.ws_c2u_out.data() : c.ws_u2c_out.data(),
-                                        session.output_capacity(),
-                                        from_client ? c.ws_c2u_msg.data() : c.ws_u2c_msg.data(),
-                                        message_cap.value(),
-                                        c.ws_handler,
-                                        &c,
-                                        &consumed,
-                                        &produced);
+        const auto kStatus = c.ws_inspect_direction(from_client,
+                                                    input,
+                                                    parser_length,
+                                                    session.output_capacity(),
+                                                    message_cap.value(),
+                                                    &c,
+                                                    &consumed,
+                                                    &produced);
         if (kStatus == WsInspectStatus::Error) return false;
         session.output_length[kIndex] = produced;
         session.output_offset[kIndex] = 0;
@@ -316,8 +314,13 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
         if (session.output_length[kReply]) return true;
         u8 ping[kWsMaxControlPayload];
         i64 ping_length = 0;
-        const auto kStatus =
-            ws_read_closing(inspector, input, parser_length, ping, &ping_length, &consumed);
+        const auto kStatus = ws_read_closing(inspector,
+                                             input,
+                                             parser_length,
+                                             ping,
+                                             &ping_length,
+                                             &consumed,
+                                             c.ws_receive_compressed(from_client));
         if (kStatus == WsClosingRead::Error) return false;
         if (inspector.received_close && !c.ws_record_peer_close(from_client, inspector))
             return false;
@@ -357,7 +360,7 @@ bool ws_h2_process(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2
 }
 
 void ws_h2_eof(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     auto& c = session.callback;
     (from_client ? c.ws_client_eof : c.ws_upstream_eof) = true;
     if (!c.ws_session_started) return;
@@ -367,7 +370,7 @@ void ws_h2_eof(GrpcExchange& exchange, bool from_client, Http2Conn* owner_h2) {
 const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
     if (!length) return nullptr;
     *length = 0;
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     const u32 kIndex = from_client ? 0 : 1;
     OutputWindow window;
     if (!ws_h2_valid_output(session, kIndex, &window)) {
@@ -386,7 +389,7 @@ const u8* ws_h2_output(GrpcExchange& exchange, bool from_client, i64* length) {
 }
 
 bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, i64 length) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     const u32 kIndex = from_client ? 0 : 1;
     OutputWindow window;
     OutputBytes consumed;
@@ -408,7 +411,7 @@ bool ws_h2_consume_output(GrpcExchange& exchange, bool from_client, i64 length) 
 }
 
 void ws_h2_sent(GrpcExchange& exchange, bool from_client) {
-    auto& session = *exchange.ws;
+    auto& session = *exchange.ws();
     const u32 kIndex = from_client ? 0 : 1;
     if (!session.close_staged[kIndex]) return;
     session.close_staged[kIndex] = false;

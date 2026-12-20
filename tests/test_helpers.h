@@ -2,7 +2,10 @@
 
 // Shared test infrastructure — mock event loop, real socket helpers.
 
+#include "completion_dispatch_fixture.h"
 #include "mock_backend.h"
+#include "receive_slice_fixture.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
@@ -34,6 +37,17 @@
 #include <unistd.h>
 
 using namespace rut;
+
+// Mock loops borrow fixture memory. Only production receive bindings take a pool lease.
+template <typename Size>
+inline void bind_test_receive_buffer(ConnectionBase& conn, u8* data, Size bytes) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> capacity;
+    if (!capacity.try_set(bytes)) RUT_TRAP("invalid mock receive buffer size");
+    conn.clear_raw_request_target_witness();
+    ReceiveSliceFixture::slot(conn.recv_slice) = SliceSlot::from_raw(data, capacity.value());
+    conn.recv_slice_capacity = capacity.to<decltype(conn.recv_slice_capacity)>();
+    conn.recv_buf.bind(data, capacity.value());
+}
 
 // ---- Mock event loop (64 conns, for unit tests) ----
 
@@ -118,6 +132,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
     struct CaptureRing* capture_ring = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
     ShardMetrics* metrics = nullptr;
     ShardMetrics* const* all_shard_metrics = nullptr;
     u32 shard_metrics_count = 0;
@@ -141,17 +156,6 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     alignas(64) u8 ws_terminate_storage[4][SlicePool::kSliceSize];
     bool ws_terminate_in_use = false;
     u32 ws_terminate_owner_id = 0;
-    CaptureSlice capture_storage[kMaxConns];
-
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        for (u32 i = 0; i < kMaxConns; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf = &capture_storage[i];
-        }
-        return true;
-    }
 
     // The zero-prefix TLS-overflow resume path does not process TLS input,
     // but its template requires the production loop interface to be present.
@@ -191,10 +195,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable)
-            set_capture(nullptr);
-        else if (cap)
-            set_capture(cap);
+        if (cap && !set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void setup() {
@@ -213,6 +215,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         access_log = nullptr;
         live_access_log = nullptr;
         capture_ring = nullptr;
+        capture_region_.destroy();
         metrics = nullptr;
         all_shard_metrics = nullptr;
         shard_metrics_count = 0;
@@ -243,7 +246,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
+        ReceiveSliceFixture::slot(c.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -305,13 +309,12 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         conns[id].reset();
         conns[id].id = id;
         conns[id].listener_context = this->listener_context;
-        conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
+        bind_test_receive_buffer(conns[id], recv_storage[id], kBufSize);
         conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice =
             SliceSlot::from_raw(response_header_storage[id], kBufSize);
         conns[id].response_header_buf.bind(response_header_storage[id], kBufSize);
-        if (capture_ring) conns[id].capture_buf = &capture_storage[id];
         return &conns[id];
     }
     void free_conn_impl(Connection& c) {
@@ -508,6 +511,90 @@ inline IoEvent make_ev(u32 conn_id, IoEventType type, i32 result, u16 buf_id = 0
     return {conn_id, result, buf_id, has_buf, type, 0};
 }
 
+inline IoEvent make_recv_target_event(const Connection& conn, i64 result, bool more = false) {
+    IoEvent event{};
+    if (!range_int{result}.to(&event.result)) RUT_TRAP("invalid receive test result");
+    event.conn_id = conn.id;
+    event.type = IoEventType::Recv;
+    event.more = more;
+    event.non_upstream_generation = conn.recv_generation;
+    return event;
+}
+
+inline IoEvent make_connect_event(const Connection& conn,
+                                  decltype(IoEvent::result) result,
+                                  IoUpstreamEpisode episode,
+                                  u8 aux) {
+    IoEvent event{conn.id, result, 0, 0, IoEventType::UpstreamConnect, 0, aux, episode};
+    event.upstream_generation = conn.connect_flight.generation();
+    return event;
+}
+
+// Fixtures that rewind the SQ or enter a callback directly must also
+// consume the corresponding Connect receipt, as production dispatch does.
+inline void consume_staged_connect(Connection& conn) {
+    CompletionDispatchFixture flight(make_connect_event(conn, 0, conn.upstream_episode, 0));
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
+        RUT_TRAP("invalid staged connect completion");
+    conn.upstream_connect_armed = false;
+}
+
+inline IoEvent make_upstream_recv_event(
+    const Connection& conn, i64 result, IoUpstreamEpisode episode, u8 aux, bool more = false) {
+    IoEvent event{conn.id, 0, 0, 0, IoEventType::UpstreamRecv, 0, aux, episode};
+    if (!range_int{result}.to(&event.result)) RUT_TRAP("invalid upstream receive test result");
+    event.more = more;
+    event.upstream_generation = conn.recv_flight.generation();
+    event.upstream_recv_ticket = event.upstream_generation != 0;
+    return event;
+}
+
+inline void consume_staged_upstream_recv(Connection& conn) {
+    CompletionDispatchFixture flight(make_upstream_recv_event(conn, 0, conn.upstream_episode, 0));
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
+        RUT_TRAP("invalid staged upstream receive completion");
+    conn.upstream_recv_armed = false;
+}
+
+inline IoEvent make_upstream_send_event(const Connection& conn,
+                                        i64 result,
+                                        IoUpstreamEpisode episode,
+                                        u8 aux) {
+    IoEvent event{conn.id, 0, 0, 0, IoEventType::UpstreamSend, 0, aux, episode};
+    if (!range_int{result}.to(&event.result)) RUT_TRAP("invalid upstream send test result");
+    event.upstream_generation = conn.send_flight.generation();
+    event.upstream_send_ticket = event.upstream_generation != 0;
+    return event;
+}
+
+// Fixtures that rewind the SQ or enter a callback directly must also
+// consume the corresponding Send receipt, as production dispatch does.
+inline void consume_staged_upstream_send(Connection& conn) {
+    CompletionDispatchFixture flight(make_upstream_send_event(conn, 0, conn.upstream_episode, 0));
+    if (!FlightLedger::consume_completion(conn, flight.claim(conn)))
+        RUT_TRAP("invalid staged upstream_send completion");
+    conn.upstream_send_armed = false;
+}
+
+inline IoEvent make_recv_close_cancel_event(const Connection& conn, i64 result) {
+    auto event = make_recv_target_event(conn, result);
+    event.aux = kDownstreamCloseCancelAux;
+    return event;
+}
+
+inline IoEvent make_pause_event(const Connection& conn,
+                                IoEventType type,
+                                decltype(IoEvent::result) result) {
+    IoEvent event{conn.id, result, 0, 0, type, 0, kPauseCancelAux};
+    if (type == IoEventType::UpstreamRecv) {
+        event.upstream_episode = conn.upstream_episode;
+        event.pause_generation = conn.upstream_recv_pause_generation;
+    } else {
+        event.pause_generation = conn.recv_pause_generation;
+    }
+    return event;
+}
+
 inline IoEvent make_ev_more(u32 conn_id, IoEventType type, i32 result, u8 more) {
     return {conn_id, result, 0, 0, type, more};
 }
@@ -668,6 +755,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
     struct CaptureRing* capture_ring = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
     ShardMetrics* metrics = nullptr;
 
     u8 recv_storage[kMaxConns][kBufSize];
@@ -711,7 +799,8 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
+        ReceiveSliceFixture::slot(c.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -733,6 +822,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         access_log = nullptr;
         live_access_log = nullptr;
         capture_ring = nullptr;
+        capture_region_.destroy();
         metrics = nullptr;
         config_ptr = nullptr;
         control = nullptr;
@@ -760,7 +850,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
-        conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
+        bind_test_receive_buffer(conns[id], recv_storage[id], kBufSize);
         conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice =
@@ -779,15 +869,15 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             if (!exhausted) free_stack[free_top++] = cid;
         } else {
             // Defer until CQEs drain pending_ops to 0.
-            const SliceSlot rs = c.recv_slice;
+            const SliceSlot rs = ReceiveSliceFixture::slot(c.recv_slice);
             const SliceSlot ss = c.send_slice;
-            const SliceSlot us = c.upstream_recv_slice;
+            const SliceSlot us = ReceiveSliceFixture::slot(c.upstream_recv_slice);
             u32 ops = c.pending_ops;
             c.reset();
-            conns[cid].recv_slice = rs;
+            ReceiveSliceFixture::slot(conns[cid].recv_slice) = rs;
             conns[cid].recv_slice_capacity = !rs.empty() ? kBufSize : 0;
             conns[cid].send_slice = ss;
-            conns[cid].upstream_recv_slice = us;
+            ReceiveSliceFixture::slot(conns[cid].upstream_recv_slice) = us;
             conns[cid].pending_ops = ops;
             pending_free[pending_free_count++] = cid;
         }
@@ -1055,6 +1145,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     AccessLogRing* access_log = nullptr;
     SourceLiveAccessLogProducer* live_access_log = nullptr;
     struct CaptureRing* capture_ring = nullptr;
+    MappedArray<CaptureSlice> capture_region_;
     ShardMetrics* metrics = nullptr;
 
     u8 recv_storage[kMaxConns][kBufSize];
@@ -1086,7 +1177,8 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         if (c.upstream_recv_slice) return true;
         u32 id = c.id;
         if (id >= kMaxConns) return false;
-        c.upstream_recv_slice = SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
+        ReceiveSliceFixture::slot(c.upstream_recv_slice) =
+            SliceSlot::from_raw(upstream_recv_storage[id], kBufSize);
         c.upstream_recv_buf.bind(upstream_recv_storage[id], kBufSize);
         return true;
     }
@@ -1127,7 +1219,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
         conns[id].id = id;
-        conns[id].bind_request_receive_buffer(recv_storage[id], kBufSize);
+        bind_test_receive_buffer(conns[id], recv_storage[id], kBufSize);
         conns[id].send_slice = SliceSlot::from_raw(send_storage[id], kBufSize);
         conns[id].send_buf.bind(send_storage[id], kBufSize);
         conns[id].response_header_slice =
@@ -1302,20 +1394,6 @@ using RealLoop = KqueueEventLoop;
 #else
 using RealLoop = EpollEventLoop;
 #endif
-
-inline RealLoop* create_real_loop() {
-    void* p =
-        mmap(nullptr, sizeof(RealLoop), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return nullptr;
-    return new (p) RealLoop();
-}
-
-inline void destroy_real_loop(RealLoop* l) {
-    if (l) {
-        l->~RealLoop();
-        munmap(l, sizeof(RealLoop));
-    }
-}
 
 inline u16 get_port(i32 fd) {
     struct sockaddr_in a;
@@ -1494,27 +1572,27 @@ struct LoopThread {
 };
 
 struct TestServer {
-    RealLoop* loop = nullptr;
+    MappedUnique<RealLoop> loop;
     i32 listen_fd = -1;
     u16 port = 0;
     LoopThread lt{};
 
     bool setup(i32 iters) {
-        loop = create_real_loop();
+        loop = make_mapped<RealLoop>();
         if (!loop) return false;
         auto lfd_result = create_listen_socket(0);
         if (!lfd_result) {
-            destroy_real_loop(loop);
+            loop.reset();
             return false;
         }
         listen_fd = lfd_result.value();
         port = get_port(listen_fd);
         if (!loop->init(0, listen_fd)) {
             close(listen_fd);
-            destroy_real_loop(loop);
+            loop.reset();
             return false;
         }
-        lt.loop = loop;
+        lt.loop = loop.get();
         lt.thread = {};
         lt.max_iters = iters;
         lt.start();
@@ -1524,7 +1602,7 @@ struct TestServer {
         lt.stop();
         loop->shutdown();
         close(listen_fd);
-        destroy_real_loop(loop);
+        loop.reset();
     }
 };
 

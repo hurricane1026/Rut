@@ -6,10 +6,14 @@
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
+#include "rut/runtime/io_event.h"
 
 namespace rut {
 
 struct FlightLedger;
+namespace sim {
+struct FlightSnapshot;
+}
 
 // Complete snapshot of kernel-owned operations and reuse barriers that must be
 // drained before a closed connection slot's kernel-referenced slices may be
@@ -22,6 +26,12 @@ struct FlightLedger;
 struct FlightQuiescenceInput {
     i64 pending_ops = 0;
     bool batch_reuse_pinned = false;
+    bool recv_pause_cancel_pending = false;
+    bool recv_target_owned = false;
+    bool recv_close_cancel_owned = false;
+    bool handler_timer_owned = false;
+    bool upstream_flight_owned = false;
+    bool send_slice_borrowed = false;
     bool upstream_retirement_active = false;
     bool upstream_retirement_has_owned = false;
     bool upstream_close_has_owned = false;
@@ -32,7 +42,9 @@ struct FlightQuiescenceInput {
     bool flight_accounting_quarantined = false;
 
     [[nodiscard]] constexpr bool is_quiescent() const {
-        return pending_ops == 0 && !batch_reuse_pinned && !upstream_retirement_active &&
+        return pending_ops == 0 && !batch_reuse_pinned && !recv_pause_cancel_pending &&
+               !recv_target_owned && !recv_close_cancel_owned && !handler_timer_owned &&
+               !upstream_flight_owned && !send_slice_borrowed && !upstream_retirement_active &&
                !upstream_retirement_has_owned && !upstream_close_has_owned &&
                !chain_direct_recv_active && !relay_has_owned && response_read_timer_neutral &&
                !deadline_send_close_has_owned && !flight_accounting_quarantined;
@@ -414,7 +426,306 @@ public:
     }
 };
 
+// Every claimed completion must reach the ledger exactly once. Invalid
+// claims follow the same path so the ledger can quarantine the connection.
+class RUT_CONSUMABLE(unconsumed) CompletionProof {
+    friend class CompletionDispatch;
+    friend struct FlightLedger;
+    static constexpr i64 kConsumed = -2;
+    enum class Owner : u8 {
+        Invalid,
+        Send,
+        SendCancel,
+        UpstreamPause,
+        RelayRead,
+        RelayWrite,
+        RecvTarget,
+        RecvPause,
+        RecvClose,
+        TimerTarget,
+        TimerClose,
+        Connect,
+        UpstreamSend,
+        UpstreamRecv
+    };
+    struct Identity {
+        i64 slot = -1;
+        IoRecvGeneration generation = 0;
+        Owner owner = Owner::Invalid;
+        u8 aux = 0;
+        IoUpstreamEpisode episode = 0;
+
+        [[nodiscard]] bool matches_upstream(const UpstreamFlight& flight,
+                                            IoUpstreamEpisode current) const {
+            // Untagged backends never allocate a sequence.
+            if (generation == 0) return flight.generation() == 0;
+            return episode == current && flight.owns(generation, aux);
+        }
+
+        template <typename Conn>
+        [[nodiscard]] bool owned_by(const Conn& conn) const {
+            if (slot < 0 || slot != range_int{conn.id}.value() || conn.pending_ops == 0)
+                return false;
+            switch (owner) {
+                case Owner::Connect:
+                    return matches_upstream(conn.connect_flight, conn.connect_flight_episode);
+                case Owner::UpstreamRecv:
+                    return matches_upstream(conn.recv_flight, conn.recv_flight_episode);
+                case Owner::UpstreamSend:
+                    return matches_upstream(conn.send_flight, conn.send_flight_episode);
+                case Owner::TimerTarget:
+                case Owner::TimerClose:
+                    return conn.yield_timer_owners.owns(
+                        conn.yield_timer_gen, generation, owner == Owner::TimerClose);
+                case Owner::RecvTarget:
+                    return generation == conn.recv_generation &&
+                           (generation == 0 || conn.recv_armed);
+                case Owner::RecvPause:
+                    return generation == conn.recv_pause_generation &&
+                           conn.recv_pause_cancel_pending;
+                case Owner::RecvClose:
+                    return generation == conn.recv_generation && conn.recv_close_cancel_owned;
+                case Owner::Send:
+                case Owner::SendCancel:
+                    if (owner == Owner::SendCancel)
+                        return !aux &&
+                               generation == conn.response_read_deadline_send_close_generation &&
+                               conn.response_read_deadline_send_close_cancel_owned;
+                    if (generation != 0 &&
+                        generation == conn.response_read_deadline_send_close_generation)
+                        return !aux && conn.response_read_deadline_send_close_target_owned;
+                    if (!conn.send_armed) return false;
+                    // The logical TLS send may have advanced the shared allocator.
+                    // Even malformed terminal metadata drains the matching raw target.
+                    if (conn.tls_out_inflight)
+                        return generation != 0 && generation == conn.tls_out_inflight_generation;
+                    return !aux && generation == conn.response_read_deadline_send_generation;
+                case Owner::UpstreamPause:
+                    if (generation != conn.upstream_recv_pause_generation) return false;
+                    if (episode == conn.upstream_close_episode)
+                        return conn.upstream_close_pause_cancel_owned;
+                    return episode == conn.upstream_episode &&
+                           conn.upstream_recv_pause_cancel_pending;
+                case Owner::RelayRead:
+                case Owner::RelayWrite: {
+                    const auto& relay = conn.relay_owner;
+                    using Phase = decltype(relay.phase);
+                    if (episode != relay.upstream_episode) return false;
+                    if (owner == Owner::RelayRead)
+                        return relay.phase == Phase::Reading &&
+                               (aux ? relay.read_cancel_owned : relay.read_armed);
+                    return relay.phase == Phase::Writing &&
+                           (aux ? relay.write_cancel_owned : relay.write_armed);
+                }
+                case Owner::Invalid:
+                    return false;
+            }
+            return false;
+        }
+    };
+    Identity identity;
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    explicit CompletionProof(Identity value) : identity(value) {}
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    [[nodiscard]] Identity consume() {
+        if (identity.slot == kConsumed) RUT_TRAP("completion already consumed");
+        const auto value = identity;
+        identity.slot = kConsumed;
+        return value;
+    }
+
+public:
+    CompletionProof(const CompletionProof&) = delete;
+    [[nodiscard]] CompletionProof& operator=(const CompletionProof&) = delete;
+    RUT_CALLABLE_WHEN(consumed)
+    ~CompletionProof() {
+        if (identity.slot != kConsumed) RUT_TRAP("completion dropped");
+    }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] CompletionProof transfer() { return CompletionProof{consume()}; }
+};
+
+// Share one source across all handlers for this event. Stale or unowned
+// events can leave without a claim. Handlers still validate operation tokens.
+class CompletionDispatch {
+    friend struct IoUringEventLoop;
+    template <typename Backend>
+    friend struct EventLoop;
+    friend class CompletionDispatchFixture;
+
+    CompletionProof::Identity identity;
+
+    explicit CompletionDispatch(const IoEvent& ev) {
+        if (ev.more ||
+            ev.upstream_recv_ticket !=
+                (ev.type == IoEventType::UpstreamRecv && ev.upstream_generation != 0) ||
+            ev.upstream_send_ticket !=
+                (ev.type == IoEventType::UpstreamSend && ev.upstream_generation != 0) ||
+            (ev.upstream_generation != 0 && ev.type != IoEventType::UpstreamConnect &&
+             ev.type != IoEventType::UpstreamSend && ev.type != IoEventType::UpstreamRecv))
+            return;
+        if (ev.type == IoEventType::Recv) {
+            if (ev.aux == 0) {
+                if (ev.pause_generation != 0) return;
+                identity.owner = CompletionProof::Owner::RecvTarget;
+                identity.generation = ev.non_upstream_generation;
+            } else if (ev.aux == kPauseCancelAux) {
+                if (ev.non_upstream_generation != 0) return;
+                identity.owner = CompletionProof::Owner::RecvPause;
+                identity.generation = ev.pause_generation;
+            } else if (ev.aux == kDownstreamCloseCancelAux) {
+                if (ev.pause_generation != 0 || ev.has_buf) return;
+                identity.owner = CompletionProof::Owner::RecvClose;
+                identity.generation = ev.non_upstream_generation;
+            } else {
+                return;
+            }
+        } else if (ev.type == IoEventType::UpstreamRecv && ev.aux != kPauseCancelAux) {
+            if (ev.has_buf) return;
+            identity.owner = CompletionProof::Owner::UpstreamRecv;
+            identity.generation = ev.upstream_generation;
+            identity.episode = ev.upstream_episode;
+            identity.aux = ev.aux;
+        } else if (ev.type == IoEventType::UpstreamConnect ||
+                   ev.type == IoEventType::UpstreamSend) {
+            if (ev.has_buf) return;
+            identity.owner = ev.type == IoEventType::UpstreamConnect
+                                 ? CompletionProof::Owner::Connect
+                                 : CompletionProof::Owner::UpstreamSend;
+            identity.generation = ev.upstream_generation;
+            identity.episode = ev.upstream_episode;
+            identity.aux = ev.aux;
+        } else if (ev.type == IoEventType::HandlerTimer) {
+            if (ev.has_buf || ev.result <= 0 || (ev.aux != 0 && ev.aux != kHandlerTimerCancelAux) ||
+                !range_int{ev.result}.to(&identity.generation))
+                return;
+            identity.owner = ev.aux == 0 ? CompletionProof::Owner::TimerTarget
+                                         : CompletionProof::Owner::TimerClose;
+        } else if (ev.type == IoEventType::Send) {
+            if (ev.pause_generation || ev.has_buf || ev.upstream_episode) return;
+            const bool cancel = (ev.non_upstream_generation & kNonUpstreamSendCancelBit) != 0;
+            identity.generation = ev.non_upstream_generation & kNonUpstreamSendGenerationMask;
+            identity.aux = ev.aux;
+            identity.owner =
+                cancel ? CompletionProof::Owner::SendCancel : CompletionProof::Owner::Send;
+        } else if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
+            if (!valid_upstream_episode(ev.upstream_episode) || ev.upstream_generation ||
+                ev.non_upstream_generation || ev.has_buf)
+                return;
+            identity.owner = CompletionProof::Owner::UpstreamPause;
+            identity.episode = ev.upstream_episode;
+            identity.generation = ev.pause_generation;
+        } else if (ev.type == IoEventType::RelayRead || ev.type == IoEventType::RelayWrite) {
+            if (!valid_upstream_episode(ev.upstream_episode) || ev.non_upstream_generation ||
+                ev.pause_generation || (ev.aux && ev.aux != kUpstreamRetirementCancelAux))
+                return;
+            identity.owner = ev.type == IoEventType::RelayRead ? CompletionProof::Owner::RelayRead
+                                                               : CompletionProof::Owner::RelayWrite;
+            identity.episode = ev.upstream_episode;
+            identity.aux = ev.aux;
+        } else {
+            return;
+        }
+        identity.slot = range_int{ev.conn_id}.value();
+    }
+
+public:
+    CompletionDispatch(const CompletionDispatch&) = delete;
+    [[nodiscard]] CompletionDispatch& operator=(const CompletionDispatch&) = delete;
+
+private:
+    template <typename Conn>
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] CompletionProof claim(const Conn& conn) {
+        auto value = identity;
+        identity.slot = -1;
+        // A later submission must never turn a rejected claim into a valid proof.
+        if (!value.owned_by(conn)) value.slot = -1;
+        return CompletionProof{value};
+    }
+};
+
 struct FlightLedger {
+private:
+    friend struct IoUringBackend;
+    friend struct IoUringEventLoop;
+    template <typename Backend>
+    friend struct EventLoop;
+    friend struct sim::FlightSnapshot;
+    friend struct FlightLedgerFixture;
+
+    // Successful submissions and the counts preserved across a slot reset
+    // must fit before the connection can participate in another wait.
+    template <typename Conn>
+    static constexpr void record_submission(Conn& conn, i64 count = 1) {
+        if (count < 0 || !try_add_to(&conn.pending_ops, count))
+            RUT_TRAP("invalid pending operation count");
+    }
+
+public:
+    template <typename Conn>
+    [[nodiscard]] static bool consume_completion(Conn& conn,
+                                                 RUT_CONSUME_PARAM CompletionProof&& proof) {
+        const auto id = proof.consume();
+        // Ownership can also expire after claim and before consumption.
+        if (!id.owned_by(conn)) {
+            conn.flight_accounting_quarantined = true;
+            return false;
+        }
+        if (!consume_owned_op(&conn.pending_ops, &conn.flight_accounting_quarantined)) return false;
+        using Owner = CompletionProof::Owner;
+        if (id.generation != 0) {
+            if (id.owner == Owner::UpstreamRecv) conn.recv_flight.retire(id.aux);
+            if (id.owner == Owner::UpstreamSend) {
+                conn.send_flight.retire(id.aux);
+                if (!id.aux) conn.slice_sends.upstream = {};
+            }
+            if (id.owner == Owner::Send) conn.slice_sends.downstream = {};
+            if (id.owner == Owner::Connect) conn.connect_flight.retire(id.aux);
+            if (id.owner == Owner::RecvTarget) conn.recv_armed = false;
+        }
+        if (id.owner == Owner::TimerTarget || id.owner == Owner::TimerClose)
+            conn.yield_timer_owners.retire(
+                conn.yield_timer_gen, id.generation, id.owner == Owner::TimerClose);
+        if (id.owner == Owner::SendCancel)
+            conn.response_read_deadline_send_close_cancel_owned = false;
+        if (id.owner == Owner::Send) {
+            if (id.generation != 0 &&
+                id.generation == conn.response_read_deadline_send_close_generation)
+                conn.response_read_deadline_send_close_target_owned = false;
+            else
+                conn.send_armed = false;
+        }
+        if (id.owner == Owner::UpstreamPause) {
+            if (id.episode == conn.upstream_close_episode)
+                conn.upstream_close_pause_cancel_owned = false;
+            else
+                conn.upstream_recv_pause_cancel_pending = false;
+        }
+        if (id.owner == Owner::RelayRead) {
+            if (id.aux)
+                conn.relay_owner.read_cancel_owned = false;
+            else
+                conn.relay_owner.read_armed = false;
+        }
+        if (id.owner == Owner::RelayWrite) {
+            if (id.aux)
+                conn.relay_owner.write_cancel_owned = false;
+            else
+                conn.relay_owner.write_armed = false;
+        }
+        if (id.owner == Owner::RecvPause) conn.recv_pause_cancel_pending = false;
+        if (id.owner == Owner::RecvClose) conn.recv_close_cancel_owned = false;
+        return true;
+    }
+
+private:
     // Sole minter of QuiescentProof. Returns a valid (unconsumed) proof if and
     // only if every kernel-owned operation and reuse barrier is drained and the
     // slot is not under fail-closed accounting quarantine.

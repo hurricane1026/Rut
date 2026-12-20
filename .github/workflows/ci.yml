@@ -80,7 +80,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python3 scripts/check_uaf_inventory.py --base "$BASE_SHA"
+          python3 scripts/check_uaf_inventory.py
           if [[ -n "$BASE_SHA" ]]; then
             python3 scripts/plan_ci.py --base "$BASE_SHA" --output "$GITHUB_OUTPUT"
           else
@@ -305,10 +305,15 @@ jobs:
           ccache --zero-stats
           LLVM_OPT="-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           if [ "${{ matrix.compiler }}" = "clang" ]; then
+            if [ "${{ matrix.shard }}" = "1" ]; then LLVM_OPT+=" -DRUT_ENABLE_GEOIP=ON"; fi
             CC=/usr/bin/clang-23 CXX=/usr/bin/clang++-23 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
           else
             cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
           fi
+
+      - name: Verify compile-time borrow checks
+        if: matrix.compiler == 'clang' && matrix.shard == 1
+        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^test_borrow_compile$'
 
       - name: Build
         run: |
@@ -352,6 +357,8 @@ jobs:
         run: |
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
+          python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
+            --audit-re2 re2-uaf-coverage.json
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-23
@@ -360,8 +367,7 @@ jobs:
           python3 scripts/test_uaf_allocator_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_uaf_heap_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-23
-          python3 scripts/check_uaf_inventory.py --print-args > build/uaf-args.txt
-          mapfile -t audit_args < build/uaf-args.txt
+          audit_args=()
           if ! git cat-file -e "$ARITHMETIC_PROOF_MIGRATION_BASE^{commit}"; then
             git fetch --no-tags origin "$ARITHMETIC_PROOF_MIGRATION_BASE"
           fi
@@ -435,7 +441,7 @@ jobs:
             --uaf-heap-inventory uaf-heap-calls.jsonl \
             --strict-uaf-heap \
             --uaf-cfg-inventory uaf-cfg-findings.jsonl \
-            --strict-uaf-cfg \
+            --strict-uaf-cfg --uaf-coverage uaf-coverage.json --llvm-config llvm-config-23 \
             --strict-signed-buffer-function rut::materialize_general_target_transform \
             --strict-signed-buffer-function rut::materialize_request_target_transform \
             --strict-signed-buffer-function rut::build_redirect_response \
@@ -556,6 +562,8 @@ jobs:
             uaf-allocator-calls.jsonl
             uaf-heap-calls.jsonl
             uaf-cfg-findings.jsonl
+            uaf-coverage.json
+            re2-uaf-coverage.json
             unsigned-32-parameter-coverage.json
             unsigned-32-parameter-identities.json
             nodiscard.txt

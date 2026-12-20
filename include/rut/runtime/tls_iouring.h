@@ -340,7 +340,11 @@ void tls_on_out_drain(void* lp, Connection& c, IoEvent ev) {
         loop->close_conn(c);
         return;
     }
-    loop->backend.send_state[c.id] = {};
+    using Backend = decltype(loop->backend);
+    if constexpr (requires { typename Backend::SendAccess; })
+        Backend::SendAccess::clear_send(loop->backend.send_state, c.id);
+    else
+        loop->backend.send_state[c.id] = {};
     Connection::visit_tls_raw_send_owner_fields(
         c, [](auto& value, const auto& reset_value) { value = reset_value; });
     c.tls_out_buf.consume(kDrainedLen);

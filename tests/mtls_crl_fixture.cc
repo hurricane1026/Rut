@@ -122,7 +122,7 @@ bool verify_leaf(rut::TlsServerContext* ctx,
     X509_STORE_CTX* verification = X509_STORE_CTX_new();
     bool ok = cert && verification &&
               X509_STORE_CTX_init(
-                  verification, SSL_CTX_get_cert_store(ctx->ssl_ctx), cert, nullptr) == 1 &&
+                  verification, SSL_CTX_get_cert_store(ctx->ssl_ctx.get()), cert, nullptr) == 1 &&
               X509_STORE_CTX_set_purpose(verification, X509_PURPOSE_SSL_CLIENT) == 1;
     if (ok) ok = (X509_verify_cert(verification) == 1) == expected;
     X509_STORE_CTX_free(verification);
@@ -159,17 +159,15 @@ int verify_contexts(const char* testdata, const char* fixtures) {
         auto created = rut::create_tls_server_context(
             certificate, key, false, certificate, item.name ? path : nullptr);
         if (created.has_value() != item.creates) {
-            if (created) rut::destroy_tls_server_context(created.value());
             return 1;
         }
         if (!created) continue;
-        auto* ctx = created.value();
-        const bool kOk = SSL_CTX_get_session_cache_mode(ctx->ssl_ctx) == SSL_SESS_CACHE_OFF &&
-                         SSL_CTX_get_num_tickets(ctx->ssl_ctx) == 0 &&
-                         (SSL_CTX_get_options(ctx->ssl_ctx) & SSL_OP_NO_TICKET) != 0 &&
+        auto* ctx = created.value().get();
+        const bool kOk = SSL_CTX_get_session_cache_mode(ctx->ssl_ctx.get()) == SSL_SESS_CACHE_OFF &&
+                         SSL_CTX_get_num_tickets(ctx->ssl_ctx.get()) == 0 &&
+                         (SSL_CTX_get_options(ctx->ssl_ctx.get()) & SSL_OP_NO_TICKET) != 0 &&
                          verify_leaf(ctx, fixtures, "first.pem", item.first) &&
                          verify_leaf(ctx, fixtures, "second.pem", item.second);
-        rut::destroy_tls_server_context(ctx);
         if (!kOk) return 1;
     }
     struct StrictCase {
@@ -188,20 +186,16 @@ int verify_contexts(const char* testdata, const char* fixtures) {
         auto created =
             rut::create_tls_server_context(certificate, key, false, certificate, path, true);
         if (created.has_value() != item.creates) {
-            if (created) rut::destroy_tls_server_context(created.value());
             return 1;
         }
-        if (created) rut::destroy_tls_server_context(created.value());
     }
     auto missing_crl =
         rut::create_tls_server_context(certificate, key, false, certificate, nullptr, true);
     if (missing_crl) {
-        rut::destroy_tls_server_context(missing_crl.value());
         return 1;
     }
     auto unpaired = rut::create_tls_server_context(certificate, key, false, nullptr, path);
     if (unpaired) {
-        rut::destroy_tls_server_context(unpaired.value());
         return 1;
     }
     return 0;

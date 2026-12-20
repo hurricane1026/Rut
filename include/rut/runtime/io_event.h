@@ -1,12 +1,23 @@
 #pragma once
 
 #include "rut/common/byte_span.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <cerrno>
 #include <utility>
 
 namespace rut {
+
+// io_uring exposes only source identity. Readiness backends still use
+// their borrowed view directly.
+template <typename Send>
+[[nodiscard]] bool send_source_matches(const Send& send, const u8* expected) {
+    if constexpr (requires { send.src.matches(expected); })
+        return send.src.matches(expected);
+    else
+        return send.src.data() == expected;
+}
 
 // I/O event types — shared by both io_uring and epoll backends
 enum class IoEventType : u8 {
@@ -97,6 +108,78 @@ struct NonUpstreamUserData {
     IoEventType type = IoEventType::Count;
     u32 generation = 0;
 };
+
+using HandlerTimerGeneration =
+    decltype(NonUpstreamUserData::generation);  // RUT_32BIT: PROTOCOL timeout generation.
+inline constexpr HandlerTimerGeneration kHandlerTimerCancelBit = 0x80000000u;
+inline constexpr HandlerTimerGeneration kHandlerTimerMax = 0x7fffffffu;
+inline constexpr u8 kHandlerTimerCancelAux = 7;
+
+// Disarming a yield suppresses its callback but leaves its target CQE
+// outstanding. Bit zero denotes the latest target, older targets shift
+// left on each submission. Only the latest timer can have a close cancel.
+class HandlerTimerOwners {
+    using Bits = HandlerTimerGeneration;
+    static constexpr Bits kClose = kHandlerTimerCancelBit;
+    Bits bits = 0;
+
+    [[nodiscard]] static constexpr Bits mask(HandlerTimerGeneration latest,
+                                             HandlerTimerGeneration generation,
+                                             bool cancel) {
+        if (generation == 0 || generation > latest || latest > kHandlerTimerMax) return 0;
+        if (cancel) return generation == latest ? kClose : 0;
+        range_int<0, 31> age;
+        if (!age.try_set((range_int{latest} - range_int{generation}).value())) return 0;
+        return ModularBits{Bits{1}}.shift_left(age).bits();
+    }
+
+public:
+    [[nodiscard]] constexpr bool empty() const { return bits == 0; }
+    [[nodiscard]] constexpr bool can_submit() const {
+        return (bits & (kClose | (kClose >> HandlerTimerGeneration{1}))) == 0;
+    }
+    [[nodiscard]] constexpr bool record_target() {
+        if (!can_submit()) return false;
+        bits = ModularBits{bits}.shift_left<1>().bits() | Bits{1};
+        return true;
+    }
+    [[nodiscard]] constexpr bool record_close() {
+        if ((bits & (kClose | Bits{1})) != Bits{1}) return false;
+        bits |= kClose;
+        return true;
+    }
+    [[nodiscard]] constexpr bool owns(HandlerTimerGeneration latest,
+                                      HandlerTimerGeneration generation,
+                                      bool cancel) const {
+        return (bits & mask(latest, generation, cancel)) != 0;
+    }
+    constexpr void retire(HandlerTimerGeneration latest,
+                          HandlerTimerGeneration generation,
+                          bool cancel) {
+        bits &= ~mask(latest, generation, cancel);
+    }
+};
+
+// Only receive cancel CQEs use this layout. Their target still carries
+// its original user_data, including the upstream episode.
+using IoPauseGeneration = u32;  // RUT_32BIT: PROTOCOL high word of io_uring user_data.
+inline constexpr IoPauseGeneration kRecvPauseBit = 0x80000000u;
+inline constexpr IoPauseGeneration kRecvPauseMask = 0x7fffffffu;
+
+// The high word of a downstream receive distinguishes a target (01)
+// from a pause cancellation (1x) and close/control records (00).
+using IoRecvGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring receive target.
+inline constexpr IoRecvGeneration kRecvTargetBit = 0x40000000u;
+inline constexpr IoRecvGeneration kRecvTargetMask = 0x3fffffffu;
+// Reserve the one-byte control tags. A close cancel uses the target's
+// generation plus this bias, so it never aliases the target or a pause.
+inline constexpr IoRecvGeneration kRecvCloseBias = 0xffu;
+inline constexpr IoRecvGeneration kRecvGenerationMax =
+    (range_constant<kRecvTargetMask>() - range_constant<kRecvCloseBias>()).to<IoRecvGeneration>();
+
+[[nodiscard]] inline constexpr IoRecvGeneration recv_target_tag(IoRecvGeneration generation) {
+    return generation == 0 ? 0 : kRecvTargetBit | generation;
+}
 
 inline constexpr u32 kNonUpstreamSendCancelBit = 0x80000000u;
 inline constexpr u32 kNonUpstreamSendGenerationMask = 0x7FFFFFFFu;
@@ -204,6 +287,97 @@ inline constexpr u8 kDownstreamCloseCancelAux = 5;
 // contract remains one event per fully drained buffer.
 inline constexpr u8 kEpollSendProgressAux = 6;
 
+// io_uring upstream requests use a persistent per-slot sequence. The top
+// bit distinguishes the tagged wire format from ordinary episode tokens.
+using UpstreamGeneration = u32;  // RUT_32BIT: PROTOCOL io_uring upstream user_data high word.
+class UpstreamFlight {
+    static constexpr UpstreamGeneration kTarget = 0x80000000u;
+    static constexpr UpstreamGeneration kClose = 0x40000000u;
+    static constexpr UpstreamGeneration kRetire = 0x20000000u;
+    UpstreamGeneration state = 0;
+    friend struct FlightLedger;
+    friend struct IoUringBackend;
+    // Partial writes and empty-ring retries replace a target without changing pending_ops.
+    [[nodiscard]] constexpr bool advance_target(UpstreamGeneration current) {
+        if (current != generation()) return false;
+        const auto next = replacement();
+        if (!next) return false;
+        state = kTarget | next;
+        return true;
+    }
+    [[nodiscard]] constexpr UpstreamGeneration replacement() const {
+        auto current = generation();
+        UpstreamGeneration next = 0;
+        if (state != (current | kTarget) || !allocate_io_generation(current, next, kMax)) return 0;
+        return next;
+    }
+    constexpr void retire(u8 aux) { state &= ~owner(aux); }
+
+    [[nodiscard]] static constexpr UpstreamGeneration owner(u8 aux) {
+        if (aux == 0) return kTarget;
+        if (aux == kUpstreamCloseCancelAux) return kClose;
+        if (aux == kUpstreamRetirementCancelAux) return kRetire;
+        return 0;
+    }
+
+    friend struct FlightLedgerFixture;
+    [[nodiscard]] constexpr bool record(UpstreamGeneration sequence, u8 aux) {
+        if (sequence == 0 || !owner(aux)) return false;
+        if (aux == 0) {
+            if (sequence != next()) return false;
+            state = sequence | kTarget;
+        } else {
+            if (state != (sequence | kTarget)) return false;
+            state |= owner(aux);
+        }
+        return true;
+    }
+
+public:
+    static constexpr UpstreamGeneration kMax = 0x1fffffffu;
+    [[nodiscard]] constexpr UpstreamGeneration generation() const { return state & kMax; }
+    [[nodiscard]] constexpr bool pending() const { return (state & ~kMax) != 0; }
+    [[nodiscard]] constexpr UpstreamGeneration next() const {
+        auto sequence = generation();
+        UpstreamGeneration result = 0;
+        if (pending() || !allocate_io_generation(sequence, result, kMax)) return 0;
+        return result;
+    }
+    [[nodiscard]] constexpr bool owns(UpstreamGeneration sequence, u8 aux) const {
+        return sequence == generation() && (state & owner(aux)) != 0;
+    }
+    [[nodiscard]] static constexpr UpstreamGeneration tag(UpstreamGeneration sequence, u8 aux) {
+        return sequence | kTarget | owner(aux);
+    }
+    // Upstream receive pauses use bit 31 and legacy episodes use bits 0..23
+    // plus a small aux byte. Keep all three wire formats disjoint.
+    [[nodiscard]] static constexpr UpstreamGeneration recv_tag(UpstreamGeneration sequence,
+                                                               u8 aux) {
+        return sequence | (aux == 0                         ? kRetire
+                           : aux == kUpstreamCloseCancelAux ? kClose
+                                                            : kClose | kRetire);
+    }
+    [[nodiscard]] static constexpr bool recv_tagged(UpstreamGeneration word) {
+        return !(word & kTarget) && (word & (kClose | kRetire));
+    }
+    [[nodiscard]] static constexpr u8 recv_role(UpstreamGeneration word) {
+        if (!(word & kClose)) return 0;
+        return word & kRetire ? kUpstreamRetirementCancelAux : kUpstreamCloseCancelAux;
+    }
+    [[nodiscard]] static constexpr bool tagged(UpstreamGeneration word) {
+        return (word & kTarget) != 0;
+    }
+    [[nodiscard]] static constexpr bool decode(UpstreamGeneration word, u8* aux) {
+        if (!aux || !tagged(word) || !(word & kMax) ||
+            (word & (kClose | kRetire)) == (kClose | kRetire))
+            return false;
+        *aux = (word & kClose)    ? kUpstreamCloseCancelAux
+               : (word & kRetire) ? kUpstreamRetirementCancelAux
+                                  : 0;
+        return true;
+    }
+};
+
 inline constexpr u8 kUpstreamOpConnect = 1u << 0u;
 inline constexpr u8 kUpstreamOpRecv = 1u << 1u;
 inline constexpr u8 kUpstreamOpSend = 1u << 2u;
@@ -235,6 +409,10 @@ struct IoEvent {
     u32 copy_deadline_generation = 0;
     u8 copy_deadline_profile = 0;
     u8 copy_deadline_method = 0xffu;
+    // Retain the submitted direction independently of the dispatch type.
+    bool upstream_send_ticket = false;
+    bool upstream_recv_ticket = false;
+    UpstreamGeneration upstream_generation = 0;
     i64 copy_begin = 0;
     i64 copy_end = 0;
     // io_uring only: an UpstreamRecv or downstream Recv failed with -ENOBUFS
@@ -242,6 +420,7 @@ struct IoEvent {
     // consumed. A -ENOBUFS produced after a selected buffer's bytes were
     // dropped leaves this clear.
     u8 provided_ring_empty = 0;
+    IoPauseGeneration pause_generation = 0;
 };
 
 // A full positive copy must cover exactly the next interval in the buffer.
@@ -265,7 +444,9 @@ inline constexpr bool valid_response_read_timer_transport_event(const IoEvent& e
            event.more == 0 && event.aux == 0 && event.upstream_episode == 0 &&
            event.copy_witness == IoEventCopyWitness::None && event.copy_deadline_generation == 0 &&
            event.copy_deadline_profile == 0 && event.copy_deadline_method == 0xffu &&
-           event.copy_begin == 0 && event.copy_end == 0 && event.provided_ring_empty == 0;
+           event.copy_begin == 0 && event.copy_end == 0 && event.provided_ring_empty == 0 &&
+           event.pause_generation == 0 && event.upstream_generation == 0 &&
+           !event.upstream_send_ticket && !event.upstream_recv_ticket;
 }
 
 inline constexpr bool io_event_is_tagged_stale(const IoEvent& event, u32 current_episode) {

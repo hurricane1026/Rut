@@ -282,6 +282,8 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
     u64 study_yield_types[(range_int{std::to_underlying(IoEventType::Count)} + range_constant<1>())
                               .value()]{};
     IoUringBackend backend;
+
+    ~IoUringEventLoop() RUT_UNBORROWED(backend) { backend.require_detached_storage(); }
     TimerWheel timer;
     u32 shard_id = 0;
     // Set for the duration of the synthetic dispatch_event() call that
@@ -332,8 +334,6 @@ private:
     // Each initialized slot can own one retry for each of connect, send, and recv.
     using UpstreamRetirementRetryCount = range_int<0, __int128_t{3} * kMaxConnectionCapacity + 1>;
 
-    static void record_submitted_op(Connection& c) { c.record_submitted_op(); }
-
     std::atomic<bool> running_;
     std::atomic<bool> draining_;
     std::atomic<u64> drain_start_;
@@ -354,15 +354,16 @@ private:
             c.on_send != &on_validated_preconnect_failure_sent<IoUringEventLoop> ||
             c.resp_status != kStatusBadGateway || c.resp_body_mode != BodyMode::None ||
             c.resp_body_remaining != 0 || c.upstream_fd >= 0 || !c.upstream_abandoned ||
-            c.send_armed || backend.send_state[c.id].remaining != 0 ||
+            c.send_armed || backend.send_state.progress(c.id).remaining != 0 ||
             !c.response_read_deadline_owner_is_neutral() ||
             !c.http1_prebuilt_response_proof_is_neutral() ||
             !c.tls_single_shot_send_owner_is_neutral() || !c.tls_raw_send_owner_is_neutral() ||
             c.tls_in_buf.len() != 0 || c.tls_out_buf.len() != 0 || c.tls_proxy_stream ||
             c.upstream_send_len != 0 || c.upstream_send_armed || c.on_upstream_send != nullptr ||
-            backend.upstream_send_state[c.id].remaining != 0 || c.retry_req_send_len != 0 ||
-            c.pipeline_stash_len != 0 || c.response_mutations_snapshotted ||
-            c.upstream_request_incomplete || backend.failure_code() != 0)
+            backend.upstream_send_state.progress(c.id).remaining != 0 ||
+            c.retry_req_send_len != 0 || c.pipeline_stash_len != 0 ||
+            c.response_mutations_snapshotted || c.upstream_request_incomplete ||
+            backend.failure_code() != 0)
             return false;
 
         // SSL_write consumes the staged plaintext before the ciphertext SQE
@@ -378,21 +379,22 @@ private:
             src == c.response_header_buf.data() && len == c.response_header_buf.len() && len != 0;
         if (c.id >= connection_capacity || c.fd < 0 || src == nullptr || len == 0 || c.tls_active ||
             !staged_in_response_header_buf || c.send_armed ||
-            backend.send_state[c.id].remaining != 0 ||
+            backend.send_state.progress(c.id).remaining != 0 ||
             !c.response_read_deadline_owner_is_neutral() || c.upstream_send_armed ||
             c.on_upstream_send != nullptr || c.upstream_send_len != 0 ||
-            backend.upstream_send_state[c.id].remaining != 0 || c.retry_req_send_len != 0 ||
-            c.pipeline_stash_len != 0 || c.response_mutations_snapshotted ||
-            c.upstream_request_incomplete || backend.failure_code() != 0)
+            backend.upstream_send_state.progress(c.id).remaining != 0 ||
+            c.retry_req_send_len != 0 || c.pipeline_stash_len != 0 ||
+            c.response_mutations_snapshotted || c.upstream_request_incomplete ||
+            backend.failure_code() != 0)
             return false;
 
         const u32 pending_ops_before = c.pending_ops;
-        const auto send_state_before = backend.send_state[c.id];
+        const auto send_state_before = backend.send_state.progress(c.id);
         const auto attempt_left_no_owner = [&]() {
-            const auto& send = backend.send_state[c.id];
+            const auto& send = backend.send_state.progress(c.id);
             return c.pending_ops == pending_ops_before && !c.send_armed &&
-                   send.src.data() == send_state_before.src.data() &&
-                   send.fd == send_state_before.fd && send.offset == send_state_before.offset &&
+                   send.src == send_state_before.src && send.fd == send_state_before.fd &&
+                   send.offset == send_state_before.offset &&
                    send.remaining == send_state_before.remaining &&
                    send.type == send_state_before.type &&
                    send.upstream_episode == send_state_before.upstream_episode &&
@@ -602,7 +604,12 @@ public:
     static constexpr u32 kCaptureSliceSize = 8192;
     MappedArray<CaptureSlice> capture_region_;
 
-    core::Expected<void, Error> init_slot_storage(u32 capacity) {
+private:
+    friend struct IoUringStorageFixture;
+    using SlotCount = IoUringBackend::TokenSlot;
+    [[nodiscard]] core::Expected<void, Error> init_slot_storage(SlotCount capacity)
+        RUT_UNBORROWED(backend) {
+        backend.require_detached_storage();
         if (!validate_connection_capacity(capacity))
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         if (connection_capacity != 0)
@@ -623,7 +630,7 @@ public:
             conns.destroy();
             return core::make_unexpected(p.error());
         }
-        auto b = backend.init_send_state_storage(capacity);
+        auto b = IoUringBackend::StorageAccess::init(backend, capacity);
         if (!b) {
             pending_free.destroy();
             free_stack.destroy();
@@ -635,7 +642,7 @@ public:
                                    .template to<u32>();
         auto ready_words = body_pump_ready_words.init(word_count);
         if (!ready_words) {
-            backend.destroy_send_state_storage();
+            IoUringBackend::StorageAccess::destroy(backend);
             pending_free.destroy();
             free_stack.destroy();
             conns.destroy();
@@ -644,7 +651,7 @@ public:
         auto rearm_words = recv_rearm_words.init(word_count);
         if (!rearm_words) {
             body_pump_ready_words.destroy();
-            backend.destroy_send_state_storage();
+            IoUringBackend::StorageAccess::destroy(backend);
             pending_free.destroy();
             free_stack.destroy();
             conns.destroy();
@@ -654,7 +661,7 @@ public:
         if (!gens) {
             recv_rearm_words.destroy();
             body_pump_ready_words.destroy();
-            backend.destroy_send_state_storage();
+            IoUringBackend::StorageAccess::destroy(backend);
             pending_free.destroy();
             free_stack.destroy();
             conns.destroy();
@@ -679,7 +686,8 @@ public:
         return {};
     }
 
-    void destroy_slot_storage() {
+    void destroy_slot_storage() RUT_UNBORROWED(backend) {
+        backend.require_detached_storage();
         connection_capacity = 0;
         slots_initialized = 0;
         pending_free_count = 0;
@@ -691,36 +699,13 @@ public:
         body_pump_ready_words.destroy();
         recv_rearm_words.destroy();
         recv_rearm_count = 0;
-        backend.destroy_send_state_storage();
+        IoUringBackend::StorageAccess::destroy(backend);
         pending_free.destroy();
         free_stack.destroy();
         conns.destroy();
     }
 
-    bool set_capture(CaptureRing* ring) {
-        capture_ring = ring;
-        if (!ring) return true;
-        size_t bytes;
-        if (!detail::try_capture_mapping_bytes<kCaptureSliceSize>(range_int{connection_capacity},
-                                                                  &bytes)) {
-            capture_ring = nullptr;
-            return false;
-        }
-        if (!capture_region_.initialized()) {
-            if (!capture_region_.init_lazy(connection_capacity)) {
-                capture_ring = nullptr;
-                return false;
-            }
-        }
-        for (u32 i = 0; i < slots_initialized; i++) {
-            if (conns[i].fd >= 0 && !conns[i].capture_buf)
-                conns[i].capture_buf =
-                    &capture_region_
-                         .data()[checked_connection_slot(i, connection_capacity).index()];
-        }
-        return true;
-    }
-
+public:
     ShardMetrics* metrics = nullptr;
     // Registry of every shard's metrics, for the built-in /metrics endpoint to
     // aggregate across shards. Null → endpoint disabled (the default).
@@ -735,10 +720,12 @@ public:
     ShardEpoch* epoch = nullptr;
     OpaqueJitCode** jit_code_ptr = nullptr;
 
-    core::Expected<void, Error> init(u32 id,
-                                     i32 lfd,
-                                     u32 pool_prealloc = 0,
-                                     u32 capacity = kDefaultConnectionCapacity) {
+    [[nodiscard]] core::Expected<void, Error> init(IoUringBackend::ShardId id,
+                                                   IoUringBackend::ListenerFd lfd,
+                                                   i64 pool_prealloc = 0,
+                                                   SlotCount capacity = kDefaultConnectionCapacity)
+        RUT_UNBORROWED(backend) {
+        backend.require_no_reader();
         if (connection_capacity != 0)
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         auto slots = init_slot_storage(capacity);
@@ -806,6 +793,58 @@ public:
         return {};
     }
 
+    // Keep the storage, count and destination together across one wait. Only
+    // wait_owned can populate the array. Reuse it across turns without copying.
+    class RUT_EXCLUSIVE_GUARD RUT_CONSUMABLE(consumed) CompletionBatch {
+        IoUringEventLoop& loop;
+        IoUringBackend::BatchAccess access;
+        IoEvent events[kMaxEventsPerWait];
+        IoUringBackend::EventCount count = 0;
+        bool ready = false;
+
+    public:
+        RUT_RETURN_TYPESTATE(consumed)
+        explicit CompletionBatch(IoUringEventLoop& owner RUT_LIFETIMEBOUND)
+            RUT_EXCLUSIVE_BEGIN(owner.backend)
+            : loop(owner), access(owner.backend) {}
+        CompletionBatch(const CompletionBatch&) = delete;
+        [[nodiscard]] CompletionBatch& operator=(const CompletionBatch&) = delete;
+        RUT_CALLABLE_WHEN(consumed)
+        ~CompletionBatch() RUT_EXCLUSIVE_END {
+            if (ready) RUT_TRAP("undispatched io_uring batch");
+        }
+
+        RUT_CALLABLE_WHEN(consumed)
+        RUT_SET_TYPESTATE(unconsumed)
+        [[nodiscard]] IoUringBackend::EventCount wait(bool can_block, u64 deadline_ns) {
+            if (ready) RUT_TRAP("overwriting io_uring batch");
+            count = loop.backend.wait_owned(access,
+                                            events,
+                                            kMaxEventsPerWait,
+                                            loop.conns,
+                                            loop.slots_initialized,
+                                            can_block,
+                                            deadline_ns);
+            ready = true;
+            return count;
+        }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void discard_failed() {
+            if (!ready || !loop.backend.failure_code()) RUT_TRAP("discarding live io_uring batch");
+            ready = false;
+        }
+
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed)
+        void dispatch() {
+            if (!ready || loop.backend.failure_code()) RUT_TRAP("invalid io_uring batch");
+            ready = false;
+            loop.dispatch_batch(events, count);
+        }
+    };
+
     void run() {
         ScopedTimerControl timer_scope(this->timer_control());
         ScopedCacheNotify notify_scope(this->cache_notify_dispatch, shard_id);
@@ -818,7 +857,7 @@ public:
         this->fire_due_timers();
         // Reset verdicts and arm probe deadlines from this configuration install.
         this->arm_health_on_config_change();
-        IoEvent events[kMaxEventsPerWait];
+        CompletionBatch batch(*this);
 
         while (is_running()) {
             this->drain_ready_jit_handlers();
@@ -829,14 +868,10 @@ public:
             const bool can_block = deferred_relay_read_count == 0 && !fetch_busy &&
                                    !this->has_ready_jit_handlers() &&
                                    this->prepare_background_wait();
-            const u32 kEventCount = backend.wait(events,
-                                                 kMaxEventsPerWait,
-                                                 conns,
-                                                 slots_initialized,
-                                                 can_block,
-                                                 this->next_background_deadline());
+            const auto kEventCount = batch.wait(can_block, this->next_background_deadline());
             if (can_block) this->finish_background_wait();
             if (backend.failure_code() != 0) {
+                batch.discard_failed();
                 // A zero-event wait is valid; a sticky backend error is not. Stop
                 // this shard so an io_uring_enter failure cannot become a silent
                 // request stall or an endless busy loop.
@@ -859,7 +894,7 @@ public:
                     }
                 }
             }
-            dispatch_batch(events, kEventCount);
+            batch.dispatch();
             rearm_deferred_recvs(/*force=*/false);
             retry_deferred_accepts();
             poll_command();
@@ -896,6 +931,13 @@ public:
         if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
+    [[nodiscard]] bool submit_relay_cancel(Connection& c, IoEventType type) {
+        auto submission = backend.submit_relay_cancel(c, type);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
+    }
+
     // A close-path relay cancel can fail transiently when the SQ is full.  Keep
     // the ownership bit and retry before the next wait; reclaim must never
     // infer that an armed poll is gone merely because submission was refused.
@@ -915,13 +957,10 @@ public:
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                if (backend.cancel_retiring_upstream(
-                        c.id, IoEventType::RelayRead, r.upstream_episode)) {
-                    r.read_cancel_owned = true;
+                if (submit_relay_cancel(c, IoEventType::RelayRead)) {
                     r.read_cancel_retry = false;
                     relay_cancel_retry_count =
                         remaining_retries.to<decltype(relay_cancel_retry_count)>();
-                    record_submitted_op(c);
                 }
             }
             if (r.write_cancel_retry && r.write_armed && !r.write_cancel_owned) {
@@ -934,13 +973,10 @@ public:
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                if (backend.cancel_retiring_upstream(
-                        c.id, IoEventType::RelayWrite, r.upstream_episode)) {
-                    r.write_cancel_owned = true;
+                if (submit_relay_cancel(c, IoEventType::RelayWrite)) {
                     r.write_cancel_retry = false;
                     relay_cancel_retry_count =
                         remaining_retries.to<decltype(relay_cancel_retry_count)>();
-                    record_submitted_op(c);
                 }
             }
         }
@@ -974,11 +1010,8 @@ public:
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
-        if (cap == kCaptureDisable) {
-            set_capture(nullptr);
-        } else if (cap) {
-            if (!set_capture(cap)) control->pending_capture.store(cap, std::memory_order_release);
-        }
+        if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
+            control->pending_capture.store(cap, std::memory_order_release);
     }
 
     void epoch_enter() {
@@ -1000,7 +1033,8 @@ public:
         }
     }
 
-    void shutdown() {
+    void shutdown() RUT_UNBORROWED(backend) {
+        backend.require_no_reader();
         this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
         for (u32 i = 0; i < slots_initialized; ++i) {
@@ -1117,13 +1151,6 @@ public:
         if (type == IoEventType::UpstreamRecv) return kUpstreamOpRecv;
         if (type == IoEventType::UpstreamSend) return kUpstreamOpSend;
         return 0;
-    }
-
-    static constexpr IoEventType upstream_event_for_op(u8 op) {
-        if (op == kUpstreamOpConnect) return IoEventType::UpstreamConnect;
-        if (op == kUpstreamOpRecv) return IoEventType::UpstreamRecv;
-        if (op == kUpstreamOpSend) return IoEventType::UpstreamSend;
-        return IoEventType::Count;
     }
 
     static constexpr u32 upstream_op_count(u8 mask) {
@@ -1726,10 +1753,10 @@ private:
                                         u32 request_prefix_len) const {
         const bool retiring_connect = (selected_targets & kUpstreamOpConnect) != 0;
         const bool retiring_send = (selected_targets & kUpstreamOpSend) != 0;
-        const auto& send = backend.upstream_send_state[c.id];
+        const auto& send = backend.upstream_send_state.progress(c.id);
         auto exact_send_source = [&](const u8* expected, u32 total) {
             return !retiring_send ||
-                   (expected != nullptr && send.src.data() == expected && send.offset <= total &&
+                   (expected != nullptr && send.src.matches(expected) && send.offset <= total &&
                     send.remaining == (range_int{total} - range_int{send.offset})
                                           .max(range_constant<0>())
                                           .to<decltype(send.remaining)>() &&
@@ -1906,8 +1933,8 @@ private:
             c.upstream_recv_cancel_inflight || c.upstream_recv_terminal_stale)
             return false;
 
-        const auto& downstream_send = backend.send_state[c.id];
-        const auto& upstream_send = backend.upstream_send_state[c.id];
+        const auto& downstream_send = backend.send_state.progress(c.id);
+        const auto& upstream_send = backend.upstream_send_state.progress(c.id);
         if (downstream_send.remaining != 0) return false;
 
         u8 actual_targets = 0;
@@ -1980,10 +2007,9 @@ private:
         constexpr u8 kRetirementOps[] = {kUpstreamOpConnect, kUpstreamOpSend, kUpstreamOpRecv};
         for (u8 op : kRetirementOps) {
             if ((selected_targets & op) == 0) continue;
-            if (backend.cancel_retiring_upstream(
-                    c.id, upstream_event_for_op(op), retiring_episode)) {
-                c.upstream_retirement_cancel_owned |= op;
-                record_submitted_op(c);
+            auto submission = backend.submit_retirement_cancel(c, op);
+            if (submission) {
+                submission.record(c);
             } else {
                 UpstreamRetirementRetryCount next_retry_count;
                 if (!next_retry_count.try_set(upstream_retirement_retry_count) ||
@@ -2057,11 +2083,12 @@ public:
         // Keep the header/first-body target on the dedicated provided ring.
         // Direct tail reads begin only after a later body recv's natural
         // terminal has been authenticated by whole-batch settlement.
-        return backend.add_first_response_recv(c.upstream_fd,
-                                               c.id,
-                                               c.upstream_episode,
-                                               complete_buffering,
-                                               /*one_shot=*/complete_buffering);
+        using Mode = IoUringBackend::UpstreamRecvMode;
+        auto submission = backend.submit_upstream_recv(
+            c, complete_buffering ? Mode::BufferedResponse : Mode::FirstResponse);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
     // A one-shot recv of the rest of a buffered Content-Length body
@@ -2120,13 +2147,11 @@ public:
         unsigned recv_len = 0;
         if (len == 0 || !bounded_len.to(&recv_len)) return false;
         u8* dst = c.response_body_tail.write_ptr(pool);
-        if (!backend.add_recv_upstream_direct(
-                c.upstream_fd, c.id, c.upstream_episode, dst, recv_len))
-            return false;
-        c.chain_direct_recv_owner = {
-            c.response_body_tail.tail, View::Borrowed::from(dst, len), c.upstream_episode, true};
-        c.upstream_recv_direct_armed = true;
-        c.upstream_recv_pause_rearm_pending = false;
+        auto submission = backend.submit_upstream_recv(
+            c, IoUringBackend::UpstreamRecvMode::Direct, recv_len, dst);
+        if (!submission) return false;
+        submission.record(c);
+        c.chain_direct_recv_owner = {View::Borrowed::from(dst, len), c.upstream_episode, true};
         return true;
     }
 
@@ -2425,8 +2450,8 @@ public:
                    c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral() &&
                    !c.tls_out_inflight && c.tls_out_buf.len() == 0;
         }
-        const auto& send = backend.send_state[c.id];
-        return send.src.data() == c.response_header_buf.data() && send.fd == c.fd &&
+        const auto& send = backend.send_state.progress(c.id);
+        return send.src.matches(c.response_header_buf.data()) && send.fd == c.fd &&
                send.offset == c.response_header_buf.len() && send.remaining == 0 &&
                send.type == IoEventType::Send;
     }
@@ -2436,17 +2461,19 @@ public:
     // proactor accounting and dedicated callback. Once that owner is cleared,
     // every duplicate/late Send is swallowed while the two-party rendezvous is
     // still active and cannot steal the long-lived downstream recv count.
-    bool consume_prebuilt_http1_header_send_event(Connection& c, const IoEvent& ev) {
+    [[nodiscard]] bool consume_prebuilt_http1_header_send_event(Connection& c,
+                                                                const IoEvent& ev,
+                                                                CompletionDispatch& flight) {
         if (ev.type != IoEventType::Send ||
             c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None)
             return false;
         if ((c.http1_prebuilt_wait & kHttp1WaitHeaderSend) == 0) return true;
 
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const bool exact_owner = c.id < connection_capacity && c.state == ConnState::Sending &&
                                  c.send_armed && c.req_start_us != 0 && !c.epoch_held &&
                                  c.on_send == &on_prebuilt_http1_header_sent<IoUringEventLoop> &&
-                                 send.src.data() == c.response_header_buf.data() &&
+                                 send.src.matches(c.response_header_buf.data()) &&
                                  send.fd == c.fd && send.type == IoEventType::Send;
         if (!exact_owner || ev.conn_id != c.id || ev.aux != 0 || ev.more) {
             close_conn(c);
@@ -2463,20 +2490,22 @@ public:
         // HeaderSend target. Retire that one count before close; never let the
         // generic branch consume a recv or retirement owner. F_MORE above is
         // non-terminal and remains armed for close-ledger cancellation.
-        if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
+        if (!FlightLedger::consume_completion(c, flight.claim(c))) {
             c.upstream_episode = kInvalidUpstreamEventEpisode;
             c.upstream_episode_quarantined = true;
             backend.fatal_error.store(EPROTO, std::memory_order_release);
             running_.store(false, std::memory_order_release);
         } else {
             c.send_armed = false;
-            backend.send_state[c.id] = {};
+            IoUringBackend::SendAccess::clear_send(backend.send_state, c.id);
         }
         close_conn(c);
         return true;
     }
 
-    bool consume_tagged_send_close_event(Connection& c, const IoEvent& ev) {
+    [[nodiscard]] bool consume_tagged_send_close_event(Connection& c,
+                                                       const IoEvent& ev,
+                                                       CompletionDispatch& flight) {
         if (ev.type != IoEventType::Send) return false;
         const bool close_cancel = (ev.non_upstream_generation & kNonUpstreamSendCancelBit) != 0;
         const u32 event_generation = ev.non_upstream_generation & kNonUpstreamSendGenerationMask;
@@ -2485,9 +2514,7 @@ public:
             bool* owned = close_cancel ? &c.response_read_deadline_send_close_cancel_owned
                                        : &c.response_read_deadline_send_close_target_owned;
             if (*owned && !ev.more) {
-                *owned = false;
-                if (!FlightLedger::consume_owned_op(&c.pending_ops,
-                                                    &c.flight_accounting_quarantined)) {
+                if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                     c.upstream_episode = kInvalidUpstreamEventEpisode;
                     c.upstream_episode_quarantined = true;
                     backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2504,7 +2531,9 @@ public:
         return false;
     }
 
-    bool consume_tls_ciphertext_send_event(Connection& c, const IoEvent& ev) {
+    [[nodiscard]] bool consume_tls_ciphertext_send_event(Connection& c,
+                                                         const IoEvent& ev,
+                                                         CompletionDispatch& flight) {
         if (ev.type != IoEventType::Send || !c.tls_active) return false;
         // Every io_uring TLS Send is a tagged ciphertext target. With no raw
         // target there is no valid application-level CQE to account; while a
@@ -2532,7 +2561,7 @@ public:
             return true;
         }
         const bool has_target = c.send_armed && c.pending_ops > 0;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const bool raw_identity = tls_ciphertext_send_raw_state_matches(c) &&
                                   c.on_send == &tls_on_out_drain<Self> && ev.aux == 0;
         const bool successful =
@@ -2549,7 +2578,7 @@ public:
         // This authenticated, terminal raw CQE owns exactly one real kernel
         // target whether it succeeded or failed. The TLS drain must never let
         // generic dispatch decrement it a second time.
-        c.record_completed_op();
+        if (!retire_completion(c, flight.claim(c))) return true;
         c.send_armed = false;
         // These are generic terminal Send-dispatch side effects. Apply them
         // before either the TLS continuation or fail-closed error handling.
@@ -2569,7 +2598,7 @@ public:
         }
         c.clear_recv_pause_for_send();
         if (!successful) {
-            backend.send_state[c.id] = {};
+            IoUringBackend::SendAccess::clear_send(backend.send_state, c.id);
             Connection::visit_tls_raw_send_owner_fields(
                 c, [](auto& value, const auto& reset_value) { value = reset_value; });
             close_conn(c);
@@ -2679,13 +2708,21 @@ public:
         return neutral;
     }
 
-    bool consume_response_read_deadline_send_event(Connection& c, const IoEvent& ev) {
+    [[nodiscard]] bool consume_response_read_deadline_send_event(Connection& c,
+                                                                 const IoEvent& ev,
+                                                                 CompletionDispatch& flight) {
         if (ev.type != IoEventType::Send) return false;
         if (!c.response_read_deadline_send_owner_active) {
-            // A nonzero token is owned by this dedicated Send namespace.  Once
-            // tombstoned it remains consumable across retirement/request-2;
-            // generic generation-zero sends are unaffected.
-            return ev.non_upstream_generation != 0;
+            // Ordinary sends share the slot sequence with deadline and TLS
+            // targets. Only the current armed target can enter generic dispatch.
+            const auto generation = backend.send_state.progress(c.id).generation;
+            if (generation == 0)
+                return ev.non_upstream_generation != 0 ||
+                       c.response_read_deadline_send_generation != 0;
+            return !c.send_armed || c.fd < 0 || ev.non_upstream_generation != generation ||
+                   generation != c.response_read_deadline_send_generation ||
+                   ((ev.more || ev.aux != 0) &&
+                    c.http1_prebuilt_disposition == Http1RequestBufferDisposition::None);
         }
         const u32 owner = c.response_read_deadline_send_owner_generation;
         if (owner == 0 || ev.non_upstream_generation != owner) return true;
@@ -2695,7 +2732,7 @@ public:
         const bool body = c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Body;
         const bool combined =
             c.response_read_deadline_send_kind == ResponseReadDeadlineSendKind::Combined;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const bool exact_shape =
             c.id < connection_capacity && c.fd >= 0 && c.send_armed && c.pending_ops > 0 &&
             !ev.more && ev.aux == 0 && ev.result > 0 &&
@@ -2723,7 +2760,7 @@ public:
                   ResponseReadDeadlinePostCommitPhase::CombinedSend &&
               c.on_send == &on_complete_response_sent<Self> &&
               response_read_deadline_combined_send_frame_is_stable(c))) &&
-            send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
+            send.src.matches(c.response_read_deadline_send_src.data()) && send.fd == c.fd &&
             send.type == IoEventType::Send && send.generation == owner &&
             send.offset == c.response_read_deadline_send_len && send.remaining == 0;
         if (exact_shape) {
@@ -2745,10 +2782,10 @@ public:
         // Only a matching terminal record may retire this Send target's one
         // pending count.  Forged generations and duplicates above consume no
         // accounting; F_MORE leaves the live target for close cancellation.
-        if (c.send_armed && c.pending_ops > 0) {
-            c.record_completed_op();
+        if (c.send_armed) {
+            if (!retire_completion(c, flight.claim(c))) return true;
             c.send_armed = false;
-            backend.send_state[c.id] = {};
+            IoUringBackend::SendAccess::clear_send(backend.send_state, c.id);
         }
         c.response_read_deadline_send_owner_active = false;
         c.response_read_deadline_send_tombstone_generation = owner;
@@ -2806,7 +2843,7 @@ public:
                    c.tls_raw_send_owner_is_neutral() && c.tls_single_shot_send_owner_is_neutral() &&
                    c.tls_out_buf.len() == 0;
         }
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         return !c.response_read_deadline_send_owner_active &&
                c.response_read_deadline_send_owner_generation != 0 &&
                c.response_read_deadline_send_tombstone_generation ==
@@ -2818,7 +2855,7 @@ public:
                range_int{ev.result}.value() ==
                    range_int{c.response_read_deadline_send_len}.value() &&
                !c.send_armed && c.on_send == expected_callback &&
-               send.src.data() == c.response_read_deadline_send_src.data() && send.fd == c.fd &&
+               send.src.matches(c.response_read_deadline_send_src.data()) && send.fd == c.fd &&
                send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                send.offset == c.response_read_deadline_send_len && send.remaining == 0;
@@ -2906,12 +2943,10 @@ public:
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                if (!backend.cancel_retiring_upstream(
-                        c.id, upstream_event_for_op(op), c.upstream_retiring_episode))
-                    continue;
+                auto submission = backend.submit_retirement_cancel(c, op);
+                if (!submission) continue;
+                submission.record(c);
                 c.upstream_retirement_cancel_retry &= (~ModularBits{op}).bits();
-                c.upstream_retirement_cancel_owned |= op;
-                record_submitted_op(c);
                 upstream_retirement_retry_count =
                     remaining_retries.to<decltype(upstream_retirement_retry_count)>();
             }
@@ -2921,7 +2956,9 @@ public:
     // Route strict-retirement CQEs before generic stale accounting. Returning
     // true means the event was consumed without entering callbacks, timer
     // refresh, armed-flag changes, send state, or current request buffers.
-    bool consume_strict_upstream_retirement_event(Connection& c, const IoEvent& ev) {
+    [[nodiscard]] bool consume_strict_upstream_retirement_event(Connection& c,
+                                                                const IoEvent& ev,
+                                                                CompletionDispatch& flight) {
         if (!io_event_is_upstream(ev.type)) return false;
 
         const u8 retirement_op = upstream_op_for_event(ev.type);
@@ -2942,7 +2979,7 @@ public:
             // Ownership is counted when the target was armed or after the
             // cancel SQE was queued. A zero aggregate here is corrupt state;
             // fail the shard explicitly without inventing a decrement.
-            if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
+            if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -2951,7 +2988,7 @@ public:
             }
             *owned &= (~ModularBits{retirement_op}).bits();
             if (ev.aux == 0 && retirement_op == kUpstreamOpSend)
-                backend.upstream_send_state[c.id] = {};
+                IoUringBackend::SendAccess::clear_send(backend.upstream_send_state, c.id);
             if (ev.aux == 0 && (c.upstream_retirement_cancel_retry & retirement_op) != 0) {
                 // The target reached its terminal CQE before an initially-full
                 // SQ could accept the cancel. No kernel recv remains to cancel,
@@ -3020,10 +3057,9 @@ public:
                 if (owned && !ev.more) c.upstream_close_cancel_owned &= (~ModularBits{op}).bits();
             } else if (ev.aux == kPauseCancelAux && op == kUpstreamOpRecv) {
                 owned = c.upstream_close_pause_cancel_owned;
-                if (owned && !ev.more) c.upstream_close_pause_cancel_owned = false;
             }
             if (!owned || ev.more) return true;
-            if (!FlightLedger::consume_owned_op(&c.pending_ops, &c.flight_accounting_quarantined)) {
+            if (!FlightLedger::consume_completion(c, flight.claim(c))) {
                 c.upstream_episode = kInvalidUpstreamEventEpisode;
                 c.upstream_episode_quarantined = true;
                 backend.fatal_error.store(EPROTO, std::memory_order_release);
@@ -3335,28 +3371,17 @@ public:
             if (!tls_engine_init_client(c.tls_engine, *client, server_name)) return false;
         } else if (!tls_engine_init(c.tls_engine, tls_server))
             return false;
-        void* in_region = mmap(
-            nullptr, kTlsInputSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (in_region == MAP_FAILED) {
+        if (!c.tls_in_slice.map_anonymous(kTlsInputSize)) {
             tls_engine_free(c.tls_engine);
             return false;
         }
-        u8* in = static_cast<u8*>(in_region);
-        // Owned ciphertext output buffer (kTlsOutBufCap, mmap like tls_in) — see
-        // docs/iouring-tls-output-buffer.md. tls_out_slice holds the mmap base
-        // for teardown; tls_out_buf is the Buffer view used for staging+draining.
-        void* out_region = mmap(
-            nullptr, kTlsOutBufCap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (out_region == MAP_FAILED) {
-            munmap(in, kTlsInputSize);
+        if (!c.tls_out_slice.map_anonymous(kTlsOutBufCap)) {
+            c.tls_in_slice.unmap();
             tls_engine_free(c.tls_engine);
             return false;
         }
-        u8* out = static_cast<u8*>(out_region);
-        c.tls_in_slice = SliceSlot::from_raw(in, kTlsInputSize);
-        c.tls_in_buf.bind(in, kTlsInputSize);
-        c.tls_out_slice = SliceSlot::from_raw(out, kTlsOutBufCap);
-        c.tls_out_buf.bind(out, kTlsOutBufCap);
+        c.tls_in_buf.bind(c.tls_in_slice.data(), c.tls_in_slice.capacity());
+        c.tls_out_buf.bind(c.tls_out_slice.data(), c.tls_out_slice.capacity());
         c.tls_active = true;
         c.tls_handshake_complete = false;
         c.tls_pending_on_recv = &on_header_received<Self>;
@@ -3374,9 +3399,7 @@ public:
         if (!region) return false;
         const auto n = c.tls_in_buf.len();
         __builtin_memcpy(region.data(), c.tls_in_buf.data(), n);
-        munmap(c.tls_in_slice.data(),
-               range_int{c.tls_in_buf.capacity()}.max(range_constant<0>()).to_u64());
-        c.tls_in_slice = {};
+        c.tls_in_slice.unmap();
         c.tls_in_slice.store_into_empty(region.transfer());
         c.tls_in_buf.bind(c.tls_in_slice.data(), SlicePool::kBulkSliceSize);
         c.tls_in_buf.commit(n);
@@ -3385,20 +3408,13 @@ public:
 
     void free_tls_in_buf(ConnectionBase& c) {
         if (c.tls_in_slice.empty()) return;
-        if (pool.is_bulk(c.tls_in_slice.data())) {
-            c.tls_in_slice.release(pool);
-        } else {
-            munmap(c.tls_in_slice.data(),
-                   range_int{c.tls_in_buf.capacity()}.max(range_constant<0>()).to_u64());
-            c.tls_in_slice = {};
-        }
+        c.tls_in_slice.release(pool);
         c.tls_in_buf.bind(nullptr, 0);
     }
 
     void free_tls_out_buf(ConnectionBase& c) {
         if (c.tls_out_slice.empty()) return;  // tls_out_slice is the mmap base (see tls_setup)
-        munmap(c.tls_out_slice.data(), kTlsOutBufCap);
-        c.tls_out_slice = {};
+        c.tls_out_slice.unmap();
         c.tls_out_buf.bind(nullptr, 0);
     }
 
@@ -3421,6 +3437,7 @@ public:
             (position + range_constant<1>()).to<decltype(response_read_batch_pin_count)>();
     }
 
+private:
     void release_deferred_epoch(Connection& c) {
         if (c.epoch_leave_deferred) {
             epoch_leave();
@@ -3428,11 +3445,28 @@ public:
         }
     }
 
-    [[nodiscard]] static FlightQuiescenceInput quiescence_input_for(const Connection& c,
-                                                                    bool batch_reuse_pinned) {
+    [[nodiscard]] bool retire_completion(Connection& conn,
+                                         RUT_CONSUME_PARAM CompletionProof&& proof) {
+        if (FlightLedger::consume_completion(conn, proof.transfer())) return true;
+        backend.fatal_error.store(EPROTO, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        return false;
+    }
+
+    // Build the snapshot from the same live slot that the proof identifies.
+    [[nodiscard]] QuiescentProof prove_slot_quiescent(ConnectionSlotIndex slot) const {
+        const auto cid = slot.template to<decltype(Connection::id)>();
+        const Connection& c = conns[cid];
         FlightQuiescenceInput input{};
         input.pending_ops = range_int{c.pending_ops}.value();
-        input.batch_reuse_pinned = batch_reuse_pinned;
+        input.batch_reuse_pinned = response_read_batch_reuse_pinned(cid);
+        input.recv_pause_cancel_pending = c.recv_pause_cancel_pending;
+        input.recv_close_cancel_owned = c.recv_close_cancel_owned;
+        input.handler_timer_owned = !c.yield_timer_owners.empty();
+        input.upstream_flight_owned =
+            c.connect_flight.pending() || c.send_flight.pending() || c.recv_flight.pending();
+        input.send_slice_borrowed = c.slice_sends.pending();
+        input.recv_target_owned = c.recv_generation != 0 && c.recv_armed;
         input.upstream_retirement_active = c.upstream_retirement_active;
         input.upstream_retirement_has_owned = c.upstream_retirement_target_owned != 0 ||
                                               c.upstream_retirement_cancel_owned != 0 ||
@@ -3450,18 +3484,16 @@ public:
         input.deadline_send_close_has_owned = c.response_read_deadline_send_close_target_owned ||
                                               c.response_read_deadline_send_close_cancel_owned;
         input.flight_accounting_quarantined = c.flight_accounting_quarantined;
-        return input;
+        return FlightLedger::try_prove_quiescent(slot.value(), input);
     }
 
-    // Single reclamation sink for io_uring connection slots: kernel-referenced
-    // slices and free_stack slot reuse are reachable ONLY by presenting a
-    // compile-time unforgeable QuiescentProof minted by FlightLedger.
-    void finalize_quiescent_slot(Connection& c,
-                                 bool gen_exhausted,
+    // Only the proof selects both the buffers to release and the slot to recycle.
+    void finalize_quiescent_slot(bool gen_exhausted,
                                  bool reset_slot,
-                                 ConnectionSlotIndex slot,
                                  RUT_CONSUME_PARAM QuiescentProof&& proof) {
         const i64 proven_slot = proof.consume();
+        const auto slot = checked_connection_slot(proven_slot, slots_initialized);
+        Connection& c = conns[slot.template to<decltype(Connection::id)>()];
         if (proven_slot != range_int{c.id}.value())
             RUT_TRAP("IoUringEventLoop::finalize_quiescent_slot proof/slot mismatch");
         if (c.is_health_probe || c.health_probe_guard_inherited) release_health_probe_guard(c);
@@ -3491,12 +3523,12 @@ public:
                                               range_int{c.handler_gen});
     }
 
+public:
     void reclaim_slot(u32 cid) {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (cid >= slots_initialized) return;
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(
-            range_int{cid}.value(),
-            quiescence_input_for(conns[cid], response_read_batch_reuse_pinned(cid)));
+        QuiescentProof proof =
+            prove_slot_quiescent(checked_connection_slot(cid, slots_initialized));
         if (!proof) return;
         bool was_pending = false;
         ConnectionSlotIndex pending_slot;
@@ -3520,8 +3552,7 @@ public:
             proof.dismiss();
             return;
         }
-        finalize_quiescent_slot(
-            conns[cid], conn_generations.exhausted(cid), false, pending_slot, proof.transfer());
+        finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
     }
 
     void reclaim_pending() {
@@ -3534,12 +3565,9 @@ public:
         do {
             const auto slot = pending_free.data()[position.index()];
             const auto cid = slot.template to<decltype(Connection::id)>();
-            QuiescentProof proof = FlightLedger::try_prove_quiescent(
-                range_int{cid}.value(),
-                quiescence_input_for(conns[cid], response_read_batch_reuse_pinned(cid)));
+            QuiescentProof proof = prove_slot_quiescent(slot);
             if (proof) {
-                finalize_quiescent_slot(
-                    conns[cid], conn_generations.exhausted(cid), false, slot, proof.transfer());
+                finalize_quiescent_slot(conn_generations.exhausted(cid), false, proof.transfer());
             } else {
                 // At most one entry has been retained per earlier input slot.
                 const ConnectionSlotIndex destination = remaining.min(position);
@@ -3602,19 +3630,15 @@ public:
         // sends can leave unsent bytes in the backend proactor even after the
         // connection's close ledger drains; those bytes belong to the old fd.
         // Clear both proactors before the new connection can validate or send.
-        backend.send_state[id] = {{}, -1, 0, 0, IoEventType::Send, 0, 0};
-        backend.upstream_send_state[id] = {{}, -1, 0, 0, IoEventType::UpstreamSend, 0, 0};
+        IoUringBackend::SendAccess::initialize_sends(backend, id);
         conns[id].reset();
         conns[id].id = id;
         conns[id].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         conns[id].listener_context = this->listener_context;
         conns[id].json_arena.backend.pool = &pool;
-        conns[id].bind_request_receive_buffer(rs.release_ownership(), SlicePool::kSliceSize);
+        conns[id].bind_request_receive_buffer(rs.transfer());
         conns[id].send_slice.store_into_empty(ss.transfer());
         conns[id].send_buf.bind(conns[id].send_slice.data(), SlicePool::kSliceSize);
-        if (capture_region_.initialized())
-            conns[id].capture_buf =
-                &capture_region_.data()[checked_connection_slot(id, connection_capacity).index()];
         return &conns[id];
     }
 
@@ -3628,6 +3652,8 @@ public:
 
     void free_conn_impl(Connection& c) {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        if (c.id >= slots_initialized || &conns[c.id] != &c)
+            RUT_TRAP("connection does not belong to this event loop");
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         c.ws_handshake_slice.release(pool);
@@ -3652,35 +3678,50 @@ public:
         c.free_ws_codecs(pool);
         c.ws_c2u_msg.release(pool);
         c.ws_u2c_msg.release(pool);
+        // Direct free can also bypass close_conn_impl. Preserve the exact pause
+        // owner across reset even when the aggregate count is already zero.
+        if (c.upstream_recv_pause_cancel_pending && !c.upstream_close_pause_cancel_owned) {
+            if (c.upstream_close_episode != 0 && c.upstream_close_episode != c.upstream_episode)
+                RUT_TRAP("conflicting upstream pause and close episodes");
+            c.upstream_close_episode = c.upstream_episode;
+            c.upstream_close_pause_cancel_owned = true;
+        }
+        // Direct free can bypass close_conn_impl. Keep the actual submitted
+        // send identity across reset even if the aggregate count is already zero.
+        if (c.send_armed && c.response_read_deadline_send_close_generation == 0 &&
+            backend.send_state.progress(cid).generation != 0) {
+            c.response_read_deadline_send_close_generation =
+                backend.send_state.progress(cid).generation;
+            c.response_read_deadline_send_close_target_owned = true;
+        }
         // Reclaim immediately only when FlightLedger proves every ordinary op,
         // independent kernel owner, deadline send close ledger, and batch reuse
         // pin have drained and accounting is not quarantined.
-        QuiescentProof proof = FlightLedger::try_prove_quiescent(
-            range_int{cid}.value(), quiescence_input_for(c, response_read_batch_reuse_pinned(cid)));
+        QuiescentProof proof =
+            prove_slot_quiescent(checked_connection_slot(cid, slots_initialized));
         if (proof) {
-            finalize_quiescent_slot(c,
-                                    gen_exhausted,
-                                    true,
-                                    checked_connection_slot(cid, connection_capacity),
-                                    proof.transfer());
+            finalize_quiescent_slot(gen_exhausted, true, proof.transfer());
             return;
         }
         // Kernel ownership remains: defer until its CQEs drain.
         const SliceSlot ws_c2u_out = c.ws_c2u_out;
         const SliceSlot ws_u2c_out = c.ws_u2c_out;
-        const SliceSlot rs = c.recv_slice;
+        const auto rs = c.recv_slice;
         const SliceSlot ss = c.send_slice;
-        auto response_body_tail = c.response_body_tail;
+        auto response_body_tail = c.response_body_tail.transfer();
         const auto chain_direct_recv_owner = c.chain_direct_recv_owner;
         const auto relay_owner = c.relay_owner;
         const bool upstream_recv_direct_armed = c.upstream_recv_direct_armed;
-        const SliceSlot us = c.upstream_recv_slice;
-        const SliceSlot relay = c.upstream_relay_slice;
+        const auto us = c.upstream_recv_slice;
+        const auto relay = c.upstream_relay_slice;
         const SliceSlot hs = c.response_header_slice;
         const SliceSlot tin = c.tls_in_slice;
         const i64 tin_capacity = c.tls_in_buf.capacity();
         const SliceSlot tout = c.tls_out_slice;
         u32 ops = c.pending_ops;
+        const bool pause_cancel_pending = c.recv_pause_cancel_pending;
+        const bool recv_close_cancel_owned = c.recv_close_cancel_owned;
+        const bool recv_owned = c.recv_generation != 0 && c.recv_armed;
         const u8 allocated_shard = c.shard_id;
         const u32 retiring_episode = c.upstream_retiring_episode;
         const bool retirement_active = c.upstream_retirement_active;
@@ -3715,20 +3756,23 @@ public:
         conns[cid].shard_id = allocated_shard;
         conns[cid].ws_c2u_out = ws_c2u_out;
         conns[cid].ws_u2c_out = ws_u2c_out;
-        conns[cid].recv_slice = rs;
+        conns[cid].recv_slice.restore(rs);
         conns[cid].recv_slice_capacity = !rs.empty() ? SlicePool::kSliceSize : 0;
         conns[cid].send_slice = ss;
-        conns[cid].response_body_tail = response_body_tail;
+        conns[cid].response_body_tail = response_body_tail.transfer();
         conns[cid].chain_direct_recv_owner = chain_direct_recv_owner;
         conns[cid].relay_owner = relay_owner;
         conns[cid].upstream_recv_direct_armed = upstream_recv_direct_armed;
-        conns[cid].upstream_recv_slice = us;
-        conns[cid].upstream_relay_slice = relay;
+        conns[cid].upstream_recv_slice.restore(us);
+        conns[cid].upstream_relay_slice.restore(relay);
         conns[cid].response_header_slice = hs;
         conns[cid].tls_in_slice = tin;
         if (tin) conns[cid].tls_in_buf.bind(tin.data(), tin_capacity);
         conns[cid].tls_out_slice = tout;
-        conns[cid].pending_ops = ops;
+        FlightLedger::record_submission(conns[cid], ops);
+        conns[cid].recv_pause_cancel_pending = pause_cancel_pending;
+        conns[cid].recv_close_cancel_owned = recv_close_cancel_owned;
+        conns[cid].recv_armed = recv_owned;
         conns[cid].upstream_retiring_episode = retiring_episode;
         conns[cid].upstream_retirement_active = retirement_active;
         conns[cid].upstream_retirement_target_owned = retirement_target_owned;
@@ -3871,15 +3915,10 @@ public:
                                     c.ws_downstream_codec || c.ws_upstream_codec));
         const u32 kAvailable = c.tls_active ? c.tls_in_buf.write_avail() : c.recv_buf.write_avail();
         if (c.h1_tls_transport && kAvailable == 0) return true;
-        const bool kSubmitted = kBoundedWs ? backend.add_recv_once(c.fd, c.id, kAvailable)
-                                           : backend.add_recv(c.fd, c.id);
-        if (kSubmitted) {
-            record_submitted_op(c);
-            c.recv_armed = true;
-            c.recv_pause_rearm_pending = false;
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_recv(c, kBoundedWs, kAvailable);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
     // A request-boundary continuation may install the next HTTP callback after
@@ -3906,9 +3945,9 @@ public:
             c.tls_out_inflight_src.data() != c.tls_out_buf.data() ||
             c.tls_out_inflight_len > c.tls_out_buf.len() || !c.send_armed || c.pending_ops == 0)
             return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const i64 kRemaining = (range_int{c.tls_out_inflight_len} - range_int{send.offset}).value();
-        return send.src.data() == c.tls_out_inflight_src.data() &&
+        return send.src.matches(c.tls_out_inflight_src.data()) &&
                send.fd == c.tls_out_inflight_fd && send.type == IoEventType::Send &&
                send.generation == c.tls_out_inflight_generation &&
                range_int{send.remaining}.value() <= kRemaining;
@@ -3916,7 +3955,7 @@ public:
 
     bool tls_ciphertext_send_is_current(const Connection& c) const {
         if (!tls_ciphertext_send_raw_state_matches(c)) return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         return range_int{send.offset}.template to<i64>() +
                    range_int{send.remaining}.template to<i64>() ==
                range_int{c.tls_out_inflight_len}.template to<i64>();
@@ -4027,29 +4066,32 @@ public:
             !c.tls_active || c.tls_engine.ssl == nullptr || c.send_armed ||
             !c.tls_raw_send_owner_is_neutral() || src == nullptr || len == 0 ||
             src != c.tls_out_buf.data() || len > c.tls_out_buf.len() ||
-            backend.send_state[c.id].remaining != 0)
+            backend.send_state.progress(c.id).remaining != 0)
             return false;
         u32 generation = 0;
         if (!c.next_non_upstream_send_generation(generation)) return false;
-        if (!backend.add_send(
-                c.fd, c.id, src, len, generation, c.tls_ciphertext_send_has_follow_up(len)))
-            return false;
+        auto submission =
+            backend.submit_send(c, src, len, generation, c.tls_ciphertext_send_has_follow_up(len));
+        if (!submission) return false;
+        submission.record(c);
         c.tls_out_inflight = true;
         c.tls_out_inflight_len = len;
         c.tls_out_inflight_generation = generation;
         c.tls_out_inflight_fd = c.fd;
         c.tls_out_inflight_src = View::Borrowed::from(src, len);
-        record_submitted_op(c);
-        c.send_armed = true;
         c.on_send = &tls_on_out_drain<Self>;
         return true;
     }
 
     // Raw client send — bytes go to the wire as-is (plaintext, or already-
     // encrypted ciphertext from the TLS layer).
-    bool submit_send_raw(Connection& c, const u8* buf, u32 len) {
+    [[nodiscard]] bool submit_send_raw(Connection& c,
+                                       const u8* buf RUT_ASYNC_RETAINED,
+                                       IoUringBackend::SqeLength len) {
         // The direct-write paths below can put bytes on the wire before submitting an SQE.
-        if (!send_result_fits(len)) return false;
+        if (!send_result_fits(len) || c.send_armed || c.slice_sends.downstream_pending() ||
+            c.id >= connection_capacity || c.pending_ops == UINT32_MAX)
+            return false;
         const auto phase = c.response_read_deadline_post_commit_phase;
         const bool deadline_send = phase == ResponseReadDeadlinePostCommitPhase::HeaderSend ||
                                    phase == ResponseReadDeadlinePostCommitPhase::BodySend ||
@@ -4090,7 +4132,8 @@ public:
             c.response_read_deadline_send_fd = c.fd;
             c.response_read_deadline_send_kind = kind;
             c.response_read_deadline_send_owner_active = true;
-        }
+        } else if (!c.next_non_upstream_send_generation(generation))
+            return false;
         // The completion SQE is reserved first: once written, the bytes and
         // FIN cannot be withdrawn, so the send must stay accountable.
         if (!deadline_send && final_local_response_send(c, buf, len) && backend.sq_has_room()) {
@@ -4102,14 +4145,12 @@ public:
                 const auto written =
                     range_int{n}.max(range_constant<0>()).min(range_int{len}).to<decltype(len)>();
                 if (written == len) ::shutdown(c.fd, SHUT_WR);
-                if (backend.add_send_after_direct_write(
-                        c.fd, c.id, buf, len, written, generation)) {
-                    record_submitted_op(c);
-                    c.send_armed = true;
-                    c.direct_write_completion_pending = true;
-                    return true;
-                }
-                return false;
+                auto submission =
+                    backend.submit_send(c, buf, len, generation, false, nullptr, written);
+                if (!submission) return false;
+                submission.record(c);
+                c.direct_write_completion_pending = true;
+                return true;
             }
         }
         BufferedSendVector* vector = nullptr;
@@ -4123,7 +4164,7 @@ public:
                 if (deadline_send) c.clear_response_read_deadline_send_owner();
                 return false;
             }
-            const auto* next = c.response_body_tail.head->next;
+            const auto* next = c.response_body_tail.head->next.get();
             const auto first = c.buffered_response_front_extent();
             if (!c.response_send_vector.bind(
                     buf,
@@ -4151,29 +4192,21 @@ public:
                 const auto sent = bounded_remainder<__int128_t{UINT32_MAX} + 1>(
                     range_int{n}.max(range_constant<0>()).to_u64());
                 if (sent == len) TelemetryCounter<u64>::increment(&study_direct_body_full);
-                if (backend.add_send_after_direct_write(c.fd,
-                                                        c.id,
-                                                        buf,
-                                                        len,
-                                                        sent.to<decltype(len)>(),
-                                                        generation,
-                                                        vector,
-                                                        extra_flags)) {
-                    record_submitted_op(c);
-                    c.send_armed = true;
-                    return true;
-                }
-                return false;
+                auto submission = backend.submit_send(
+                    c, buf, len, generation, extra_flags != 0, vector, sent.to<decltype(len)>());
+                if (!submission) return false;
+                submission.record(c);
+                return true;
             }
         }
-        if (backend.add_send(
-                c.fd, c.id, buf, len, generation, c.plaintext_send_has_follow_up(len), vector)) {
-            record_submitted_op(c);
-            c.send_armed = true;
-            return true;
+        auto submission = backend.submit_send(
+            c, buf, len, generation, c.plaintext_send_has_follow_up(len), vector);
+        if (!submission) {
+            if (deadline_send) c.clear_response_read_deadline_send_owner();
+            return false;
         }
-        if (deadline_send) c.clear_response_read_deadline_send_owner();
-        return false;
+        submission.record(c);
+        return true;
     }
 
     // Plaintext local-body chunk from a sealed memfd (see add_send_file).
@@ -4195,20 +4228,12 @@ public:
         // has to infer it (and can't disagree with this check) from
         // nop_inject_result or anything else.
         const bool kAllowSyncCompletion = !in_sync_send_completion;
-        bool wrote_all = false;
-        if (!backend.add_send_file(
-                c.fd, c.id, file_fd, file_off, len, 0, kFinal, &wrote_all, kAllowSyncCompletion))
-            return SendFileOutcome::Failed;
-        if (!kFinal && wrote_all && kAllowSyncCompletion) {
-            // add_send_file queued no SQE for this: the caller completes it
-            // synchronously (see the comment on SendFileOutcome).
-            return SendFileOutcome::CompletedSync;
-        }
-        record_submitted_op(c);
-        c.send_armed = true;
-        // Bytes and FIN are on the wire: a client that read them and reset
-        // must not pre-empt the completion that accounts the request.
-        if (kFinal && wrote_all) c.direct_write_completion_pending = true;
+        bool completed_sync = false;
+        auto submission = backend.submit_file(
+            c, file_fd, file_off, len, kFinal, kAllowSyncCompletion, &completed_sync);
+        if (!submission)
+            return completed_sync ? SendFileOutcome::CompletedSync : SendFileOutcome::Failed;
+        submission.record(c);
         return SendFileOutcome::Armed;
     }
 
@@ -4226,7 +4251,9 @@ public:
 
     static constexpr bool supports_buffered_send_vector() { return true; }
 
-    [[nodiscard]] bool submit_send_impl(Connection& c, const u8* buf, i64 length) {
+    [[nodiscard]] bool submit_send_impl(Connection& c,
+                                        const u8* buf RUT_ASYNC_RETAINED,
+                                        i64 length) {
         range_int<0, __int128_t{INT32_MAX} + 1> admitted;
         if (!admitted.try_set(length)) {
             if (c.tls_active) close_conn(c);
@@ -4292,24 +4319,24 @@ public:
         return submit_send_raw(c, buf, len);
     }
 
-    bool submit_connect_impl(Connection& c, const void* addr, u32 addr_len) {
+    [[nodiscard]] bool submit_connect_impl(Connection& c,
+                                           const void* addr RUT_ASYNC_RETAINED,
+                                           IoUringBackend::SqeLength addr_len) {
         if (detail::injected_iouring_submit_failure(detail::kTestIoUringConnectSubmit))
             return false;
-        if (backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode)) {
-            record_submitted_op(c);
-            c.upstream_connect_armed = true;
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_upstream_connect(c, addr, addr_len);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
-    [[nodiscard]] bool submit_send_upstream_impl(Connection& c, const u8* buf, i64 len) {
-        if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
-            record_submitted_op(c);
-            c.upstream_send_armed = true;
-            return true;
-        }
-        return false;
+    [[nodiscard]] bool submit_send_upstream_impl(Connection& c,
+                                                 const u8* buf RUT_ASYNC_RETAINED,
+                                                 i64 len) {
+        auto submission = backend.submit_upstream_send(c, buf, len);
+        if (!submission) return false;
+        submission.record(c);
+        return true;
     }
 
 #if RUT_ENABLE_WEBSOCKET
@@ -4362,7 +4389,7 @@ public:
         return !c.h1_tls_upstream && !c.tls_active && c.response_policy_id == 0 &&
                c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
                c.http_cache_mutation_host == 0 && c.resp_body_mode == BodyMode::ContentLength &&
-               c.upstream_relay_send_len == 0 &&
+               !c.upstream_recv_slice_borrowed() && !c.upstream_relay_slice_borrowed() &&
                c.on_upstream_recv == &on_response_body_recvd<Self> && use_one_shot_upstream_recv(c);
     }
 
@@ -4503,41 +4530,31 @@ public:
         if (!arm_response_splice_read(c)) handle_response_splice_poll_failure(c);
     }
 
-    bool has_ordinary_cq_work() {
+    [[nodiscard]] bool has_ordinary_cq_work() {
         TelemetryCounter<u64>::increment(&study_cq_probes);
-        if (!backend.cq_head || !backend.cq_tail) return false;
-        const IoUringPosition head{__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE)};
-        const u32 tail = __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE);
-        const u32 available = head.distance_to(tail);
-        if (available == 0) return false;
-        if (!backend.cq_entries || !backend.cq_ring_mask || available > backend.cq_ring_entries)
-            return true;
-        // Peek only; wait() retains sole ownership of CQ consumption and all
-        // cancellation/proactor accounting. Bound the scheduler hint's cost.
-        const u32 count = available < 32u ? available : 32u;
-        for (u32 i = 0; i < count; ++i) {
-            const auto& cqe = backend.cq_entries[head.advanced_by(i).slot(*backend.cq_ring_mask)];
-            TelemetryCounter<u64>::increment(&study_cq_entries);
-            const auto tag = bounded_remainder<256>(cqe.user_data).to<unsigned>();
-            const auto type_count =
-                range_int{std::to_underlying(IoEventType::Count)}.to<unsigned>();
-            const u32 type = tag < type_count ? tag : type_count;
-            UpstreamEventToken token{};
-            if (!decode_upstream_event_token(cqe.user_data, &token) ||
-                (token.type != IoEventType::RelayRead && token.type != IoEventType::RelayWrite) ||
-                token.aux != 0 || cqe.res < 0 || token.conn_id >= slots_initialized) {
-                TelemetryCounter<u64>::increment(&study_yield_types[type]);
-                return true;
-            }
-            const Connection& c = conns[token.conn_id];
-            const RelayOwner& r = c.relay_owner;
-            if (!r.active() || r.close_pending || token.episode != c.upstream_episode ||
-                token.episode != r.upstream_episode ||
-                (token.type == IoEventType::RelayRead ? !r.read_armed : !r.write_armed))
-                return true;
-        }
-        // Uninspected work is conservatively serviced before the extra quantum.
-        return available > count;
+        return IoUringBackend::SchedulerAccess::has_ordinary_work(
+            backend, [this](IoUringBackend::CompletionUserData user_data, bool failed) {
+                TelemetryCounter<u64>::increment(&study_cq_entries);
+                UpstreamEventToken token{};
+                if (!decode_upstream_event_token(user_data, &token) ||
+                    (token.type != IoEventType::RelayRead &&
+                     token.type != IoEventType::RelayWrite) ||
+                    token.aux != 0 || failed || token.conn_id >= slots_initialized) {
+                    const auto tag = bounded_remainder<256>(user_data).value();
+                    constexpr i64 unknown =
+                        range_constant<sizeof(study_yield_types) / sizeof(study_yield_types[0])>()
+                            .to<i64>() -
+                        1;
+                    TelemetryCounter<u64>::increment(
+                        &study_yield_types[tag < unknown ? tag : unknown]);
+                    return true;
+                }
+                const Connection& c = conns[token.conn_id];
+                const RelayOwner& r = c.relay_owner;
+                return !r.active() || r.close_pending || token.episode != c.upstream_episode ||
+                       token.episode != r.upstream_episode ||
+                       (token.type == IoEventType::RelayRead ? !r.read_armed : !r.write_armed);
+            });
     }
 
     void flush_deferred_relay_reads() {
@@ -4667,13 +4684,10 @@ public:
             return false;
         }
 #endif
-        if (!backend.add_relay_poll(
-                c.upstream_fd, c.id, IoEventType::RelayRead, c.relay_owner.upstream_episode))
-            return false;
+        auto submission = backend.submit_relay_poll(c, IoEventType::RelayRead);
+        if (!submission) return false;
+        submission.record(c);
         study_poll_started[0][c.id] = monotonic_ns();
-        record_submitted_op(c);
-        c.relay_owner.read_armed = true;
-        c.relay_owner.phase = RelayPhase::Reading;
         return true;
     }
 
@@ -4743,13 +4757,10 @@ public:
             return false;
         }
 #endif
-        if (!backend.add_relay_poll(
-                c.fd, c.id, IoEventType::RelayWrite, c.relay_owner.upstream_episode))
-            return false;
+        auto submission = backend.submit_relay_poll(c, IoEventType::RelayWrite);
+        if (!submission) return false;
+        submission.record(c);
         study_poll_started[1][c.id] = monotonic_ns();
-        record_submitted_op(c);
-        c.relay_owner.write_armed = true;
-        c.relay_owner.phase = RelayPhase::Writing;
         return true;
     }
 
@@ -4943,6 +4954,7 @@ public:
     // regardless of whether a direct recv is currently armed into the
     // *other* buffer (c.upstream_recv_slice) — they're never the same one.
     [[nodiscard]] SliceLease take_relay_recv_buffer(Connection& c) {
+        if (c.upstream_relay_slice_borrowed()) return SliceLease{};
         SliceLease idle = c.upstream_relay_slice.take();
         if (!idle) return SliceLease{};
         if (pool.is_bulk(idle.data()) ||
@@ -4954,6 +4966,25 @@ public:
         return bulk.transfer();
     }
 
+    // A swap changes which allocation each send pin names. Check both
+    // slots at the point of transfer, before detaching either lease.
+    [[nodiscard]] bool rotate_relay_slices(Connection& conn) {
+        if (conn.upstream_recv_slice_borrowed() || conn.upstream_relay_slice_borrowed())
+            return false;
+        SliceLease next_lease = take_relay_recv_buffer(conn);
+        if (!next_lease) return false;
+        SliceLease sending_lease = conn.upstream_recv_slice.take();
+        if (!sending_lease) {
+            conn.upstream_relay_slice.store_into_empty(next_lease.transfer());
+            return false;
+        }
+        conn.upstream_recv_slice.store_into_empty(next_lease.transfer());
+        conn.upstream_relay_slice.store_into_empty(sending_lease.transfer());
+        conn.upstream_recv_buf.bind(conn.upstream_recv_slice.data(),
+                                    conn.upstream_recv_slice.capacity());
+        return true;
+    }
+
     [[nodiscard]] u32 relay_buffer_capacity(const u8* buffer) const {
         return pool.capacity_of(buffer);
     }
@@ -4961,19 +4992,13 @@ public:
     // Serialized body pump (response policies, non-relay owners): trade the
     // upstream recv slice for a bulk relay buffer while a large Content-Length
     // body remains, so the recv accumulates up to 256 KiB between client sends.
-    // Called between sends: nothing reads the slice, so rebinding is normally
-    // safe. The one exception is a *direct* recv (Part A): its destination is
-    // the exact memory address captured at arm time, so the kernel could
-    // still be writing into `cur` even though no callback reads it — pinning
-    // (upstream_recv_direct_armed) must hold until that recv's terminal CQE
-    // is consumed, so skip the upgrade this cycle rather than rebind live
-    // kernel memory; the next opportunity (or release_upstream_relay_slice)
-    // retries it once the recv is no longer armed direct.
+    // A direct receive owns the destination and an unfinished send can
+    // still read the old allocation. Retry after both have drained.
     void upgrade_upstream_recv_to_bulk(Connection& c) {
         u8* cur = c.upstream_recv_slice.data();
         if (cur == nullptr || pool.is_bulk(cur) || c.resp_body_mode != BodyMode::ContentLength ||
             c.resp_body_remaining < range_constant<kBulkRelayMinRemaining>().value() ||
-            c.upstream_recv_direct_armed)
+            c.upstream_recv_slice_borrowed())
             return;
         SliceLease bulk = pool.alloc_bulk_lease();
         if (!bulk) return;
@@ -4988,7 +5013,7 @@ public:
     // and trade a bulk recv buffer back for an ordinary slice so an idle
     // keep-alive connection never pins one.
     void release_upstream_relay_slice(Connection& c) {
-        if (!c.upstream_relay_slice.empty() && c.upstream_relay_send_len == 0) {
+        if (!c.upstream_relay_slice.empty() && !c.upstream_relay_slice_borrowed()) {
             c.upstream_relay_slice.release(pool);
         }
         // A still-armed provided-buffer recv copies into whatever buffer is
@@ -5000,7 +5025,8 @@ public:
         // keep-alive connection that stays pinned this way is a correctness
         // requirement, not just an optimization (see add_recv_upstream_direct).
         u8* bulk = c.upstream_recv_slice.data();
-        if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 || c.upstream_recv_direct_armed)
+        if (!pool.is_bulk(bulk) || c.upstream_recv_buf.len() != 0 ||
+            c.upstream_recv_slice_borrowed())
             return;
         SliceLease s = pool.alloc_lease();
         if (!s) return;  // keep it; close or the next boundary returns it
@@ -5072,20 +5098,15 @@ public:
     }
 
     bool submit_recv_upstream_impl(Connection& c) {
+        using Mode = IoUringBackend::UpstreamRecvMode;
         if (c.is_health_probe) {
             if (c.upstream_recv_armed) return true;
-            const auto available = range_int{c.upstream_recv_buf.write_avail()};
-            if (available.value() == 0 ||
-                !backend.add_recv_upstream_direct(
-                    c.upstream_fd,
-                    c.id,
-                    c.upstream_episode,
-                    c.upstream_recv_buf.write_ptr(),
-                    available.to<decltype(c.upstream_recv_buf.write_avail())>()))
-                return false;
-            c.upstream_recv_direct_armed = true;
-            record_submitted_op(c);
-            c.upstream_recv_armed = true;
+            auto submission = backend.submit_upstream_recv(c,
+                                                           Mode::Direct,
+                                                           c.upstream_recv_buf.write_avail(),
+                                                           c.upstream_recv_buf.write_ptr());
+            if (!submission) return false;
+            submission.record(c);
             return true;
         }
         if (c.upstream_recv_paused_for_send) {
@@ -5113,44 +5134,27 @@ public:
             c.upstream_recv_pause_rearm_pending = true;
             return true;
         }
-        const bool one_shot = use_one_shot_upstream_recv(c);
-        bool submitted = false;
-        bool direct = false;
-        if (one_shot) {
+        Mode mode = Mode::Multishot;
+        IoUringBackend::SqeLength len = 0;
+        if (use_one_shot_upstream_recv(c)) {
             const auto available = range_int{c.upstream_recv_buf.write_avail()};
             if (available.value() == 0) return false;
             if (pool.is_bulk(c.upstream_recv_slice.data())) {
-                // The destination is a bulk relay buffer: recv straight into
-                // it (Part A/B) instead of through a provided-buffer ring, so
-                // a 256 KiB chunk costs one CQE and no ring-to-buffer copy.
-                direct = true;
-                submitted = backend.add_recv_upstream_direct(
-                    c.upstream_fd,
-                    c.id,
-                    c.upstream_episode,
-                    c.upstream_recv_buf.write_ptr(),
-                    available.to<decltype(c.upstream_recv_buf.write_avail())>());
+                // A bulk relay buffer can receive the entire chunk without a ring copy.
+                mode = Mode::Direct;
+                len = available.to<IoUringBackend::SqeLength>();
             } else {
-                const auto max_len = range_int{backend.upstream_once_max_len()};
-                const auto recv_len = available.min(max_len);
-                submitted = backend.add_recv_upstream_once(
-                    c.upstream_fd,
-                    c.id,
-                    c.upstream_episode,
-                    recv_len.to<decltype(backend.upstream_once_max_len())>());
+                mode = Mode::Bounded;
+                len = available.min(range_int{backend.upstream_once_max_len()})
+                          .to<IoUringBackend::SqeLength>();
             }
-        } else {
-            submitted = backend.add_recv_upstream(c.upstream_fd, c.id, c.upstream_episode);
         }
-        if (submitted) {
-            c.upstream_recv_direct_armed = direct;
-            record_submitted_op(c);
-            c.upstream_recv_armed = true;
-            c.upstream_recv_pause_rearm_pending = false;
-            this->arm_response_body_idle(c);
-            return true;
-        }
-        return false;
+        auto submission = backend.submit_upstream_recv(
+            c, mode, len, mode == Mode::Direct ? c.upstream_recv_buf.write_ptr() : nullptr);
+        if (!submission) return false;
+        submission.record(c);
+        this->arm_response_body_idle(c);
+        return true;
     }
 
     bool response_read_deadline_profile_is_stable(const Connection& c,
@@ -5258,8 +5262,6 @@ public:
             c.clear_response_read_deadline();
             return false;
         }
-        record_submitted_op(c);
-        c.upstream_recv_armed = true;
         c.response_read_deadline_upstream_episode = c.upstream_episode;
         c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
         if (response_read_deadline_uses_precise_timer(c)) {
@@ -5476,7 +5478,7 @@ public:
         if (!header && phase != ResponseReadDeadlinePostCommitPhase::BodySend) return false;
         const i64 length = header ? c.response_header_buf.len() : inflight;
         const auto* source = header ? c.response_header_buf.data() : c.buffered_response_data();
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         range_int<1, __int128_t{UINT32_MAX} + 1> bounded_length;
         if (!bounded_length.try_set(length)) return false;
         return (header || c.buffered_response_send_range_is_valid(bounded_length.to<unsigned>())) &&
@@ -5496,7 +5498,7 @@ public:
                (header ? submitted == 0 && completed == 0 && inflight == 0
                        : submitted >= completed &&
                              nonnegative_interval_has_size(completed, submitted, inflight)) &&
-               send.src.data() == source && send.fd == c.fd && send.type == IoEventType::Send &&
+               send.src.matches(source) && send.fd == c.fd && send.type == IoEventType::Send &&
                send.generation == c.response_read_deadline_send_owner_generation &&
                range_int{send.offset}.value() <= length &&
                (bounded_length - range_int{send.offset}) == send.remaining;
@@ -5812,6 +5814,34 @@ public:
         return publish_response_read_batch_owner();
     }
 
+    [[nodiscard]] static bool matches_recv_flight(const Connection& conn, const IoEvent& ev) {
+        if (ev.type != IoEventType::UpstreamRecv || ev.aux == kPauseCancelAux)
+            return !ev.upstream_recv_ticket;
+        if (ev.upstream_generation != conn.recv_flight.generation()) return false;
+        if (!ev.upstream_generation) return !ev.upstream_recv_ticket;
+        return ev.upstream_recv_ticket && !ev.upstream_send_ticket && !ev.has_buf &&
+               (!ev.aux || !ev.more) && ev.upstream_episode == conn.recv_flight_episode &&
+               conn.recv_flight.owns(ev.upstream_generation, ev.aux);
+    }
+
+    // EOF can be accounted before an already copied fragment in the same
+    // deadline batch. Only the exact fragment admitted at batch entry can
+    // still participate in the parser's cumulative delivery.
+    [[nodiscard]] bool admitted_before_eof(const Connection& conn, const IoEvent& ev) const {
+        if (!ev.upstream_recv_ticket || !ev.more || ev.result <= 0 ||
+            ev.copy_witness != IoEventCopyWitness::Full || ev.aux ||
+            ev.upstream_generation != conn.recv_flight.generation() ||
+            ev.upstream_episode != conn.recv_flight_episode || !response_read_batch_events ||
+            response_read_batch_event_index >= response_read_batch_event_count ||
+            &ev != &response_read_batch_events[response_read_batch_event_index])
+            return false;
+        const auto index = response_read_batch_event_owner[response_read_batch_event_index];
+        if (!index || index > response_read_batch_owner_count) return false;
+        const auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+        return owner.valid && owner.clean_eof && owner.conn_id == conn.id &&
+               owner.upstream_episode == ev.upstream_episode;
+    }
+
     void prepare_bounded_terminal_timer_eof_pairs(const IoEvent* events, u32 count) {
         for (u32 recv_index = 0; recv_index < count; ++recv_index) {
             const IoEvent& recv = events[recv_index];
@@ -5820,6 +5850,7 @@ public:
                 recv.conn_id >= slots_initialized)
                 continue;
             const Connection& c = conns[recv.conn_id];
+            if (!matches_recv_flight(c, recv)) continue;
             if (c.fd < 0 ||
                 c.response_read_deadline_buffering != ForwardResponseBufferingMode::Bounded ||
                 c.response_read_deadline_post_commit_phase ==
@@ -5846,7 +5877,8 @@ public:
             u32 timer_index = count;
             bool duplicate = false;
             for (u32 i = 0; i < count; ++i) {
-                if (events[i].conn_id != recv.conn_id) continue;
+                if (events[i].conn_id != recv.conn_id || !matches_recv_flight(c, events[i]))
+                    continue;
                 if (i != recv_index && events[i].type == IoEventType::UpstreamRecv &&
                     events[i].upstream_episode == recv.upstream_episode && events[i].result <= 0)
                     duplicate = true;
@@ -5917,6 +5949,10 @@ public:
             const IoEvent& ev = events[i];
             if (ev.conn_id >= slots_initialized) continue;
             const Connection& c = conns[ev.conn_id];
+            if (!matches_recv_flight(c, ev)) {
+                response_read_batch_event_owner[i] = 0xffffu;
+                continue;
+            }
             const bool current_upstream =
                 ev.type == IoEventType::UpstreamRecv && ev.upstream_episode == c.upstream_episode;
             const bool downstream_terminal = ev.type == IoEventType::Recv && ev.result <= 0;
@@ -6206,8 +6242,6 @@ public:
             c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
             !add_response_read_recv(c))
             return false;
-        record_submitted_op(c);
-        c.upstream_recv_armed = true;
         c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
         return true;
     }
@@ -6337,8 +6371,6 @@ public:
                     c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
                     !add_response_read_recv(c))
                     return false;
-                record_submitted_op(c);
-                c.upstream_recv_armed = true;
             }
         }
         const bool fragmented_header_transition =
@@ -6474,8 +6506,6 @@ public:
                 c.upstream_recv_pause_rearm_pending || c.upstream_recv_cancel_inflight ||
                 !add_response_read_recv(c))
                 return false;
-            record_submitted_op(c);
-            c.upstream_recv_armed = true;
         }
         c.response_read_deadline_state = ResponseReadDeadlineState::RefreshPending;
         return true;
@@ -6856,7 +6886,7 @@ public:
         // transport ownership is neutral. A capacity miss is an ordinary
         // fallback; stale ownership is a hard failure for either path.
         if (c.id >= connection_capacity) return false;
-        const auto& send_state = backend.send_state[c.id];
+        const auto& send_state = backend.send_state.progress(c.id);
         if (c.send_armed || c.send_progress != 0 || c.on_send != nullptr ||
             c.response_read_deadline_send_owner_active ||
             c.response_read_deadline_send_owner_generation != 0 ||
@@ -7123,8 +7153,6 @@ public:
                 c.upstream_recv_cancel_inflight ||
                 !add_response_read_recv(c, /*direct_buffered_body=*/owner.post_commit_at_start))
                 return false;
-            record_submitted_op(c);
-            c.upstream_recv_armed = true;
         }
 
         if (saw_timer_target) {
@@ -7361,8 +7389,6 @@ public:
                         close_conn(c);
                         continue;
                     }
-                    record_submitted_op(c);
-                    c.upstream_recv_armed = true;
                 }
                 if (!saw_semantic_target) continue;
                 const u64 now_ns = monotonic_ns();
@@ -7376,6 +7402,7 @@ public:
                     response_read_deadline_expiry_pending = true;
                 } else if (!rearm_precise_response_read_timer(c, now_ns)) {
                     if (c.fd >= 0) close_conn(c);
+                    continue;
                 } else {
                     c.response_read_deadline_state = ResponseReadDeadlineState::Armed;
                 }
@@ -7501,8 +7528,6 @@ public:
                         close_conn(c);
                         continue;
                     }
-                    record_submitted_op(c);
-                    c.upstream_recv_armed = true;
                 }
                 const bool streaming_timer = post_commit_incremental_release_active(c);
                 if (streaming_timer) {
@@ -7580,8 +7605,6 @@ public:
                             close_conn(c);
                             continue;
                         }
-                        record_submitted_op(c);
-                        c.upstream_recv_armed = true;
                     }
                     if (!response_read_deadline_uses_precise_timer(c))
                         timer.refresh(&c, c.response_read_deadline_seconds);
@@ -7611,8 +7634,6 @@ public:
                             close_conn(c);
                             continue;
                         }
-                        record_submitted_op(c);
-                        c.upstream_recv_armed = true;
                     }
                     const bool streaming_timer = post_commit_incremental_release_active(c);
                     if (streaming_timer) {
@@ -7844,6 +7865,9 @@ public:
         }
     }
 
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     void dispatch_batch(const IoEvent* events, u32 count) {
         study_turn_started_ns = monotonic_ns();
         study_inside_cq = true;
@@ -7867,14 +7891,14 @@ public:
                     else
                         owner.bounded_terminal_timer_seen = true;
                 } else if (ev.type == IoEventType::UpstreamRecv) {
+                    CompletionDispatch flight(ev);
                     if (!owner.valid || ev.result != 0 || ev.more || ev.aux != 0 ||
                         ev.copy_witness != IoEventCopyWitness::None ||
                         ev.upstream_episode != owner.upstream_episode || !c.upstream_recv_armed ||
-                        c.pending_ops == 0) {
+                        !retire_completion(c, flight.claim(c))) {
                         owner.valid = false;
                     } else {
                         c.upstream_recv_armed = false;
-                        c.record_completed_op();
                         c.on_upstream_recv = nullptr;
                         owner.bounded_terminal_recv_seen = true;
                     }
@@ -7919,6 +7943,7 @@ public:
         reclaim_pending();
     }
 
+public:
     bool pause_upstream_recv_impl(Connection& c) {
         if (!c.upstream_recv_armed) return true;  // nothing armed — no cancel, no CQE
         if (c.upstream_recv_pause_cancel_pending) {
@@ -7937,17 +7962,15 @@ public:
         // re-arms the recv (see try_deferred_upstream_rearm): the recv is re-armed only
         // after the cancel drains, so the in-flight cancel can never match a freshly-
         // armed recv on the reused conn_id, and the slot can't be reclaimed until then.
-        if (!backend.pause_upstream_recv(c.upstream_fd, c.id, c.upstream_episode)) return false;
-        c.upstream_recv_pause_cancel_pending = true;
-        // The armed recv will now produce a terminal CQE (-ECANCELED, or a normal
-        // completion that beat the cancel). Track it independently of upstream_recv_armed
-        // so the re-arm waits for it even after proxy_stream_complete clears armed.
-        c.upstream_recv_cancel_inflight = true;
+        auto submission = backend.submit_upstream_recv_pause(c);
+        if (!submission) return false;
+        // A terminal receive can race the cancel even after proxy_stream_complete
+        // clears armed. Record both owners before returning to dispatch.
+        submission.record(c);
         // Capture whether the body was already complete: if so, the cancelled recv's
         // terminal is stale post-body data to suppress. Captured now because
         // proxy_stream_complete clears resp_fully_buffered before that terminal drains.
         c.upstream_recv_terminal_stale = c.upstream_recv_terminal_stale || c.resp_fully_buffered;
-        record_submitted_op(c);
         return true;
     }
 
@@ -7975,12 +7998,12 @@ public:
             c.idle_return_fd = -1;
             // The pin is consumed with the fd: left set, the connection would look
             // non-neutral to every later request (successor-neutrality predicates).
-            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
-            c.idle_return_config = {};
             // A reload landed while the cancel drained: the pinned config no longer
             // matches the live one, so poll_command's pool drain already ran and this
             // fd's (uid, bidx) may now map to a different backend — close, don't pool.
-            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
+            const bool kConfigStale =
+                !config_ptr || config_ptr->config_ptr() != c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             // Stale bytes the backend wrote after the framed response were copied into
             // upstream_recv_buf while the cancel drained (on_upstream_recv was cleared,
             // so they were silently consumed off the socket). take_idle's MSG_PEEK can't
@@ -8046,12 +8069,10 @@ public:
             return true;
         }
         if (!c.recv_armed) return true;
-        if (!backend.pause_recv(c.fd, c.id)) return false;
-        c.recv_pause_cancel_pending = true;
-        c.recv_pause_target_inflight = true;
-        // Keep the cancel SQE as an independent lifetime owner. Its CQE may
-        // arrive before or after the target recv terminal.
-        record_submitted_op(c);
+        auto submission = backend.submit_recv_pause(c);
+        if (!submission) return false;
+        // The cancel and its target can complete in either order.
+        submission.record(c);
         return true;
     }
 
@@ -8064,7 +8085,7 @@ public:
                 ResponseReadDeadlinePostCommitPhase::None ||
             c.on_send != &on_response_sent<IoUringEventLoop>)
             return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         const auto progress = range_int{c.send_progress};
         const auto remaining =
             (range_int{c.local_body_send_len} - progress).max(range_constant<0>());
@@ -8074,14 +8095,15 @@ public:
         // must outlive the send, or LoadedProgram::destroy could close (and
         // the kernel recycle) the memfd under a pending continuation.
         const auto start = progress.min(range_constant<UINT32_MAX - 1>());
-        const bool memory_send = send.src.data() == c.local_body_cursor.data() + start.index();
+        const bool memory_send = send.src.matches(c.local_body_cursor.data() + start.index());
         range_int<0, __int128_t{UINT32_MAX} + 1> body_offset;
         const bool file_send =
             !send.src.valid() && send.file_fd >= 0 && send.file_fd == c.local_body_file_fd &&
             c.local_body_base.valid() && c.local_body_cursor.data() >= c.local_body_base.data() &&
             body_offset.try_set(c.local_body_cursor.data() - c.local_body_base.data()) &&
             range_int{send.file_base}.value() == (body_offset + range_int{c.send_progress}).value();
-        return send.type == IoEventType::Send && send.fd == c.fd && send.generation == 0 &&
+        return send.type == IoEventType::Send && send.fd == c.fd &&
+               send.generation == c.response_read_deadline_send_generation &&
                (memory_send || file_send) && remaining >= send.offset &&
                send.remaining == (remaining - range_int{send.offset})
                                      .max(range_constant<0>())
@@ -8089,14 +8111,13 @@ public:
     }
 
     // Leave SQ headroom for ordinary traffic and close-path cancellation.
-    u32 health_probe_issue_budget() const {
-        if (!backend.sq_head || !backend.sq_tail) return 0;
-        const u32 tail = __atomic_load_n(backend.sq_tail, __ATOMIC_RELAXED);
-        const IoUringPosition head{__atomic_load_n(backend.sq_head, __ATOMIC_ACQUIRE)};
-        const u32 used = head.distance_to(tail);
-        return (range_int{backend.sq_ring_entries} - range_int{used} - range_constant<16>())
-            .max(range_constant<0>())
-            .to<decltype(backend.sq_ring_entries)>();
+    [[nodiscard]] IoUringBackend::SubmissionCount health_probe_issue_budget() const {
+        constexpr IoUringBackend::SubmissionCount reserve = 16;
+        const auto available = backend.sq_available();
+        return available > reserve ? (range_int{available} - range_int{reserve})
+                                         .max(range_constant<0>())
+                                         .to<IoUringBackend::SubmissionCount>()
+                                   : 0;
     }
 
     void free_health_probe(Connection& c) {
@@ -8106,7 +8127,9 @@ public:
         this->close_conn(c);
     }
 
-    bool dispatch_health_probe_event(Connection& c, const IoEvent& ev) {
+    [[nodiscard]] bool dispatch_health_probe_event(Connection& c,
+                                                   const IoEvent& ev,
+                                                   CompletionDispatch& flight) {
         if (!c.is_health_probe || c.upstream_fd < 0) return false;
         // A probe owns only one one-shot operation at a time. Closed probes use
         // the ordinary close ledger below, never these live callbacks.
@@ -8115,9 +8138,8 @@ public:
         if (ev.type == IoEventType::UpstreamConnect) armed = &c.upstream_connect_armed;
         if (ev.type == IoEventType::UpstreamSend) armed = &c.upstream_send_armed;
         if (ev.type == IoEventType::UpstreamRecv) armed = &c.upstream_recv_armed;
-        if (!armed || !*armed || c.pending_ops == 0) return true;
+        if (!armed || !*armed || !retire_completion(c, flight.claim(c))) return true;
         *armed = false;
-        c.record_completed_op();
         if (ev.type == IoEventType::UpstreamRecv) c.upstream_recv_direct_armed = false;
         this->dispatch_event(c, ev);
         return true;
@@ -8143,7 +8165,7 @@ public:
             c.response_read_deadline_send_close_generation = c.tls_out_inflight_generation;
             if (c.response_read_deadline_send_close_generation == 0 && c.id < connection_capacity)
                 c.response_read_deadline_send_close_generation =
-                    backend.send_state[c.id].generation;
+                    backend.send_state.progress(c.id).generation;
             c.response_read_deadline_send_close_target_owned = c.send_armed;
             c.response_read_deadline_send_close_cancel_owned = false;
         } else if (c.tls_active && !c.tls_out_inflight &&
@@ -8160,6 +8182,12 @@ public:
             c.response_read_deadline_send_tombstone_generation =
                 c.response_read_deadline_send_owner_generation;
             c.clear_response_read_deadline_send_owner();
+        } else if (c.send_armed && c.id < connection_capacity &&
+                   backend.send_state.progress(c.id).generation != 0) {
+            c.response_read_deadline_send_close_generation =
+                backend.send_state.progress(c.id).generation;
+            c.response_read_deadline_send_close_target_owned = true;
+            c.response_read_deadline_send_close_cancel_owned = false;
         }
         c.tls_pending_on_send = nullptr;
         c.tls_pending_on_recv = nullptr;
@@ -8219,36 +8247,26 @@ public:
         if (c.relay_owner.active()) {
             c.relay_owner.close_pending = true;
             if (c.relay_owner.read_armed && !c.relay_owner.read_cancel_owned &&
-                backend.cancel_retiring_upstream(
-                    c.id, IoEventType::RelayRead, c.relay_owner.upstream_episode)) {
-                c.relay_owner.read_cancel_owned = true;
-                record_submitted_op(c);
-            } else if (c.relay_owner.read_armed && !c.relay_owner.read_cancel_owned) {
-                if (!c.relay_owner.read_cancel_retry) {
-                    RelayCancelRetryCount next_retry_count;
-                    if (!next_retry_count.try_set(relay_cancel_retry_count) ||
-                        !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
-                        RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
-                    c.relay_owner.read_cancel_retry = true;
-                    relay_cancel_retry_count =
-                        next_retry_count.to<decltype(relay_cancel_retry_count)>();
-                }
+                !c.relay_owner.read_cancel_retry &&
+                !submit_relay_cancel(c, IoEventType::RelayRead)) {
+                RelayCancelRetryCount next_retry_count;
+                if (!next_retry_count.try_set(relay_cancel_retry_count) ||
+                    !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                    RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
+                c.relay_owner.read_cancel_retry = true;
+                relay_cancel_retry_count =
+                    next_retry_count.to<decltype(relay_cancel_retry_count)>();
             }
             if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned &&
-                backend.cancel_retiring_upstream(
-                    c.id, IoEventType::RelayWrite, c.relay_owner.upstream_episode)) {
-                c.relay_owner.write_cancel_owned = true;
-                record_submitted_op(c);
-            } else if (c.relay_owner.write_armed && !c.relay_owner.write_cancel_owned) {
-                if (!c.relay_owner.write_cancel_retry) {
-                    RelayCancelRetryCount next_retry_count;
-                    if (!next_retry_count.try_set(relay_cancel_retry_count) ||
-                        !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
-                        RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
-                    c.relay_owner.write_cancel_retry = true;
-                    relay_cancel_retry_count =
-                        next_retry_count.to<decltype(relay_cancel_retry_count)>();
-                }
+                !c.relay_owner.write_cancel_retry &&
+                !submit_relay_cancel(c, IoEventType::RelayWrite)) {
+                RelayCancelRetryCount next_retry_count;
+                if (!next_retry_count.try_set(relay_cancel_retry_count) ||
+                    !next_retry_count.try_set((next_retry_count + range_constant<1>()).value()))
+                    RUT_TRAP("relay cancel retry count overflow for connection %u", c.id);
+                c.relay_owner.write_cancel_retry = true;
+                relay_cancel_retry_count =
+                    next_retry_count.to<decltype(relay_cancel_retry_count)>();
             }
             // A synchronous relay failure can leave the logical owner active
             // after both readiness targets have already retired.  There will
@@ -8262,33 +8280,8 @@ public:
         }
         // Only cancel when ops are in flight.
         if (c.pending_ops > 0) {
-            // If an idle upstream fd is parked waiting for its old multishot recv to
-            // drain, do not submit another close-path UpstreamRecv cancel for a newer
-            // upstream_fd on the same conn_id. The parked recv/cancel pair owns these
-            // flags until try_deferred_upstream_rearm observes both CQEs.
-            const bool cancel_upstream_recv = c.upstream_recv_armed &&
-                                              !c.upstream_recv_pause_cancel_pending &&
-                                              !idle_return_recv_draining;
-            u8 close_cancel_mask = 0;
-            bool close_send_cancel_owned = false;
-            const u32 submitted = backend.cancel(c.fd,
-                                                 c.id,
-                                                 c.recv_armed,
-                                                 c.send_armed,
-                                                 c.upstream_connect_armed,
-                                                 cancel_upstream_recv,
-                                                 c.upstream_send_armed,
-                                                 c.upstream_fd >= 0,
-                                                 c.upstream_episode,
-                                                 c.yield_timeout_armed,
-                                                 c.yield_timer_gen,
-                                                 &close_cancel_mask,
-                                                 &close_send_cancel_owned);
-            c.upstream_close_cancel_owned |= close_cancel_mask;
-            c.response_read_deadline_send_close_cancel_owned |= close_send_cancel_owned;
-            if (!try_add_to(&c.pending_ops, submitted))
-                RUT_TRAP("io_uring connection %u pending operation count overflow during close",
-                         c.id);
+            auto submission = backend.submit_close_cancels(c, idle_return_recv_draining);
+            if (submission) submission.record(c);
         }
         if (c.fd >= 0) {
             ::close(c.fd);
@@ -8337,12 +8330,12 @@ public:
             const i32 completed = c.idle_return_completed_requests;
             c.idle_return_completed_requests = 0;
             c.idle_return_fd = -1;
-            const RouteConfig* const kParkedConfig = c.idle_return_config.config_ptr();
-            c.idle_return_config = {};
             // Same refusals as the deferred drain in try_deferred_upstream_rearm: a
             // config swap (poll_command drained the pool) or surplus bytes copied into
             // upstream_recv_buf both desync reuse — close rather than pool.
-            const bool kConfigStale = !config_ptr || config_ptr->config_ptr() != kParkedConfig;
+            const bool kConfigStale =
+                !config_ptr || config_ptr->config_ptr() != c.idle_return_config.config_ptr();
+            c.idle_return_config = {};
             const bool kStaleBytes =
                 c.buffered_response_len() != 0 || c.upstream_recv_idle_stale_bytes;
             const bool kDraining = is_draining();
@@ -8383,6 +8376,7 @@ public:
     // exceeds what the 1-second wheel can represent (~63s). Caller fails the
     // request.
     [[nodiscard]] bool schedule_yield_timer(Connection& conn, u32 ms) {
+        if (conn.yield_timeout_armed) return false;
         timer.remove(&conn);
         // Ensure a recv is in flight so peer disconnect during wait(ms)
         // produces a CQE the mid-yield dispatch branch can close on.
@@ -8405,13 +8399,13 @@ public:
         // pending_handler_fn branch closes on any mid-yield recv CQE,
         // so an adversarial peer can't exhaust buffers or silently
         // inject data.
-        if (backend.add_yield_timeout(conn.id, conn, ms)) {
-            conn.yield_armed = true;
-            conn.yield_timeout_armed = true;
-            record_submitted_op(conn);
+        auto submission = backend.submit_yield_timeout(conn, ms);
+        if (submission) {
+            submission.record(conn);
             return true;
         }
-        // Fall back to the 1-second wheel, but only if
+        // Catastrophic SQ pressure — submit_yield_timeout already did one
+        // flush+retry. Fall back to the 1-second wheel, but only if
         // the wait actually fits: 64 slots × 1s, so seconds in
         // [1, 63] land faithfully; seconds 64+ would wrap mod-64 and
         // fire far too early. Fail the request rather than shorten.
@@ -8429,11 +8423,6 @@ public:
         const bool timeout_armed = conn.yield_timeout_armed;
         conn.yield_armed = false;
         conn.yield_timeout_armed = false;
-        // The final generation is never issued to the kernel. Once reached,
-        // it stays invalid even when a later wheel-backed wait is disarmed.
-        conn.yield_timer_gen = (range_int{old_gen} + range_constant<1>())
-                                   .min(range_constant<UINT32_MAX>())
-                                   .to<decltype(conn.yield_timer_gen)>();
         timer.remove(&conn);
         if (timeout_armed) backend.cancel_yield_timeout(conn.id, old_gen);
     }
@@ -8456,10 +8445,9 @@ public:
                             .max(range_constant<1>())
                             .min(range_constant<UINT32_MAX>())
                             .to<RouteConfig::NativeTimerInterval>();
-        if (backend.add_yield_timeout(conn.id, conn, ms)) {
-            conn.yield_armed = true;
-            conn.yield_timeout_armed = true;
-            record_submitted_op(conn);
+        auto submission = backend.submit_yield_timeout(conn, ms);
+        if (submission) {
+            submission.record(conn);
             return true;
         }
         return false;
@@ -8656,6 +8644,7 @@ public:
     // provided buffers and IoUringBackend::wait() copies into recv_buf on this
     // thread, so the kernel never references the connection's slice.
     [[nodiscard]] bool idle_trim_eligible(const Connection& c) const {
+        if (c.slice_sends.pending()) return false;
         if (c.fd < 0 || c.state != ConnState::ReadingHeader) return false;
         if (c.on_recv != &on_header_received<IoUringEventLoop> || c.on_send != nullptr ||
             c.on_upstream_recv != nullptr || c.on_upstream_send != nullptr)
@@ -8680,7 +8669,7 @@ public:
             c.local_body_send_len != 0 || c.local_body_cursor.valid())
             return false;
         if (c.id >= connection_capacity) return false;
-        const auto& send = backend.send_state[c.id];
+        const auto& send = backend.send_state.progress(c.id);
         if (send.remaining != 0 || send.file_fd >= 0) return false;
         // Neutrality checks shared with submit_staged_local_response_impl:
         // detach_upstream_close / return_idle_upstream clear upstream_send_armed
@@ -8690,9 +8679,9 @@ public:
         // send sourced from upstream_recv_buf and is left stale after every
         // proxied response, so vetoing on it would exempt all proxied connections;
         // idle_trim_upstream_slice_quiet applies it to that one slice.)
-        if (backend.upstream_send_state[c.id].remaining != 0 || c.upstream_request_incomplete ||
-            c.response_mutations_snapshotted || !c.response_read_deadline_owner_is_neutral() ||
-            backend.failure_code() != 0)
+        if (backend.upstream_send_state.progress(c.id).remaining != 0 ||
+            c.upstream_request_incomplete || c.response_mutations_snapshotted ||
+            !c.response_read_deadline_owner_is_neutral() || backend.failure_code() != 0)
             return false;
         // The downstream recv must be the armed multishot and not mid pause/rearm.
         if (!c.recv_armed || c.recv_paused_for_send || c.recv_pause_cancel_pending ||
@@ -8736,7 +8725,7 @@ public:
     [[nodiscard]] static bool idle_trim_upstream_slice_quiet(const Connection& c) {
         if (c.upstream_recv_slice.empty() || !c.upstream_relay_slice.empty() ||
             c.upstream_relay_send_len != 0 || c.upstream_send_len != 0 ||
-            c.upstream_recv_buf.is_released())
+            c.upstream_recv_slice_borrowed() || c.upstream_recv_buf.is_released())
             return false;
         return c.upstream_recv_buf.data() == c.upstream_recv_slice.data() &&
                c.upstream_recv_buf.len() == 0;
@@ -8947,29 +8936,66 @@ public:
         idle_trim_flush();
     }
 
+#if !defined(RUT_TESTING) && !defined(RUT_TEST_URING_DISPATCH)
+private:
+#endif
     void dispatch(const IoEvent& ev) {
+        // A retry can reuse the episode. Check the submission before any
+        // callback, including when a harvested event outlives that retry.
+        if (ev.upstream_recv_ticket || ev.type == IoEventType::UpstreamRecv) {
+            if (ev.conn_id >= slots_initialized) return;
+            auto& conn = conns[ev.conn_id];
+            if (!matches_recv_flight(conn, ev) && !admitted_before_eof(conn, ev)) {
+                // A live target disguised as a pause cannot debit either owner.
+                if (ev.upstream_recv_ticket && ev.type == IoEventType::UpstreamRecv &&
+                    ev.aux == kPauseCancelAux && ev.upstream_episode == conn.recv_flight_episode &&
+                    conn.recv_flight.owns(ev.upstream_generation, 0) && conn.fd >= 0)
+                    close_conn(conn);
+                return;
+            }
+        }
+        const bool upstream_send =
+            ev.upstream_generation ? ev.upstream_send_ticket : ev.type == IoEventType::UpstreamSend;
+        if ((!ev.upstream_recv_ticket && ev.upstream_generation != 0) ||
+            ev.type == IoEventType::UpstreamConnect || upstream_send) {
+            if (ev.conn_id >= slots_initialized) return;
+            auto& conn = conns[ev.conn_id];
+            const auto& flight = upstream_send ? conn.send_flight : conn.connect_flight;
+            if (ev.upstream_generation != flight.generation()) return;
+            if (ev.upstream_generation != 0) {
+                if (ev.type != (upstream_send ? IoEventType::UpstreamSend
+                                              : IoEventType::UpstreamConnect) ||
+                    ev.more || ev.has_buf || !valid_upstream_episode(ev.upstream_episode) ||
+                    (ev.aux != 0 && ev.aux != kUpstreamCloseCancelAux &&
+                     ev.aux != kUpstreamRetirementCancelAux)) {
+                    if (conn.fd >= 0 &&
+                        (upstream_send ? conn.upstream_send_armed : conn.upstream_connect_armed))
+                        close_conn(conn);
+                    return;
+                }
+                if (ev.upstream_episode !=
+                        (upstream_send ? conn.send_flight_episode : conn.connect_flight_episode) ||
+                    !flight.owns(ev.upstream_generation, ev.aux))
+                    return;
+            }
+        }
+        CompletionDispatch flight(ev);
         switch (ev.type) {
             case IoEventType::Accept:
                 on_accept(ev);
                 break;
             case IoEventType::HandlerTimer:
-                // JIT handler yield timer fired (or was cancelled — same
-                // resume path; any error bubbles through the handler).
-                //
-                // Decrement pending_ops unconditionally: IORING_OP_TIMEOUT
-                // never sets CQE_F_MORE, and the cancel SQE submitted in
-                // close_conn_impl shares this user_data — both CQEs route
-                // here and must each decrement. yield_armed can't gate this
-                // because free_conn_impl::reset() clears the flag when a
-                // close lands while the timer is in flight.
                 if (ev.conn_id < slots_initialized) {
                     auto& c = conns[ev.conn_id];
-                    if (c.pending_ops > 0) c.record_completed_op();
+                    HandlerTimerGeneration generation = 0;
+                    const bool cancel = ev.aux == kHandlerTimerCancelAux;
+                    if (!range_int{ev.result}.to(&generation) ||
+                        !c.yield_timer_owners.owns(c.yield_timer_gen, generation, cancel))
+                        break;
+                    if (!retire_completion(c, flight.claim(c))) break;
+                    // Disarmed targets and close cancels only retire their own count.
                     const bool matching_generation =
-                        (ev.result >= 0
-                             ? range_int{ev.result}.value()
-                             : (range_int{ev.result} + range_constant<u64{1} << 32u>()).value()) ==
-                        range_int{c.yield_timer_gen}.value();
+                        !cancel && c.yield_timeout_armed && generation == c.yield_timer_gen;
                     const bool was_yield_armed = c.yield_armed;
                     if (matching_generation) {
                         c.yield_armed = false;
@@ -9117,14 +9143,53 @@ public:
             case IoEventType::UpstreamSend:
                 if (ev.conn_id < slots_initialized) {
                     auto& conn = conns[ev.conn_id];
-                    if (dispatch_health_probe_event(conn, ev)) break;
-                    if (ev.type == IoEventType::Send && consume_tagged_send_close_event(conn, ev))
+                    const bool tagged_recv =
+                        ev.type == IoEventType::Recv && ev.aux == 0 && conn.recv_generation != 0;
+                    if (ev.type == IoEventType::Recv && ev.aux == 0 &&
+                        (ev.non_upstream_generation != conn.recv_generation ||
+                         (tagged_recv && !conn.recv_armed)))
                         break;
-                    if (ev.type == IoEventType::Send && consume_tls_ciphertext_send_event(conn, ev))
+                    // Retire one target across all terminal paths. A closed
+                    // slot no longer has live pause/rearm callback state.
+                    if (tagged_recv && !ev.more) {
+                        if (!retire_completion(conn, flight.claim(conn))) break;
+                        if (conn.fd < 0) {
+                            if (conn.pending_ops == 0) reclaim_slot(conn.id);
+                            break;
+                        }
+                    }
+                    // A previously harvested event may outlive a re-arm within
+                    // this batch. Fence it before close or live accounting.
+                    if (ev.aux == kPauseCancelAux &&
+                        ((ev.type == IoEventType::Recv &&
+                          ev.pause_generation != conn.recv_pause_generation) ||
+                         (ev.type == IoEventType::UpstreamRecv &&
+                          ev.pause_generation != conn.upstream_recv_pause_generation)))
                         break;
-                    if (consume_strict_upstream_retirement_event(conn, ev)) break;
-                    if (consume_response_read_deadline_send_event(conn, ev)) break;
-                    if (consume_prebuilt_http1_header_send_event(conn, ev)) break;
+                    if (dispatch_health_probe_event(conn, ev, flight)) break;
+                    if (ev.type == IoEventType::Send &&
+                        consume_tagged_send_close_event(conn, ev, flight))
+                        break;
+                    if (ev.type == IoEventType::Send &&
+                        consume_tls_ciphertext_send_event(conn, ev, flight))
+                        break;
+                    if (consume_strict_upstream_retirement_event(conn, ev, flight)) break;
+                    if (consume_response_read_deadline_send_event(conn, ev, flight)) break;
+                    if (consume_prebuilt_http1_header_send_event(conn, ev, flight)) break;
+                    // Close and retirement owners have already been routed. A
+                    // pause from another episode must never debit a live target.
+                    if (ev.aux == kPauseCancelAux && io_event_is_upstream(ev.type)) {
+                        if (ev.type == IoEventType::UpstreamRecv) {
+                            if (!valid_upstream_episode(ev.upstream_episode) ||
+                                ev.upstream_episode != conn.upstream_episode ||
+                                !conn.upstream_recv_pause_cancel_pending)
+                                break;
+                        } else if (conn.upstream_recv_pause_cancel_pending) {
+                            // A different operation cannot retire the pause. Without
+                            // a pause owner, retain ordinary connect/send validation.
+                            break;
+                        }
+                    }
                     const bool stale_tagged_upstream =
                         io_event_is_tagged_stale(ev, conn.upstream_episode);
                     if (stale_tagged_upstream) {
@@ -9132,7 +9197,9 @@ public:
                         // Retire only this completion's lifetime accounting; do
                         // not touch current callbacks, armed flags, timers, or
                         // handler state.
-                        if (!ev.more && conn.pending_ops > 0) conn.record_completed_op();
+                        if (!ev.more && conn.pending_ops > 0 &&
+                            !retire_completion(conn, flight.claim(conn)))
+                            break;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }
@@ -9141,14 +9208,10 @@ public:
                     // cancel's tagged completion carries no bytes and must not
                     // clear/rearm the target's recv_armed state.
                     if (ev.type == IoEventType::Recv && ev.aux == kDownstreamCloseCancelAux) {
-                        if (ev.more ||
-                            !FlightLedger::consume_owned_op(&conn.pending_ops,
-                                                            &conn.flight_accounting_quarantined)) {
-                            conn.flight_accounting_quarantined = true;
-                            backend.fatal_error.store(EPROTO, std::memory_order_release);
-                            running_.store(false, std::memory_order_release);
+                        if (ev.non_upstream_generation != conn.recv_generation ||
+                            !conn.recv_close_cancel_owned)
                             break;
-                        }
+                        if (!retire_completion(conn, flight.claim(conn))) break;
                         if (conn.fd < 0 && conn.pending_ops == 0) reclaim_slot(conn.id);
                         break;
                     }
@@ -9161,13 +9224,7 @@ public:
                     if (ev.type == IoEventType::Recv && ev.aux == kPauseCancelAux) {
                         // This CQE owns only the cancel SQE. The recv target has
                         // an independent owner and may drain before or after it.
-                        if (!FlightLedger::consume_owned_op(&conn.pending_ops,
-                                                            &conn.flight_accounting_quarantined)) {
-                            backend.fatal_error.store(EPROTO, std::memory_order_release);
-                            running_.store(false, std::memory_order_release);
-                            break;
-                        }
-                        conn.recv_pause_cancel_pending = false;
+                        if (!retire_completion(conn, flight.claim(conn))) break;
                         if (conn.recv_pause_target_inflight) conn.recv_pause_rearm_pending = true;
                         if (conn.fd < 0) {
                             if (conn.pending_ops == 0) reclaim_slot(conn.id);
@@ -9187,7 +9244,9 @@ public:
                         ev.result == -ENOBUFS) {
                         // F_MORE means the multishot recv is still live.
                         if (ev.more) break;
-                        if (conn.pending_ops > 0) conn.record_completed_op();
+                        if (!tagged_recv && conn.pending_ops > 0 &&
+                            !retire_completion(conn, flight.claim(conn)))
+                            break;
                         conn.recv_armed = false;
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
@@ -9213,22 +9272,20 @@ public:
                         (conn.http1_boundary_deferred ||
                          conn.http1_prebuilt_disposition != Http1RequestBufferDisposition::None)) {
                         if (!ev.more) {
-                            if (conn.pending_ops > 0) conn.record_completed_op();
+                            if (!tagged_recv && conn.pending_ops > 0 &&
+                                !retire_completion(conn, flight.claim(conn)))
+                                break;
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight)
                                 conn.recv_pause_target_inflight = false;
                         }
                         if (ev.result <= 0) {
-                            // EOF/error terminates the parked boundary. Clear the
-                            // rendezvous before teardown and again after deferred
-                            // free bookkeeping so no late retirement CQE can publish it.
+                            // Cancel the boundary before callbacks run. Teardown
+                            // may reclaim the slot before close_conn returns.
                             conn.http1_boundary_deferred = false;
                             conn.http1_boundary_ready = false;
                             conn.http1_boundary_successor_episode = 0;
                             this->close_conn(conn);
-                            conn.http1_boundary_deferred = false;
-                            conn.http1_boundary_ready = false;
-                            conn.http1_boundary_successor_episode = 0;
                             break;
                         }
                         if (!ev.more) {
@@ -9268,7 +9325,9 @@ public:
                         // last owner is the only one allowed to re-arm.
                         if (conn.recv_pause_target_inflight) {
                             conn.recv_pause_target_inflight = false;
-                            if (conn.pending_ops > 0) conn.record_completed_op();
+                            if (!tagged_recv && conn.pending_ops > 0 &&
+                                !retire_completion(conn, flight.claim(conn)))
+                                break;
                         }
                         conn.recv_pause_rearm_pending = true;
                         conn.recv_armed = false;
@@ -9289,8 +9348,13 @@ public:
                     // armed recv on this conn_id can no longer be matched by it — re-arm
                     // now if the recv side has also drained. Carries no data.
                     if (ev.type == IoEventType::UpstreamRecv && ev.aux == kPauseCancelAux) {
-                        if (conn.pending_ops > 0) conn.record_completed_op();
-                        conn.upstream_recv_pause_cancel_pending = false;
+                        if (ev.more ||
+                            !FlightLedger::consume_completion(conn, flight.claim(conn))) {
+                            conn.flight_accounting_quarantined = true;
+                            backend.fatal_error.store(EPROTO, std::memory_order_release);
+                            running_.store(false, std::memory_order_release);
+                            break;
+                        }
                         if (conn.fd < 0) {
                             // Connection already closed — this is a stale/close-path cancel
                             // completion. The early break below skips the generic
@@ -9317,7 +9381,10 @@ public:
                                 defer_response_read_deadline_body_pump(conn);
                             break;
                         }
-                        if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                        if (!this->try_deferred_upstream_rearm(conn)) {
+                            this->close_conn(conn);
+                            break;
+                        }
                         if (conn.fd >= 0 &&
                             conn.response_read_deadline_post_commit_terminal_pending &&
                             !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
@@ -9346,7 +9413,8 @@ public:
                             conn.h2_proxy_recv_draining = false;
                             conn.upstream_recv_buf.reset();
                         }
-                        if (conn.pending_ops > 0) conn.record_completed_op();
+                        if (conn.pending_ops > 0 && !retire_completion(conn, flight.claim(conn)))
+                            break;
                         if (!conn.response_read_deadline_post_commit_terminal_pending &&
                             (conn.response_read_deadline_state ==
                                  ResponseReadDeadlineState::Armed ||
@@ -9380,7 +9448,10 @@ public:
                                 defer_response_read_deadline_body_pump(conn);
                             break;
                         }
-                        if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                        if (!this->try_deferred_upstream_rearm(conn)) {
+                            this->close_conn(conn);
+                            break;
+                        }
                         if (conn.fd >= 0 &&
                             conn.response_read_deadline_post_commit_terminal_pending &&
                             !conn.upstream_recv_armed && !conn.upstream_recv_pause_cancel_pending &&
@@ -9435,7 +9506,9 @@ public:
                                 conn.upstream_recv_armed = false;
                                 conn.upstream_recv_cancel_inflight = false;
                                 conn.upstream_recv_terminal_stale = false;
-                                if (conn.pending_ops > 0) conn.record_completed_op();
+                                if (conn.pending_ops > 0 &&
+                                    !retire_completion(conn, flight.claim(conn)))
+                                    break;
                             }
                             this->close_conn(conn);
                             break;
@@ -9444,7 +9517,9 @@ public:
                             conn.upstream_recv_armed = false;
                             conn.upstream_recv_cancel_inflight = false;
                             conn.upstream_recv_terminal_stale = false;
-                            if (conn.pending_ops > 0) conn.record_completed_op();
+                            if (conn.pending_ops > 0 &&
+                                !retire_completion(conn, flight.claim(conn)))
+                                break;
                             if (conn.fd < 0) {
                                 // A deferred close pools idle_return_fd + performs its
                                 // postponed slot-free via the rearm helper once the recv has
@@ -9467,7 +9542,10 @@ public:
                                     defer_response_read_deadline_body_pump(conn);
                                 break;
                             }
-                            if (!this->try_deferred_upstream_rearm(conn)) this->close_conn(conn);
+                            if (!this->try_deferred_upstream_rearm(conn)) {
+                                this->close_conn(conn);
+                                break;
+                            }
                             if (conn.fd >= 0 &&
                                 conn.response_read_deadline_post_commit_terminal_pending &&
                                 !conn.upstream_recv_pause_cancel_pending && !conn.send_armed &&
@@ -9479,7 +9557,11 @@ public:
                     }
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (conn.pending_ops > 0) conn.record_completed_op();
+                        const bool tagged_send =
+                            ev.type == IoEventType::Send && ev.non_upstream_generation != 0;
+                        if (!tagged_recv && (tagged_send || conn.pending_ops > 0) &&
+                            !retire_completion(conn, flight.claim(conn)))
+                            break;
                         if (ev.type == IoEventType::Recv) {
                             conn.recv_armed = false;
                             if (conn.recv_pause_target_inflight) {
@@ -9748,12 +9830,9 @@ public:
                          (cancel ? relay.write_cancel_owned : relay.write_armed));
                     if (!owned || ev.upstream_episode != relay.upstream_episode)
                         break;  // stale/duplicate: no ownership mutation
-                    if (conn.pending_ops == 0) {
+                    if (!retire_completion(conn, flight.claim(conn))) {
                         conn.upstream_episode = kInvalidUpstreamEventEpisode;
                         conn.upstream_episode_quarantined = true;
-                        conn.flight_accounting_quarantined = true;
-                        backend.fatal_error.store(EPROTO, std::memory_order_release);
-                        running_.store(false, std::memory_order_release);
                         break;
                     }
                     const u32 wait_kind = ev.type == IoEventType::RelayRead ? 0 : 1;
@@ -9764,12 +9843,8 @@ public:
                         if (!sub_overflow(monotonic_ns(), started, &wait_ns))
                             study_record_wait(wait_kind, wait_ns);
                     }
-                    conn.record_completed_op();
                     if (ev.type == IoEventType::RelayRead) {
-                        if (cancel)
-                            relay.read_cancel_owned = false;
-                        else {
-                            relay.read_armed = false;
+                        if (!cancel) {
                             if (relay.read_cancel_retry) {
                                 relay.read_cancel_retry = false;
                                 RelayCancelRetryCount remaining_retries;
@@ -9786,10 +9861,7 @@ public:
                             }
                         }
                     } else {
-                        if (cancel)
-                            relay.write_cancel_owned = false;
-                        else {
-                            relay.write_armed = false;
+                        if (!cancel) {
                             if (relay.write_cancel_retry) {
                                 relay.write_cancel_retry = false;
                                 RelayCancelRetryCount remaining_retries;
@@ -9855,6 +9927,7 @@ public:
         }
     }
 
+public:
     // Forced drain-deadline shutdown: close every live client, then close any
     // upstream fd still parked for a deferred idle-pool return. Public so the
     // deferred-fd close path is unit-testable. Called only from run().

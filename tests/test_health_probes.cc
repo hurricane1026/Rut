@@ -1,3 +1,4 @@
+#include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
@@ -1017,6 +1018,46 @@ TEST(health_probe, iouring_same_address_reload) {
     same_address_reload<IoUringEventLoop>(_tc);
 }
 
+TEST(health_probe, iouring_queue_capacity_tracks_only_accepted_submissions) {
+    IoUringBackend backend{};
+    CHECK_EQ(backend.sq_available(), 0u);
+    using Count = IoUringBackend::SubmissionCount;
+    Count head = UINT32_MAX;
+    Count tail = head;
+    Count mask = 3;
+    Count indices[4]{};
+    io_uring_sqe entries[4]{};
+    backend.sq_head = &head;
+    backend.sq_tail = &tail;
+    backend.sq_ring_mask = &mask;
+    backend.sq_ring_entries = 4;
+    backend.sq_array = indices;
+    backend.sq_entries = entries;
+    backend.connection_capacity = 2;
+
+    // Cross the cursor wrap with two staged operations and no kernel ring.
+    REQUIRE(backend.add_recv(10, 0));
+    REQUIRE(backend.add_recv(11, 1));
+    CHECK_FALSE(backend.add_recv(12, 2));
+    CHECK_EQ(tail, 1u);
+    CHECK_EQ(backend.pending, 2u);
+    CHECK_EQ(backend.sq_available(), 2u);
+    CHECK(backend.test_flush_pending_nonblocking([] { return 0; }));
+    CHECK_EQ(backend.pending, 2u);
+    CHECK(backend.test_flush_pending_nonblocking([] { return 1; }));
+    CHECK_EQ(head, 0u);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK_EQ(backend.sq_available(), 3u);
+    CHECK_FALSE(backend.test_flush_pending_nonblocking([] { return -EINTR; }));
+    CHECK_EQ(backend.failure_code(), 0);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK_FALSE(backend.test_flush_pending_nonblocking([] { return 2; }));
+    CHECK_EQ(backend.failure_code(), EPROTO);
+    CHECK_EQ(head, 0u);
+    CHECK_EQ(backend.pending, 1u);
+    CHECK_EQ(backend.sq_available(), 3u);
+}
+
 TEST(health_probe, iouring_submit_failure_and_queue_budget) {
     ProbeRig<IoUringEventLoop> rig;
     REQUIRE(rig.init());
@@ -2013,7 +2054,8 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     c->resp_body_mode = BodyMode::ContentLength;
     c->resp_body_remaining = 2;
     c->proxy_resp_started = true;
-    c->upstream_recv_slice = SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
     REQUIRE(c->upstream_recv_slice.data());
     c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
     c->set_slots(nullptr, nullptr, &on_response_body_recvd<Loop>, nullptr);

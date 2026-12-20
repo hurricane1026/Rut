@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/connection.h"
@@ -74,7 +75,7 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev);
 template <typename Loop>
 void on_request_complete(Loop* lp, Connection& conn, u16 status, i64 resp_size);
 template <typename Loop>
-[[nodiscard]] bool client_send(Loop*, Connection&, const u8*, i64);
+[[nodiscard]] bool client_send(Loop*, Connection&, const u8* buf RUT_ASYNC_RETAINED, i64);
 
 template <typename Loop>
 void on_jit_wait_send_sent(void* lp, Connection& conn, IoEvent ev);

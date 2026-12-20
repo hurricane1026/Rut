@@ -2,6 +2,13 @@
 
 #include <stddef.h>
 
+/* The v1 descriptor crosses the C/C++ boundary by address, including in arrays. */
+_Static_assert(offsetof(rut_crypto_span_v1, data) == 0, "crypto v1 data offset");
+_Static_assert(offsetof(rut_crypto_span_v1, len) == sizeof(const uint8_t*),
+               "crypto v1 length offset");
+_Static_assert(sizeof(rut_crypto_span_v1) == 2 * sizeof(const uint8_t*), "crypto v1 array stride");
+_Static_assert(_Alignof(rut_crypto_span_v1) == _Alignof(const uint8_t*), "crypto v1 alignment");
+
 int main(void) {
     static const uint8_t expected[] = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
                                        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,

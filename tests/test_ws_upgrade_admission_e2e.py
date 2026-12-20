@@ -240,7 +240,11 @@ return websocket(ws, maxMessageSize: 128b) { msg in
     guard let value = token else { msg.close() }
     if msg.fromClient { msg.forward(outputBytes(msg)) }
     else {
-        if msg.len == 3 { msg.close(1000 + msg.len, msg.text) }
+        if msg.len == 3 {
+            let code = 1000 + msg.len
+            guard !code.overflow else { msg.close() }
+            msg.close(code.value, msg.text)
+        }
         else { msg.forward(outputText(msg)) }
     }
 }
@@ -413,7 +417,9 @@ return websocket(ws) { msg in
     let before = counts.get(key).or(0)
     if msg.fromClient {
         guard canAcceptMessage(key) else { msg.drop() }
-        counts.set(key, before + 1)
+        let next = before + 1
+        guard !next.overflow else { msg.drop() }
+        counts.set(key, next.value)
         msg.forward()
     } else {
         if before == 2 { msg.forward("two") } else { msg.forward("other") }
@@ -618,7 +624,9 @@ func allowed(_ size: i32, _ client: bool) -> bool =>
 """
 GENERAL_HANDLER = r"""
 return websocket(ws) { msg in
-    let size = msg.payload.count + 1
+    let incremented = msg.payload.count + 1
+    guard !incremented.overflow else { msg.close() }
+    let size = incremented.value
     guard size >= 1 else { msg.close() }
     guard size <= 12 else { msg.close() }
     guard allowed(size, msg.fromClient) else { msg.drop() }
@@ -3057,14 +3065,20 @@ LIFECYCLE_HANDLER = r'''return websocket(ws) { message in
  message.close(1008, "policy")
 } onOpen: { connection in
  let key = connection.remoteAddr
- sessions.set(key, sessions.get(key).or(0) + 1)
- if connection.isTls { sessions.set(key, sessions.get(key).or(0) + 10) }
- sessions.set(key, sessions.get(key).or(0) + 1)
+ let first = sessions.get(key).or(0) + 1
+ if !first.overflow { sessions.set(key, first.value) }
+ if connection.isTls {
+  let secure = sessions.get(key).or(0) + 10
+  if !secure.overflow { sessions.set(key, secure.value) }
+ }
+ let last = sessions.get(key).or(0) + 1
+ if !last.overflow { sessions.set(key, last.value) }
 } onClose: { closed in
  guard closed.wasClean && closed.code == 3001 && closed.reason == "ack" &&
        closed.upstreamCode == 3002 && closed.upstreamReason.isEmpty else { return }
  let key = closed.connection.remoteAddr
- sessions.set(key, sessions.get(key).or(0) + 100)
+ let next = sessions.get(key).or(0) + 100
+ if !next.overflow { sessions.set(key, next.value) }
 }'''
 OPEN_CLOSE_HANDLER = r'''return websocket(ws) { message in message.forward("unexpected") }
 onOpen: { connection in connection.close(1008, "policy") }

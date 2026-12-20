@@ -216,12 +216,10 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
 TEST(routing_properties, regex_capture_serialization_roundtrip_and_compile_bounds) {
     void* program = rut_helper_regex_capture_compile("([a-z]+)-([0-9]+)", 17);
     REQUIRE(program != nullptr);
-    char* bytes = nullptr;
-    u64 size = 0;
-    REQUIRE(rut_helper_regex_serialize(program, &bytes, &size));
-    void* restored = rut_helper_regex_deserialize(bytes, size);
-    rut_helper_regex_serialized_free(program, bytes, size);
+    SerializedRegex bytes;
+    REQUIRE(bytes.encode(program));
     rut_helper_regex_free(program);
+    void* restored = rut_helper_regex_deserialize(bytes.data(), bytes.size());
     REQUIRE(restored != nullptr);
     SlicePool pool;
     REQUIRE(pool.init(32));
@@ -230,8 +228,9 @@ TEST(routing_properties, regex_capture_serialization_roundtrip_and_compile_bound
     connection.json_arena.backend.pool = &pool;
     const char* value = nullptr;
     i64 length = 0;
-    CHECK_EQ(rut_helper_regex_capture(&connection, "xx a-123 yy", 11, restored, 2, &value, &length),
-             1);
+    const char subject[] = "xx a-123 yy";
+    CHECK_EQ(rut_helper_regex_capture(&connection, subject, 11, restored, 2, &value, &length), 1);
+    CHECK(value == subject + 5);
     CHECK((Str{value, length}.eq({"123", 3})));
     CHECK_EQ(rut_helper_regex_capture(&connection, "", 0, restored, 9, &value, &length), 2);
     connection.reset();
@@ -306,4 +305,32 @@ TEST(routing_properties, string_transform_rejects_invalid_raw_views) {
         0);
     CHECK(output == nullptr);
     CHECK_EQ(length, 0);
+}
+
+TEST(routing_properties, vectorscan_compiles_long_pattern) {
+    char pattern[1200];
+    for (char& byte : pattern) byte = 'a';
+    void* database = rut_helper_regex_compile(pattern, sizeof(pattern));
+    REQUIRE(database != nullptr);
+    CHECK_EQ(rut_helper_str_regex_match(pattern, sizeof(pattern), database), 1);
+    CHECK_EQ(rut_helper_str_regex_match(pattern, sizeof(pattern) - 1, database), 0);
+    rut_helper_regex_free(database);
+}
+
+TEST(routing_properties, vectorscan_serialized_bytes_outlive_handle) {
+    void* original = rut_helper_regex_compile("ab", 2);
+    REQUIRE(original != nullptr);
+    SerializedRegex bytes;
+    REQUIRE(bytes.encode(original));
+    rut_helper_regex_free(original);
+
+    void* restored = rut_helper_regex_deserialize(bytes.data(), bytes.size());
+    REQUIRE(restored != nullptr);
+    CHECK_EQ(rut_helper_str_regex_match("ab", 2, restored), 1);
+    // Re-encoding releases the first allocation and replaces it.
+    REQUIRE(bytes.encode(restored));
+    rut_helper_regex_free(restored);
+    CHECK(!bytes.encode(nullptr));
+    CHECK(bytes.data() == nullptr);
+    CHECK_EQ(bytes.size(), 0u);
 }

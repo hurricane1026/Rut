@@ -3,6 +3,7 @@
 #include "fixtures/ip_parse.h"
 #include "fixtures/jwt_lifetime.h"
 #include "fixtures/jwt_secret_rotation.h"
+#include "fixtures/password_loop.h"
 #include "fixtures/query_all.h"
 #include "fixtures/signed_request.h"
 #include "fixtures/string_find.h"
@@ -12,6 +13,7 @@
 #include "fixtures/string_trim.h"
 #include "framing_selection_preflight_fixture.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/analyze.h"
@@ -49,7 +51,6 @@
 #include "test.h"
 #include <filesystem>
 #include <fstream>
-#include <memory>
 
 #include <llvm-c/Core.h>
 #include <openssl/evp.h>
@@ -98,9 +99,8 @@ Box impl Bounded {
         REQUIRE(tokens);
         auto ast = parse_file(tokens.value());
         REQUIRE(ast);
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
-        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         if (source == matching)
             REQUIRE(hir);
         else
@@ -135,9 +135,8 @@ Box impl Bounded { func value(self: Box) -> (i32<20,30>, i32<1,10>) => (20, 1) }
         if (!tokens) return false;
         auto ast = parse_file(tokens.value());
         if (!ast) return false;
-        std::unique_ptr<AstFile> ast_owned(ast.value());
+        auto& ast_owned = ast.value();
         auto hir = analyze_file(*ast_owned);
-        std::unique_ptr<HirModule> hir_owned(hir ? hir.value() : nullptr);
         return hir.has_value();
     };
     CHECK(parses_and_analyzes(matching));
@@ -237,41 +236,16 @@ struct TestHandlerCtxFrame {
     TestHandlerCtxFrame() { ctx.slot_count = ConnectionBase::kMaxJitHandlerSlots; }
 };
 
-// RAII wrapper — frontend APIs (parse_file/analyze_file/build_mir) all
-// .release() a unique_ptr. Without ownership the raw pointer leaks; the
-// test suite was leaking ~75 MB per test case before this guard landed.
+// Present the owned frontend result as a reference to the test helpers.
 template <typename T>
 struct HeapFrontendResult {
-    FrontendResult<T*> inner;
+    FrontendResult<MappedUnique<T>> inner;
 
-    HeapFrontendResult() = default;
-    HeapFrontendResult(FrontendResult<T*> v) : inner(std::move(v)) {}
-    HeapFrontendResult(const HeapFrontendResult&) = delete;
-    HeapFrontendResult& operator=(const HeapFrontendResult&) = delete;
-    HeapFrontendResult(HeapFrontendResult&& other) noexcept : inner(std::move(other.inner)) {
-        other.inner = core::make_unexpected(Diagnostic{});
-    }
-    HeapFrontendResult& operator=(HeapFrontendResult&& other) noexcept {
-        if (this != &other) {
-            reset();
-            inner = std::move(other.inner);
-            other.inner = core::make_unexpected(Diagnostic{});
-        }
-        return *this;
-    }
-    ~HeapFrontendResult() { reset(); }
-
-    void reset() {
-        if (inner.has_value()) {
-            delete inner.value();
-            inner = core::make_unexpected(Diagnostic{});
-        }
-    }
-
-    bool has_value() const { return inner.has_value(); }
-    explicit operator bool() const { return static_cast<bool>(inner); }
-    T* operator->() { return inner.value(); }
-    const T* operator->() const { return inner.value(); }
+    void reset() { inner = core::make_unexpected(Diagnostic{}); }
+    bool has_value() const { return inner && inner.value(); }
+    explicit operator bool() const { return has_value(); }
+    T* operator->() { return inner.value().get(); }
+    const T* operator->() const { return inner.value().get(); }
     T& value() { return *inner.value(); }
     const T& value() const { return *inner.value(); }
     Diagnostic& error() { return inner.error(); }
@@ -279,29 +253,21 @@ struct HeapFrontendResult {
 };
 
 static HeapFrontendResult<AstFile> parse_file_heap(const LexedTokens& tokens) {
-    auto ast = parse_file(tokens);
-    if (!ast) return {core::make_unexpected(ast.error())};
-    return {ast.value()};
+    return {parse_file(tokens)};
 }
 
 static HeapFrontendResult<HirModule> analyze_file_heap(const AstFile& file) {
-    auto hir = analyze_file(file);
-    if (!hir) return {core::make_unexpected(hir.error())};
-    return {hir.value()};
+    return {analyze_file(file)};
 }
 
 static HeapFrontendResult<HirModule> analyze_file_heap_with_path(const AstFile& file,
                                                                  const std::string& source_path) {
     Str path{source_path.c_str(), static_cast<u32>(source_path.size())};
-    auto hir = analyze_file(file, path);
-    if (!hir) return {core::make_unexpected(hir.error())};
-    return {hir.value()};
+    return {analyze_file(file, path)};
 }
 
 static HeapFrontendResult<MirModule> build_mir_heap(const HirModule& module) {
-    auto mir = build_mir(module);
-    if (!mir) return {core::make_unexpected(mir.error())};
-    return {mir.value()};
+    return {build_mir(module)};
 }
 
 TEST(jit, proven_safe_full_width_division_and_remainder_execute) {
@@ -566,7 +532,7 @@ TEST(jit, fnv32_and_fnv64_execute_canary_bucketing_at_both_opt_levels) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
 
         static constexpr const char kFooReq[] =
             "GET /canary HTTP/1.1\r\nHost: local\r\nX-Key: foobar\r\n\r\n";
@@ -1601,7 +1567,7 @@ TEST(jit, helpers_sanity) {
 
 TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
     using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, i64, void*, u8, u8);
-    auto connection = std::make_unique<ConnectionBase>();
+    auto connection = rut::make_mapped<ConnectionBase>();
     connection->peer_addr = 0x01020304u;
     connection->peer_port = 43210;
     connection->tls_active = true;
@@ -1744,7 +1710,7 @@ TEST(jit, websocket_shared_body_links_with_http_and_preserves_callback_abi) {
 
     SlicePool pool;
     REQUIRE(pool.init(16));
-    auto connection = std::make_unique<ConnectionBase>();
+    auto connection = rut::make_mapped<ConnectionBase>();
     u8* pending_send = pool.alloc();
     REQUIRE(pending_send);
     REQUIRE(connection->json_arena.init(&pool));
@@ -3419,7 +3385,7 @@ route GET "/mixed-guard" {
         REQUIRE(json_handler);
         SlicePool pool;
         REQUIRE(pool.init(16));
-        auto connection = std::make_unique<Connection>();
+        auto connection = rut::make_mapped<Connection>();
         connection->reset();
         connection->json_arena.backend.pool = &pool;
         auto json_result =
@@ -10974,8 +10940,7 @@ TEST(jit, frontend_guard_match_routes_fail_and_success_paths) {
 }
 
 TEST(jit, runtime_error_kind_match_from_mir) {
-    auto* mir = new MirModule{};
-    std::unique_ptr<MirModule> mir_owned(mir);
+    auto mir = rut::make_mapped<MirModule>();
     MirVariant err_variant{};
     err_variant.span = {1, 1, 1, 1};
     err_variant.name = lit("AuthError");
@@ -11075,8 +11040,7 @@ TEST(jit, runtime_error_kind_match_from_mir) {
 }
 
 TEST(jit, runtime_error_code_field_from_mir) {
-    auto* hir = new HirModule{};
-    std::unique_ptr<HirModule> hir_owned(hir);
+    auto hir = rut::make_mapped<HirModule>();
     HirRoute route{};
     route.span = {1, 1, 1, 1};
     route.method = 'G';
@@ -11137,7 +11101,6 @@ TEST(jit, runtime_error_code_field_from_mir) {
 
     auto mir = build_mir(*hir);
     REQUIRE(mir);
-    std::unique_ptr<MirModule> mir_owned(mir.value());
 
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(*mir.value(), rir);
@@ -11343,28 +11306,30 @@ TEST(jit, vectorscan_matches_supports_patterns_longer_than_capture_limit) {
     rir.destroy();
 }
 
-TEST(jit, regex_slot_growth_preserves_entries_and_rejects_overflow) {
+TEST(jit, regex_slot_growth_preserves_entries_and_reuses_rolled_back_slots) {
     JitEngine engine;
     auto* first = engine.alloc_regex_slot();
     REQUIRE(first != nullptr);
-    CHECK_EQ(engine.regex_slot_count, 1u);
-    CHECK_EQ(engine.regex_slot_cap, 16u);
-    for (i64 i = 1; i < 17; ++i) REQUIRE(engine.alloc_regex_slot() != nullptr);
-    CHECK_EQ(engine.regex_slot_count, 17u);
-    CHECK_EQ(engine.regex_slot_cap, 32u);
-    CHECK_EQ(engine.regex_slots[0], first);
-    engine.shutdown();
+    CHECK_EQ(engine.regex_slot_count(), 1);
+    for (i64 i = 1; i < 32; ++i) REQUIRE(engine.alloc_regex_slot() != nullptr);
+    auto* boundary = engine.alloc_regex_slot();
+    REQUIRE(boundary != nullptr);
+    boundary->symbol[0] = 'x';
 
-    JitEngine exhausted;
-    exhausted.regex_slot_count = 0x80000000u;
-    exhausted.regex_slot_cap = 0x80000000u;
-    CHECK(exhausted.alloc_regex_slot() == nullptr);
-    CHECK(exhausted.regex_slots == nullptr);
-    CHECK_EQ(exhausted.regex_slot_count, 0x80000000u);
-    CHECK_EQ(exhausted.regex_slot_cap, 0x80000000u);
-    exhausted.regex_slot_count = 0;
-    exhausted.regex_slot_cap = 0;
-    exhausted.shutdown();
+    CHECK_EQ(engine.regex_slot_count(), 33);
+    CHECK_EQ(engine.regex_slot(0), first);
+    CHECK_EQ(engine.regex_slot(32), boundary);
+    CHECK(engine.regex_slot(33) == nullptr);
+    CHECK(engine.regex_slot(-1) == nullptr);
+
+    engine.rollback_regex_symbols(32);
+    CHECK_EQ(engine.regex_slot_count(), 32);
+    CHECK(engine.regex_slot(32) == nullptr);
+    CHECK_EQ(engine.alloc_regex_slot(), boundary);
+    CHECK_EQ(engine.regex_slot(32)->symbol[0], '\0');
+    engine.shutdown();
+    CHECK_EQ(engine.regex_slot_count(), 0);
+    CHECK(engine.regex_slot(0) == nullptr);
 }
 
 TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
@@ -11397,7 +11362,7 @@ TEST(jit, duplicate_regex_literals_share_one_db_symbol) {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    CHECK(engine.regex_slot_count == 1);
+    CHECK(engine.regex_slot_count() == 1);
 
     engine.shutdown();
     tc.destroy();
@@ -11463,7 +11428,7 @@ TEST(jit, duplicate_regex_literal_reuses_original_symbol_after_codegen_growth) {
     JitEngine engine;
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
-    CHECK_EQ(engine.regex_slot_count, 65u);
+    CHECK_EQ(engine.regex_slot_count(), 65u);
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_grown_regex_guard"));
     REQUIRE(handler);
     const struct {
@@ -11517,7 +11482,7 @@ TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     JitEngine engine;
     REQUIRE(engine.init());
     CHECK(!engine.compile(cg.mod, cg.ctx));
-    CHECK(engine.regex_slot_count == 0);
+    CHECK(engine.regex_slot_count() == 0);
 
     TestContext tc_valid;
     REQUIRE(tc_valid.init());
@@ -11539,7 +11504,7 @@ TEST(jit, regex_registration_rolls_back_on_failed_compile) {
     auto cg_valid = codegen(tc_valid.mod);
     REQUIRE(cg_valid.ok);
     REQUIRE(engine.compile(cg_valid.mod, cg_valid.ctx));
-    CHECK(engine.regex_slot_count == 1);
+    CHECK(engine.regex_slot_count() == 1);
 
     engine.shutdown();
     tc_valid.destroy();
@@ -11565,7 +11530,7 @@ TEST(jit, regex_non_string_globals_reject_and_release_prepared_slots) {
         // compile consumes module/context on every path. The preceding valid
         // pattern must also be released when the later global is rejected.
         CHECK(!engine.compile(module, context));
-        CHECK_EQ(engine.regex_slot_count, 0);
+        CHECK_EQ(engine.regex_slot_count(), 0);
         CHECK_EQ(engine.ctx_count, 0);
     }
     LLVMContextRef context = LLVMContextCreate();
@@ -11577,7 +11542,7 @@ TEST(jit, regex_non_string_globals_reject_and_release_prepared_slots) {
     auto database = LLVMAddGlobal(module, pointer, "__rut_regex_db_recovery");
     LLVMSetInitializer(database, LLVMConstNull(pointer));
     REQUIRE(engine.compile(module, context));
-    CHECK_EQ(engine.regex_slot_count, 1);
+    CHECK_EQ(engine.regex_slot_count(), 1);
     engine.shutdown();
 }
 
@@ -12871,7 +12836,7 @@ route GET "/later" { return 204 }
     CHECK_EQ(out.policy_bundle_id, 1u);
     CHECK_EQ(out.response_read_timeout_seconds, 0u);
 
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*config, rir.module));
     REQUIRE_EQ(config->response_policy_count, 1u);
     config->response_policy_count = 0;
@@ -12968,7 +12933,7 @@ route POST "/" {
         CHECK_EQ(outcome.request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK_EQ(outcome.policy_bundle_id, 1u);
 
-        auto config = std::make_unique<RouteConfig>();
+        auto config = rut::make_mapped<RouteConfig>();
         REQUIRE(populate_route_config(*config, rir.module));
         REQUIRE_EQ(config->policy_bundle_count, 1u);
         CHECK_EQ(config->policy_bundles[0].response_buffering,
@@ -27048,7 +27013,7 @@ route GET "/id" {
     CHECK_EQ(failed.status_code, 503u);
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto connection = std::make_unique<Connection>();
+    auto connection = rut::make_mapped<Connection>();
     for (u32 i = 0; i < 3; ++i) {
         connection->reset();
         connection->json_arena.backend.pool = &pool;
@@ -27084,7 +27049,7 @@ int main(int argc, char** argv) {
 TEST(jit, art_segment_prefix_terminal_boundaries) {
     JitEngine engine;
     REQUIRE(engine.init());
-    auto cfg = std::make_unique<RouteConfig>();
+    auto cfg = rut::make_mapped<RouteConfig>();
     auto& trie = cfg->art_state;
     REQUIRE(trie.insert(lit("/"), 0, 0));
     REQUIRE(trie.insert(lit("/api"), 0, 1));
@@ -27213,7 +27178,7 @@ TEST(jit, literal_boundary_overlap_keeps_art_dispatch) {
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(configure_route_dispatch(*config, rir.module));
     CHECK(config->dispatch_kind() == RouteConfig::DispatchKind::ArtJit);
 }
@@ -27693,7 +27658,7 @@ route GET "/x" { guard let encoded = json(make()) else { return 500 } return res
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(16));
-    auto connection = std::make_unique<Connection>();
+    auto connection = rut::make_mapped<Connection>();
     connection->reset();
     connection->json_arena.backend.pool = &pool;
     auto result = HandlerResult::unpack(handler(connection.get(),
@@ -27768,7 +27733,7 @@ route POST "/decode" {
 
     SlicePool pool;
     REQUIRE(pool.init(64));
-    auto connection = std::make_unique<Connection>();
+    auto connection = rut::make_mapped<Connection>();
     connection->reset();
     connection->json_arena.backend.pool = &pool;
     const auto result = HandlerResult::unpack(handler(connection.get(),
@@ -29264,7 +29229,7 @@ route POST "/nested" {
     REQUIRE(engine.compile(cg.mod, cg.ctx));
     SlicePool pool;
     REQUIRE(pool.init(64));
-    auto connection = std::make_unique<Connection>();
+    auto connection = rut::make_mapped<Connection>();
     struct Case {
         u32 route;
         const char* body;
@@ -32763,7 +32728,7 @@ route POST "/codec" {
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(64));
-    auto conn = std::make_unique<Connection>();
+    auto conn = rut::make_mapped<Connection>();
     conn->reset();
     conn->json_arena.backend.pool = &pool;
     const char* cases[] = {"{\"name\":\"Rut\",\"active\":false,\"age\":42}",
@@ -33677,12 +33642,13 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
     REQUIRE(engine.compile(cg.mod, cg.ctx));
     auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
     REQUIRE(handler != nullptr);
-    auto config = std::make_unique<RouteConfig>();
+    auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(register_jit_routes(*config, rir.module, engine));
     CHECK(config->requires_password_gateway());
     PasswordGateway gateway;
     REQUIRE(gateway.start().has_value());
-    ConnectionBase conn{};
+    rut::test::PasswordLoop password_loop;
+    auto& conn = password_loop.connection;
     conn.reset();
     conn.fd = 42;
     conn.id = 1;
@@ -33695,7 +33661,7 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
             std::string("GET /login HTTP/1.1\r\nHost: localhost\r\n") + header + "\r\n";
         const u64 deadline = monotonic_us() + 10000000;
         for (;;) {
-            PasswordHandlerScope scope(&gateway, &conn);
+            PasswordHandlerScope scope(&gateway, password_loop, conn);
             auto result = HandlerResult::unpack(handler(&conn,
                                                         &ctx,
                                                         reinterpret_cast<const u8*>(request.data()),
@@ -33827,7 +33793,7 @@ TEST(jit, websocket_branch_phi_keeps_selected_effects_and_helper_continuations) 
     frame.ctx.slot_count = 1;
     SlicePool pool;
     REQUIRE(pool.init(16));
-    auto connection = std::make_unique<ConnectionBase>();
+    auto connection = rut::make_mapped<ConnectionBase>();
     REQUIRE(connection->json_arena.init(&pool));
     const u8 data[] = {0, 255};
     for (void* conn : {static_cast<void*>(nullptr), static_cast<void*>(connection.get())}) {
@@ -33851,8 +33817,8 @@ TEST(jit, websocket_branch_phi_keeps_selected_effects_and_helper_continuations) 
 TEST(jit, websocket_lexical_values_evaluate_once_at_the_reached_declaration) {
     using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, u32, void*, u8, u8);
     for (u32 mode : {0u, 1u, 2u}) {
-        auto module = std::make_unique<HirModule>();
-        auto route = std::make_unique<HirRoute>();
+        auto module = rut::make_mapped<HirModule>();
+        auto route = rut::make_mapped<HirRoute>();
         route->path = lit("/message");
         route->is_ws_callback = true;
         auto store = [&](const HirExpr& value) -> HirExpr* {
@@ -33950,12 +33916,12 @@ TEST(jit, websocket_lexical_values_evaluate_once_at_the_reached_declaration) {
         route->control.direct_term.local_ref_index = 0;
         CHECK_FALSE(build_mir_route(*module, *route));  // Reference outside its binder.
         route->locals[0].init = root;
-        auto copied = std::make_unique<HirRoute>(*route);
+        auto copied = rut::make_mapped<HirRoute>([&] { return HirRoute(*route); });
         route.reset();
         auto built = build_mir_route(*module, *copied);
         REQUIRE(built);
-        std::unique_ptr<MirModule> mir(built.value());
-        auto mir_copy = std::make_unique<MirModule>(*mir);
+        auto& mir = built.value();
+        auto mir_copy = rut::make_mapped<MirModule>([&] { return MirModule(*mir); });
         mir.reset();
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(*mir_copy, rir));
@@ -33971,7 +33937,7 @@ TEST(jit, websocket_lexical_values_evaluate_once_at_the_reached_declaration) {
         REQUIRE(handler);
         SlicePool pool;
         REQUIRE(pool.init(16));
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         REQUIRE(connection->json_arena.init(&pool));
         for (bool owner : {false, true}) {
             for (u8 client : {0u, 1u}) {
@@ -34107,7 +34073,7 @@ TEST(jit, websocket_recipe_regex_errors_close_before_negation) {
 TEST(helpers, string_concat_retains_bytes_and_never_turns_failure_into_empty_text) {
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto conn = std::make_unique<ConnectionBase>();
+    auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     char first[] = {'a', 0, 'b'};
     RawStr parts[] = {{first, sizeof(first)}, {"!", 1}};
@@ -34254,7 +34220,7 @@ TEST(jit, websocket_string_concat_is_lazy_and_owns_output_before_the_next_messag
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(8));
-    auto conn = std::make_unique<ConnectionBase>();
+    auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const u8 input[] = {'a', 0};
     for (u8 client : {1u, 0u}) {
@@ -34348,7 +34314,7 @@ TEST(jit, frontend_string_helpers_preserve_lazy_branches_and_actual_argument_eva
         REQUIRE(handler);
         SlicePool pool;
         REQUIRE(pool.init(8));
-        auto conn = std::make_unique<ConnectionBase>();
+        auto conn = rut::make_mapped<ConnectionBase>();
         REQUIRE(conn->json_arena.init(&pool));
         for (bool chosen : {false, true}) {
             const Str request = chosen ? lit("GET /one HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -34820,7 +34786,7 @@ route GET "/call" {
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = std::make_unique<Connection>();
+    auto conn = rut::make_mapped<Connection>();
     conn->json_arena.backend.pool = &pool;
     auto* ctx = conn->reset_jit_ctx();
     const auto request = lit_str("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
@@ -34866,7 +34832,7 @@ TEST(jit, http_call_frame_excludes_block_local_values_after_last_call) {
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = std::make_unique<Connection>();
+    auto conn = rut::make_mapped<Connection>();
     conn->json_arena.backend.pool = &pool;
     auto* ctx = conn->reset_jit_ctx();
     const auto wire = lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n");
@@ -34931,7 +34897,7 @@ TEST(jit, http_call_frame_excludes_dead_values_before_and_after_call) {
         {lit("GET /call HTTP/1.1\r\nHost: test\r\n\r\n"), 202},
     };
     for (const auto& request : requests) {
-        auto conn = std::make_unique<Connection>();
+        auto conn = rut::make_mapped<Connection>();
         conn->json_arena.backend.pool = &pool;
         auto* ctx = conn->reset_jit_ctx();
         const auto result =
@@ -34993,7 +34959,7 @@ TEST(jit, oauth_introspection_builtins_execute_and_reject_malformed_rir) {
     REQUIRE(handler);
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = std::make_unique<Connection>();
+    auto conn = rut::make_mapped<Connection>();
     conn->json_arena.backend.pool = &pool;
     const auto wire = lit("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
     auto result = HandlerResult::unpack(handler(
@@ -37715,7 +37681,7 @@ TEST(jit, string_slice_returns_checked_borrowed_text_without_arena_storage) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_slice::kCases) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Start: " + std::to_string(item.start) +
@@ -37767,7 +37733,7 @@ TEST(jit, string_find_returns_absolute_optional_offsets_without_arena_storage) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_find::kCases) {
             std::string request =
                 "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
@@ -37896,7 +37862,7 @@ TEST(jit, string_core_executes_owned_and_borrowed_results_at_both_optimization_l
         REQUIRE(pool.init(16));
         SliceArena arena;
         REQUIRE(arena.init(&pool));
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_ops::kCases) {
             arena.reset();
             std::string request = "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " +
@@ -37985,7 +37951,7 @@ TEST(jit, integer_literals_execute_at_both_optimization_levels) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::integer_literals::kCases) {
             std::string request =
                 std::string("GET / HTTP/1.1\r\nHost: local\r\nX-Value: ") + item.value + "\r\n\r\n";
@@ -38241,7 +38207,7 @@ TEST(jit, handler_local_var_and_bounded_runtime_loop_execute_at_both_opt_levels)
         REQUIRE(closed_max_range_fn);
         REQUIRE(bounded_dynamic_range_fn);
 
-        auto conn = std::make_unique<ConnectionBase>();
+        auto conn = rut::make_mapped<ConnectionBase>();
         SlicePool pool;
         REQUIRE(pool.init(64));
         conn->json_arena.backend.pool = &pool;
@@ -39231,7 +39197,7 @@ TEST(jit, request_indexed_header_and_query_reads_execute_at_both_opt_levels) {
         REQUIRE(engine.compile(cg.mod, cg.ctx));
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
         REQUIRE(handler);
-        auto connection = std::make_unique<ConnectionBase>();
+        auto connection = rut::make_mapped<ConnectionBase>();
 
         static constexpr const char kOkReq[] =
             "GET /check?tag=a&idx=1&tag=b HTTP/1.1\r\n"
@@ -39448,7 +39414,7 @@ route GET "/json-struct-deny" {
         204, 403, 403, 403, 500, 204, 403, 500, 403, 500, 403,
     };
     constexpr i64 kRouteCount = sizeof(statuses) / sizeof(statuses[0]);
-    auto connection = std::make_unique<ConnectionBase>();
+    auto connection = rut::make_mapped<ConnectionBase>();
     SlicePool pool;
     REQUIRE(pool.init(64));
     for (i64 i = 0; i < kRouteCount; ++i) {
@@ -39608,7 +39574,7 @@ route GET "/pass-deep" {
         {"/pass-deep?q=z", 200, "{\"a\":1,\"b\":{\"outer\":{\"s\":\"pz\",\"inner\":{\"x\":1}}}}"},
     };
     constexpr i64 kCaseCount = sizeof(cases) / sizeof(cases[0]);
-    auto connection = std::make_unique<Connection>();
+    auto connection = rut::make_mapped<Connection>();
     SlicePool pool;
     REQUIRE(pool.init(64));
     for (i64 i = 0; i < kCaseCount; ++i) {
@@ -39689,7 +39655,7 @@ TEST(jit, http_race_two_and_timer_compile_at_both_opt_levels_and_require_gateway
             REQUIRE(engine.compile(cg.mod, cg.ctx));
             auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
             REQUIRE(handler != nullptr);
-            auto config = std::make_unique<RouteConfig>();
+            auto config = rut::make_mapped<RouteConfig>();
             REQUIRE(register_jit_routes(*config, rir.module, engine));
             CHECK(config->requires_password_gateway());
             engine.shutdown();
@@ -39861,7 +39827,7 @@ TEST(jit, http_race_compound_if_let_and_error_carrier_execute_expected_arms) {
             REQUIRE(handler != nullptr);
             SlicePool pool;
             REQUIRE(pool.init(32));
-            auto conn = std::make_unique<Connection>();
+            auto conn = rut::make_mapped<Connection>();
             conn->json_arena.backend.pool = &pool;
             auto* ctx = conn->reset_jit_ctx();
             auto result = HandlerResult::unpack(handler(conn.get(),
@@ -40235,7 +40201,7 @@ route POST "/roundtrip" {
         REQUIRE(handler != nullptr);
         SlicePool pool;
         REQUIRE(pool.init(64));
-        auto conn = std::make_unique<Connection>();
+        auto conn = rut::make_mapped<Connection>();
         for (const auto& item : kCases) {
             conn->reset();
             conn->json_arena.backend.pool = &pool;
@@ -40630,7 +40596,8 @@ TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
     REQUIRE(gateway.start());
     SlicePool pool;
     REQUIRE(pool.init(32));
-    auto conn = std::make_unique<Connection>();
+    auto password_loop = rut::make_mapped<rut::test::PasswordLoop>();
+    auto* conn = &password_loop->connection;
     conn->reset();
     conn->fd = 42;
     conn->id = 1;
@@ -40641,12 +40608,9 @@ TEST(jit, rs256_signing_suspends_and_resumes_in_request_scope) {
     const auto request = lit_str("GET /issue HTTP/1.1\r\nHost: localhost\r\n\r\n");
     u16 status = 0;
     for (i64 attempt = 0; attempt < 1000; ++attempt) {
-        PasswordHandlerScope scope(&gateway, conn.get());
-        const auto result = HandlerResult::unpack(handler(conn.get(),
-                                                          ctx,
-                                                          reinterpret_cast<const u8*>(request.ptr),
-                                                          request.len.value(),
-                                                          nullptr));
+        PasswordHandlerScope scope(&gateway, *password_loop, *conn);
+        const auto result = HandlerResult::unpack(handler(
+            conn, ctx, reinterpret_cast<const u8*>(request.ptr), request.len.value(), nullptr));
         if (result.action != HandlerAction::Yield) {
             status = result.status_code;
             break;

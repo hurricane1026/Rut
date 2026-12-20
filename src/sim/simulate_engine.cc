@@ -1,5 +1,6 @@
 #include "rut/sim/simulate_engine.h"
 
+#include "core/placement_new.h"
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
@@ -16,14 +17,13 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_base.h"
+#include "rut/runtime/flight_ledger.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/sim_engine.h"
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/traffic_replay.h"
-#include <memory>
-#include <utility>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -32,11 +32,17 @@
 
 namespace rut::sim {
 
+struct FlightSnapshot {
+    static void restore(Connection& dst, const Connection& src) {
+        FlightLedger::record_submission(dst, src.pending_ops);
+    }
+};
+
 namespace {
 
 static void reset_module(rir::Module& module) {
-    std::destroy_at(&module);
-    std::construct_at(&module);
+    module.~Module();
+    ::new (&module) rir::Module();
 }
 
 template <size_t N>
@@ -890,6 +896,7 @@ static void copy_sim_connection_state(Connection& dst, const Connection& src) {
     dst.request_config = src.request_config;
     dst.yield_timespec = src.yield_timespec;
     dst.yield_timer_gen = src.yield_timer_gen;
+    dst.yield_timer_owners = src.yield_timer_owners;
     dst.keep_alive = src.keep_alive;
     dst.tls_active = src.tls_active;
     dst.tls_handshake_complete = src.tls_handshake_complete;
@@ -932,10 +939,10 @@ static void copy_sim_connection_state(Connection& dst, const Connection& src) {
     dst.upstream_us = src.upstream_us;
     copy_char_array(dst.upstream_name, src.upstream_name);
     dst.upstream_start_us = src.upstream_start_us;
-    dst.capture_buf = src.capture_buf;
-    dst.capture_header_len = src.capture_header_len;
+    // The source loop owns the staged header bytes.
+    dst.capture_header_len = 0;
     dst.req_start_us = src.req_start_us;
-    dst.pending_ops = src.pending_ops;
+    FlightSnapshot::restore(dst, src);
 }
 
 static SimulateResult simulate_resume_candidate(const Engine& engine,

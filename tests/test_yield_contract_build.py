@@ -45,7 +45,7 @@ def mutate(include, overlay, header, before, after):
 
 
 def check(compiler, root, overlay, diagnostic=None, source="src/compiler/handler_verifier.cc"):
-    command = [compiler, "-std=c++23", "-fsyntax-only", "-I", str(overlay),
+    command = [*compiler, "-std=c++23", "-fsyntax-only", "-I", str(overlay),
                "-I", str(root / "include"), "-I", str(root / "libs/safecpp/include"),
                str(root / source)]
     # A new shadow header must invalidate the positive control on every run.
@@ -77,14 +77,14 @@ def main():
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as directory:
         overlay = Path(directory)
-        compiler = sys.argv[1]
+        compiler = sys.argv[1:]
         source = "src/runtime/response_body_chain.cc"
         check(compiler, root, overlay, source=source)
         for before, after in [
             ("(node == chain.tail && tail_pinned)", "false"),
             ("chain.size = next_size;",
              "chain.size = {};"),
-            ("chain.head = node->next;", "chain.head = nullptr;"),
+            ("chain.head = retired->next.transfer();", "chain.head = {};"),
         ]:
             probe = mutate(root, overlay, source, before, after)
             check(compiler, root, overlay, "Response body consumption violates prefix or tail ownership",

@@ -10,8 +10,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_re2
-    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/88190621fa40e3eeca8c337c4b1222f706440402
-    URL_HASH SHA256=7838f989ed2a3d5f1cd45e14e77dc8091b78b6491d2449d45d88aab79d5d6d8a)
+    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/f18f70fc614a3abdc74fc6fcb1607c159141f3d1
+    URL_HASH SHA256=c6f1f1b019479be26edb8114d4da525d4c7f802a02da0ff1beb872e407a0ceac)
 FetchContent_GetProperties(rut_re2)
 if(NOT rut_re2_POPULATED)
     FetchContent_Populate(rut_re2)
@@ -106,4 +106,11 @@ if(RUT_ENABLE_JIT AND NOT RUT_SANITIZE)
 endif()
 if(NOT UNIX)
     message(FATAL_ERROR "The runtime-free RE2 port currently supports POSIX systems")
+endif()
+
+# Record the target inputs independently of compile_commands.json. On macOS
+# these include the generated libc++ variants of prog.cc and dfa.cc.
+if(CMAKE_EXPORT_COMPILE_COMMANDS AND TARGET rut_re2_runtime)
+    file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/re2-sources.txt"
+        CONTENT "${rut_re2_SOURCE_DIR}\n$<JOIN:$<TARGET_PROPERTY:re2,SOURCES>,\n>\n$<JOIN:$<TARGET_PROPERTY:rut_re2_runtime,SOURCES>,\n>\n")
 endif()

@@ -1,8 +1,8 @@
 #include "rut/nginx/converter.h"
+#include "rut/runtime/mapped_array.h"
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 #include <fcntl.h>
@@ -12,7 +12,8 @@
 
 namespace {
 
-constexpr size_t kMaxInputBytes = size_t{1024u} * size_t{1024u};
+constexpr rut::i64 kMaxInputBytes = 1'048'576;
+using InputLength = rut::range_int<0, kMaxInputBytes + 1>;
 
 [[nodiscard]] bool write_all(int fd, const char* data, size_t length) {
     size_t remaining = length;
@@ -64,9 +65,11 @@ int input_error(const char* filename, const char* detail) {
     return 1;
 }
 
-bool read_input(const char* filename, char** output, size_t* length, const char** error) {
-    *output = nullptr;
-    *length = 0u;
+[[nodiscard]] bool read_input(const char* filename,
+                              rut::MappedArray<char>& input,
+                              InputLength& length,
+                              const char** error) {
+    length = {};
     *error = nullptr;
 
     const int fd = open(filename, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -85,30 +88,26 @@ bool read_input(const char* filename, char** output, size_t* length, const char*
         close(fd);
         return false;
     }
-    if (before.st_size < 0 ||
-        rut::range_int{before.st_size}.max(rut::range_constant<0>()).to_u64() > kMaxInputBytes) {
+    if (before.st_size < 0 || before.st_size > kMaxInputBytes) {
         *error = "input exceeds the 1 MiB limit";
         close(fd);
         return false;
     }
 
-    const size_t capacity = kMaxInputBytes + 1u;
-    char* buffer = static_cast<char*>(malloc(capacity));
-    if (buffer == nullptr) {
+    constexpr auto kCapacity = rut::range_constant<kMaxInputBytes + 1>();
+    if (!input.init(kCapacity.to<decltype(input.size())>())) {
         *error = "input allocation failed";
         close(fd);
         return false;
     }
-    rut::range_int<0, kMaxInputBytes + 2u> used;
+    InputLength used;
     for (;;) {
-        const auto remaining = rut::range_constant<kMaxInputBytes + 1u>() - used;
-        const ssize_t count = read(fd, buffer + used.index(), remaining.to_u64());
+        const auto remaining = kCapacity - used;
+        const ssize_t count = read(fd, input.data() + used.index(), remaining.to_u64());
         if (count > 0) {
-            rut::range_int<1, kMaxInputBytes + 2u> got;
-            if (!got.try_set(count) || !used.try_set((used + got).value()) ||
-                used.to_u64() > kMaxInputBytes) {
+            rut::range_int<1, kMaxInputBytes + 2> bytes_read;
+            if (!bytes_read.try_set(count) || !used.try_set((used + bytes_read).value())) {
                 *error = "input exceeds the 1 MiB limit";
-                free(buffer);
                 close(fd);
                 return false;
             }
@@ -117,31 +116,25 @@ bool read_input(const char* filename, char** output, size_t* length, const char*
         if (count == 0) break;
         if (errno == EINTR) continue;
         *error = strerror(errno);
-        free(buffer);
         close(fd);
         return false;
     }
     struct stat after{};
     if (fstat(fd, &after) != 0) {
         *error = strerror(errno);
-        free(buffer);
         close(fd);
         return false;
     }
     const int close_result = close(fd);
     if (close_result != 0) {
         *error = strerror(errno);
-        free(buffer);
         return false;
     }
-    if (after.st_size < 0 ||
-        rut::range_int{after.st_size}.max(rut::range_constant<0>()).to_u64() != used.to_u64()) {
+    if (after.st_size != used.value()) {
         *error = "input changed while it was being read";
-        free(buffer);
         return false;
     }
-    *output = buffer;
-    *length = used.to_u64();
+    length = used;
     return true;
 }
 
@@ -176,13 +169,13 @@ int main(int argc, char** argv) {
     else
         return usage(argv[0]);
 
-    char* input = nullptr;
-    size_t input_length = 0u;
+    rut::MappedArray<char> input;
+    InputLength input_length;
     const char* read_error = nullptr;
-    if (!read_input(argv[3], &input, &input_length, &read_error))
+    if (!read_input(argv[3], input, input_length, &read_error))
         return input_error(argv[3], read_error == nullptr ? "input read failed" : read_error);
 
-    const rut::Str source{input, input_length};
+    const rut::Str source{input.data(), input_length.value()};
     rut::Str output{};
     bool converted = false;
     rut::nginx::RutSource server_output{};
@@ -191,13 +184,11 @@ int main(int argc, char** argv) {
         const auto parsed = rut::nginx::parse(source);
         if (!parsed) {
             report(argv[3], parsed.error().span, parsed.error().detail, "conversion failed");
-            free(input);
             return 1;
         }
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) {
             report(argv[3], lowered.error().span, lowered.error().detail, "conversion failed");
-            free(input);
             return 1;
         }
         server_output = lowered.value();
@@ -207,13 +198,11 @@ int main(int argc, char** argv) {
         const auto parsed = rut::nginx::parse_http_profile(source);
         if (!parsed) {
             report(argv[3], parsed.error().span, parsed.error().detail, "conversion failed");
-            free(input);
             return 1;
         }
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) {
             report(argv[3], lowered.error().span, lowered.error().detail, "conversion failed");
-            free(input);
             return 1;
         }
         http_output = lowered.value();
@@ -223,13 +212,11 @@ int main(int argc, char** argv) {
         const auto parsed = rut::nginx::parse_nginx_http_config(source);
         if (!parsed) {
             report(argv[3], parsed.error().span, parsed.error().detail, "conversion failed");
-            free(input);
             return 1;
         }
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) {
             report(argv[3], lowered.error().span, lowered.error().detail, "conversion failed");
-            free(input);
             return 1;
         }
         http_output = lowered.value();
@@ -238,7 +225,6 @@ int main(int argc, char** argv) {
     }
     const bool wrote = converted && write_all(STDOUT_FILENO, output.ptr, output.len.to_u64());
     const int output_errno = wrote ? 0 : errno;
-    free(input);
     if (!wrote) {
         char output_error[128];
         snprintf(output_error,

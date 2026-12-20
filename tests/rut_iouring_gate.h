@@ -9,6 +9,8 @@
 #define RUT_IOURING_GATE_MAGIC UINT64_C(0x525554494F475431)
 #define RUT_IOURING_GATE_VERSION UINT32_C(7)
 #define RUT_IOURING_GATE_CONNECT_JOURNAL_CAPACITY UINT32_C(4)
+#define RUT_IOURING_GATE_RECV_TARGET_MASK UINT32_C(0x3fffffff)
+#define RUT_IOURING_GATE_RECV_CLOSE_BIAS UINT32_C(0xff)
 
 enum rut_iouring_gate_error {
     RUT_IOURING_GATE_ERROR_NONE = 0,
@@ -85,6 +87,18 @@ static inline int rut_iouring_gate_recv_shape_matches(uint32_t flags,
     return flags == expected_flags && ioprio == expected_ioprio &&
            buf_group == expected_buf_group && length == expected_length &&
            (user_data & UINT64_C(0xff)) == expected_event;
+}
+
+/* Downstream receive tokens carry the target-family bit plus a nonzero
+ * generation in the high word.  Do not mistake upstream/control tokens for a
+ * downstream owner merely because their low event byte is Recv. */
+static inline int rut_iouring_gate_recv_target_user_data_valid(uint64_t user_data) {
+    const uint64_t high = user_data >> 32;
+    return (user_data & UINT64_C(0xff)) == 1U &&
+           (high & UINT32_C(0xc0000000)) == UINT32_C(0x40000000) &&
+           (high & RUT_IOURING_GATE_RECV_TARGET_MASK) != 0 &&
+           (high & RUT_IOURING_GATE_RECV_TARGET_MASK) <=
+               RUT_IOURING_GATE_RECV_TARGET_MASK - RUT_IOURING_GATE_RECV_CLOSE_BIAS;
 }
 
 static inline int rut_iouring_gate_recv_user_data_matches(uint64_t captured_recv_user_data,

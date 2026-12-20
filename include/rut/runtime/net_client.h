@@ -78,7 +78,7 @@ private:
         bool (*step)(Slot&) = nullptr;
         int fd = -1;
         TlsClientContext tls{};
-        SSL* ssl = nullptr;
+        TlsSessionOwner ssl;
     };
     struct Parked {
         NetEndpoint endpoint{};
@@ -86,7 +86,7 @@ private:
         u32 resolved = 0;
         int fd = -1;
         TlsClientContext tls{};
-        SSL* ssl = nullptr;
+        TlsSessionOwner ssl;
     };
     DnsResolver resolver{};
     Parked parked[kCapacity]{};  // touched only by the worker

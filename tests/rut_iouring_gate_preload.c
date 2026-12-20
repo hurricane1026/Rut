@@ -131,6 +131,10 @@ static int target_process;
 static int duplicate_sq_mapping_injected;
 static int ready_mask_mutation_injected;
 static int duplicate_connect_journal_injected;
+static int64_t shutdown_drain_progress;
+
+typedef uint32_t rut_iouring_gate_ring_word;  // RUT_32BIT: ABI io_uring ring word.
+typedef uint32_t rut_iouring_gate_enter_arg;  // RUT_32BIT: ABI io_uring_enter argument.
 
 /*
  * Both entry points use the x86-64 SysV variadic syscall ABI.  Define them as
@@ -629,10 +633,6 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd, off_
     int inject_duplicate = 0;
     int failed_now = 0;
     if (target_process) lock_identity();
-    if (target_process && failed_locked()) {
-        unlock_identity();
-        return mapped;
-    }
     if (target_process && ring_view.fd >= 0 && fd == ring_view.fd) {
         const char* owner_death = getenv("RUT_IOURING_GATE_INJECT_OWNER_DEATH");
         if ((uint64_t)offset == IORING_OFF_SQ_RING && owner_death != 0 &&
@@ -768,7 +768,8 @@ static int inspect_submission(uint32_t to_submit) {
                 fail(RUT_IOURING_GATE_ERROR_PROTOCOL);
                 return 0;
             }
-            if (!rut_iouring_gate_recv_shape_matches(sqe->flags,
+            if (!rut_iouring_gate_recv_target_user_data_valid(sqe->user_data) ||
+                !rut_iouring_gate_recv_shape_matches(sqe->flags,
                                                      sqe->ioprio,
                                                      sqe->buf_group,
                                                      sqe->len,
@@ -922,7 +923,8 @@ static int inspect_submission(uint32_t to_submit) {
         }
         if (ingress_recv_count != 1 || ingress_recv == 0 || ingress_send_count != 0 ||
             gate->connect_attempt_count != 0 || gate->connect_journal_overflow != 0 ||
-            gate->connect_journal_duplicate != 0 || (ingress_recv->user_data >> 32) != 0 ||
+            gate->connect_journal_duplicate != 0 ||
+            !rut_iouring_gate_recv_target_user_data_valid(ingress_recv->user_data) ||
             ((ingress_recv->user_data >> 8) & 0xffffffU) >= RUT_GATE_TIMER_CONN_ID ||
             gate->request_two_length == 0 ||
             gate->request_two_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY) {
@@ -970,6 +972,72 @@ static int inspect_submission(uint32_t to_submit) {
         return 3;
     }
     return 1;
+}
+
+/* Once a gate has recorded the expected injected failure, the runtime still
+ * has to drain the ring during shutdown.  Admit only the two control SQEs
+ * used by that drain; all application work remains fail-closed. */
+static int shutdown_drain_controls(rut_iouring_gate_enter_arg to_submit,
+                                   rut_iouring_gate_enter_arg minimum,
+                                   rut_iouring_gate_enter_arg flags) {
+    if (to_submit == 0) {
+        return shutdown_drain_progress == 2 &&
+               (flags == IORING_ENTER_GETEVENTS ||
+                flags == (IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG)) &&
+               (minimum == 0 ||
+                (minimum == 1 && flags == (IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG)));
+    }
+    if (minimum != 0 || flags != IORING_ENTER_GETEVENTS) return 0;
+    /* A startup identity failure can deliberately leave the normal ring
+     * contract incomplete; shutdown still needs to inspect the mapped SQ
+     * controls without requiring provided-buffer readiness or revalidating
+     * the rejected identity. */
+    if (ring_view.sq_ring == 0 || ring_view.sqes == 0 || ring_view.sq_ring_length == 0 ||
+        ring_view.sqes_length == 0 || ring_view.params.sq_entries == 0 ||
+        ring_view.params.sq_off.array +
+                ring_view.params.sq_entries * sizeof(rut_iouring_gate_ring_word) >
+            ring_view.sq_ring_length)
+        return 0;
+    char* sq = ring_view.sq_ring;
+    void* head_address = sq + ring_view.params.sq_off.head;
+    void* tail_address = sq + ring_view.params.sq_off.tail;
+    void* mask_address = sq + ring_view.params.sq_off.ring_mask;
+    rut_iouring_gate_ring_word* head = head_address;
+    rut_iouring_gate_ring_word* tail = tail_address;
+    rut_iouring_gate_ring_word* mask = mask_address;
+    const rut_iouring_gate_ring_word first = __atomic_load_n(head, __ATOMIC_ACQUIRE);
+    const rut_iouring_gate_ring_word last = __atomic_load_n(tail, __ATOMIC_ACQUIRE);
+    if (to_submit > last - first || last - first > ring_view.params.sq_entries) return 0;
+    if (shutdown_drain_progress >= 2 || to_submit > 2 - shutdown_drain_progress) return 0;
+    const rut_iouring_gate_ring_word live_mask = __atomic_load_n(mask, __ATOMIC_ACQUIRE);
+    if (live_mask != ring_view.params.sq_entries - 1U) return 0;
+    for (rut_iouring_gate_ring_word cursor = first; cursor != first + to_submit; ++cursor) {
+        void* array_address = sq + ring_view.params.sq_off.array;
+        rut_iouring_gate_ring_word* array = array_address;
+        const rut_iouring_gate_ring_word index = array[cursor & live_mask];
+        if (index >= ring_view.params.sq_entries) return 0;
+        const struct io_uring_sqe* sqe = &ring_view.sqes[index];
+        const int64_t position = shutdown_drain_progress + (cursor - first);
+        if (position == 0 && sqe->opcode == IORING_OP_ASYNC_CANCEL && sqe->flags == 0 &&
+            sqe->fd == -1 && sqe->cancel_flags == IORING_ASYNC_CANCEL_ANY &&
+            sqe->user_data == UINT64_MAX) {
+            /* The cancel must be submitted before the drain. */
+        } else if (position == 1 && sqe->opcode == IORING_OP_NOP && sqe->flags == IOSQE_IO_DRAIN &&
+                   sqe->ioprio == 0 && sqe->fd == 0 && sqe->len == 0 && sqe->rw_flags == 0 &&
+                   sqe->addr == 0 && sqe->user_data == UINT64_MAX - 1) {
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void shutdown_drain_commit(int64_t submitted) {
+    if (submitted > 2U - shutdown_drain_progress) {
+        fail(RUT_IOURING_GATE_ERROR_RING);
+        return;
+    }
+    shutdown_drain_progress += submitted;
 }
 
 static const unsigned char* buffer_bytes(uint16_t wanted) {
@@ -1256,6 +1324,22 @@ __attribute__((visibility("hidden"))) long rut_gate_io_uring_syscall(long number
             lock_identity();
             gate->ready_mask_restoration_count++;
             unlock_identity();
+        }
+        const rut_iouring_gate_enter_arg submit_count = arg2;
+        const rut_iouring_gate_enter_arg minimum_complete = arg3;
+        const rut_iouring_gate_enter_arg enter_flags = arg4;
+        if (failed_locked() &&
+            shutdown_drain_controls(submit_count, minimum_complete, enter_flags)) {
+            const long result = rut_gate_kernel_syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);
+            if (result > 0) {
+                const long submitted = result;
+                if (submitted > submit_count) {
+                    fail(RUT_IOURING_GATE_ERROR_RING);
+                } else {
+                    shutdown_drain_commit(submitted);
+                }
+            }
+            return libc_result(result);
         }
         const int inspection = inspect_submission((uint32_t)arg2);
         if (inspection == 0) {

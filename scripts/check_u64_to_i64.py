@@ -9,7 +9,8 @@ _TARGET_DIR = str(_TARGET.parent)
 if _TARGET_DIR not in sys.path:
     sys.path.insert(0, _TARGET_DIR)
 
-if __name__ != '__main__' and 'check_ast_gates' in sys.modules:
+if (__name__ != '__main__' and __name__ in sys.modules and
+        'check_ast_gates' in sys.modules):
     _existing = sys.modules['check_ast_gates']
     sys.modules[__name__] = _existing
     globals().update(_existing.__dict__)
