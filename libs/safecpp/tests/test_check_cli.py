@@ -73,16 +73,20 @@ void acquire(SlicePool& pool) { pool.alloc(); }
         self.run_cli(2, '--checks', '', self.source)
 
     def test_database_checks_each_variant_even_with_warning_text_disabled(self):
+        self.source.write_text(self.source.read_text() + '#warning SAFECPP_WARNING_PROBE\n')
         database = self.root / 'compile_commands.json'
         database.write_text(json.dumps([
             dict(directory=str(self.root), file=self.source.name,
                  arguments=['clang++', '-std=c++23', flag, '-c', self.source.name])
             for flag in ('-DTEST_POINTER', '-DTEST_ALLOCATOR')
         ]))
-        result = self.run_cli(1, '-p', self.root, '--', '-w')
+        result = self.run_cli(1, '--checks', 'pointer,allocator', '-p', self.root, '--', '-w')
+        self.assertNotIn('SAFECPP_WARNING_PROBE', result)
         self.assertIn('pointer=1', result)
         self.assertIn('allocator=1', result)
         self.assertIn('2 commands checked, 2 failed', result)
+        unsuppressed = self.run_cli(1, '--checks', 'pointer,allocator', '-p', self.root)
+        self.assertIn('SAFECPP_WARNING_PROBE', unsuppressed)
 
     def test_incremental_invalidation(self):
         cache = self.root / 'shared cache'
@@ -100,6 +104,20 @@ void acquire(SlicePool& pool) { pool.alloc(); }
             self.assertIn('pointer=1', self.run_cli(1, *options))
         header.unlink()
         self.assertIn('Clang failed', self.run_cli(1, *options))
+
+    def test_incremental_imacros_rebuild(self):
+        cache = self.root / 'imacros-cache'
+        macros = self.root / 'macros.h'
+        self.source.write_text('static_assert(VALUE == 1);\n')
+        for macro_flags in (['-imacros', str(macros)], [f'-imacros{macros}']):
+            with self.subTest(macro_flags=macro_flags):
+                macros.write_text('#define VALUE 1\n')
+                options = ['--incremental', '--cache-dir', cache / macro_flags[0].replace('-', ''),
+                           self.source, '--', *macro_flags]
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                macros.write_text('#define VALUE 2\n')
+                self.assertIn('static assertion failed', self.run_cli(1, *options))
 
     def test_incremental_implicit_pch_rebuild(self):
         header = self.root / 'config.h'

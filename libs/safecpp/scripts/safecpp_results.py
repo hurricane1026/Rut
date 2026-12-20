@@ -48,7 +48,7 @@ class SuccessCache:
     def lookup(self, cwd, source, command, flags):
         # Re-resolve includes on every run, including newly shadowed headers.
         # Opaque compiler inputs cannot be fingerprinted by rewriting includes.
-        if any(f.startswith(('@', '-include', '-fmodule', '-ivfsoverlay', '-Xclang',
+        if any(f.startswith(('@', '-include', '-imacros', '-fmodule', '-ivfsoverlay', '-Xclang',
                              '-fplugin', '-Wp,', '-M', '-P', '-o')) for f in flags):
             return None, None
         scan = subprocess.run([command[0], *flags, '-E', '-frewrite-includes'],
