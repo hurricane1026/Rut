@@ -78954,6 +78954,8 @@ TEST(iouring_retirement, all_send_recv_completion_permutations_preserve_exact_ow
                     IoEvent more = event;
                     more.more = 1;
                     loop->dispatch(more);
+                    CHECK_FALSE(loop->backend.fatal_error.load(std::memory_order_acquire));
+                    CHECK_FALSE(conn->upstream_episode_quarantined);
                     IoEvent stale = event;
                     stale.upstream_episode = kEpisode - 1u;
                     loop->dispatch(stale);

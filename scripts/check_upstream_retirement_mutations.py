@@ -51,7 +51,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="rut-retirement-mutations-") as directory:
         work = Path(directory)
         original = (ROOT / "include" / HEADER).read_text()
-        begin = original.index("    bool consume_strict_upstream_retirement_event(")
+        declaration = re.compile(
+            r"(?m)^[ \t]*(?:(?:\[\[[^\n\]]*\]\])[ \t]*)*"
+            r"bool[ \t]+consume_strict_upstream_retirement_event[ \t]*\(")
+        matches = list(declaration.finditer(original))
+        if len(matches) != 1:
+            raise RuntimeError(
+                "mutation drift: expected exactly one strict-retirement declaration")
+        begin = matches[0].start()
         end = original.index("        // A live successor can have", begin)
         scoped = original[begin:end]
         for name, (old, new) in MUTATIONS.items():
