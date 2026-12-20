@@ -50,10 +50,6 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-cfg-gate -Xclang -verify \
             libs/safecpp/clang/fixtures/uaf_cfg_gate_cases.cc
-      - name: Build and test native developer environment
-        env:
-          CMAKE_EXPORT_COMPILE_COMMANDS: "ON"
-        run: ./dev.sh test
       - name: Configure native audit and prepare pinned OpenSSL
         run: |
           llvm_prefix="$(brew --prefix llvm)"

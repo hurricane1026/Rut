@@ -10,3 +10,18 @@
 #define RUT_CALLABLE_WHEN(...) SAFECPP_CALLABLE_WHEN(__VA_ARGS__)
 #define RUT_CONSUME_PARAM SAFECPP_CONSUME_PARAM
 #define RUT_LIFETIMEBOUND SAFECPP_LIFETIMEBOUND
+#if defined(__clang__)
+#define RUT_NOESCAPE [[clang::noescape]]
+#define RUT_ASYNC_RETAINED [[clang::annotate("rut.async_retained")]]
+#define RUT_EXCLUSIVE_OWNER __attribute__((capability("exclusive owner")))
+#define RUT_EXCLUSIVE_GUARD __attribute__((scoped_lockable))
+#define RUT_EXCLUSIVE_BEGIN(owner) __attribute__((acquire_capability(owner)))
+#define RUT_EXCLUSIVE_END __attribute__((release_capability()))
+#else
+#define RUT_NOESCAPE
+#define RUT_ASYNC_RETAINED
+#define RUT_EXCLUSIVE_OWNER
+#define RUT_EXCLUSIVE_GUARD
+#define RUT_EXCLUSIVE_BEGIN(owner)
+#define RUT_EXCLUSIVE_END
+#endif
