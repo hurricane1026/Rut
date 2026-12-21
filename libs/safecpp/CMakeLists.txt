@@ -29,6 +29,17 @@ if(SAFECPP_BUILD_CLANG_PLUGIN)
     find_package(LLVM REQUIRED CONFIG)
     find_package(Clang REQUIRED CONFIG)
     add_library(safecpp_clang_plugin MODULE clang/safecpp_plugin.cc)
+    set(_safecpp_clang "${LLVM_TOOLS_BINARY_DIR}/clang++")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(_safecpp_clang "${CMAKE_CXX_COMPILER}")
+    endif()
+    set(_safecpp_bin "$<TARGET_FILE_DIR:safecpp_clang_plugin>")
+    foreach(tool IN ITEMS safecpp safecpp-cfg)
+        file(GENERATE OUTPUT "${_safecpp_bin}/${tool}"
+            CONTENT "#!/bin/sh\nexport SAFECPP_CLANG=\"${_safecpp_clang}\"\nexport SAFECPP_PLUGIN=\"$<TARGET_FILE:safecpp_clang_plugin>\"\nexec \"${CMAKE_CURRENT_SOURCE_DIR}/scripts/${tool}\" \"$@\"\n"
+            FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+        )
+    endforeach()
     set_target_properties(safecpp_clang_plugin PROPERTIES
         PREFIX ""
         OUTPUT_NAME "safecpp_plugin"
@@ -59,6 +70,17 @@ if(SAFECPP_BUILD_TESTS)
     add_test(NAME test_safecpp_headers COMMAND test_safecpp_headers)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        if(SAFECPP_BUILD_CLANG_PLUGIN)
+            foreach(suite IN ITEMS contract resource)
+                add_test(NAME test_safecpp_uaf_${suite}s
+                    COMMAND ${CMAKE_CXX_COMPILER} -std=c++23 -fsyntax-only -Werror=thread-safety
+                        -I${CMAKE_CURRENT_SOURCE_DIR}/include
+                        -Xclang -load -Xclang $<TARGET_FILE:safecpp_clang_plugin>
+                        -Xclang -add-plugin -Xclang safecpp-uaf-cfg-gate
+                        -Xclang -verify ${CMAKE_CURRENT_SOURCE_DIR}/clang/fixtures/uaf_${suite}_cases.cc
+                )
+            endforeach()
+        endif()
         add_test(NAME test_safecpp_linear_compile_fail
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=${CMAKE_CXX_COMPILER}
@@ -91,6 +113,16 @@ if(SAFECPP_BUILD_TESTS)
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        if(SAFECPP_BUILD_CLANG_PLUGIN)
+            add_test(NAME test_safecpp_check_cli COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_check_cli.py
+                "${_safecpp_bin}/safecpp" check)
+            set_tests_properties(test_safecpp_check_cli PROPERTIES
+                ENVIRONMENT "SAFECPP_CLANG=${_safecpp_clang}")
+            add_test(NAME test_safecpp_cfg_cli COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cfg_cli.py
+                "${_safecpp_bin}/safecpp-cfg")
+        endif()
         add_test(NAME test_safecpp_tlc_runner
             COMMAND ${Python3_EXECUTABLE} -m unittest discover
                 -s ${CMAKE_CURRENT_SOURCE_DIR}/tests

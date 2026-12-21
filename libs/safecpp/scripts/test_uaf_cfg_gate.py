@@ -186,11 +186,58 @@ def test_strict_cfg_gate(plugin, clang):
         assert CONN_MESSAGE in r.stdout, r.stdout + '\nSTDERR:\n' + r.stderr
 
 
+def test_cfg_completion(plugin, clang):
+    with tempfile.TemporaryDirectory(prefix='rut-cfg-completion-') as tmp:
+        root = Path(tmp).resolve()
+        unit = root / 'src/runtime/limits.cc'
+        unit.parent.mkdir(parents=True)
+        command = [
+            clang, '-std=c++23', '-fsyntax-only', '-Xclang', '-load', '-Xclang', str(plugin),
+            '-Xclang', '-add-plugin', '-Xclang', 'rut-uaf-cfg-gate',
+            '-Xclang', '-plugin-arg-rut-uaf-cfg-gate', '-Xclang', str(root),
+            '-Xclang', '-plugin-arg-rut-uaf-cfg-gate', '-Xclang', 'report-completion',
+            str(unit),
+        ]
+
+        def check(source, failure=None):
+            unit.write_text(source)
+            result = run(command, cwd=root)
+            markers = [line for line in result.stderr.splitlines()
+                       if line.startswith('safecpp-uaf-complete: cfg ')]
+            if failure is None:
+                if result.returncode or markers != [f'safecpp-uaf-complete: cfg 0 {unit}']:
+                    raise RuntimeError(f'expected one completed CFG analysis\n{result.stderr}')
+            elif (result.returncode == 0 or markers or
+                  'error: incomplete UAF CFG analysis' not in result.stderr or
+                  failure not in result.stderr):
+                raise RuntimeError(f'expected incomplete CFG analysis ({failure})\n{result.stderr}')
+
+        # Independent branches grow the graph without deep AST nesting.
+        def branches(count):
+            return 'if (n) --n;\n' * count + 'return n;\n'
+
+        check('int bounded(int n) {\n' + branches(2000) + '}')
+        check('int large(int n) {\n' + branches(2100) + '}', 'CFG exceeds 4096 blocks')
+        check('int apply(int x) { return [](auto n) {\n' + branches(2100) + '}(x); }',
+              'CFG exceeds 4096 blocks')
+
+        # Reverse assignments propagate a parameter one position per iteration.
+        def shift(count):
+            slots = ''.join(f'State* p{i} = nullptr;\n' for i in range(1, count + 1))
+            moves = ''.join(f'p{i} = p{i - 1};\n' for i in range(count, 0, -1))
+            return ('struct State {};\nvoid shift(bool active, State* p0) {\n'
+                    + slots + 'while (active) {\n' + moves + '}\n}\n')
+
+        check(shift(4))
+        check(shift(96), 'dataflow step limit reached')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plugin', type=Path)
     parser.add_argument('--clang', default='clang')
     args = parser.parse_args()
+    test_cfg_completion(args.plugin.resolve(), args.clang)
     test_strict_cfg_gate(args.plugin.resolve(), args.clang)
     print('uaf cfg gate tests passed')
 

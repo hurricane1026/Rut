@@ -85,21 +85,21 @@ void forward_checked(const Entry& value SAFECPP_NOESCAPE) {
 }
 
 void bad_callee(const Entry& value SAFECPP_NOESCAPE, const Entry*& output) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = &value;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     static const auto* saved = &value.value;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference(value);
 }
 
 const Entry& bad_return(const Entry& value SAFECPP_NOESCAPE) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return value;
 }
 
 void bad_pointer(const Entry* value SAFECPP_NOESCAPE, const Entry*& output) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = &value[0];
 }
 
@@ -120,35 +120,35 @@ i64 read_elements(const Entry* entries SAFECPP_NOESCAPE, const Table& table SAFE
 void save_element(const Entry* entries SAFECPP_NOESCAPE, const i64*& output) {
     const auto& item = entries[0];
     const auto& alias = item;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = &alias.value;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference(entries[1]);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     static const auto& saved = entries[2];
 }
 
 auto capture_element(const Table& table SAFECPP_NOESCAPE) {
     const auto& item = table.at(0);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return [&item] { return item.value; };
 }
 
 const i64& return_element(const Table& table SAFECPP_NOESCAPE) {
     const auto& item = table.data()[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return item.value;
 }
 
 void forward_element(const Table& table SAFECPP_NOESCAPE) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference(table.at(0));
 }
 
 using Entries = FixedVec<Entry, 2>;
 
 void save_in_helper(const Entry& item, const Entry*& output) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = &item;
 }
 
@@ -172,7 +172,7 @@ struct Scratch {
 const Entry* return_field(const Entries& entries SAFECPP_NOESCAPE) {
     Scratch local{};
     local.selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return local.selected;
 }
 
@@ -181,7 +181,7 @@ void forward_field(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output
     auto& alias = local;
     alias.selected = &entries[0];
     const auto* selected = local.selected;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = selected;
 }
 
@@ -195,28 +195,28 @@ i64 read_field(const Entries& entries SAFECPP_NOESCAPE, const Entry* other) {
 Scratch return_scratch(const Entries& entries SAFECPP_NOESCAPE) {
     Scratch local{};
     local.selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return local;
 }
 
 auto capture_scratch(const Entries& entries SAFECPP_NOESCAPE) {
     Scratch local{};
     local.selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     auto read = [local] { return local.selected->value; };
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return read;
 }
 
 const Entry* return_initialized_field(const Entries& entries SAFECPP_NOESCAPE) {
     Scratch local{&entries[0]};
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return local.selected;
 }
 
 template <class T>
 void save_pointer(const T* item, const T*& output) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = item;
 }
 
@@ -229,7 +229,7 @@ const Entry* read_alias(const Entries& entries SAFECPP_NOESCAPE) {
     auto* pointer = &local;
     auto* alias = pointer;
     local.selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return alias->selected;
 }
 
@@ -238,7 +238,7 @@ void read_reassigned(const Entries& entries SAFECPP_NOESCAPE, const Entry*& outp
     Scratch* pointer = &other;
     local.selected = &entries[0];
     if (choose) pointer = &local;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = (*pointer).selected;
 }
 
@@ -248,17 +248,17 @@ void forward_record_pointer(const Entries& entries SAFECPP_NOESCAPE, bool choose
     Scratch local{}, other{};
     auto* pointer = choose ? &local : &other;
     local.selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_scratch(pointer);
     const auto& alias = *pointer;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_pointer(alias.selected);
 }
 
 Scratch copy_pointee(const Entries& entries SAFECPP_NOESCAPE) {
     Scratch local{&entries[0]};
     const auto* pointer = &local;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return *pointer;
 }
 
@@ -266,7 +266,7 @@ auto capture_pointer(const Entries& entries SAFECPP_NOESCAPE) {
     Scratch local{};
     auto* pointer = &local;
     local.selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return [pointer] { return pointer->selected->value; };
 }
 
@@ -274,7 +274,7 @@ void loop_carry(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output, i
     Scratch local{};
     auto* pointer = &local;
     while (count > 0) {
-        // escape-error@+1 {{safecpp::Borrow view escapes}}
+        // escape-error@+1 {{borrowed view escapes}}
         output = pointer->selected;
         local.selected = &entries[0];
         --count;
@@ -290,7 +290,7 @@ const Entry* loop_chain(const Entries& entries SAFECPP_NOESCAPE, i64 count) {
         second = first;
         first = &entries[0];
     }
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return third;
 }
 
@@ -299,7 +299,7 @@ void nested_loop(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output, 
     auto* current = &first;
     do {
         for (i64 i = 0; i < count; ++i) {
-            // escape-error@+1 {{safecpp::Borrow view escapes}}
+            // escape-error@+1 {{borrowed view escapes}}
             output = current->selected;
         }
         second.selected = &entries[0];
@@ -328,7 +328,7 @@ const Entry* offset_read(const Entries& entries SAFECPP_NOESCAPE, i64 index) {
     slots[1].selected = &entries[0];
     const auto* base = &slots[0];
     const auto* cursor = index + base;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return cursor->selected;
 }
 
@@ -336,9 +336,9 @@ void offset_store(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output)
     Scratch slots[2]{};
     slots[0].selected = &entries[0];
     const auto* end = slots + 2;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = (end - 2)->selected;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_pointer(end[-2].selected);
 }
 
@@ -355,7 +355,7 @@ struct Accessor {
     const Entry* get() const { return selected; }
     const Entry& at() const { return *get(); }
     const Entry* save(const Entry*& output) const {
-        // escape-error@+1 {{safecpp::Borrow view escapes}}
+        // escape-error@+1 {{borrowed view escapes}}
         output = selected;
         return selected;
     }
@@ -364,7 +364,7 @@ struct Accessor {
 const Entry* read_accessor(const Entries& entries SAFECPP_NOESCAPE) {
     Accessor local{&entries[0]};
     const auto* alias = &local;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return alias->get();
 }
 
@@ -372,7 +372,7 @@ void use_accessor(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output)
     Accessor local{&entries[0]};
     inspect(local.at());
     read_pointer(local.save(output));
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference(local.at());
 }
 
@@ -380,17 +380,17 @@ struct Lookup {
     Entry item;
     i64 read_and_store(const Entry*& output) const {
         const auto* alias = &item;
-        // escape-error@+1 {{safecpp::Borrow view escapes}}
+        // escape-error@+1 {{borrowed view escapes}}
         output = alias;
         return item.value;
     }
     const Entry& operator[](i64) const {
-        // escape-error@+1 {{safecpp::Borrow view escapes}}
+        // escape-error@+1 {{borrowed view escapes}}
         static const auto* saved = &item;
         return item;
     }
     const Entry& read(const Entry*& output) const {
-        // escape-error@+1 {{safecpp::Borrow view escapes}}
+        // escape-error@+1 {{borrowed view escapes}}
         output = &item;
         return item;
     }
@@ -401,18 +401,18 @@ i64 use_lookup(const Lookup& lookup SAFECPP_NOESCAPE, const Entry*& output) {
 }
 
 uintptr_t encode_address(const Entry& item SAFECPP_NOESCAPE) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return reinterpret_cast<uintptr_t>(&item);
 }
 
 uintptr_t bit_copy_address(const Entry& item SAFECPP_NOESCAPE) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return __builtin_bit_cast(uintptr_t, &item);
 }
 
 void encode_owner(Owner& owner) {
     const auto view = owner.borrow();
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto bits = reinterpret_cast<uintptr_t>(&*view);
     (void)bits;
 }
@@ -423,22 +423,22 @@ void use_erased(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output) {
     local.selected = &entries[0];
     const auto* restored = static_cast<const Scratch*>(opaque);
     read_pointer(restored->selected);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = restored->selected;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_pointer(static_cast<const Scratch*>(opaque)->selected);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto bits = reinterpret_cast<uintptr_t>(opaque);
     (void)bits;
 }
 
 void use_indirect(const Entries& entries SAFECPP_NOESCAPE, void (*unknown)(const void*)) {
     Scratch local{&entries[0]};
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     unknown(&local);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     unknown(static_cast<const void*>(&local));
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto bits = reinterpret_cast<uintptr_t>(&local);
     (void)bits;
 }
@@ -449,13 +449,13 @@ void fixed_callbacks(const Entry& item SAFECPP_NOESCAPE, void (*unknown)(const E
     read(item);
     (*copy)(item);
     const auto unchecked = &retain_reference;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     unchecked(item);
     const auto opaque = unknown;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     opaque(item);
     auto mutable_callback = &inspect;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     mutable_callback(item);
 }
 
@@ -520,10 +520,10 @@ void async_loop(AsyncQueue& queue, u8* pool, i64 count) {
 }
 
 void async_borrows(const Entries& entries SAFECPP_NOESCAPE, Owner& owner) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     defer_entry(&entries[0]);
     const auto view = owner.borrow();
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     defer_entry(&*view);
 }
 
@@ -532,7 +532,7 @@ struct EntryRef {
 };
 
 EntryRef wrap_index(const Entries& entries SAFECPP_NOESCAPE) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return {entries[0]};
 }
 
@@ -541,7 +541,7 @@ void save_index_member(const Entries& entries SAFECPP_NOESCAPE) {
         const Entry* selected;
     };
     static Slot saved{};
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     saved.selected = &entries[0];
     struct Copy {
         i64 value;
@@ -553,35 +553,35 @@ void save_index_member(const Entries& entries SAFECPP_NOESCAPE) {
 const Entry* return_index(const Entries& entries SAFECPP_NOESCAPE) {
     const Entry* selected = nullptr;
     selected = &entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return selected;
 }
 
 void store_index(const Entries& entries SAFECPP_NOESCAPE, const Entry*& output) {
     const auto& item = entries[0];
     inspect(item);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = &item;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference(entries[1]);
 }
 
 auto capture_index(const Entries& entries SAFECPP_NOESCAPE) {
     const auto& item = entries[0];
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return [&] { return item.value; };
 }
 
 void guard_element(BorrowablePtr<Entries>& owner) {
     const auto view = owner.borrow();
     inspect((*view)[0]);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference((*view)[0]);
 }
 
 auto bad_capture(const Entry& value SAFECPP_NOESCAPE) {
     auto callback = [&] { return value.value; };
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return callback;
 }
 
@@ -592,7 +592,7 @@ i64 local_read(const Entry& value SAFECPP_NOESCAPE) {
 
 template <typename F>
 void invoke_checked(F fn, const Entry& value SAFECPP_NOESCAPE) {
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     fn(value);
 }
 
@@ -611,46 +611,46 @@ i64 recurse(const Entry& value SAFECPP_NOESCAPE) {
 void call_boundary(Owner& owner, void (*unknown)(const Entry&)) {
     const auto view = owner.borrow();
     forward_checked(*view);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_reference(*view);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_scalar(view->value);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     unknown(*view);
     struct SavedRef {
         explicit SavedRef(const Entry&);
     };
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     SavedRef saved(*view);
 }
 
 void stored_views(Owner& owner, const i64*& output, bool choose) {
     const auto view = owner.borrow();
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto* pointer = &*view;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto& alias = view->value;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     output = choose ? &view->value : nullptr;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     auto callback = [&view] { return view->value; };
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     auto captured = [p = &*view] { return p->value; };
     struct Saved {
         const Entry* ptr;
     };
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     Saved saved{view.operator->()};
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto* guard = &view;
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     const auto& forwarded = forward_view(*view);
     struct PointerHolder {
         explicit PointerHolder(const Entry*);
     };
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     PointerHolder holder(&*view);
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     retain_pointer(&*view);
     read_pointer(&*view);
     const auto value = view->value;
@@ -661,7 +661,7 @@ void stored_views(Owner& owner, const i64*& output, bool choose) {
 const Entry& escaping_reference(Owner& owner) {
     const auto view = owner.borrow();
     // expected-error@+2 {{reference to stack memory associated with local variable 'view'}}
-    // escape-error@+1 {{safecpp::Borrow view escapes}}
+    // escape-error@+1 {{borrowed view escapes}}
     return *view;
 }
 

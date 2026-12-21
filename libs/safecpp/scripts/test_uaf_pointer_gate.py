@@ -155,6 +155,16 @@ def test_kqueue_uaf_gate(plugin, clang):
         if (complete.returncode or data['missing'] or len(data['seen']) != 4 or
                 data['other_files'] != ['tests/test_kqueue.cc']):
             raise RuntimeError('kqueue coverage mismatch\n' + complete.stdout + complete.stderr)
+        # Multiple commands see the same field. Reconcile each warning before
+        # merging duplicate sites into the single rejected inventory row.
+        backend_h.write_text(backend_h_baseline)
+        rejected = run(strict, cwd=root)
+        rows = [json.loads(line) for line in inventory.read_text().splitlines()]
+        if (rejected.returncode != 1 or 'warning count mismatch' in rejected.stderr or
+                len(rows) != 1 or rows[0]['rejected'] is not True):
+            raise RuntimeError('kqueue warning accounting failed\n' + rejected.stdout + rejected.stderr)
+        backend_h.write_text(backend_h_baseline.replace('    void* legacy_ctx = nullptr;', ''))
+
         # The database label alone cannot establish which file Clang visited.
         wrong_input = dict(test_command, arguments=commands[0]['arguments'])
         database.write_text(json.dumps([*commands, wrong_input]))

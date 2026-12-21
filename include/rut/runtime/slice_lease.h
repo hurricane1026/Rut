@@ -20,7 +20,7 @@ struct SliceSlot;
 //      `store()`, or explicit ownership transfer (`release_ownership*()`).
 //   3. Using, double-releasing, or leaking a lease on ANY branch fails to
 //      compile.
-class RUT_CONSUMABLE(unknown) SliceLease {
+class RUT_LEASE RUT_CONSUMABLE(unknown) SliceLease {
     struct Raw {
         u8* data_ptr;
         i64 byte_cap;
@@ -137,11 +137,11 @@ public:
 // Because Clang's -Wconsumed tracks local variables and parameters rather than
 // struct members, long-lived structs store a SliceSlot and move ownership onto
 // the stack via `take()` whenever manipulating or transferring the buffer.
-struct SliceSlot {
+struct RUT_SLOT SliceSlot {
     // Intrusive pool lists cannot afford a capacity word in each link.
     // The pool can recover the size from the address when a link is taken.
     template <typename T>
-    class Link {
+    class RUT_SLOT Link {
         T* ptr_ = nullptr;
 
     public:

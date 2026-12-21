@@ -107,6 +107,38 @@ Missing, duplicate or unknown records and mismatched input paths fail the
 audit. Each compile variant must pass independently. Rebuild the plugin when
 updating the driver, since older binaries cannot emit these records.
 
+Each completion record includes the number of warnings the visitor sent to
+Clang. For each compile command, the driver compares that count with the
+warnings it accepted for the same gate after parsing and path filtering,
+before merging duplicate sites. A missing or extra warning fails the audit
+even if the total across all gates is unchanged. The RE2 audit requires
+zero warnings from every UAF visitor. Clang errors still fail compilation
+directly.
+
+For each runtime definition selected by the CFG visitor, Clang must build
+a nonempty control-flow graph with at most 4096 basic blocks. The dataflow
+worklist must drain within `16 * block_count + 64` steps, and every
+reachable block must have an entry state. These rules also apply to selected
+lambda call operators and their template specializations. An incomplete
+analysis stops the audit with the function location and reason. The visitor
+withholds its completion record. This diagnostic reports a coverage failure
+and makes no claim that the function contains a use-after-free.
+
+For local checks, build the [safecpp CLI](../libs/safecpp/README.md) and
+point it at the native compilation database. From the Rut root, use
+`--rut-root .` to select Rut's path filters and C ABI rules.
+
+```bash
+build/safecpp/safecpp check --rut-root . -p build -j 4 --sarif build/lifetimes.sarif src/runtime/http_parser.cc
+```
+
+Run the [CFG gate tests](../libs/safecpp/scripts/test_uaf_cfg_gate.py) with
+the same Clang version used to build the plugin.
+
+```bash
+python3 scripts/test_uaf_cfg_gate.py build/check_u64_to_i64.so --clang clang-23
+```
+
 The report lists `seen` and `missing` files and separates `runtime_files`
 from `other_files`. All listed compilations load the four plugins and C++
 commands enforce Clang's consumed, thread-safety and return-stack-address
@@ -139,9 +171,12 @@ python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so \
 
 ### Ownership rules
 
-The CFG plugin also checks `safecpp::Borrow<T>` (re-exported as `rut::Borrow<T>`) in every translation unit in
-the coverage job. Keep the guard local and copy scalar values before
-capturing them. The plugin rejects binding a separate pointer or reference
+The CFG plugin checks annotated `safecpp::Borrow<T>` (re-exported as
+`rut::Borrow<T>`) in every translation unit in the coverage job. Rut's
+`RUT_BORROW_GUARD` maps to the [safecpp scoped borrow annotation](../libs/safecpp/README.md#scoped-borrows),
+while the plugin also recognizes `rut::Borrow` from older headers.
+
+Keep the guard local and copy scalar values before capturing them. The plugin rejects binding a separate pointer or reference
 to the borrowed object or its members, returning that view, and capturing
 the guard by reference. This conservative rule includes local aliases and
 immediately invoked lambdas. It follows pointer and reference results of
@@ -198,6 +233,15 @@ hidden behind external calls. External declarations still require trusted
 contracts.
 
 ### Asynchronous buffer lifetime
+
+Rut exposes the [safecpp parameter lifetime contracts](../libs/safecpp/README.md#parameter-lifetimes)
+as `RUT_NOESCAPE` and `RUT_ASYNC_RETAINED`. Use the same header for the
+declaration and definition. The CFG plugin checks that the first declaration
+visible in the translation unit specifies retention for each retained
+parameter. A later definition may inherit it. A parameter cannot promise
+synchronous use and asynchronous retention together. Rebuild the plugin
+when updating the headers. The plugin also recognizes the older
+`rut.async_retained` annotation.
 
 `RUT_ASYNC_RETAINED` marks a parameter whose address the operation can keep
 after the call. The event loop and backend send paths use it for payloads,
@@ -491,6 +535,22 @@ The upstream episode is recovered from the matching live or closing owner.
 The coverage job verifies the `escape-error` cases in
 [borrow_cases.cc](../libs/safecpp/clang/fixtures/borrow_cases.cc) alongside
 Clang's built-in borrow diagnostics.
+
+Rut marks leases, replaceable storage and pooled objects with `RUT_LEASE`,
+`RUT_SLOT` and `RUT_POOLED_OBJECT`. These map to the
+[safecpp resource annotations](../libs/safecpp/README.md#resource-lifetimes).
+The standalone tests exercise custom view and invalidation operations without
+Rut headers. The `RUT_VIEW` parameter on
+[`pinned_config_ptr`](../include/rut/runtime/epoch_pin.h) ties the returned
+configuration pointer to its slot. The gate still recognizes the existing
+Rut names for compatibility.
+
+In the Rut audit, the lease, slot and pooled object analysis runs on
+function definitions in `src/runtime/` and `include/rut/runtime/`. It skips
+dependent contexts and the trusted implementations listed in
+`is_cfg_tcb_record` in the [plugin](../libs/safecpp/clang/safecpp_plugin.cc).
+The file coverage report counts inputs compiled with the plugins. Individual
+checks have their own scope.
 
 The CFG gate follows direct calls through visible forwarding helpers. It
 maps pointer and reference parameters back to the caller, including reordered

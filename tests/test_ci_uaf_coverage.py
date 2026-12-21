@@ -21,8 +21,8 @@ spec.loader.exec_module(audit)
 GATES = ('pointer', 'allocator', 'heap', 'cfg')
 
 
-def completions(path, gates=GATES):
-    return ''.join(f'safecpp-uaf-complete: {name} {path}\n' for name in gates)
+def completions(path, gates=GATES, **counts):
+    return ''.join(f'safecpp-uaf-complete: {name} {counts.get(name, 0)} {path}\n' for name in gates)
 
 
 class CoverageTests(unittest.TestCase):
@@ -41,6 +41,22 @@ class CoverageTests(unittest.TestCase):
         for trace in ('', completions(source, [*GATES, 'unknown']), completions('')):
             with self.subTest(trace=trace), self.assertRaises(RuntimeError):
                 verify(ROOT, source, trace)
+
+    def test_warning_counts_match_per_visitor_before_deduplication(self):
+        source = ROOT / 'src/runtime/example.cc'
+        for gate in GATES:
+            with self.subTest(gate=gate):
+                trace = completions(source, **{gate: 2})
+                audit.verify_uaf_completion(ROOT, source, trace, {gate: 2})
+                for count in (0, 1, 3):
+                    with self.assertRaisesRegex(RuntimeError, 'warning count mismatch'):
+                        audit.verify_uaf_completion(ROOT, source, trace, {gate: count})
+        # Equal totals cannot compensate for one misclassified diagnostic.
+        with self.assertRaisesRegex(RuntimeError, 'warning count mismatch'):
+            audit.verify_uaf_completion(ROOT, source, completions(source, pointer=1), {'cfg': 1})
+        for invalid in ('-1', '00', 'unknown', ''):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                audit.verify_uaf_completion(ROOT, source, completions(source, heap=invalid))
 
     def test_completion_reporting_is_opt_in_for_all_four_plugins(self):
         self.assertNotIn('report-completion', audit.uaf_plugin_args(False))
@@ -128,10 +144,11 @@ class CoverageTests(unittest.TestCase):
             trace = ''.join(f'. {root}/{name}\n' for name in headers)
             result = subprocess.CompletedProcess([], 0, stderr=trace)
             omitted = None
+            counts = {}
 
             def compile_source(command, **kwargs):
                 source = Path(command[1])
-                markers = '' if source == omitted else completions(source)
+                markers = '' if source == omitted else completions(source, **counts)
                 return subprocess.CompletedProcess(command, result.returncode,
                                                    stderr=result.stderr + markers)
 
@@ -156,6 +173,12 @@ class CoverageTests(unittest.TestCase):
                 self.assertTrue(audit.audit_re2(args, []))
                 self.assertEqual(json.loads(args.audit_re2.read_text())['failed'], ['re2/runtime.cc'])
                 omitted = None
+                counts['cfg'] = 1
+                result.stderr = trace + 'warning: unrecognized diagnostic text\n'
+                self.assertTrue(audit.audit_re2(args, []))
+                self.assertEqual(len(json.loads(args.audit_re2.read_text())['failed']), 3)
+                counts.clear()
+                result.stderr = trace
                 result.returncode = 1
                 self.assertTrue(audit.audit_re2(args, []))
                 self.assertEqual(len(json.loads(args.audit_re2.read_text())['failed']), 3)

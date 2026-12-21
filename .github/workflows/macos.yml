@@ -50,6 +50,16 @@ jobs:
             -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
             -Xclang -add-plugin -Xclang rut-uaf-cfg-gate -Xclang -verify \
             libs/safecpp/clang/fixtures/uaf_cfg_gate_cases.cc
+          for suite in contract resource; do
+            "$llvm_prefix/bin/clang++" -std=c++23 -fsyntax-only -Werror=thread-safety -Ilibs/safecpp/include \
+              -Xclang -load -Xclang "$PWD/build-policy/check_u64_to_i64.so" \
+              -Xclang -add-plugin -Xclang safecpp-uaf-cfg-gate -Xclang -verify \
+              "libs/safecpp/clang/fixtures/uaf_${suite}_cases.cc"
+          done
+          python3 libs/safecpp/tests/test_cfg_cli.py "$PWD/libs/safecpp/scripts/safecpp-cfg" \
+            --plugin "$PWD/build-policy/check_u64_to_i64.so" --clang "$llvm_prefix/bin/clang++"
+          python3 libs/safecpp/tests/test_check_cli.py "$PWD/libs/safecpp/scripts/safecpp" check \
+            --plugin "$PWD/build-policy/check_u64_to_i64.so" --clang "$llvm_prefix/bin/clang++"
       - name: Configure native audit and prepare pinned OpenSSL
         run: |
           llvm_prefix="$(brew --prefix llvm)"

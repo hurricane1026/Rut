@@ -7,6 +7,7 @@
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/linear_type.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/range_int.h"
 #include "rut/common/request_policy.h"
@@ -307,7 +308,7 @@ template <typename Pool>
 
 // Keep ownership operations out of ordinary callbacks. The event loops
 // preserve these slots across deferred close and release them at teardown.
-class ReceiveSlice {
+class RUT_SLOT ReceiveSlice {
     SliceSlot storage;
     friend struct ConnectionBase;
     friend struct IoUringEventLoop;
@@ -372,7 +373,7 @@ public:
 };
 static_assert(sizeof(SliceSends) == 2);
 
-struct ConnectionBase {
+struct RUT_POOLED_OBJECT ConnectionBase {
     static constexpr u16 kMetricsClientFlag = 1u;
     static constexpr u16 kLiveDnsPinnedFlag = 2u;
     static constexpr u32 kMaxReqPathLen = 64;
