@@ -312,7 +312,7 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
     BatchReservation reservation{this, connection_id, generation, race_epoch, 0, {}};
     if (!started || !generation || !race_epoch || target_count < 2 || target_count > kMaxBatchArms)
         return {};
-    range_int<0, kMaxBatchArms + 1> count;
+    range_int<0, i64{kMaxBatchArms} + 1> count;
     for (range_int<0, __int128_t{kCapacity} + 1> i;
          i < kCapacity && count.value() < range_int{target_count}.value();
          ++i) {
