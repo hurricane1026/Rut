@@ -798,13 +798,15 @@ static bool test_mtls_client_rejected(u16 port,
     }
     char ssl_state[128] = "no SSL object";
     if (ssl) snprintf(ssl_state, sizeof(ssl_state), "%s", SSL_state_string_long(ssl));
-    if (!ok)
+    if (!ok) {
+        const unsigned long openssl_error = ERR_peek_last_error();
         fprintf(stderr,
                 "mTLS rejection failed version=%x state=%s errno=%d openssl_error=%lu\n",
                 version,
                 ssl_state,
                 errno,
-                ERR_peek_last_error());
+                openssl_error);
+    }
     if (ssl) SSL_free(ssl);
     if (fd >= 0) close(fd);
     SSL_CTX_free(client_ctx);
