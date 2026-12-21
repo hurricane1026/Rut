@@ -6020,11 +6020,19 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
 
             LLVMValueRef zero_idx = LLVMConstInt(c.i32_ty, 0, 0);
             for (unsigned k = 0; k < kN; ++k) {
+                range_int<0, HttpCallWorker::kMaxBatchArms> arm_idx;
+                if (!arm_idx.try_set(k)) {
+                    c.failed = true;
+                    break;
+                }
+                const auto base_op = arm_idx.scaled_by<3>();
                 LLVMValueRef idx = LLVMConstInt(c.i32_ty, k, 0);
                 LLVMValueRef gep_idx[] = {zero_idx, idx};
-                auto p_val = c.get_value(inst.operand(k * 3u));
-                auto r_val = c.get_value(inst.operand(k * 3u + 1u));
-                auto t_val = c.get_value(inst.operand(k * 3u + 2u));
+                auto p_val = c.get_value(inst.operand(base_op.to<decltype(inst.operand_count)>()));
+                auto r_val = c.get_value(inst.operand(
+                    (base_op + range_constant<1>()).to<decltype(inst.operand_count)>()));
+                auto t_val = c.get_value(inst.operand(
+                    (base_op + range_constant<2>()).to<decltype(inst.operand_count)>()));
                 LLVMBuildStore(
                     c.builder,
                     LLVMBuildExtractValue(c.builder, p_val, 0, "fanout.p.ptr"),

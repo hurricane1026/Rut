@@ -2230,7 +2230,7 @@ struct BlockPlan {
             if (!fn.locals.push(local))
                 return frontend_error(FrontendError::TooManyItems, local.span);
         }
-        for (i64 fi = 0; fi < source_route.http_fanouts.len; ++fi) {
+        for (i64 fi = 0; fi < range_int{source_route.http_fanouts.len}.value(); ++fi) {
             const auto& src = source_route.http_fanouts[fi];
             MirFunction::HttpFanoutSpec dst{};
             dst.arm_count = src.arm_count;

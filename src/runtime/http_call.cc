@@ -27,6 +27,13 @@ namespace {
     }
     return true;
 }
+[[nodiscard]] u8 batch_arm_bit(u8 arm) {
+    if (arm == 0) return 1;
+    if (arm == 1) return 2;
+    if (arm == 2) return 4;
+    if (arm == 3) return 8;
+    return 0;
+}
 [[nodiscard]] bool slot_within_timeout(u64 now, u64 started, HttpCallWorker::TimeoutMs timeout_ms) {
     u64 elapsed = 0;
     if (sub_overflow(now, started, &elapsed)) return false;
@@ -312,7 +319,7 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
     BatchReservation reservation{this, connection_id, generation, race_epoch, 0, {}};
     if (!started || !generation || !race_epoch || target_count < 2 || target_count > kMaxBatchArms)
         return {};
-    range_int<0, i64{kMaxBatchArms} + 1> count;
+    range_int<0, range_constant<kMaxBatchArms>().value() + 1> count;
     for (range_int<0, __int128_t{kCapacity} + 1> i;
          i < kCapacity && count.value() < range_int{target_count}.value();
          ++i) {
@@ -519,7 +526,7 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
     bool all_terminal = true;
     i64 min_remaining = 10;
     for (u8 arm = 0; arm < reservation.count; ++arm) {
-        const u8 bit = static_cast<u8>(u64{1} << arm);
+        const u8 bit = batch_arm_bit(arm);
         if ((*timed_out_mask & bit) != 0) continue;
         auto& slot = slots[reservation.slots[arm]];
         states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
@@ -534,14 +541,14 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
         if (states[arm] == kDone) continue;
         if (!slot_within_timeout(now, slot.started, slot.timeout_ms)) {
             [[maybe_unused]] const bool kCancelledArm = cancel_batch_arm(reservation, arm);
-            *timed_out_mask = static_cast<u8>(*timed_out_mask | bit);
+            *timed_out_mask |= bit;
             continue;
         }
         all_terminal = false;
         u64 elapsed = 0;
+        if (sub_overflow(now, slot.started, &elapsed)) return BatchPoll::Invalid;
         range_int<0, kMaxTimeoutMs> elapsed_ms;
-        if (!sub_overflow(now, slot.started, &elapsed) && elapsed_ms.try_set(elapsed) &&
-            elapsed_ms.value() < slot.timeout_ms.value()) {
+        if (elapsed_ms.try_set(elapsed) && elapsed_ms.value() < slot.timeout_ms.value()) {
             const auto remaining = slot.timeout_ms - elapsed_ms;
             const auto clamped =
                 remaining.min(range_int<10, 11>{}).max(range_int<1, 2>{}).to<i64>();
@@ -550,7 +557,7 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
     }
     if (cancelled) {
         for (u8 arm = 0; arm < reservation.count; ++arm) {
-            const u8 bit = static_cast<u8>(u64{1} << arm);
+            const u8 bit = batch_arm_bit(arm);
             if ((*timed_out_mask & bit) != 0) continue;
             if (states[arm] != kCancelled && states[arm] != kEmpty) {
                 [[maybe_unused]] const bool kCancelledArm = cancel_batch_arm(reservation, arm);
@@ -564,7 +571,7 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
     }
     for (u8 arm = 0; arm < reservation.count; ++arm) {
         replies[arm] = {};
-        const u8 bit = static_cast<u8>(u64{1} << arm);
+        const u8 bit = batch_arm_bit(arm);
         if ((*timed_out_mask & bit) != 0) {
             replies[arm].status = -2;
             continue;

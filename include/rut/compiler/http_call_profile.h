@@ -13,7 +13,7 @@ inline bool is_net_call(const Instruction& inst) {
              inst.imm.i32_val <= range_int{std::to_underlying(json::Op::NetClose)}.value()) ||
             inst.imm.i32_val == range_int{std::to_underlying(json::Op::NetRelease)}.value());
 }
-inline bool is_http_fanout(const Instruction& inst) {
+[[nodiscard]] inline bool is_http_fanout(const Instruction& inst) {
     return inst.op == Opcode::HttpFanout;
 }
 inline bool is_http_call(const Instruction& inst) {
@@ -136,8 +136,10 @@ inline bool http_call_profile_valid(const Function& fn) {
                         return false;
                     const Instruction* arm_args[3]{};
                     for (i64 a = 0; a < 3; ++a) {
-                        range_int<0, HttpCallWorker::kMaxBatchArms * 3> operand_index;
-                        if (!operand_index.try_set(k * 3 + a)) return false;
+                        range_int<0, HttpCallWorker::kMaxBatchArms> arm_idx;
+                        range_int<0, 3> arg_idx;
+                        if (!arm_idx.try_set(k) || !arg_idx.try_set(a)) return false;
+                        const auto operand_index = arm_idx.scaled_by<3>() + arg_idx;
                         const auto id =
                             inst.operand(operand_index.to<decltype(inst.operand_count)>());
                         if (id == kNoValue || id.id >= fn.value_count) return false;

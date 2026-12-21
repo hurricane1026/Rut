@@ -2830,32 +2830,40 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         rir::ValueId operands[MirFunction::HttpFanoutSpec::kMaxArms * 3]{};
         for (i64 a = 0; a < arms.value(); ++a) {
-            const i64 indices[3] = {spec.policy_val[a], spec.request_val[a], spec.timeout_val[a]};
+            range_int<0, MirFunction::HttpFanoutSpec::kMaxArms> arm_idx;
+            if (!arm_idx.try_set(a)) return frontend_error(FrontendError::UnsupportedSyntax, span);
+            const i64 indices[3] = {spec.policy_val[arm_idx.index()],
+                                    spec.request_val[arm_idx.index()],
+                                    spec.timeout_val[arm_idx.index()]};
             for (i64 k = 0; k < 3; ++k) {
-                if (indices[k] < 0 ||
-                    indices[k] >= range_int{race_ctx->function->values.len}.value())
+                range_int<0, 3> arg_idx;
+                if (!arg_idx.try_set(k))
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
-                auto lowered = materialize_value(race_ctx->function->values[indices[k]],
-                                                 mir,
-                                                 variant_infos,
-                                                 tuple_infos,
-                                                 tuple_info_count,
-                                                 error_scalar_infos,
-                                                 error_variant_infos,
-                                                 error_struct_infos,
-                                                 user_struct_defs,
-                                                 b,
-                                                 locals,
-                                                 local_count,
-                                                 span,
-                                                 race_ctx);
+                if (indices[arg_idx.index()] < 0 ||
+                    indices[arg_idx.index()] >= range_int{race_ctx->function->values.len}.value())
+                    return frontend_error(FrontendError::UnsupportedSyntax, span);
+                auto lowered =
+                    materialize_value(race_ctx->function->values[indices[arg_idx.index()]],
+                                      mir,
+                                      variant_infos,
+                                      tuple_infos,
+                                      tuple_info_count,
+                                      error_scalar_infos,
+                                      error_variant_infos,
+                                      error_struct_infos,
+                                      user_struct_defs,
+                                      b,
+                                      locals,
+                                      local_count,
+                                      span,
+                                      race_ctx);
                 if (!lowered) return core::make_unexpected(lowered.error());
-                operands[a * 3 + k] = lowered.value();
+                operands[(arm_idx.scaled_by<3>() + arg_idx).index()] = lowered.value();
             }
         }
-        const i64 type_slot = arms.value() - 2;
+        const auto type_slot = arms - range_constant<2>();
         const rir::Type* fanout_ty =
-            race_ctx->fanout_types ? race_ctx->fanout_types[type_slot] : nullptr;
+            race_ctx->fanout_types ? race_ctx->fanout_types[type_slot.index()] : nullptr;
         if (!fanout_ty) {
             auto str_ty = b.make_type(rir::TypeKind::Str);
             if (!str_ty) return frontend_error(FrontendError::OutOfMemory, span);
@@ -2867,14 +2875,20 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             static constexpr Str kStructNames[3] = {lit_str("HttpFanoutResult2"),
                                                     lit_str("HttpFanoutResult3"),
                                                     lit_str("HttpFanoutResult4")};
-            for (i64 a = 0; a < arms.value(); ++a) fields[a] = {kFieldNames[a], opt_str_ty.value()};
-            auto sdef = b.create_struct(
-                kStructNames[type_slot], fields, arms.to<decltype(rir::StructDef::field_count)>());
+            for (i64 a = 0; a < arms.value(); ++a) {
+                range_int<0, MirFunction::HttpFanoutSpec::kMaxArms> arm_idx;
+                if (!arm_idx.try_set(a))
+                    return frontend_error(FrontendError::UnsupportedSyntax, span);
+                fields[arm_idx.index()] = {kFieldNames[arm_idx.index()], opt_str_ty.value()};
+            }
+            auto sdef = b.create_struct(kStructNames[type_slot.index()],
+                                        fields,
+                                        arms.to<decltype(rir::StructDef::field_count)>());
             if (!sdef) return frontend_error(FrontendError::OutOfMemory, span);
             auto sty = b.make_type(rir::TypeKind::Struct, nullptr, sdef.value());
             if (!sty) return frontend_error(FrontendError::OutOfMemory, span);
             fanout_ty = sty.value();
-            if (race_ctx->fanout_types) race_ctx->fanout_types[type_slot] = fanout_ty;
+            if (race_ctx->fanout_types) race_ctx->fanout_types[type_slot.index()] = fanout_ty;
         }
         auto result = b.emit_http_fanout(fanout_ty, operands, arms.value(), {span.line, span.col});
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);

@@ -160,14 +160,14 @@ struct HttpCallFrameHeader {
     }
     void set_race_timed_out_mask(u8 mask) {
         const u64 cleared = race_meta & ~(u64{0xf} << 40u);
-        race_meta = cleared | (u64{mask & 0xfu} << 40u);
+        race_meta = cleared | bounded_remainder<16>(mask).scaled_by<(u64{1} << 40u)>().to_u64();
     }
     void set_race_active(u8 slot0, u8 slot1) {
         const u8 s[2] = {slot0, slot1};
         set_batch_active(2, s);
     }
     void set_batch_active(u8 count, const u8* slots) {
-        u64 meta = 1u | (u64{count & 0xfu} << 4u);
+        u64 meta = 1u | bounded_remainder<16>(count).scaled_by<(u64{1} << 4u)>().to_u64();
         if (count >= 1) meta |= range_int{slots[0]}.scaled_by<(u64{1} << 8u)>().to_u64();
         if (count >= 2) meta |= range_int{slots[1]}.scaled_by<(u64{1} << 16u)>().to_u64();
         if (count >= 3) meta |= range_int{slots[2]}.scaled_by<(u64{1} << 24u)>().to_u64();
