@@ -34858,8 +34858,11 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                             if (kind != HirForLoopIf::BranchKind::Term) return;
                             // Compound timer branches store their body in a
                             // guard slot, but they are ordinary route exits.
-                            if (body_index < body.guards.len)
-                                mark_body(body.guards[body_index].fail_body, mark_commit);
+                            range_int<0, HirForLoopBody::kMaxGuards> checked_body_index;
+                            if (checked_body_index.try_set(body_index) &&
+                                checked_body_index < body.guards.len)
+                                mark_body(body.guards[checked_body_index.index()].fail_body,
+                                          mark_commit);
                             else
                                 mark_commit(term);
                         };
