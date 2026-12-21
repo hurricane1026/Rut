@@ -1645,6 +1645,138 @@ extern "C" void rut_helper_aes_gcm_decrypt(ConnectionBase* conn,
                             out_len);
 }
 
+static void rut_helper_rsa_jwe_impl(u8 mode,
+                                    void* conn,
+                                    void* arena,
+                                    const char* pem,
+                                    i64 pem_len,
+                                    const char* data,
+                                    i64 data_len,
+                                    u8* has,
+                                    const char** out_ptr,
+                                    i64* out_len) {
+    *has = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    range_int<1, 16385> plen;
+    range_int<0, 49153> dlen;
+    if (!pem || !plen.try_set(pem_len) || !dlen.try_set(data_len) || (data_len > 0 && !data))
+        return;
+    thread_local u8 scratch[49152];
+    rut_crypto_size_v1 produced = 0;
+    rut_crypto_flag_v1 ok = 0;
+    const auto* pem_u8 = reinterpret_cast<const u8*>(pem);
+    const auto* data_u8 = reinterpret_cast<const u8*>(data);
+    if (mode == 0) {
+        ok = rut_crypto_rsa_oaep_encrypt_v1(pem_u8,
+                                            plen.to<rut_crypto_size_v1>(),
+                                            data_u8,
+                                            dlen.to<rut_crypto_size_v1>(),
+                                            scratch,
+                                            512,
+                                            &produced);
+    } else if (mode == 1) {
+        ok = rut_crypto_rsa_oaep_decrypt_v1(pem_u8,
+                                            plen.to<rut_crypto_size_v1>(),
+                                            data_u8,
+                                            dlen.to<rut_crypto_size_v1>(),
+                                            scratch,
+                                            512,
+                                            &produced);
+    } else if (mode == 2) {
+        ok = rut_crypto_jwe_encrypt_v1(pem_u8,
+                                       plen.to<rut_crypto_size_v1>(),
+                                       data_u8,
+                                       dlen.to<rut_crypto_size_v1>(),
+                                       scratch,
+                                       sizeof(scratch),
+                                       &produced);
+    } else {
+        ok = rut_crypto_jwe_decrypt_v1(pem_u8,
+                                       plen.to<rut_crypto_size_v1>(),
+                                       data_u8,
+                                       dlen.to<rut_crypto_size_v1>(),
+                                       scratch,
+                                       32768,
+                                       &produced);
+    }
+    if (!ok) return;
+    if (produced == 0) {
+        *out_ptr = "";
+        *out_len = 0;
+        *has = 1;
+        return;
+    }
+    auto* storage = static_cast<SliceArena*>(arena);
+    if (storage == nullptr && conn != nullptr)
+        storage = &static_cast<ConnectionBase*>(conn)->json_arena;
+    range_int<1, 49153> checked_len;
+    if (!checked_len.try_set(produced) || !storage || !storage->backend.pool ||
+        storage->space_used() > (range_constant<262144>() - checked_len).to_u64() ||
+        (storage->current == nullptr && !storage->init(storage->backend.pool))) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return;
+    }
+    auto* result = static_cast<char*>(storage->alloc(checked_len.to_u64()));
+    if (!result) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return;
+    }
+    __builtin_memcpy(result, scratch, checked_len.to_u64());
+    rut_crypto_clear_v1(scratch, checked_len.to<rut_crypto_size_v1>());
+    *out_ptr = result;
+    *out_len = checked_len.value();
+    *has = 1;
+}
+
+extern "C" void rut_helper_rsa_oaep_encrypt(void* conn,
+                                            void* arena,
+                                            const char* pem,
+                                            i64 pem_len,
+                                            const char* data,
+                                            i64 data_len,
+                                            u8* has,
+                                            const char** out_ptr,
+                                            i64* out_len) {
+    rut_helper_rsa_jwe_impl(0, conn, arena, pem, pem_len, data, data_len, has, out_ptr, out_len);
+}
+
+extern "C" void rut_helper_rsa_oaep_decrypt(void* conn,
+                                            void* arena,
+                                            const char* pem,
+                                            i64 pem_len,
+                                            const char* data,
+                                            i64 data_len,
+                                            u8* has,
+                                            const char** out_ptr,
+                                            i64* out_len) {
+    rut_helper_rsa_jwe_impl(1, conn, arena, pem, pem_len, data, data_len, has, out_ptr, out_len);
+}
+
+extern "C" void rut_helper_jwe_encrypt(void* conn,
+                                       void* arena,
+                                       const char* pem,
+                                       i64 pem_len,
+                                       const char* data,
+                                       i64 data_len,
+                                       u8* has,
+                                       const char** out_ptr,
+                                       i64* out_len) {
+    rut_helper_rsa_jwe_impl(2, conn, arena, pem, pem_len, data, data_len, has, out_ptr, out_len);
+}
+
+extern "C" void rut_helper_jwe_decrypt(void* conn,
+                                       void* arena,
+                                       const char* pem,
+                                       i64 pem_len,
+                                       const char* data,
+                                       i64 data_len,
+                                       u8* has,
+                                       const char** out_ptr,
+                                       i64* out_len) {
+    rut_helper_rsa_jwe_impl(3, conn, arena, pem, pem_len, data, data_len, has, out_ptr, out_len);
+}
+
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,
                                                  const u8* data,
                                                  u32 length,

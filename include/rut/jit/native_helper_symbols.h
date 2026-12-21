@@ -129,6 +129,10 @@
     X(rut_helper_http_decompress)                     \
     X(rut_helper_aes_gcm_encrypt)                     \
     X(rut_helper_aes_gcm_decrypt)                     \
+    X(rut_helper_rsa_oaep_encrypt)                    \
+    X(rut_helper_rsa_oaep_decrypt)                    \
+    X(rut_helper_jwe_encrypt)                         \
+    X(rut_helper_jwe_decrypt)                         \
     X(rut_helper_password_verify_header)              \
     X(rut_helper_jwt_claims_valid_with_lifetime)      \
     X(rut_helper_hmac_sha256_matches)                 \

@@ -17907,6 +17907,38 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             expr.span,
                             route);
     }
+    if ((expr.name.eq(lit_str("rsaOaepEncrypt")) || expr.name.eq(lit_str("rsaOaepDecrypt")) ||
+         expr.name.eq(lit_str("jweEncrypt")) || expr.name.eq(lit_str("jweDecrypt"))) &&
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
+        constexpr auto detail = lit_str(
+            "rsaOaepEncrypt/rsaOaepDecrypt/jweEncrypt/jweDecrypt expects (pem, data) as unwrapped "
+            "Bytes|str");
+        if (!route || pipe_lhs || first_arg_override || expr.args.len != 2)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr out{};
+        out.kind = HirExprKind::JsonOp;
+        out.type = expr.name.eq(lit_str("jweEncrypt")) ? HirTypeKind::Str : HirTypeKind::Bytes;
+        out.may_nil = true;
+        out.int_value = u8(expr.name.eq(lit_str("rsaOaepEncrypt"))   ? json::Op::RsaOaepEncrypt
+                           : expr.name.eq(lit_str("rsaOaepDecrypt")) ? json::Op::RsaOaepDecrypt
+                           : expr.name.eq(lit_str("jweEncrypt"))     ? json::Op::JweEncrypt
+                                                                     : json::Op::JweDecrypt);
+        out.span = expr.span;
+        for (u32 i = 0; i < 2; ++i) {
+            if (!expr.args[i])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto v = analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, binding);
+            if (!v) return core::make_unexpected(v.error());
+            if ((v->type != HirTypeKind::Bytes && v->type != HirTypeKind::Str) || v->may_nil ||
+                v->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span, detail);
+            if (!route->exprs.push(v.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            if (!out.args.push(&route->exprs.back()))
+                return frontend_error(FrontendError::TooManyItems, expr.span);
+        }
+        return out;
+    }
     if ((expr.name.eq(lit_str("aesGcmEncrypt")) || expr.name.eq(lit_str("aesGcmDecrypt"))) &&
         !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail = lit_str(
