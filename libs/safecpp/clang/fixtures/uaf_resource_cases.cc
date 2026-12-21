@@ -195,6 +195,35 @@ void nested_direct_bound_rebind(Bundle& bundle) {
     inspect_only(enclosing_bytes);
 }
 
+void pointer_borrowed_view_binding(Cell& cell) {
+    Cell* selected = &select(cell);
+    Cell* same = selected;
+    const char* bytes = selected->inspect();
+    replace(cell);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(selected->inspect());
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(same->inspect());
+}
+
+void conditional_reference_store(Bundle& bundle, bool choose_inner) {
+    Cell& alias = choose_inner ? bundle.inner : bundle.sibling;
+    const char* bytes = alias.inspect();
+    replace(alias);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+    const char* alias_bytes = alias.inspect();
+    inspect_only(alias_bytes);
+}
+
+void mixed_conditional_view(Cell& first, Cell& second, bool choose_first) {
+    Cell& mixed = choose_first ? first : select(second);
+    replace(first);
+    inspect_only(mixed.inspect());
+}
+
 void unrelated_selected(Cell& first, Cell& second) {
     const char* bytes = first.inspect();
     replace(select(second));

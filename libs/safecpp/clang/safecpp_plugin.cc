@@ -5654,41 +5654,57 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // borrowed-lifetime dependencies needed for diagnostics.
     static std::set<OwnerKey> resolve_exact_owner_targets(const Expr* expr,
                                                           const CfgState& state,
-                                                          unsigned depth = 0) {
+                                                          unsigned depth = 0,
+                                                          std::set<OwnerKey>* borrowed = nullptr) {
         if (!expr || depth > 8) return {};
         expr = strip_syntax_wrappers(expr);
         if (!expr) return {};
         if (const auto* cast = dyn_cast<CastExpr>(expr))
-            return resolve_exact_owner_targets(cast->getSubExpr(), state, depth + 1);
+            return resolve_exact_owner_targets(cast->getSubExpr(), state, depth + 1, borrowed);
         if (const auto* cond = dyn_cast<ConditionalOperator>(expr)) {
             std::set<OwnerKey> keys =
-                resolve_exact_owner_targets(cond->getTrueExpr(), state, depth + 1);
+                resolve_exact_owner_targets(cond->getTrueExpr(), state, depth + 1, borrowed);
             std::set<OwnerKey> other =
-                resolve_exact_owner_targets(cond->getFalseExpr(), state, depth + 1);
+                resolve_exact_owner_targets(cond->getFalseExpr(), state, depth + 1, borrowed);
             keys.insert(other.begin(), other.end());
             return keys;
         }
         if (const auto* bop = dyn_cast<BinaryOperator>(expr)) {
             if (bop->getOpcode() == BO_Comma)
-                return resolve_exact_owner_targets(bop->getRHS(), state, depth + 1);
+                return resolve_exact_owner_targets(bop->getRHS(), state, depth + 1, borrowed);
             if (bop->getOpcode() == BO_Assign) {
                 const Expr* selected =
                     bop->getLHS()->getType()->isPointerType() ? bop->getRHS() : bop->getLHS();
-                return resolve_exact_owner_targets(selected, state, depth + 1);
+                return resolve_exact_owner_targets(selected, state, depth + 1, borrowed);
             }
         }
         if (const auto* uop = dyn_cast<UnaryOperator>(expr)) {
             if (uop->getOpcode() == UO_Deref || uop->getOpcode() == UO_AddrOf)
-                return resolve_exact_owner_targets(uop->getSubExpr(), state, depth + 1);
+                return resolve_exact_owner_targets(uop->getSubExpr(), state, depth + 1, borrowed);
         }
         if (const auto* call = dyn_cast<CallExpr>(expr)) {
             std::set<OwnerKey> keys;
             for (const Expr* source : view_sources(call)) {
                 std::set<OwnerKey> source_keys =
-                    resolve_exact_owner_targets(source, state, depth + 1);
+                    resolve_exact_owner_targets(source, state, depth + 1, borrowed);
                 keys.insert(source_keys.begin(), source_keys.end());
+                if (borrowed) borrowed->insert(source_keys.begin(), source_keys.end());
             }
             return keys;
+        }
+        if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
+            const auto* var = dyn_cast<VarDecl>(ref->getDecl());
+            if (var && borrowed) {
+                auto owners = state.owner_aliases.find(var);
+                auto deps = state.aliases.find(var);
+                if (owners != state.owner_aliases.end() && deps != state.aliases.end()) {
+                    std::set_intersection(owners->second.begin(),
+                                          owners->second.end(),
+                                          deps->second.begin(),
+                                          deps->second.end(),
+                                          std::inserter(*borrowed, borrowed->end()));
+                }
+            }
         }
         return extract_owner_keys(expr, state, depth + 1);
     }
@@ -6845,7 +6861,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             b.ptr_storage_targets = derive_ptr_storage_targets(init, state);
         }
         if (is_tracked_owner_type(var->getType())) {
-            b.owner_targets = resolve_exact_owner_targets(init, state);
+            std::set<OwnerKey> borrowed;
+            b.owner_targets = resolve_exact_owner_targets(init, state, 0, &borrowed);
+            for (const OwnerKey& target : b.owner_targets)
+                if (!borrowed.count(target)) b.owners.erase(target);
         } else if (is_tracked_conn_type(var->getType())) {
             b.conn_roots = derive_conns_from_expr(init, state);
             if (b.conn_roots.empty() && !is_null_ptr_expr(init)) {
