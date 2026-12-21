@@ -1161,8 +1161,9 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
         }
     } json_release{conn, true};
     const auto& hash = conn->forward_load_balance;
-    if (hash.policy == LoadBalancePolicy::ConsistentHash && hash.hash_status != 1 &&
-        hash.hash_grpc) {
+    if ((hash.policy == LoadBalancePolicy::ConsistentHash ||
+         hash.policy == LoadBalancePolicy::ExplicitBackend) &&
+        hash.hash_status != 1 && hash.hash_grpc) {
         const hpack::Header headers[] = {
             {{"content-type", 12}, {"application/grpc", 16}},
             {{"grpc-status", 11}, hash.hash_status == 400 ? Str{"3", 1} : Str{"14", 2}}};

@@ -1592,6 +1592,12 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     u16 tls_server_name_length = 0;
     char tls_client_cert_sha256[64]{};
     bool tls_client_cert_sha256_valid = false;
+    char tls_client_subject[256]{};
+    u16 tls_client_subject_len = 0;
+    char tls_client_issuer[256]{};
+    u16 tls_client_issuer_len = 0;
+    char tls_client_san[512]{};
+    u16 tls_client_san_len = 0;
     // Active wire protocol. Defaults to Http11; set from the ALPN result once
     // the TLS handshake completes, or on detecting the cleartext h2c preface.
     ConnProtocol protocol;
@@ -1612,6 +1618,12 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         __builtin_memcpy(
             tls_client_cert_sha256, source.tls_client_cert_sha256, sizeof(tls_client_cert_sha256));
         tls_client_cert_sha256_valid = source.tls_client_cert_sha256_valid;
+        __builtin_memcpy(tls_client_subject, source.tls_client_subject, sizeof(tls_client_subject));
+        tls_client_subject_len = source.tls_client_subject_len;
+        __builtin_memcpy(tls_client_issuer, source.tls_client_issuer, sizeof(tls_client_issuer));
+        tls_client_issuer_len = source.tls_client_issuer_len;
+        __builtin_memcpy(tls_client_san, source.tls_client_san, sizeof(tls_client_san));
+        tls_client_san_len = source.tls_client_san_len;
         __builtin_memcpy(tls_server_name, source.tls_server_name, sizeof(tls_server_name));
         tls_server_name_length = source.tls_server_name_length;
         // Handshake owner/state stays local to each Connection; snapshots never
@@ -2599,6 +2611,12 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         tls_handshake_complete = false;
         __builtin_memset(tls_client_cert_sha256, 0, sizeof(tls_client_cert_sha256));
         tls_client_cert_sha256_valid = false;
+        __builtin_memset(tls_client_subject, 0, sizeof(tls_client_subject));
+        tls_client_subject_len = 0;
+        __builtin_memset(tls_client_issuer, 0, sizeof(tls_client_issuer));
+        tls_client_issuer_len = 0;
+        __builtin_memset(tls_client_san, 0, sizeof(tls_client_san));
+        tls_client_san_len = 0;
         tls_server_name_length = 0;
         __builtin_memset(tls_server_name, 0, sizeof(tls_server_name));
         protocol = ConnProtocol::Http11;

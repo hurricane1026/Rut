@@ -528,6 +528,14 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if (spec.policy == LoadBalancePolicy::ConsistentHash) return count;
         excluded_backends |= (~ModularBits{failover_eligible(target, uid, now)}).bits();
     }
+    if (spec.policy == LoadBalancePolicy::ExplicitBackend) {
+        if (spec.hash_status != 1 || spec.backend_index >= count) return count;
+        const u32 idx = spec.backend_index;
+        if (cfg->upstreams[uid].weights[idx] == 0 || (excluded_backends & (1u << idx)) != 0 ||
+            !backend_initially_ready(target, uid, idx))
+            return count;
+        return idx;
+    }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {
         for (u32 i = 0; i < count; ++i)

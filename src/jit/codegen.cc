@@ -4582,6 +4582,58 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 break;
             }
+            if (kJsonOp == json::Op::ReqTlsServerName || kJsonOp == json::Op::ReqTlsClientSubject ||
+                kJsonOp == json::Op::ReqTlsClientIssuer || kJsonOp == json::Op::ReqTlsClientSan) {
+                const u32 field_id = kJsonOp == json::Op::ReqTlsServerName      ? 0u
+                                     : kJsonOp == json::Op::ReqTlsClientSubject ? 1u
+                                     : kJsonOp == json::Op::ReqTlsClientIssuer  ? 2u
+                                                                                : 3u;
+                auto has = LLVMBuildAlloca(c.builder, c.i8_ty, "tls.has");
+                auto out = LLVMBuildAlloca(c.builder, c.ptr_ty, "tls.out");
+                auto length = LLVMBuildAlloca(c.builder, c.i64_ty, "tls.len");
+                LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
+                auto type = LLVMFunctionType(c.void_ty, params, 5, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_req_tls_field");
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_req_tls_field", type);
+                LLVMValueRef args[] = {
+                    c.param_conn, LLVMConstInt(c.i32_ty, field_id, 0), has, out, length};
+                LLVMBuildCall2(c.builder, type, helper, args, 5, "");
+                auto result = LLVMGetUndef(c.opt_str_ty);
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i8_ty, has, "tls.has.val"),
+                                         0,
+                                         "tls.res");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.ptr_ty, out, "tls.out.val"),
+                                         1,
+                                         "tls.res");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i64_ty, length, "tls.len.val"),
+                                         2,
+                                         "tls.res");
+                c.set_value(inst.result, result);
+                break;
+            }
+            if (kJsonOp == json::Op::ReqSetBackendIndex) {
+                auto idx = c.get_value(inst.operand(0));
+                if (LLVMTypeOf(idx) != c.i64_ty)
+                    idx = LLVMBuildSExt(c.builder, idx, c.i64_ty, "backend.idx");
+                LLVMTypeRef params[] = {c.ptr_ty, c.i64_ty};
+                auto type = LLVMFunctionType(c.void_ty, params, 2, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_req_set_backend_index");
+                if (!helper)
+                    helper = LLVMAddFunction(c.llvm_mod, "rut_helper_req_set_backend_index", type);
+                LLVMValueRef args[] = {c.param_conn, idx};
+                LLVMBuildCall2(c.builder, type, helper, args, 2, "");
+                c.set_value(inst.result, LLVMConstInt(c.i1_ty, 1, 0));
+                break;
+            }
             if (kJsonOp == json::Op::RsaOaepEncrypt || kJsonOp == json::Op::RsaOaepDecrypt ||
                 kJsonOp == json::Op::JweEncrypt || kJsonOp == json::Op::JweDecrypt) {
                 if (!c.advance_call_state()) break;

@@ -106,9 +106,13 @@ public:
             return false;
         const auto& spec = c.forward_load_balance;
         if (!forward_load_balance_valid(spec)) return false;
-        if (spec.policy == LoadBalancePolicy::ConsistentHash && spec.hash_status != 1) return false;
+        if ((spec.policy == LoadBalancePolicy::ConsistentHash ||
+             spec.policy == LoadBalancePolicy::ExplicitBackend) &&
+            spec.hash_status != 1)
+            return false;
         if (snapshot.count > 1 && spec.policy != LoadBalancePolicy::RoundRobin &&
-            spec.policy != LoadBalancePolicy::ConsistentHash)
+            spec.policy != LoadBalancePolicy::ConsistentHash &&
+            spec.policy != LoadBalancePolicy::ExplicitBackend)
             return false;
         sockaddr_in addresses[UpstreamTarget::kMaxBackends]{};
         u16 weights[UpstreamTarget::kMaxBackends]{};

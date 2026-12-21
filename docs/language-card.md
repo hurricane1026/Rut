@@ -1398,7 +1398,14 @@ HTTP/1 request-policy profiles are still not HTTP/2 serializers.
 The server accepts `--tls-client-ca PATH` with its existing TLS certificate
 and key options and requires a client certificate during the TLS handshake.
 The verified peer certificate's DER SHA-256 fingerprint is exposed as
-`req.tlsClientCertSha256: str?`; it is nil on cleartext and ordinary
+`req.tlsClientCertSha256: str?`, `req.tlsClientSubject: str?` (RFC 2253),
+`req.tlsClientIssuer: str?` (RFC 2253), and `req.tlsClientSan: str?`
+(comma-separated `DNS:`/`URI:`/`email:`/`IP:` entries); they are nil on cleartext
+and ordinary TLS without verified client certificates. `req.tlsServerName: str?`
+exposes the TLS SNI hostname (nil on cleartext or when absent). For programmable
+upstream selection, `forward(upstream, backend: idx)` routes to 0-based backend
+index `idx` (unwrapped integer) and fails closed with 503 if out of range or
+ineligible. `req.tlsClientCertSha256` is nil on cleartext and ordinary
 server-only TLS. The fingerprint is connection-owned and contains 64 lowercase
 hexadecimal characters, with a fixed 64-byte inline slot cost even on cleartext
 and ordinary TLS connections.

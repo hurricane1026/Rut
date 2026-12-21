@@ -112,6 +112,11 @@ enum class Op : u8 {
     RsaOaepDecrypt,
     JweEncrypt,
     JweDecrypt,
+    ReqTlsServerName,
+    ReqTlsClientSubject,
+    ReqTlsClientIssuer,
+    ReqTlsClientSan,
+    ReqSetBackendIndex,
 
 };
 

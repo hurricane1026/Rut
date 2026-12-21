@@ -15,6 +15,8 @@
     X(rut_helper_req_connection_scalar)               \
     X(rut_helper_req_routing_string)                  \
     X(rut_helper_req_tls_client_cert_sha256)          \
+    X(rut_helper_req_tls_field)                       \
+    X(rut_helper_req_set_backend_index)               \
     X(rut_helper_req_body)                            \
     X(rut_helper_req_http_version)                    \
     X(rut_helper_req_flag)                            \

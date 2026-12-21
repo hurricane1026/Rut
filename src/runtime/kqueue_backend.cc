@@ -540,6 +540,13 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
                 return true;
             }
             tls_capture_server_name(ssl, conn.tls_server_name, conn.tls_server_name_length);
+            tls_capture_verified_client_identity(ssl,
+                                                 conn.tls_client_subject,
+                                                 conn.tls_client_subject_len,
+                                                 conn.tls_client_issuer,
+                                                 conn.tls_client_issuer_len,
+                                                 conn.tls_client_san,
+                                                 conn.tls_client_san_len);
             conn.tls_handshake_complete = true;
             if (conn.h1_tls_transport) {
                 event = completion(id, type, 1);

@@ -5181,6 +5181,33 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                     b.mod->failure_policies[term.forward_timeout_failure_policy_id - 1]))
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         }
+        if (term.forward_load_balance.policy == LoadBalancePolicy::ExplicitBackend) {
+            if (!term.forward_hash_value)
+                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+            auto idx = materialize_value(*term.forward_hash_value,
+                                         mir,
+                                         variant_infos,
+                                         tuple_infos,
+                                         tuple_info_count,
+                                         error_scalar_infos,
+                                         error_variant_infos,
+                                         error_struct_infos,
+                                         user_struct_defs,
+                                         b,
+                                         locals,
+                                         local_count,
+                                         term.span,
+                                         race_ctx);
+            if (!idx) return core::make_unexpected(idx.error());
+            const rir::ValueId arg = idx.value();
+            if (!b.emit_json(u8(json::Op::ReqSetBackendIndex),
+                             rir::TypeKind::Bool,
+                             false,
+                             &arg,
+                             1,
+                             {term.span.line, term.span.col}))
+                return frontend_error(FrontendError::OutOfMemory, term.span);
+        }
         if (term.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash) {
             if (!term.forward_hash_value)
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
@@ -5564,6 +5591,7 @@ void FrontendRirModule::destroy() {
                timeout_term->kind == MirTerminatorKind::ForwardUpstream &&
                !timeout_term->has_forward_path() &&
                timeout_term->forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+               timeout_term->forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                timeout_term->forward_set_headers.len == 0 &&
                !timeout_term->has_forward_target_transform &&
                !timeout_term->commit_response_mutations &&
@@ -5597,6 +5625,7 @@ void FrontendRirModule::destroy() {
                    term.response_headers.len == 0 && term.redirect_policy_id == 0 &&
                    term.upstream_index < module.upstreams.len && !term.has_forward_path() &&
                    term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+                   term.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                    term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
                    term.forward_request_policy_id == std::to_underlying(policy) &&
                    response_read_timeout_seconds_valid(
@@ -5689,6 +5718,7 @@ void FrontendRirModule::destroy() {
            !redirect.commit_response_mutations && redirect.response_body.ptr == nullptr &&
            redirect.response_headers.len == 0 && !redirect.has_forward_path() &&
            redirect.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+           redirect.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
            redirect.forward_set_headers.len == 0 && redirect.forward_request_policy_id == 0 &&
            redirect.forward_response_policy_id == 0 && redirect.forward_failure_policy_id == 0 &&
            redirect.forward_timeout_failure_policy_id == 0 &&
@@ -5704,6 +5734,7 @@ void FrontendRirModule::destroy() {
            forward.response_headers.len == 0 && forward.redirect_policy_id == 0 &&
            forward.upstream_index < module.upstreams.len && !forward.has_forward_path() &&
            forward.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+           forward.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
            forward.forward_set_headers.len == 0 && !forward.has_forward_target_transform &&
            response_read_timeout_seconds_valid(forward.forward_response_read_timeout_seconds) &&
            forward_response_buffering_uses_content_length_machinery(

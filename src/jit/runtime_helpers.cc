@@ -309,6 +309,50 @@ extern "C" void rut_helper_req_tls_client_cert_sha256(void* conn,
     *out_len = sizeof(connection->tls_client_cert_sha256);
 }
 
+extern "C" void rut_helper_req_tls_field(
+    void* conn, u32 field_id, u8* out_has, const char** out_ptr, i64* out_len) {
+    *out_has = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    if (!conn) return;
+    const auto* c = static_cast<const ConnectionBase*>(conn);
+    if (!c->tls_active || !c->tls_handshake_complete) return;
+    if (field_id == 0) {
+        if (c->tls_server_name_length == 0) return;
+        *out_ptr = c->tls_server_name;
+        *out_len = c->tls_server_name_length;
+        *out_has = 1;
+    } else if (field_id == 1) {
+        if (!c->tls_client_cert_sha256_valid || c->tls_client_subject_len == 0) return;
+        *out_ptr = c->tls_client_subject;
+        *out_len = c->tls_client_subject_len;
+        *out_has = 1;
+    } else if (field_id == 2) {
+        if (!c->tls_client_cert_sha256_valid || c->tls_client_issuer_len == 0) return;
+        *out_ptr = c->tls_client_issuer;
+        *out_len = c->tls_client_issuer_len;
+        *out_has = 1;
+    } else if (field_id == 3) {
+        if (!c->tls_client_cert_sha256_valid || c->tls_client_san_len == 0) return;
+        *out_ptr = c->tls_client_san;
+        *out_len = c->tls_client_san_len;
+        *out_has = 1;
+    }
+}
+
+extern "C" void rut_helper_req_set_backend_index(void* conn, i64 index) {
+    if (!conn) return;
+    auto& spec = static_cast<ConnectionBase*>(conn)->forward_load_balance;
+    spec = {};
+    range_int<0, UpstreamTarget::kMaxBackends> checked;
+    if (checked.try_set(index)) {
+        spec.backend_index = checked.to<u8>();
+        spec.hash_status = 1;
+    } else {
+        spec.hash_status = 503;
+    }
+}
+
 void rut_helper_req_path(const u8* req_data,
                          JitRequestLength req_len,
                          const char** out_ptr,
@@ -2092,11 +2136,17 @@ void rut_helper_req_set_hash(void* conn,
 }
 
 u32 rut_helper_req_set_load_balance(void* conn, u32 encoded) {
-    if (!conn)
-        return (encoded & 255u) == std::to_underlying(LoadBalancePolicy::ConsistentHash) ? 503 : 0;
+    if (!conn) {
+        const u32 p = encoded & 255u;
+        return (p == std::to_underlying(LoadBalancePolicy::ConsistentHash) ||
+                p == std::to_underlying(LoadBalancePolicy::ExplicitBackend))
+                   ? 503
+                   : 0;
+    }
     auto& spec = static_cast<ConnectionBase*>(conn)->forward_load_balance;
     const auto policy = LoadBalancePolicy{bounded_remainder<256>(encoded).to<u8>()};
-    if (policy != LoadBalancePolicy::ConsistentHash) spec = {};
+    if (policy != LoadBalancePolicy::ConsistentHash && policy != LoadBalancePolicy::ExplicitBackend)
+        spec = {};
     spec.site = bounded_remainder<65536>(encoded >> 8u).to<u16>();
     spec.policy = policy;
     if ((encoded >> 8u) > kMaxForwardSites || !forward_load_balance_valid(spec)) {
@@ -2105,6 +2155,7 @@ u32 rut_helper_req_set_load_balance(void* conn, u32 encoded) {
     }
     if (policy == LoadBalancePolicy::ConsistentHash && spec.hash_status != 1)
         return spec.hash_status == 400 ? 400 : 503;
+    if (policy == LoadBalancePolicy::ExplicitBackend && spec.hash_status != 1) return 503;
     return 0;
 }
 
