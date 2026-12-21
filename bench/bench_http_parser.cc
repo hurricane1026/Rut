@@ -1,15 +1,10 @@
-// Benchmark: rue HTTP parser vs llhttp (Node.js)
+// Benchmark: Rut HTTP/1.1 parser
 //
 // Build:  ninja -C build bench_http_parser
 // Run:    ./build/bench/bench_http_parser
 
 #include "bench.h"
 #include "rut/runtime/http_parser.h"
-
-// llhttp (C library)
-extern "C" {
-#include "llhttp.h"
-}
 
 using namespace rut;
 
@@ -84,24 +79,10 @@ static Payload payloads[] = {
 static constexpr u32 kNumPayloads = sizeof(payloads) / sizeof(payloads[0]);
 
 // ============================================================================
-// llhttp helpers
-// ============================================================================
-
-static llhttp_settings_t llhttp_settings;
-
-static void init_llhttp_settings() {
-    llhttp_settings_init(&llhttp_settings);
-    // No callbacks — we just want to measure raw parsing speed.
-    // llhttp still does all the work internally.
-}
-
-// ============================================================================
 // Main
 // ============================================================================
 
 int main() {
-    init_llhttp_settings();
-
     bench::out("\n");
 
     for (u32 p = 0; p < kNumPayloads; p++) {
@@ -120,23 +101,12 @@ int main() {
         HttpParser rue_parser;
         ParsedRequest rue_req;
 
-        b.run("rue", [&] {
+        b.run("rut", [&] {
             rue_parser.reset();
             auto s =
                 rue_parser.parse(reinterpret_cast<const u8*>(payload.data), payload.len, &rue_req);
             bench::do_not_optimize(&s);
             bench::do_not_optimize(&rue_req);
-        });
-
-        // --- llhttp parser ---
-        llhttp_t llhttp_parser;
-        llhttp_init(&llhttp_parser, HTTP_REQUEST, &llhttp_settings);
-
-        b.run("llhttp", [&] {
-            llhttp_reset(&llhttp_parser);
-            auto err = llhttp_execute(&llhttp_parser, payload.data, payload.len);
-            bench::do_not_optimize(&err);
-            bench::do_not_optimize(&llhttp_parser);
         });
 
         b.compare();
