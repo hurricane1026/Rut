@@ -1,0 +1,26 @@
+// ECHO_ARM0 and ECHO_ARM1 are fixed HTTPS endpoint policies.
+// Both replicas echo the same request ID and digest. Validate the first reply.
+func matchesEcho(_ reply: Json, _ expected: str) -> bool {
+    guard let status = json.get(reply, "/status") else { false }
+    guard json.int(status).or(0) == 200 else { false }
+    guard let value = json.get(reply, "/body") else { false }
+    guard let echo = json.string(value) else { false }
+    echo == expected
+}
+
+route POST "/race-id" {
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    guard let digest = sha256(id) else { return 503 }
+    guard let request = json.value({method: "POST", body: id + ":" + digest}) else { return 503 }
+    wait any {
+        a = httpCall(env("ECHO_ARM0"), request, 1000) => {
+            guard let reply = a else { return 502 }
+            if matchesEcho(reply, id + ":" + digest) { return 204 } else { return 502 }
+        }
+        b = httpCall(env("ECHO_ARM1"), request, 1000) => {
+            guard let reply = b else { return 502 }
+            if matchesEcho(reply, id + ":" + digest) { return 204 } else { return 502 }
+        }
+    }
+}

@@ -277,8 +277,8 @@ constexpr Str kTimeWaitDetail = lit_str(
     "time.nowMicros() and time.nowUnix() in routes containing wait are not supported yet — "
     "locals re-materialize on resume, so a pre-wait timestamp would be "
     "sampled after the wait");
-constexpr Str kUuidWaitDetail = lit_str(
-    "uuid() in routes containing wait is not supported yet; locals re-materialize on resume");
+constexpr Str kUuidWaitDetail =
+    lit_str("uuid() requires a route without waits or a single HTTP wait any race");
 constexpr Str kHeaderAllWaitDetail = lit_str("req.getAll() requires a route without explicit wait");
 constexpr Str kQueryAllWaitDetail =
     lit_str("req.queryAll() requires a route without explicit wait");
@@ -18006,8 +18006,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   lit_str("uuid() expects no arguments; use it directly"));
-        if (route->time_ops_blocked)
-            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kUuidWaitDetail);
+        // Only the completed wait list distinguishes HTTP races from ordinary waits.
+        // Check that distinction in the route-wide validation below.
         if (!route->uuid_init_ok)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
@@ -34965,12 +34965,16 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         // are assigned route-wide ref indices and appended to route.locals
         // by analyze_match_arm_body(); guard fail-body locals are separate.
         if (route.waits.len > 0) {
-            auto blocked_kind = [](const HirExpr& e) -> Str {
-                if (e.kind == HirExprKind::HashDigest)
+            // HTTP races save live values in the request-owned callout frame.
+            // Ordinary event waits can re-evaluate non-scalar local initializers.
+            const bool kHttpRace =
+                route.waits.len == 1 && route.waits[0].kind == WaitKind::HttpRace;
+            auto blocked_kind = [kHttpRace](const HirExpr& e) -> Str {
+                if (!kHttpRace && e.kind == HirExprKind::HashDigest)
                     return lit_str(
-                        "hash results in wait routes are not supported yet; request-owned result "
-                        "storage must survive resume without rematerialization");
-                if (e.kind == HirExprKind::Uuid) return kUuidWaitDetail;
+                        "hash results require a route without waits or a single "
+                        "HTTP wait any race");
+                if (!kHttpRace && e.kind == HirExprKind::Uuid) return kUuidWaitDetail;
                 if (e.kind == HirExprKind::RandomBytes)
                     return lit_str(
                         "randomBytes() in routes containing wait is not supported yet; locals "

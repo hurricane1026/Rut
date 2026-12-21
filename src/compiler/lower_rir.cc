@@ -8264,8 +8264,13 @@ template <typename Predicate>
                 for (const auto slot : wait_slots) {
                     const auto state = slot + range_constant<1>();
                     if (mir.functions[i].resume_blocks[state.index()] != bi) continue;
+                    const auto& wait = mir.functions[i].waits.data[slot.index()];
+                    // HTTP call liveness already preserves every value used by the
+                    // continuation. Replaying local initializers here would change
+                    // a request ID and charge the arena twice for digest results.
+                    if (wait.kind == WaitKind::HttpRace) break;
                     is_resume_block = true;
-                    current_wait = mir.functions[i].waits.data[slot.index()].span;
+                    current_wait = wait.span;
                     break;
                 }
                 if (is_resume_block) {

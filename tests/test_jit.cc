@@ -39603,6 +39603,70 @@ route GET "/pass-deep" {
     rir.destroy();
 }
 
+TEST(jit, http_race_preserves_request_id_and_digest_with_checked_locals) {
+    const auto source = R"rut(
+route POST "/race" {
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    let signature = hmacSha256("fixture", id)
+    let size = req.body.len + 1
+    guard !size.overflow else { return 413 }
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        timer(50) => { if id.len == 36 { return 504 } else { return 500 } }
+        a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+            guard let digest = signature else { return 503 }
+            if digest.len == 64 { return 200 } else { return 500 }
+        }
+    }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    const auto& fn = rir.module.functions[0];
+    // Checked arithmetic used to replay non-scalar initializers on resume.
+    // Each of these effects must appear exactly once across all RIR blocks.
+    bool saw_id = false;
+    bool saw_digest = false;
+    using Indices = checked_index_range<UINT32_MAX>;
+    Indices blocks;
+    REQUIRE(Indices::try_make(fn.block_count, &blocks));
+    for (const auto bi : blocks) {
+        const auto& block = fn.blocks[bi.index()];
+        Indices instructions;
+        REQUIRE(Indices::try_make(block.inst_count, &instructions));
+        for (const auto ii : instructions) {
+            const auto op = block.insts[ii.index()].op;
+            if (op == Opcode::Uuid) {
+                CHECK(!saw_id);
+                saw_id = true;
+            }
+            if (op == Opcode::HashDigest) {
+                CHECK(!saw_digest);
+                saw_digest = true;
+            }
+        }
+    }
+    CHECK(saw_id);
+    CHECK(saw_digest);
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, http_race_two_and_timer_compile_at_both_opt_levels_and_require_gateway) {
     static constexpr const char* kSources[] = {
         R"rut(

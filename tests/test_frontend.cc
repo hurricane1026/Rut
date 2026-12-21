@@ -50424,6 +50424,55 @@ TEST(frontend, forward_auth_prefix_is_verified_and_rejects_replay_effects) {
     }
 }
 
+TEST(frontend, http_race_owned_values_do_not_relax_other_wait_restrictions) {
+    const struct {
+        const char* source;
+        Str reason;
+    } invalid[] = {
+        {R"rut(route GET "/" {
+            let pending = uuid()
+            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
+        })rut",
+         lit("uuid() requires a route without waits")},
+        {R"rut(func digest(_ data: str) => sha256(data)
+        route GET "/" {
+            let signature = digest(req.path)
+            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
+        })rut",
+         lit("hash results require a route without waits")},
+        {R"rut(route POST "/" {
+            let entropy = randomBytes(16)
+            guard let request = json.parse(req.body) else { return 400 }
+            wait any {
+                httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => { return 200 }
+                timer(50) => { return 504 }
+            }
+        })rut",
+         lit("randomBytes() in routes containing wait")},
+        {R"rut(route POST "/" {
+            guard let request = json.parse(req.body) else { return 400 }
+            wait any {
+                httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/a\"}", request, 200) => {
+                    let pending = uuid()
+                    return 200
+                }
+                timer(50) => { return 504 }
+            }
+        })rut",
+         lit("uuid() currently requires a direct route let")},
+    };
+    for (const auto& [source, reason] : invalid) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.slice(0, reason.len.value()).eq(reason));
+    }
+}
+
 TEST(frontend, analyze_http_race_wait_lowers_to_internal_rir) {
     const char* source = R"rut(
 route POST "/" {
