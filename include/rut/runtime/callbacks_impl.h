@@ -1113,6 +1113,43 @@ using Http1BufferExtent = range_int<0, UINT32_MAX + 1LL>;
     return status;
 }
 
+enum class ChunkLimitResult : u8 { Done, NeedMore, Exceeded, Error };
+
+[[nodiscard]] inline ChunkLimitResult scan_chunked_limit_step(Connection& conn) {
+    const u32 buf_len = conn.recv_buf.len();
+    if (conn.req_chunk_scan_offset > buf_len) return ChunkLimitResult::Error;
+    if (conn.req_chunk_scan_offset == buf_len) return ChunkLimitResult::NeedMore;
+    Http1BufferExtent length;
+    if (!length.try_set(buf_len - conn.req_chunk_scan_offset)) return ChunkLimitResult::Error;
+    const u8* data = conn.recv_buf.data() + conn.req_chunk_scan_offset;
+    Http1BufferExtent offset;
+    ChunkStatus status = ChunkStatus::NeedMore;
+    range_int<0, UINT32_MAX> start;
+    const auto last = length - range_constant<1>();
+    while (start.try_set_at_most(offset, last)) {
+        i64 bytes = 0, out_start = 0, out_len = 0;
+        status = conn.req_chunk_limit_parser.feed(
+            data + start.index(), (length - offset).value(), &bytes, &out_start, &out_len);
+        Http1BufferExtent step;
+        if (status == ChunkStatus::Error || !step.try_set(bytes) ||
+            !offset.try_set_at_most(offset + step, length))
+            return ChunkLimitResult::Error;
+        if (out_len > 0) {
+            if (out_len > INT64_MAX - conn.req_chunk_decoded_bytes)
+                return ChunkLimitResult::Exceeded;
+            conn.req_chunk_decoded_bytes += out_len;
+            if (conn.req_chunk_decoded_bytes > range_int{conn.req_chunk_limit_bytes}.value())
+                return ChunkLimitResult::Exceeded;
+        }
+        if (status != ChunkStatus::Data) break;
+        if (step == 0) return ChunkLimitResult::Error;
+    }
+    conn.req_chunk_scan_offset += offset.to<u32>();
+    if (status == ChunkStatus::Done) return ChunkLimitResult::Done;
+    if (status == ChunkStatus::Error) return ChunkLimitResult::Error;
+    return ChunkLimitResult::NeedMore;
+}
+
 // Prove that recv_buf contains one complete, strictly parsed HTTP/1 request at
 // [0, req_initial_send_len), optionally followed by successor bytes.  This is
 // intentionally conservative: ambiguous Transfer-Encoding shapes are terminal
@@ -2799,6 +2836,45 @@ void handle_jit_outcome(Loop* loop,
                         const RouteEntry* selected_route = nullptr);
 
 template <typename Loop>
+void on_header_received(void* lp, Connection& conn, IoEvent ev);
+
+template <typename Loop>
+void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
+    auto* loop = static_cast<Loop*>(lp);
+    if (ev.result <= 0) {
+        loop->close_conn(conn);
+        return;
+    }
+    const ChunkLimitResult res = scan_chunked_limit_step(conn);
+    if (res == ChunkLimitResult::Exceeded ||
+        (res == ChunkLimitResult::NeedMore && conn.recv_buf.write_avail() == 0)) {
+        conn.keep_alive = false;
+        conn.resp_status = 413;
+        format_static_response(
+            conn, 413, false, http1_request_is_head(conn), ordinary_local_response_version(conn));
+        conn.transition_to_sending(&on_response_sent<Loop>);
+        send_terminal_response(loop, conn);
+        return;
+    }
+    if (res == ChunkLimitResult::Error) {
+        conn.keep_alive = false;
+        conn.resp_status = 400;
+        format_static_response(
+            conn, 400, false, http1_request_is_head(conn), ordinary_local_response_version(conn));
+        conn.transition_to_sending(&on_response_sent<Loop>);
+        send_terminal_response(loop, conn);
+        return;
+    }
+    if (res == ChunkLimitResult::NeedMore) {
+        conn.transition_to_reading_body(&on_chunked_limit_body_recvd<Loop>);
+        loop->submit_recv(conn);
+        return;
+    }
+    conn.req_chunk_limit_verified = true;
+    on_header_received<Loop>(lp, conn, ev);
+}
+
+template <typename Loop>
 void on_request_policy_body_recvd(void* lp, Connection& conn, IoEvent ev);
 
 // Called from timer.tick when the timer firing was a JIT handler yield
@@ -4288,23 +4364,65 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
 
     if (route && route->request_body_limit != 0) {
-        const u16 status =
-            conn.req_client_has_transfer_encoding ? 411
-            : conn.req_client_has_content_length &&
-                    conn.req_content_length > range_int{route->request_body_limit}.value()
-                ? 413
-                : 0;
-        if (status != 0) {
-            conn.keep_alive = false;
-            conn.resp_status = status;
-            format_static_response(conn,
-                                   status,
-                                   false,
-                                   http1_request_is_head(conn),
-                                   ordinary_local_response_version(conn));
-            conn.transition_to_sending(&on_response_sent<Loop>);
-            send_terminal_response(loop, conn);
-            return;
+        if (conn.req_client_has_transfer_encoding && route->request_body_limit_received_bytes) {
+            if (conn.req_chunk_limit_verified) {
+                conn.req_chunk_limit_verified = false;
+            } else {
+                conn.req_chunk_limit_parser.reset();
+                conn.req_chunk_limit_bytes = route->request_body_limit;
+                conn.req_chunk_decoded_bytes = 0;
+                conn.req_chunk_scan_offset = conn.req_header_end;
+                const ChunkLimitResult res = scan_chunked_limit_step(conn);
+                if (res == ChunkLimitResult::Exceeded ||
+                    (res == ChunkLimitResult::NeedMore && conn.recv_buf.write_avail() == 0)) {
+                    conn.keep_alive = false;
+                    conn.resp_status = 413;
+                    format_static_response(conn,
+                                           413,
+                                           false,
+                                           http1_request_is_head(conn),
+                                           ordinary_local_response_version(conn));
+                    conn.transition_to_sending(&on_response_sent<Loop>);
+                    send_terminal_response(loop, conn);
+                    return;
+                }
+                if (res == ChunkLimitResult::Error) {
+                    conn.keep_alive = false;
+                    conn.resp_status = 400;
+                    format_static_response(conn,
+                                           400,
+                                           false,
+                                           http1_request_is_head(conn),
+                                           ordinary_local_response_version(conn));
+                    conn.transition_to_sending(&on_response_sent<Loop>);
+                    send_terminal_response(loop, conn);
+                    return;
+                }
+                if (res == ChunkLimitResult::NeedMore) {
+                    conn.transition_to_reading_body(&on_chunked_limit_body_recvd<Loop>);
+                    loop->submit_recv(conn);
+                    return;
+                }
+            }
+        } else {
+            const u16 status =
+                conn.req_client_has_transfer_encoding ? 411
+                : conn.req_client_has_content_length &&
+                        conn.req_content_length > range_int{route->request_body_limit}.value()
+                    ? 413
+                    : 0;
+            if (status != 0) {
+                conn.keep_alive = false;
+                conn.resp_status = status;
+                format_static_response(conn,
+                                       status,
+                                       false,
+                                       http1_request_is_head(conn),
+                                       ordinary_local_response_version(conn));
+                conn.transition_to_sending(&on_response_sent<Loop>);
+                send_terminal_response(loop, conn);
+                return;
+            }
         }
     }
 

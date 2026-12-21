@@ -605,6 +605,7 @@ struct Function {
     // @throttle client-send byte rate (bytes/sec, 0 = none).
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
+    bool request_body_limit_received_bytes = false;
     u32 http_cache_ttl = 0;
     RouteCompressConfig compress{};
     // Named background callback (route_pattern holds its name), registered

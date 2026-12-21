@@ -60,6 +60,7 @@ using ScopedReadDepth = range_int<0, kScopedReadDepthLimit.value() + 2>;
     if (expr.kind == HirExprKind::BoundValue) return false;
     if (expr.kind == HirExprKind::JsonOp &&
         ((expr.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
+          expr.int_value == range_int{u8(json::Op::ForwardBuffered)}.value() ||
           expr.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
           expr.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
          (expr.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
@@ -2118,6 +2119,7 @@ struct BlockPlan {
         fn.rate_limit = source_route.rate_limit;
         fn.throttle_down_bps = source_route.throttle_down_bps;
         fn.request_body_limit = source_route.request_body_limit;
+        fn.request_body_limit_received_bytes = source_route.request_body_limit_received_bytes;
         fn.http_cache_ttl = source_route.http_cache_ttl;
         fn.compress = source_route.compress;
         fn.is_ws_callback = source_route.is_ws_callback;

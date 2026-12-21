@@ -105,6 +105,7 @@ private:
     u32 sent_ = 0;
     u64 started_ = 0;
     range_int<0, kI64ExclusiveEnd> timeout_ms_{};
+    bool initialized_ = false;
     State state_ = State::Idle;
     BoundedJsonResponse response_{};
     bool (*step_)(HttpsFetch&) = nullptr;
@@ -117,6 +118,8 @@ private:
     static bool handshake(HttpsFetch& self);
     static bool write(HttpsFetch& self);
     static bool read(HttpsFetch& self);
+    static bool write_plain(HttpsFetch& self);
+    static bool read_plain(HttpsFetch& self);
 };
 
 // Strong quoted ASCII entity-tag; bounded for owned JWKS validator storage.

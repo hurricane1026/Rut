@@ -223,6 +223,7 @@ struct RouteEntry {
     // paces the response so it isn't sent faster than this.
     u32 throttle_down_bps = 0;
     NativeRouteSize request_body_limit = 0;
+    bool request_body_limit_received_bytes = false;
     u32 http_cache_ttl = 0;
     RouteCompressConfig compress{};
     // WebSocket TERMINATE mode (Proxy or guarded JIT routes). When `ws_terminate` is set, a 101

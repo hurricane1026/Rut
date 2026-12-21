@@ -20,6 +20,7 @@ inline bool is_http_call(const Instruction& inst) {
     return is_http_fanout(inst) ||
            (inst.op == Opcode::JsonOp &&
             (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
+             inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered) ||
              inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtIssueRs256Async) ||
              inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async) ||
              is_net_call(inst)));
@@ -214,7 +215,8 @@ inline bool http_call_profile_valid(const Function& fn) {
             if (args[0]->op != Opcode::ConstStr || args[2]->op != Opcode::ConstI32 ||
                 args[2]->imm.i32_val < 1 || args[2]->imm.i32_val > 60000)
                 return false;
-            if (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall)) {
+            if (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
+                inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered)) {
                 HttpsEndpoint endpoint;
                 if (!http_call_policy(args[0]->imm.str_val, endpoint)) return false;
             } else {

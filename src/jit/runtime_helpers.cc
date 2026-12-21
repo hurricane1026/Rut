@@ -748,6 +748,164 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
     return 0;
 }
 
+extern "C" [[nodiscard]] u64 rut_helper_forward_buffered(ConnectionBase* connection,
+                                                         const char* policy,
+                                                         i64 policy_len,
+                                                         const char* raw_request,
+                                                         i64 raw_request_len,
+                                                         JitHttpCallTimeoutMs timeout,
+                                                         HttpCallFrameHeader* frame,
+                                                         u8* has,
+                                                         const char** out,
+                                                         i64* length) {
+    *has = 0;
+    *out = nullptr;
+    *length = 0;
+    if (!connection || policy_len <= 0 || !policy || raw_request_len <= 0 || !raw_request) return 0;
+    HttpCallReply reply;
+    bool budget_exhausted = false;
+    if (frame != nullptr && frame->http_call_active == 0) {
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) {
+            reply.status = -3;
+            budget_exhausted = true;
+        } else {
+            frame->http_calls_started = (started + range_constant<1>()).value();
+            frame->http_call_active = 1;
+        }
+    }
+    if (!budget_exhausted) {
+        HttpsEndpoint endpoint;
+        if (http_call_policy({policy, policy_len}, endpoint)) {
+            HttpParser parser;
+            ParsedRequest parsed;
+            parser.reset();
+            parsed.reset();
+            const u8* req_bytes = reinterpret_cast<const u8*>(raw_request);
+            if (parser.parse(req_bytes, raw_request_len, &parsed) == ParseStatus::Complete) {
+                const Str target =
+                    connection->req_path_overridden ? connection->req_path_override : parsed.path;
+                range_int<1, sizeof(endpoint.path)> path_len;
+                if (target.ptr && path_len.try_set(target.len.value())) {
+                    __builtin_memcpy(endpoint.path, target.ptr, path_len.to_u64());
+                    endpoint.path[path_len.index()] = 0;
+                    const char* verb = nullptr;
+                    switch (parsed.method) {
+                        case HttpMethod::GET:
+                            verb = "GET";
+                            break;
+                        case HttpMethod::POST:
+                            verb = "POST";
+                            break;
+                        case HttpMethod::PUT:
+                            verb = "PUT";
+                            break;
+                        case HttpMethod::PATCH:
+                            verb = "PATCH";
+                            break;
+                        case HttpMethod::DELETE:
+                            verb = "DELETE";
+                            break;
+                        case HttpMethod::OPTIONS:
+                            verb = "OPTIONS";
+                            break;
+                        default:
+                            break;
+                    }
+                    if (verb && endpoint.valid()) {
+                        char req_json[8192];
+                        json::Writer w{req_json, sizeof(req_json)};
+                        w.text(lit_str("{\"method\":\""));
+                        w.text(Str{verb, static_cast<i64>(__builtin_strlen(verb))});
+                        w.text(lit_str("\",\"headers\":{"));
+                        constexpr Str kSkip[] = {lit_str("Host"),
+                                                 lit_str("Connection"),
+                                                 lit_str("Content-Length"),
+                                                 lit_str("Transfer-Encoding"),
+                                                 lit_str("Upgrade"),
+                                                 lit_str("TE"),
+                                                 lit_str("Trailer"),
+                                                 lit_str("Proxy-Connection"),
+                                                 lit_str("Accept-Encoding")};
+                        Str emitted_names[16]{};
+                        u32 emitted_count = 0;
+                        bool first_hdr = true;
+                        for (u32 hi = 0; hi < parsed.header_count && emitted_count < 16; ++hi) {
+                            const Str hname = parsed.headers[hi].name;
+                            const Str hval = parsed.headers[hi].value;
+                            bool skip = false;
+                            for (auto f : kSkip) {
+                                if (hname.len.value() == f.len.value() &&
+                                    http_header_name_eq_ci(
+                                        hname.ptr, hname.len.value(), f.ptr, f.len.value())) {
+                                    skip = true;
+                                    break;
+                                }
+                            }
+                            if (skip) continue;
+                            for (u32 ei = 0; ei < emitted_count; ++ei) {
+                                if (hname.len.value() == emitted_names[ei].len.value() &&
+                                    http_header_name_eq_ci(hname.ptr,
+                                                           hname.len.value(),
+                                                           emitted_names[ei].ptr,
+                                                           emitted_names[ei].len.value())) {
+                                    skip = true;
+                                    break;
+                                }
+                            }
+                            if (skip) continue;
+                            if (!first_hdr) w.put(',');
+                            first_hdr = false;
+                            if (!json::quote(hname, w)) {
+                                w.ok = false;
+                                break;
+                            }
+                            w.put(':');
+                            if (!json::quote(hval, w)) {
+                                w.ok = false;
+                                break;
+                            }
+                            emitted_names[emitted_count++] = hname;
+                        }
+                        w.text(lit_str("},\"body\":"));
+                        Str body{};
+                        if (connection->req_body_overridden) {
+                            body = connection->req_body_override;
+                        } else if (parser.header_end <= raw_request_len) {
+                            body = {raw_request + parser.header_end,
+                                    raw_request_len - parser.header_end};
+                        }
+                        (void)json::quote(body, w);
+                        w.put('}');
+                        if (w.ok) {
+                            reply = http_call_for_request(
+                                connection, endpoint, {req_json, w.len}, timeout);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (reply.status == INT32_MIN) return (range_int{reply.retry_ms}.to_u64() << 32u) | 0x80000000u;
+    if (frame) frame->http_call_active = 0;
+    if (reply.status != 0) return 0;  // fail-closed: nil on transport/timeout/capacity/invalid
+    const Str result{reply.document, reply.length};
+    auto& arena = connection->json_arena;
+    range_int<0, 262145> result_size;
+    if (!result_size.try_set(result.len.value()) || !arena.backend.pool ||
+        (!arena.current && !arena.init(arena.backend.pool)) ||
+        arena.space_used() > (range_int<262144, 262145>{} - result_size).to_u64())
+        return 0;
+    void* raw_storage = arena.alloc(result_size);
+    if (!raw_storage) return 0;
+    auto* storage = ::new (raw_storage) char[result_size.to_u64()];
+    __builtin_memcpy(storage, result.ptr, result_size.to_u64());
+    *has = 1;
+    *out = storage;
+    *length = result.len.value();
+    return 0;
+}
+
 struct JwtTokenScratch {
     char bytes[JwtRs256IssueRequest::kMaxTokenBytes];
     ~JwtTokenScratch() { OPENSSL_cleanse(bytes, sizeof(bytes)); }

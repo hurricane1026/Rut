@@ -4721,7 +4721,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                         c.builder, LLVMIntNE, queued, LLVMConstInt(c.i8_ty, 0, 0), "fire.ok"));
                 break;
             }
-            if (kJsonOp == json::Op::HttpCall || kJsonOp == json::Op::JwtIssueRs256Async ||
+            if (kJsonOp == json::Op::HttpCall || kJsonOp == json::Op::ForwardBuffered ||
+                kJsonOp == json::Op::JwtIssueRs256Async ||
                 kJsonOp == json::Op::JwtReissueRs256Async) {
                 if (!c.advance_call_state()) break;
                 auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
@@ -4750,19 +4751,31 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                         c.ptr_ty,
                                         c.ptr_ty};
                 auto type = LLVMFunctionType(c.i64_ty, params, 10, 0);
-                const char* helper_name = kJsonOp == json::Op::JwtIssueRs256Async
-                                              ? "rut_helper_jwt_issue_rs256_async"
-                                              : (kJsonOp == json::Op::JwtReissueRs256Async
-                                                     ? "rut_helper_jwt_reissue_rs256_async"
-                                                     : "rut_helper_http_call");
+                const char* helper_name = kJsonOp == json::Op::ForwardBuffered
+                                              ? "rut_helper_forward_buffered"
+                                              : (kJsonOp == json::Op::JwtIssueRs256Async
+                                                     ? "rut_helper_jwt_issue_rs256_async"
+                                                     : (kJsonOp == json::Op::JwtReissueRs256Async
+                                                            ? "rut_helper_jwt_reissue_rs256_async"
+                                                            : "rut_helper_http_call"));
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
+                LLVMValueRef req_ptr =
+                    kJsonOp == json::Op::ForwardBuffered
+                        ? c.param_req_data
+                        : LLVMBuildExtractValue(c.builder, request, 0, "call.request.ptr");
+                LLVMValueRef req_len =
+                    kJsonOp == json::Op::ForwardBuffered
+                        ? (LLVMTypeOf(c.param_req_len) == c.i64_ty
+                               ? c.param_req_len
+                               : LLVMBuildZExt(c.builder, c.param_req_len, c.i64_ty, "fwd.req.len"))
+                        : LLVMBuildExtractValue(c.builder, request, 1, "call.request.len");
                 LLVMValueRef args[] = {
                     c.param_conn,
                     LLVMBuildExtractValue(c.builder, policy, 0, "call.policy.ptr"),
                     LLVMBuildExtractValue(c.builder, policy, 1, "call.policy.len"),
-                    LLVMBuildExtractValue(c.builder, request, 0, "call.request.ptr"),
-                    LLVMBuildExtractValue(c.builder, request, 1, "call.request.len"),
+                    req_ptr,
+                    req_len,
                     timeout,
                     c.call_frame,
                     has,
@@ -5719,25 +5732,31 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             //   bits [ 0:16): status
             //   bits [16:32): body_idx
             //   bits [32:48): headers_idx — decode all three here.
+            const i64 packed = inst.imm.i64_val;
+            const u16 body_idx_imm =
+                bounded_remainder<65536>(unsigned_bits(packed) >> 16u).to<u16>();
+            const u16 headers_idx_imm =
+                bounded_remainder<65536>(unsigned_bits(packed) >> 32u).to<u16>();
             LLVMValueRef status;
-            u16 body_idx_imm = 0;
-            u16 headers_idx_imm = 0;
             if (inst.operand_count > 0) {
                 status = c.get_value(inst.operands[0]);
-                if (LLVMTypeOf(status) != c.i32_ty) {
+                LLVMTypeRef st_ty = LLVMTypeOf(status);
+                if (st_ty == c.i64_ty) {
+                    LLVMValueRef lo_ok = LLVMBuildICmp(
+                        c.builder, LLVMIntSGE, status, LLVMConstInt(c.i64_ty, 100, 0), "st.lo");
+                    LLVMValueRef hi_ok = LLVMBuildICmp(
+                        c.builder, LLVMIntSLE, status, LLVMConstInt(c.i64_ty, 599, 0), "st.hi");
+                    LLVMValueRef valid = LLVMBuildAnd(c.builder, lo_ok, hi_ok, "st.valid");
+                    LLVMValueRef trunc = LLVMBuildTrunc(c.builder, status, c.i32_ty, "code.trunc");
+                    status = LLVMBuildSelect(
+                        c.builder, valid, trunc, LLVMConstInt(c.i32_ty, 502, 0), "code.safe");
+                } else if (st_ty != c.i32_ty) {
                     status = LLVMBuildZExt(c.builder, status, c.i32_ty, "code.ext");
                 }
-                // Mask to 16 bits so a runtime-produced status value
-                // above 0xffff can't spill into the upstream_id slot
-                // (which carries the body_idx for ReturnStatus). The
-                // operand form doesn't carry idx fields today.
                 status = LLVMBuildAnd(
                     c.builder, status, LLVMConstInt(c.i32_ty, 0xffffu, 0), "code.mask");
             } else {
-                const i64 packed = inst.imm.i64_val;
                 const auto status_u = bounded_remainder<0x10000u>(unsigned_bits(packed)).to_u64();
-                body_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 16u).to<u16>();
-                headers_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 32u).to<u16>();
                 status = LLVMConstInt(c.i32_ty, status_u, 0);
             }
             LLVMValueRef action =

@@ -828,6 +828,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_body_start = 0;
     h2.pending_synth_len = 0;
     h2.pending_body_len = 0;
+    h2.pending_body_limit = 0;
     h2.pending_content_length = 0;
     h2.pending_has_content_length = false;
     h2.pending_buffer_body = false;
@@ -889,6 +890,7 @@ template <typename Loop>
     h2.pending_has_content_length = true;
     h2.pending_content_length = content_length;
     h2.pending_body_len = 0;
+    h2.pending_body_limit = 0;
     h2.pending_buffer_body = false;
     h2.pending_local_outcome = true;
     h2.pending_local_status = o.status_code;
@@ -1047,6 +1049,10 @@ template <typename Loop>
     h2->pending_body_start = synth_len;
     h2->pending_synth_len = synth_len;
     h2->pending_body_len = 0;
+    h2->pending_body_limit =
+        (route && route->request_body_limit != 0 && route->request_body_limit_received_bytes)
+            ? route->request_body_limit
+            : 0;
     h2->pending_content_length = req.content_length;
     h2->pending_has_content_length = req.has_content_length;
     h2->pending_buffer_body = buffer_body;
@@ -1114,6 +1120,7 @@ template <typename Loop>
     h2->pending_body_start = synth_len;
     h2->pending_synth_len = synth_len;
     h2->pending_body_len = 0;
+    h2->pending_body_limit = 0;
     h2->pending_content_length = req.content_length;
     h2->pending_has_content_length = req.has_content_length;
     h2->pending_buffer_body = false;
@@ -2363,11 +2370,13 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
 
     if (route->request_body_limit != 0) {
-        const u16 status = req.has_content_length &&
-                                   req.content_length > range_int{route->request_body_limit}.value()
-                               ? 413
-                           : !req.has_content_length && !end_stream ? 411
-                                                                    : 0;
+        const u16 status =
+            req.has_content_length &&
+                    req.content_length > range_int{route->request_body_limit}.value()
+                ? 413
+            : !req.has_content_length && !end_stream && !route->request_body_limit_received_bytes
+                ? 411
+                : 0;
         if (status != 0) {
             h2_emit_status(d, stream_id, status);
             return;
@@ -2457,7 +2466,9 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     switch (route->action) {
         case RouteAction::Static:
-            if (!end_stream && req.has_content_length) {
+            if (!end_stream &&
+                (req.has_content_length ||
+                 (route->request_body_limit != 0 && route->request_body_limit_received_bytes))) {
                 if (!h2_defer_until_data_end(d,
                                              stream_id,
                                              headers,
@@ -2485,8 +2496,10 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             // avoid buffering DATA; requests without a declared length retain
             // the immediate body-agnostic dispatch path below.
             const bool buffer_forward_body = h2_should_buffer_forward_body(*route, req);
-            if (!end_stream && (route->needs_req_body || buffer_forward_body ||
-                                (req.has_content_length && !grpc_request(req)))) {
+            if (!end_stream &&
+                (route->needs_req_body || buffer_forward_body ||
+                 (req.has_content_length && !grpc_request(req)) ||
+                 (route->request_body_limit != 0 && route->request_body_limit_received_bytes))) {
                 if (!h2_defer_until_data_end(
                         d,
                         stream_id,
@@ -2656,6 +2669,12 @@ void h2_on_data_cb(void* ctx,
         c.pending_overflow = true;
     } else {
         c.pending_body_len = (kLimit - remaining).value();
+    }
+    if (c.pending_body_limit != 0 &&
+        (c.pending_overflow || c.pending_body_len > range_int{c.pending_body_limit}.value())) {
+        h2_clear_pending(c);
+        h2_emit_status(*d, stream_id, 413);
+        return;
     }
     if (c.pending_buffer_body) {
         using BodyLength = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;

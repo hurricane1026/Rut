@@ -157,6 +157,11 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
                 return false;
             seen |= 16u;
             continue;
+        } else if (name.eq(lit_str("tls"))) {
+            if ((seen & 32u) || doc.nodes[n].kind != json::Kind::Boolean) return false;
+            endpoint.tls.enabled = doc.raw(n).eq(lit_str("true"));
+            seen |= 32u;
+            continue;
         } else
             return false;
         i64 length = 0;
@@ -169,7 +174,8 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
         value[length] = 0;
         seen |= bit;
     }
-    return (seen & 15u) == 15u && endpoint.valid();
+    const u32 required = endpoint.tls.enabled ? 15u : (1u | 8u | 16u);
+    return (seen & required) == required && endpoint.valid();
 }
 
 bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 cap, u32& length) {
@@ -214,8 +220,11 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
         if (allowed.eq(verb)) verb_text = allowed.ptr;
     if (!verb_text || !(seen & 1u)) return false;
     char port_suffix[7]{};
-    if (endpoint.port != 443)
+    const u16 default_port = endpoint.tls.enabled ? 443 : 80;
+    if (endpoint.port != default_port)
         snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());
+    const char* host_header =
+        endpoint.tls.server_name[0] ? endpoint.tls.server_name : endpoint.address;
     u32 physical_body_length;
     if (!range_int{body_len}.to(&physical_body_length)) return false;
     const int prefix = snprintf(out,
@@ -224,7 +233,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                                 "identity\r\nConnection: close\r\nContent-Length: %u\r\n",
                                 verb_text,
                                 endpoint.path,
-                                endpoint.tls.server_name,
+                                host_header,
                                 port_suffix,
                                 physical_body_length);
     u32 prefix_size;

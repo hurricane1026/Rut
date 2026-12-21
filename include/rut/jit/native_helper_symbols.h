@@ -121,6 +121,7 @@
     X(rut_helper_net_call)                            \
     X(rut_helper_net_error)                           \
     X(rut_helper_http_call)                           \
+    X(rut_helper_forward_buffered)                    \
     X(rut_helper_http_race_two)                       \
     X(rut_helper_http_race_timer)                     \
     X(rut_helper_http_fanout)                         \

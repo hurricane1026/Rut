@@ -1091,15 +1091,19 @@ HTTP/2 or gRPC upstream forwarding or explicit `connect()`. Pooled-connection
 replay retains its existing rules; if its fresh reconnect fails, subsequent
 backend selection uses this budget.
 
-A route may declare `@requestBodyLimit(max: 4kb)` to enforce a positive
-ByteSize limit before executing its handler or contacting an upstream. A validated
-Content-Length above the limit receives 413. HTTP/1 Transfer-Encoding receives
-411 and rejected HTTP/1 connections close. HTTP/2 requests with an open stream and
-no Content-Length receive 411; an END_STREAM request without a length is empty.
-HTTP/2 rejection is stream-local. Omission leaves the route unlimited. Values
-must fit 1 through 4294967295 bytes. Native artifact version 28 records the
-combined connect-attempt and route metadata layout; older artifacts (including
-version 27) must be rebuilt.
+A route may declare `@requestBodyLimit(max: 4kb)` (default `mode: .contentLength`)
+to enforce a positive ByteSize limit before executing its handler or contacting an
+upstream. A validated Content-Length above the limit receives 413. With the default
+`mode: .contentLength`, HTTP/1 Transfer-Encoding and HTTP/2 open streams without
+Content-Length receive 411 (rejected HTTP/1 connections close). With
+`@requestBodyLimit(max: 4kb, mode: .receivedBytes)`, HTTP/1 chunked bodies and
+HTTP/2 DATA frames without Content-Length are metered by actual decoded/received
+bytes before forwarding or handler execution, returning 413 immediately once
+exceeded while still fast-failing declared Content-Length > max with 413. An
+END_STREAM request without a length is empty. HTTP/2 rejection is stream-local.
+Omission leaves the route unlimited. Values must fit 1 through 4294967295 bytes.
+Native artifact version 28 records the combined connect-attempt and route metadata
+layout; older artifacts (including version 27) must be rebuilt.
 
 ## Passive HTTP upstream health checks
 

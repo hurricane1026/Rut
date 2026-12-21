@@ -1300,7 +1300,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // Per-request @compress policy (16-byte RouteCompressConfig) adds 16 bytes;
     // negotiated_encoding and negotiated_identity_acceptable fit existing
     // alignment padding after upstream_slot_uid.
-    CHECK_EQ(sizeof(Connection), 6832u);
+    // Incremental @requestBodyLimit(mode: .receivedBytes) chunked tracking
+    // (24-byte ChunkedParser + two u32s + i64 + bool) adds 40 bytes.
+    CHECK_EQ(sizeof(Connection), 6872u);
 }
 
 TEST(iouring_idle_trim,

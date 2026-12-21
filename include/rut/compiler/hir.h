@@ -1714,6 +1714,7 @@ struct HirRoute {
     // @throttle decorator → client-send byte rate (bytes/sec, 0 = none).
     u32 throttle_down_bps = 0;
     u32 request_body_limit = 0;
+    bool request_body_limit_received_bytes = false;
     u32 http_cache_ttl = 0;
     RouteCompressConfig compress{};
     // WebSocket terminate mode: `control.direct_term` is the ordinary HTTP
@@ -1761,6 +1762,7 @@ struct HirRoute {
           rate_limit(other.rate_limit),
           throttle_down_bps(other.throttle_down_bps),
           request_body_limit(other.request_body_limit),
+          request_body_limit_received_bytes(other.request_body_limit_received_bytes),
           http_cache_ttl(other.http_cache_ttl),
           compress(other.compress),
           is_ws_terminate(other.is_ws_terminate),
@@ -1798,6 +1800,7 @@ struct HirRoute {
         rate_limit = other.rate_limit;
         throttle_down_bps = other.throttle_down_bps;
         request_body_limit = other.request_body_limit;
+        request_body_limit_received_bytes = other.request_body_limit_received_bytes;
         http_cache_ttl = other.http_cache_ttl;
         compress = other.compress;
         is_ws_terminate = other.is_ws_terminate;
@@ -1835,6 +1838,7 @@ struct HirRoute {
           rate_limit(other.rate_limit),
           throttle_down_bps(other.throttle_down_bps),
           request_body_limit(other.request_body_limit),
+          request_body_limit_received_bytes(other.request_body_limit_received_bytes),
           http_cache_ttl(other.http_cache_ttl),
           compress(other.compress),
           is_ws_terminate(other.is_ws_terminate),
@@ -1872,6 +1876,7 @@ struct HirRoute {
         rate_limit = other.rate_limit;
         throttle_down_bps = other.throttle_down_bps;
         request_body_limit = other.request_body_limit;
+        request_body_limit_received_bytes = other.request_body_limit_received_bytes;
         http_cache_ttl = other.http_cache_ttl;
         compress = other.compress;
         is_ws_terminate = other.is_ws_terminate;

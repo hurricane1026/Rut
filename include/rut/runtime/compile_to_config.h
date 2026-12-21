@@ -112,7 +112,11 @@ inline bool rir_function_needs_req_body(const rir::Function& fn) {
         const auto& block = fn.blocks[bi];
         if (block.insts == nullptr) continue;
         for (u32 ii = 0; ii < block.inst_count; ii++) {
-            if (block.insts[ii].op == rir::Opcode::ReqBody) return true;
+            const auto& inst = block.insts[ii];
+            if (inst.op == rir::Opcode::ReqBody) return true;
+            if (inst.op == rir::Opcode::JsonOp &&
+                inst.imm.i32_val == std::to_underlying(json::Op::ForwardBuffered))
+                return true;
         }
     }
     return false;
@@ -387,6 +391,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
                 }
             }
             route.request_body_limit = fn.request_body_limit;
+            route.request_body_limit_received_bytes = fn.request_body_limit_received_bytes;
             if (!target.set_route_http_cache(route_index, fn.http_cache_ttl)) return false;
             if (!target.set_route_compress(route_index, fn.compress)) return false;
             if (fn.throttle_down_bps > 0 &&

@@ -117,6 +117,16 @@ rut::i32 rut_helper_net_error(void* connection);
                                             rut::u8* has,
                                             const char** out,
                                             rut::i64* length);
+[[nodiscard]] rut::u64 rut_helper_forward_buffered(rut::ConnectionBase* conn,
+                                                   const char* policy,
+                                                   rut::i64 policy_len,
+                                                   const char* raw_request,
+                                                   rut::i64 raw_request_len,
+                                                   rut::JitHttpCallTimeoutMs timeout,
+                                                   rut::HttpCallFrameHeader* call_frame,
+                                                   rut::u8* has,
+                                                   const char** out,
+                                                   rut::i64* length);
 [[nodiscard]] rut::u64 rut_helper_jwt_issue_rs256_async(rut::ConnectionBase*,
                                                         const char*,
                                                         rut::i64,

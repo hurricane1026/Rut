@@ -1994,6 +1994,12 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     BodyMode req_body_mode;
     i64 req_body_remaining;          // bytes left for request body (Content-Length)
     ChunkedParser req_chunk_parser;  // for chunked request body end detection
+    // Incremental chunked body-limit verification for @requestBodyLimit(mode: .receivedBytes)
+    ChunkedParser req_chunk_limit_parser;
+    u32 req_chunk_limit_bytes;
+    u32 req_chunk_scan_offset;
+    i64 req_chunk_decoded_bytes;
+    bool req_chunk_limit_verified;
     // True once any request-body byte has started streaming upstream (recv_buf is
     // reset + refilled with body chunks, so the original headers+body are gone).
     // Once set, the request can no longer be replayed from recv_buf, so the
@@ -2673,6 +2679,11 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         req_body_mode = BodyMode::None;
         req_body_remaining = 0;
         req_chunk_parser.reset();
+        req_chunk_limit_parser.reset();
+        req_chunk_limit_bytes = 0;
+        req_chunk_scan_offset = 0;
+        req_chunk_decoded_bytes = 0;
+        req_chunk_limit_verified = false;
         req_body_streamed = false;
         clear_response_accounting();
         recv_armed = false;
