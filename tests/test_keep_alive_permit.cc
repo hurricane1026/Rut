@@ -8,7 +8,7 @@ namespace {
 
 void dummy_header_callback(void* /*lp*/, ConnectionBase& /*conn*/, IoEvent /*ev*/) {}
 
-void init_reusable_http1_conn(ConnectionBase& conn, u32 id) {
+void init_reusable_http1_conn(ConnectionBase& conn, decltype(ConnectionBase::id) id) {
     conn.reset();
     conn.id = id;
     conn.protocol = ConnProtocol::Http11;
