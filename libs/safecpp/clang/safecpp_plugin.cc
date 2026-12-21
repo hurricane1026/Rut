@@ -5952,7 +5952,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
 
     static std::set<ConnKey> derive_owner_conn_keys(const Expr* owner_expr, const CfgState& state) {
         std::set<ConnKey> out;
-        for (const OwnerKey& key : extract_owner_keys(owner_expr, state)) {
+        for (const OwnerKey& key : resolve_exact_owner_targets(owner_expr, state)) {
             if (!key.valid) continue;
             for (const Stmt* ep : resolve_owner_epochs(key, state)) {
                 ConnKey ck;

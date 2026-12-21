@@ -318,6 +318,23 @@ void pooled_direct_expression(Cell& source) {
     session_from(other)->state = 7;
 }
 
+void pooled_composed_then_direct(Cell& cell) {
+    auto* p = session_from(select(cell));
+    p->retire();
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    session_from(cell)->state = 8;
+    Cell other{};
+    session_from(select(other))->state = 11;
+    replace(cell);
+    session_from(cell)->state = 9;
+}
+
+void pooled_direct_then_composed(Cell& cell) {
+    session_from(cell)->retire();
+    // expected-warning@+1 {{use of connection or pooled object after close/free}}
+    session_from(select(cell))->state = 10;
+}
+
 void direct(Ticket<char>& ticket) {
     const auto* bytes = ticket.inspect();
     inspect_only(bytes);
