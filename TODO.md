@@ -241,6 +241,10 @@ without presenting lossy or per-shard state as exact shared state.
   [wait-request-id.rut](examples/wait-request-id.rut). Dynamic timer handles
   still use scalar slots.
 
+- [x] Kong plan #1379 S2.1e allows per-shard Cache reads and leading writes
+  with ordinary waits and HTTP races. [wait-cache.rut](examples/wait-cache.rut)
+  retains the first lookup across a timer. Writes after waits remain rejected.
+
 - [x] Handler bodies reject `respond` with a `return` fix-it, while middleware
   functions reject status-`return` with a `respond` fix-it; valid helper
   `respond` propagation and ordinary function value expressions are unchanged.

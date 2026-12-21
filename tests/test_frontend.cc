@@ -4827,86 +4827,79 @@ TEST(frontend, cache_set_is_statement_only_no_expression_escape) {
     REQUIRE_FALSE(hir.has_value());
 }
 
-TEST(frontend, cache_ops_rejected_in_wait_routes) {
-    // Wait routes re-materialize locals on resume — a pre-wait get would
-    // read post-wait state, and a pre-wait bare set would write after the
-    // wait. Both rejected while the route contains any wait.
-    const char* get_before_wait =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { let p = b.get(req.remoteAddr).or(0) wait(1000) "
-        "if p > 0 { return 200 } else { return 204 } }\n";
-    auto lexed = lex(lit(get_before_wait));
-    REQUIRE(lexed);
-    auto ast = parse_file_heap(lexed.value());
+TEST(frontend, cache_wait_supports_snapshot_reads_and_leading_writes) {
+    const auto source = R"rut(
+let b = Cache<IP, i64>(capacity: 64)
+func peek(_ k: IP) => b.get(k).or(0)
+route GET "/get" {
+    let p = b.get(req.remoteAddr).or(0)
+    wait(1ms)
+    if p > 0 { return 200 } else { return 204 }
+}
+route GET "/set" {
+    b.set(req.remoteAddr, 1)
+    wait(1ms)
+    return 200
+}
+route GET "/helper" {
+    let p = peek(req.remoteAddr)
+    wait any {
+        downstream.recv() => { if p > 0 { return 200 } else { return 204 } }
+        timer(1000) => { return 408 }
+    }
+}
+route GET "/arm" {
+    wait(1ms)
+    match req.http11 {
+        true => {
+            let p = peek(req.remoteAddr)
+            if p > 0 { return 200 } else { return 204 }
+        }
+        _ => return 404
+    }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len.value() != 0);
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 
-    const char* branch_set_after_wait =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { wait(1000) if req.http11 { b.set(req.remoteAddr, 1) return "
-        "200 } else { return 505 } }\n";
-    lexed = lex(lit(branch_set_after_wait));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len.value() != 0);
-
-    const char* set_before_wait =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { b.set(req.remoteAddr, 1) wait(1000) return 200 }\n";
-    lexed = lex(lit(set_before_wait));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-
-    // A helper body is analyzed against a scratch route (flag off) and
-    // inlined as an already-built CacheGet tree — the post-analysis scan
-    // must still reject it in a wait route.
-    const char* via_helper =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "func peek(_ k: IP) => b.get(k).or(0)\n"
-        "route GET \"/x\" { let p = peek(req.remoteAddr) wait(1000) "
-        "if p > 0 { return 200 } else { return 204 } }\n";
-    lexed = lex(lit(via_helper));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-
-    // wait any populates route.waits like a plain wait — also rejected.
-    const char* wait_any =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { let p = b.get(req.remoteAddr).or(0) "
-        "wait any { timer(1000) => { return 200 } } }\n";
-    lexed = lex(lit(wait_any));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-
-    // Match-arm block lets are stored in route.locals, so the same scan must
-    // catch helper-inlined cache reads there too.
-    const char* arm_helper =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "func peek(_ k: IP) => b.get(k).or(0)\n"
-        "route GET \"/x\" { wait(1000) match req.http11 { true => { let p = "
-        "peek(req.remoteAddr) if p > 0 { return 200 } else { return 204 } } "
-        "_ => return 404 } }\n";
-    lexed = lex(lit(arm_helper));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len.value() != 0);
+TEST(frontend, cache_wait_rejects_writes_after_suspension) {
+    const char* invalid[] = {
+        R"rut(let b = Cache<IP, i64>(capacity: 64)
+        route GET "/x" { wait(1ms) b.set(req.remoteAddr, 1) return 200 })rut",
+        R"rut(let b = Cache<IP, i64>(capacity: 64)
+        route GET "/x" {
+            let p = b.get(req.remoteAddr).or(0)
+            wait(1ms)
+            if req.http11 { b.set(req.remoteAddr, p) return 200 } else { return 505 }
+        })rut",
+        R"rut(let b = Cache<IP, i64>(capacity: 64)
+        route GET "/x" {
+            wait any {
+                downstream.recv() => { b.set(req.remoteAddr, 1) return 200 }
+                timer(1000) => { return 408 }
+            }
+        })rut",
+    };
+    for (const char* source : invalid) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    }
 }
 
 TEST(frontend, cache_bare_set_rejected_on_pre_guarded_routes) {

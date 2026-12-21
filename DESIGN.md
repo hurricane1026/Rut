@@ -1954,9 +1954,16 @@ let buckets = Cache<IP, i64>(capacity: 100000)
 buckets.get(key)      // i64? — nil means "never seen OR evicted"; the two
                       // are indistinguishable by design — always handle it
                       // (blessed idiom: .or(0))
-buckets.set(key, v)   // bare statement, before any guard/for; a colliding set
-                      // may evict a neighbor; wait routes reject all cache ops
+buckets.set(key, v)   // leading write before guards, waits and loops
+                      // a colliding set may evict a neighbor
 ```
+
+A route with explicit waits may read the cache before and after suspension.
+A saved optional result retains its value or miss. Each fresh lookup resolves
+the cache by declaration identity against the current shard registry. Leading
+writes run once before the first yield and remain visible on cancellation.
+Reject writes in resumed branches so a stale read cannot overwrite an
+intervening update. See [wait-cache.rut](examples/wait-cache.rut).
 
 Under fixed capacity there is no third option: when capacity or a collision
 budget is exceeded, either the write fails visibly or old data dies (eBPF's
@@ -5789,7 +5796,7 @@ Concrete boundary and C++ mutation tests bridge the contract to the runtime;
 see [scheduler verification](docs/user-code-formal-verification.md#runtime-continuation-scheduling)
 for bounds and the remaining implementation-refinement gap.
 
-For event waits with UUID, digest or HMAC local initializers, lowering binds
+For event waits with UUID, digest, HMAC or Cache operations, lowering binds
 locals in source order. Liveness follows each yield to its explicit resume
 block. Generated code saves only values needed after suspension and retains
 an immutable request snapshot so views survive receive-buffer reuse. The
@@ -12527,7 +12534,8 @@ guards, forbids bindings on `timer` arms, requires HTTP `timeoutMs` in `1..60000
 exposes an optional-Json binding on HTTP arms, caps arm decision trees at
 depth 4 / 16 leaf arms per subtree / 8 route decisions ending in terminal
 `return`/`forward`/`redirect`, and excludes `wait`/loop/sequential-callout,
-cache/time/req-mutation-wait, helper, callback, and specialized auth prefixes.
+time sampling, request mutation, helper, callback, and specialized auth
+prefixes. Cache reads and leading writes follow §3.3.6.
 
 Each request has at most 16 semantic dynamic HTTP invocations: sequential calls
 and HTTP/`timer` races require 1 remaining invocation, two-HTTP `wait any` races

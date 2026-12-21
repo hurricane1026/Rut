@@ -4929,6 +4929,121 @@ route GET "/users" {
     rir.destroy();
 }
 
+TEST(jit, cache_wait_retains_miss_and_reloads_current_declaration_without_replaying_writes) {
+    const auto source = R"rut(
+let counters = Cache<IP, i64>(capacity: 64)
+func peek(_ key: IP) => counters.get(key)
+route GET "/wait-id" {
+    let previous = peek(req.remoteAddr)
+    counters.set(req.remoteAddr, 17)
+    let immediate = counters.get(req.remoteAddr).or(0)
+    wait(1ms)
+    guard immediate == 17 else { return 401 }
+    guard previous.or(5) == 5 else { return 402 }
+    guard peek(req.remoteAddr).or(0) == 33 else { return 403 }
+    wait(1ms)
+    if counters.get(req.remoteAddr).or(0) == 44 { return 204 } else { return 404 }
+}
+route GET "/read-later" {
+    let key = req.remoteAddr
+    wait(1ms)
+    if counters.get(key).or(0) == 44 { return 204 } else { return 409 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    REQUIRE(rir.module.functions[0].uses_event_frame);
+
+    const i64 caps[] = {64, 64};
+    const u64 names[] = {cache_instance_identity("counters", 8),
+                         cache_instance_identity("other", 5)};
+    const u64 reordered[] = {names[1], names[0]};
+    constexpr decltype(ConnectionBase::peer_addr) kKey = 0x0A00002A;
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        rut_helper_cache_reset_local_state();
+        cache_registry_publish(caps, names, 2);
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        conn->reset();
+        conn->peer_addr = kKey;
+        conn->json_arena.backend.pool = &pool;
+        auto* ctx = conn->reset_jit_ctx();
+        auto invoke = [&]() {
+            return HandlerResult::unpack(handler(conn.get(),
+                                                 ctx,
+                                                 reinterpret_cast<const u8*>(kGetApiRequest),
+                                                 sizeof(kGetApiRequest) - 1,
+                                                 nullptr));
+        };
+        u8 hit = 0;
+        i64 value = 0;
+        ctx->slot_count = 0;
+        CHECK_EQ(invoke().status_code, 503u);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(hit, 0);
+        ctx = conn->reset_jit_ctx();
+        auto first = invoke();
+        REQUIRE(first.action == HandlerAction::Yield);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(hit, 1);
+        CHECK_EQ(value, 17);
+
+        // Interleave a different request on this shard. The pre-wait miss and
+        // the value read just after the write must both survive the update.
+        rut_helper_cache_set(0, kKey, 33);
+        ctx->state = first.next_state;
+        ctx->resume_event_kind = std::to_underlying(first.yield_kind);
+        auto second = invoke();
+        REQUIRE(second.action == HandlerAction::Yield);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(value, 33);
+
+        // Old code must resolve the name again after registry publication.
+        cache_registry_publish(caps, reordered, 2);
+        rut_helper_cache_set(0, kKey, 55);
+        rut_helper_cache_set(1, kKey, 44);
+        ctx->state = second.next_state;
+        ctx->resume_event_kind = std::to_underlying(second.yield_kind);
+        CHECK_EQ(invoke().status_code, 204u);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(value, 55);
+        rut_helper_cache_get(1, kKey, &hit, &value);
+        CHECK_EQ(value, 44);
+        handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+        REQUIRE(handler);
+        ctx = conn->reset_jit_ctx();
+        auto wait = invoke();
+        REQUIRE(wait.action == HandlerAction::Yield);
+        ctx->state = wait.next_state;
+        ctx->resume_event_kind = std::to_underlying(wait.yield_kind);
+        CHECK_EQ(invoke().status_code, 204u);
+        conn->json_arena.destroy();
+        pool.destroy();
+        rut_helper_cache_reset_local_state();
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_branch_write_only_meters_accepted_requests) {
     const auto src = R"rut(
 let buckets = Cache<IP, i64>(capacity: 1024)

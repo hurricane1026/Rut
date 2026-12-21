@@ -7377,20 +7377,39 @@ template <typename Predicate>
         bool checked_locals = false;
         const bool kEventWait =
             mir.functions[i].waits.len != 0 && mir.functions[i].waits[0].kind == WaitKind::Event;
-        // Only event waits with request-owned initializers need an SSA frame.
-        // HTTP races already use the callout frame and its own dispatch.
+        // A cache read captures the value at its source position. Preserve
+        // it across suspension, and never replay a leading write. HTTP races
+        // have their own frame but need the same lexical ordering for cache ops.
+        const auto needs_frame = [kEventWait](const MirValue& node) {
+            return node.kind == MirValueKind::CacheGet || node.kind == MirValueKind::CacheSet ||
+                   (kEventWait &&
+                    (node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest));
+        };
+        bool needs_wait_frame = false;
         for (const auto kSlot : error_local_slots) {
             const auto& init = mir.functions[i].locals.data[kSlot.index()].init;
             checked_locals |= mir_has_checked_arithmetic(init);
-            if (kEventWait && !fn.value()->uses_event_frame) {
-                fn.value()->uses_event_frame = mir_has_operation(init, [](const MirValue& node) {
-                    return node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest;
-                });
+            if (wait_slots.size() != 0 && !needs_wait_frame)
+                needs_wait_frame = mir_has_operation(init, needs_frame);
+        }
+        // A guard or terminal expression can perform the first lookup after
+        // a wait and still depend on a key computed before the wait.
+        if (wait_slots.size() != 0 && !needs_wait_frame) {
+            using Values = checked_index_range<UINT32_MAX>;
+            Values values;
+            if (!Values::try_make(mir.functions[i].values.len, &values))
+                return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
+            for (const auto kValue : values) {
+                if (needs_frame(mir.functions[i].values[kValue.index()])) {
+                    needs_wait_frame = true;
+                    break;
+                }
             }
         }
-        const bool kEventFrame = fn.value()->uses_event_frame;
+        const bool kEventFrame = kEventWait && needs_wait_frame;
+        fn.value()->uses_event_frame = kEventFrame;
         const bool checked_wait_locals = checked_locals && mir.functions[i].waits.len != 0;
-        const bool lexical_checks = checked_locals || kEventFrame;
+        const bool lexical_checks = checked_locals || needs_wait_frame;
         const bool has_error_prelude = error_local_count != 0 && !lexical_checks;
         bool has_action_managed_local = false;
         bool action_managed_local_ref[MirFunction::kMaxLocals]{};
