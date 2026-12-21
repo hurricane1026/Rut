@@ -5363,6 +5363,89 @@ route GET "/api/users" use chain access { return 200 }
     rir.destroy();
 }
 
+TEST(jit, chain_after_commits_once_at_nested_and_runtime_loop_exits) {
+    const auto src = R"rut(
+func trace(_ req: i32, _ resp: Response) -> i32 {
+    resp.add("X-Path", req.path)
+    0
+}
+chain access { after trace(req, resp) }
+route GET "/static" use chain access {
+    for outer in [1, 2] {
+        for inner in [1, 2] {
+            guard inner != 1 else { continue }
+            if outer == 2 { return 202 } else { break }
+        }
+    }
+    return 500
+}
+route GET "/range" use chain access {
+    let n = parseInt(req.query("n").or("0")).or(0)
+    var count = 0
+    for i in 0..<n {
+        guard i != 0 else { continue }
+        guard i < 3 else { return 403 }
+        count = count &+ 1
+    }
+    if count == 2 { return 200 } else { return 204 }
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        auto check = [&](const char* symbol, Str request, Str path, i64 status) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            REQUIRE(handler);
+            conn->reset();
+            const auto result =
+                HandlerResult::unpack(handler(conn.get(),
+                                              conn->reset_jit_ctx(),
+                                              reinterpret_cast<const u8*>(request.ptr),
+                                              request.len.value(),
+                                              nullptr));
+            REQUIRE(result.action == HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, status);
+            REQUIRE_EQ(conn->resp_header_mutation_count, 1u);
+            CHECK(conn->resp_header_mutations[0].value.eq(path));
+        };
+        check("handler_route_0",
+              lit("GET /static HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/static"),
+              202);
+        check("handler_route_1",
+              lit("GET /range HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/range"),
+              204);
+        check("handler_route_1",
+              lit("GET /range?n=3 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/range?n=3"),
+              200);
+        check("handler_route_1",
+              lit("GET /range?n=4 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/range?n=4"),
+              403);
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
 TEST(jit, chain_after_wait_publishes_only_at_the_selected_response) {
     const auto src = R"rut(
 func trace(_ req: i32, _ resp: Response) -> i32 {

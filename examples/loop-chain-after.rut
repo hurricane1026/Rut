@@ -1,0 +1,16 @@
+// Run once for an early rejection or the response after the loop.
+func loopHeaders(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Route", req.path)
+    resp.add("X-Stage", "checked")
+    resp.remove("Server")
+    0
+}
+chain checked { after loopHeaders(req, resp) }
+
+route POST "/loop-check" use chain checked {
+    let mode = req.header("X-Mode").or("")
+    for blocked in ["debug", "internal"] {
+        guard mode != blocked else { return 403 }
+    }
+    return 204
+}
