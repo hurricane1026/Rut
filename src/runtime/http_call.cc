@@ -811,6 +811,8 @@ void HttpCallWorker::run() {
 }
 
 core::Expected<void, Error> HttpFireWorker::start() {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
     constexpr auto kStorageSize =
         range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>() +
@@ -826,14 +828,21 @@ core::Expected<void, Error> HttpFireWorker::start() {
         fetches = nullptr;
         return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
     }
-    for (i64 i = 0; i < kCapacity; ++i) {
-        ::new (&slots[i]) Slot();
-        ::new (&fetches[i]) HttpsFetch();
+    {
+        SlotIndex i;
+        do {
+            ::new (&slots[i.index()]) Slot();
+            ::new (&fetches[i.index()]) HttpsFetch();
+        } while (i.try_set((i + range_constant<1>()).value()));
     }
-    __atomic_store_n(&stopping, i64{0}, __ATOMIC_RELEASE);
+    constexpr i64 kStopClear = 0;
+    __atomic_store_n(&stopping, kStopClear, __ATOMIC_RELEASE);
     const int code = pthread_create(&thread, nullptr, entry, this);
     if (code) {
-        for (i64 i = 0; i < kCapacity; ++i) fetches[i].~HttpsFetch();
+        SlotIndex i;
+        do {
+            fetches[i.index()].~HttpsFetch();
+        } while (i.try_set((i + range_constant<1>()).value()));
         storage.destroy();
         slots = nullptr;
         fetches = nullptr;
@@ -843,12 +852,18 @@ core::Expected<void, Error> HttpFireWorker::start() {
     return {};
 }
 void HttpFireWorker::stop() {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
     if (!started) return;
-    __atomic_store_n(&stopping, i64{1}, __ATOMIC_RELEASE);
+    constexpr i64 kStopRequested = 1;
+    __atomic_store_n(&stopping, kStopRequested, __ATOMIC_RELEASE);
     if (const int error = pthread_join(thread, nullptr); error != 0)
         RUT_TRAP("HttpFireWorker::stop: pthread_join failed (error=%d)", error);
     started = false;
-    for (i64 i = 0; i < kCapacity; ++i) fetches[i].~HttpsFetch();
+    SlotIndex i;
+    do {
+        fetches[i.index()].~HttpsFetch();
+    } while (i.try_set((i + range_constant<1>()).value()));
     OPENSSL_cleanse(slots, sizeof(Slot) * kCapacity);
     storage.destroy();
     slots = nullptr;
@@ -858,12 +873,15 @@ bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
                              Str request,
                              u64 now_ms,
                              TimeoutMs timeout_ms) {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
     if (!started || !now_ms) {
         __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
         return false;
     }
-    for (i64 i = 0; i < kCapacity; ++i) {
-        auto& slot = slots[i];
+    SlotIndex i;
+    do {
+        auto& slot = slots[i.index()];
         i64 expected = kEmpty;
         if (!__atomic_compare_exchange_n(
                 &slot.state, &expected, kClaimed, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -883,7 +901,7 @@ bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
         __atomic_store_n(&slot.state, kQueued, __ATOMIC_RELEASE);
         __atomic_add_fetch(&accepted_count, 1u, __ATOMIC_RELAXED);
         return true;
-    }
+    } while (i.try_set((i + range_constant<1>()).value()));
     __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
     return false;
 }
@@ -892,11 +910,14 @@ void* HttpFireWorker::entry(void* self) {
     return nullptr;
 }
 void HttpFireWorker::run() {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
     const timespec idle{0, 1000000};
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        for (i64 i = 0; i < kCapacity; ++i) {
-            auto& slot = slots[i];
-            auto& fetch = fetches[i];
+        SlotIndex i;
+        do {
+            auto& slot = slots[i.index()];
+            auto& fetch = fetches[i.index()];
             const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
             if (state == kEmpty || state == kClaimed) continue;
             if (state == kQueued) {
@@ -931,7 +952,7 @@ void HttpFireWorker::run() {
             fetch.~HttpsFetch();
             ::new (&fetch) HttpsFetch();
             __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
-        }
+        } while (i.try_set((i + range_constant<1>()).value()));
         nanosleep(&idle, nullptr);
     }
 }
