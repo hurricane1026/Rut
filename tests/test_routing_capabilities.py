@@ -141,7 +141,7 @@ route "/raw" {
     return forward(backend, load_balance: .roundRobin,
         target_transform: { strip_prefix: "/raw/", replace_prefix: "/v1/", mode: .rawPrefix })
 }
-route POST "/wait" {
+route POST "/wait" use chain audit {
     wait(1ms)
     return forward(backend, load_balance: .roundRobin,
         target_transform: { strip_prefix: "/wait/", replace_prefix: "/v1/", mode: .rawPrefix })
@@ -375,6 +375,7 @@ route "/" {
                         ('GET', '/catalogue', None, {}, b'/ue|'),
                         ('GET', '/raw/%75sers?x=%2f&x=1', None, {}, b'/v1/%75sers?x=%2f&x=1|'),
                         ('POST', '/raw/users', b'payload', {}, b'/v1/users|payload'),
+                        ('POST', '/wait/users', b'payload', {}, b'/v1/users|payload'),
                         ('GET', '/raw/users', None, {'Content-Length': '0'}, b'/v1/users|'),
                         ('GET', '/norm//a/../%75sers?x=%2f', None, {}, b'/v1/users?x=%2f|'),
                         ('GET', '/audit/users?x=1', None, {}, b'/v1/users?x=1|'),
@@ -389,7 +390,7 @@ route "/" {
                         reply = client.getresponse()
                         received = reply.read()
                         assert (reply.status, received) == (200, expected), (path, reply.status, received)
-                        if path.startswith('/audit/'):
+                        if path.startswith(('/audit/', '/wait/')):
                             assert reply.getheader('X-Original-Path') == path, reply.getheaders()
                         if path.startswith('/preserve/'):
                             with lock:

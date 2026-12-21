@@ -15155,16 +15155,84 @@ route GET "/users" use chain access { return 200 }
     }
 }
 
-TEST(frontend, chain_after_rejects_wait_routes_until_effects_are_resumable) {
-    const char* src = R"rut(
-func mutate(_ resp: Response) -> i32 {
-    resp.set("X-Test", "yes")
-    0
-}
+TEST(frontend, chain_after_wait_keeps_loop_and_ordered_value_restrictions) {
+    struct Case {
+        const char* source;
+        const char* detail;
+    };
+    const Case cases[] = {
+        {R"rut(
+func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
 chain access { after mutate(resp) }
 route GET "/users" use chain access {
-    wait(1)
+    for i in [1, 2] { let x = i }
     return 200
+}
+)rut",
+         "chain after Response effects cannot be combined with for yet"},
+        {R"rut(
+func mutate(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Test", req.path + "!")
+    0
+}
+chain access { after mutate(req, resp) }
+route GET "/users" use chain access { wait(1) return 200 }
+)rut",
+         "chain after on wait routes requires header values without ordered effects or suspension"},
+        {R"rut(
+func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
+chain access { after mutate(resp) }
+route POST "/users" use chain access {
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+            if let reply = a {
+                return redirect({scheme: .http, authority: .requestHost, port: .actualListener,
+                    path: .static, query: .preserveRaw, date: .current,
+                    connection: .close, status: 301, reason: "Moved Permanently",
+                    server: "nginx/1.29.7", content_type: "text/html", target_path: "/api/",
+                    body: b"OK"})
+            } else { return 502 }
+        }
+        timer(50) => { return 504 }
+    }
+}
+)rut",
+         "redirect cannot be combined with response header mutations"}};
+    for (const auto& test : cases) {
+        auto lexed = lex(lit(test.source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+        CHECK(hir.error().detail.eq(lit(test.detail)));
+    }
+}
+
+TEST(frontend, chain_after_wait_decorates_nested_race_leaves_and_guard_rejections) {
+    const char* src = R"rut(
+func mutate(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Tag", req.header("X-Tag"))
+    resp.add("X-Stage", "after")
+    resp.remove("Server")
+    0
+}
+chain access { after mutate(req, resp) }
+route POST "/users" use chain access {
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+            if let reply = a {
+                guard let text = json.stringify(reply) else { return 503 }
+                match req.http11 {
+                    true => { return 204 }
+                    false => { return 205 }
+                }
+            } else { return 502 }
+        }
+        timer(50) => { return 504 }
+    }
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -15172,9 +15240,44 @@ route GET "/users" use chain access {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.eq(
-        lit("chain after Response effects cannot be combined with wait/for yet")));
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].response_commit_effects.len, 3u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    const auto& fn = mir->functions[0];
+    REQUIRE_EQ(fn.response_commit_effects.len, 3u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    CHECK(rir::verify_module_for_internal_propagation(rir.module).ok);
+    const auto& lowered = rir.module.functions[0];
+    range_int<0, 7> commits;
+    checked_index_range<UINT32_MAX> blocks;
+    REQUIRE(checked_index_range<UINT32_MAX>::try_make(lowered.block_count, &blocks));
+    for (const auto bi : blocks) {
+        const auto& block = lowered.blocks[bi.index()];
+        range_int<0, 5> operations;
+        checked_index_range<UINT32_MAX> instructions;
+        REQUIRE(checked_index_range<UINT32_MAX>::try_make(block.inst_count, &instructions));
+        for (const auto ii : instructions) {
+            const auto& inst = block.insts[ii.index()];
+            if (inst.op == rir::Opcode::RespSetHeader) {
+                CHECK_EQ(operations.value(), 0);
+            } else if (inst.op == rir::Opcode::RespAddHeader) {
+                CHECK_EQ(operations.value(), 1);
+            } else if (inst.op == rir::Opcode::RespRemoveHeader) {
+                CHECK_EQ(operations.value(), 2);
+            } else if (inst.op == rir::Opcode::RespCommitHeaders) {
+                CHECK_EQ(operations.value(), 3);
+                REQUIRE(commits.try_increment());
+            } else {
+                continue;
+            }
+            REQUIRE(operations.try_increment());
+        }
+        CHECK(operations == 0 || operations == 4);
+    }
+    CHECK_EQ(commits.value(), 6);
+    rir.destroy();
 }
 
 TEST(frontend, chain_after_rejects_nested_helper_with_non_response_statement_effect) {

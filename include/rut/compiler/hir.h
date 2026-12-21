@@ -1696,6 +1696,9 @@ struct HirRoute {
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
     static constexpr i64 kMaxTerminalDecisions = 8;
     NodePool<HirTerminalDecision, 1> terminal_decisions;
+    // Wait-route headers index exprs separately from route locals. Race
+    // arms have already assigned their own scoped local references.
+    FixedVec<i64, HirTerminator::kMaxHeaders> response_commit_effects;
     HirControl control{};
     bool allow_respond_effects = false;
     u32 error_variant_index = 0xffffffffu;
@@ -1748,6 +1751,7 @@ struct HirRoute {
           waits(other.waits),
           for_loops(other.for_loops),
           terminal_decisions(other.terminal_decisions),
+          response_commit_effects(other.response_commit_effects),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1785,6 +1789,7 @@ struct HirRoute {
         waits = other.waits;
         for_loops = other.for_loops;
         terminal_decisions = other.terminal_decisions;
+        response_commit_effects = other.response_commit_effects;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
@@ -1822,6 +1827,7 @@ struct HirRoute {
           waits(other.waits),
           for_loops(other.for_loops),
           terminal_decisions(other.terminal_decisions),
+          response_commit_effects(other.response_commit_effects),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1859,6 +1865,7 @@ struct HirRoute {
         waits = other.waits;
         for_loops = other.for_loops;
         terminal_decisions = other.terminal_decisions;
+        response_commit_effects = other.response_commit_effects;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
