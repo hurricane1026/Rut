@@ -1108,8 +1108,8 @@ extern "C" [[nodiscard]] u8 rut_helper_http_fire(ConnectionBase* connection,
                : u8{0};
 }
 
-extern "C" void rut_helper_http_decompress(void* conn,
-                                           void* arena,
+extern "C" void rut_helper_http_decompress(ConnectionBase* conn,
+                                           SliceArena* arena,
                                            const char* encoding,
                                            i64 encoding_len,
                                            const char* data,
@@ -1128,9 +1128,8 @@ extern "C" void rut_helper_http_decompress(void* conn,
         return;
     HttpEncoding enc = HttpEncoding::Identity;
     if (!http_parse_encoding({encoding, encoding_len}, &enc)) return;
-    auto* storage = static_cast<SliceArena*>(arena);
-    if (storage == nullptr && conn != nullptr)
-        storage = &static_cast<ConnectionBase*>(conn)->json_arena;
+    SliceArena* storage = arena;
+    if (storage == nullptr && conn != nullptr) storage = &conn->json_arena;
     if (!storage || !storage->backend.pool) return;
     static thread_local u8 scratch[kMaxHttpDecompressBytes];
     i64 decoded_len = 0;
@@ -1153,8 +1152,9 @@ extern "C" void rut_helper_http_decompress(void* conn,
         storage->space_used() > (range_constant<262144>() - checked_len).to_u64() ||
         (storage->current == nullptr && !storage->init(storage->backend.pool)))
         return;
-    auto* result = static_cast<char*>(storage->alloc_bulk(checked_len.value()));
-    if (!result) return;
+    void* raw_storage = storage->alloc_bulk(checked_len.value());
+    if (!raw_storage) return;
+    auto* result = ::new (raw_storage) char[checked_len.to_u64()];
     __builtin_memcpy(result, scratch, checked_len.to_u64());
     *out_ptr = result;
     *out_len = decoded_len;

@@ -969,9 +969,14 @@ bool http_decompress_oneshot(SlicePool& pool,
     }
 
     if (encoding == HttpEncoding::Zstd) {
+        // Avoid expanding ZSTD_CONTENTSIZE_{UNKNOWN,ERROR} (0ULL - 1 / 0ULL - 2),
+        // which trigger the AST arithmetic-proof gate at the macro expansion site.
+        // Exact values are static_asserted against zstd.h in tests/test_http_compress.cc.
+        constexpr unsigned long long kZstdContentSizeUnknown = 0xffffffffffffffffULL;
+        constexpr unsigned long long kZstdContentSizeError = 0xfffffffffffffffeULL;
         const unsigned long long frame_size = ZSTD_getFrameContentSize(in, in_ext.to_u64());
-        if (frame_size == ZSTD_CONTENTSIZE_ERROR) return false;
-        if (frame_size != ZSTD_CONTENTSIZE_UNKNOWN && frame_size > out_ext.to_u64()) return false;
+        if (frame_size == kZstdContentSizeError) return false;
+        if (frame_size != kZstdContentSizeUnknown && frame_size > out_ext.to_u64()) return false;
         const size_t compressed_size = ZSTD_findFrameCompressedSize(in, in_ext.to_u64());
         if (ZSTD_isError(compressed_size) || compressed_size != in_ext.to_u64()) return false;
     }

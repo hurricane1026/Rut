@@ -186,8 +186,8 @@ using JitHttpRaceScalar = rut::i32;  // RUT_32BIT: ABI HttpRaceResult i32 field.
                                            const char* request,
                                            rut::i64 request_len,
                                            rut::JitHttpCallTimeoutMs timeout);
-void rut_helper_http_decompress(void* conn,
-                                void* arena,
+void rut_helper_http_decompress(rut::ConnectionBase* conn,
+                                rut::SliceArena* arena,
                                 const char* encoding,
                                 rut::i64 encoding_len,
                                 const char* data,

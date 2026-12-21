@@ -925,6 +925,8 @@ TEST(http_compress, h1_head_emits_negotiated_headers_and_compressed_content_leng
 }
 
 TEST(http_compress, oneshot_decompress_round_trip_bombs_and_malformed_inputs) {
+    static_assert(0xffffffffffffffffULL == ZSTD_CONTENTSIZE_UNKNOWN);
+    static_assert(0xfffffffffffffffeULL == ZSTD_CONTENTSIZE_ERROR);
     TestPool tp;
     REQUIRE(tp.init());
     HttpCompressPolicy policy{};
