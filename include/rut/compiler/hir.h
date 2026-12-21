@@ -706,6 +706,10 @@ struct HirExpr {
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
          value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
         return true;
+    // Cache reads observe mutable per-shard state.  They must be evaluated at
+    // their source position rather than duplicated when a tuple/record local
+    // is substituted after a wait.
+    if (value.kind == HirExprKind::CacheGet) return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
