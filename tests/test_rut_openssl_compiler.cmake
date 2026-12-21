@@ -38,4 +38,117 @@ if(NOT native_cc STREQUAL "'/usr/bin/cc'" OR NOT native_flags STREQUAL "-O0")
     message(FATAL_ERROR "native OpenSSL compiler environment changed: '${native_cc}' '${native_flags}'")
 endif()
 
+# Cross-compilation CMake forwarding: Clang target + sysroot without toolchain file.
+function(test_awslc_cross_clang_target)
+    set(CMAKE_CROSSCOMPILING FALSE)
+    set(CMAKE_HOST_SYSTEM_NAME "Linux")
+    set(CMAKE_HOST_SYSTEM_PROCESSOR "x86_64")
+    set(CMAKE_SYSTEM_NAME "Linux")
+    set(CMAKE_SYSTEM_PROCESSOR "x86_64")
+    set(CMAKE_TOOLCHAIN_FILE "")
+    set(CMAKE_SYSROOT "/opt/sdk root")
+    set(CMAKE_C_COMPILER_TARGET "aarch64-linux-musl")
+    set(CMAKE_CXX_COMPILER_TARGET "")
+    set(CMAKE_ASM_COMPILER_TARGET "")
+    set(CMAKE_C_COMPILER_ARG1 " --wrapper-opt ")
+    set(CMAKE_CXX_COMPILER_ARG1 "")
+    set(CMAKE_ASM_COMPILER "")
+    set(CMAKE_AR "/usr/bin/llvm-ar")
+    set(CMAKE_RANLIB "/usr/bin/llvm-ranlib")
+    set(CMAKE_FIND_ROOT_PATH "/opt/sdk root;/opt/extra")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM "NEVER")
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY "ONLY")
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE "ONLY")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE "ONLY")
+
+    rut_awslc_cross_cmake_args(args)
+    set(expected
+        "-DCMAKE_SYSROOT=/opt/sdk root"
+        "-DCMAKE_C_COMPILER_TARGET=aarch64-linux-musl"
+        "-DCMAKE_CXX_COMPILER_TARGET=aarch64-linux-musl"
+        "-DCMAKE_ASM_COMPILER_TARGET=aarch64-linux-musl"
+        "-DCMAKE_C_COMPILER_ARG1=--wrapper-opt"
+        "-DCMAKE_AR=/usr/bin/llvm-ar"
+        "-DCMAKE_RANLIB=/usr/bin/llvm-ranlib"
+        "-DCMAKE_FIND_ROOT_PATH=/opt/sdk root|/opt/extra"
+        "-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER"
+        "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY"
+        "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY"
+        "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY"
+    )
+    if(NOT args STREQUAL expected)
+        message(FATAL_ERROR "unexpected cross-clang AWS-LC args:\n  got: ${args}\n  exp: ${expected}")
+    endif()
+endfunction()
+test_awslc_cross_clang_target()
+
+# Cross-compilation with toolchain file and distinct system/processor.
+function(test_awslc_cross_toolchain)
+    set(CMAKE_CROSSCOMPILING TRUE)
+    set(CMAKE_HOST_SYSTEM_NAME "Linux")
+    set(CMAKE_HOST_SYSTEM_PROCESSOR "x86_64")
+    set(CMAKE_SYSTEM_NAME "Linux")
+    set(CMAKE_SYSTEM_PROCESSOR "aarch64")
+    set(CMAKE_TOOLCHAIN_FILE "/opt/toolchains/aarch64.cmake")
+    set(CMAKE_SYSROOT "")
+    set(CMAKE_C_COMPILER_TARGET "")
+    set(CMAKE_CXX_COMPILER_TARGET "aarch64-linux-gnu")
+    set(CMAKE_ASM_COMPILER_TARGET "")
+    set(CMAKE_C_COMPILER_ARG1 "")
+    set(CMAKE_CXX_COMPILER_ARG1 "")
+    set(CMAKE_ASM_COMPILER "/usr/bin/aarch64-linux-gnu-as")
+    set(CMAKE_AR "")
+    set(CMAKE_RANLIB "")
+    set(CMAKE_FIND_ROOT_PATH "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE "")
+
+    rut_awslc_cross_cmake_args(args)
+    set(expected
+        "-DCMAKE_TOOLCHAIN_FILE=/opt/toolchains/aarch64.cmake"
+        "-DCMAKE_SYSTEM_NAME=Linux"
+        "-DCMAKE_SYSTEM_PROCESSOR=aarch64"
+        "-DCMAKE_C_COMPILER_TARGET=aarch64-linux-gnu"
+        "-DCMAKE_CXX_COMPILER_TARGET=aarch64-linux-gnu"
+        "-DCMAKE_ASM_COMPILER_TARGET=aarch64-linux-gnu"
+        "-DCMAKE_ASM_COMPILER=/usr/bin/aarch64-linux-gnu-as"
+    )
+    if(NOT args STREQUAL expected)
+        message(FATAL_ERROR "unexpected toolchain AWS-LC args:\n  got: ${args}\n  exp: ${expected}")
+    endif()
+endfunction()
+test_awslc_cross_toolchain()
+
+# Native build should not forward host system/processor or empty cross vars.
+function(test_awslc_native_args)
+    set(CMAKE_CROSSCOMPILING FALSE)
+    set(CMAKE_HOST_SYSTEM_NAME "Linux")
+    set(CMAKE_HOST_SYSTEM_PROCESSOR "x86_64")
+    set(CMAKE_SYSTEM_NAME "Linux")
+    set(CMAKE_SYSTEM_PROCESSOR "x86_64")
+    set(CMAKE_TOOLCHAIN_FILE "")
+    set(CMAKE_SYSROOT "")
+    set(CMAKE_C_COMPILER_TARGET "")
+    set(CMAKE_CXX_COMPILER_TARGET "")
+    set(CMAKE_ASM_COMPILER_TARGET "")
+    set(CMAKE_C_COMPILER_ARG1 "")
+    set(CMAKE_CXX_COMPILER_ARG1 "")
+    set(CMAKE_ASM_COMPILER "")
+    set(CMAKE_AR "")
+    set(CMAKE_RANLIB "")
+    set(CMAKE_FIND_ROOT_PATH "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE "")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE "")
+
+    rut_awslc_cross_cmake_args(args)
+    if(NOT args STREQUAL "")
+        message(FATAL_ERROR "unexpected native AWS-LC args: ${args}")
+    endif()
+endfunction()
+test_awslc_native_args()
+
 file(REMOVE_RECURSE "${test_dir}")

@@ -75,7 +75,7 @@ fail:
 EVP_PKEY* rut_crypto_rsa_from_modulus_internal(const uint8_t* modulus, uint32_t length) {
     if (!modulus || length < 256 || length > 512) return 0;
     RSA* rsa = RSA_new();
-    BIGNUM* n = BN_bin2bn(modulus, (size_t)length, 0);
+    BIGNUM* n = BN_bin2bn(modulus, length, 0);
     BIGNUM* e = BN_new();
     EVP_PKEY* owner = EVP_PKEY_new();
     EVP_PKEY* accepted = 0;
@@ -190,7 +190,7 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
     const int signature_size =
         bounded_size_to_int(bytes); /* Validated to be 256 through 512 bytes. */
     if (signature_size < 256 || signature_size > 512) return 0;
-    if (!BN_bin2bn(signature, (size_t)bytes, input) || BN_cmp(input, modulus) >= 0 ||
+    if (!BN_bin2bn(signature, bytes, input) || BN_cmp(input, modulus) >= 0 ||
         !BN_mod_exp_mont(output, input, exponent, modulus, scratch, mont))
         return 0;
     uint8_t actual[512];

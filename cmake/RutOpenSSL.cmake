@@ -66,13 +66,19 @@ if(CMAKE_OSX_SYSROOT)
     list(APPEND _rut_awslc_cmake_args "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}")
 endif()
 if(CMAKE_OSX_ARCHITECTURES)
-    list(APPEND _rut_awslc_cmake_args "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+    string(REPLACE ";" "|" _rut_awslc_osx_archs "${CMAKE_OSX_ARCHITECTURES}")
+    list(APPEND _rut_awslc_cmake_args "-DCMAKE_OSX_ARCHITECTURES=${_rut_awslc_osx_archs}")
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/RutOpenSSLCompiler.cmake")
+rut_awslc_cross_cmake_args(_rut_awslc_cross_args)
+list(APPEND _rut_awslc_cmake_args ${_rut_awslc_cross_args})
 
 ExternalProject_Add(rut_openssl
     PREFIX "${_rut_awslc_prefix}"
     ${_rut_awslc_source_args}
     CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+    LIST_SEPARATOR |
     CMAKE_ARGS ${_rut_awslc_cmake_args}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target ssl crypto --parallel
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR>
