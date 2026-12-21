@@ -7597,10 +7597,22 @@ template <typename Predicate>
             }
         }
         bool has_http_fire = false;
-        for (i64 j = 0; j < range_int{mir.functions[i].locals.len}.value(); ++j)
-            has_http_fire |= mir_has_http_fire(mir.functions[i].locals[j].init);
-        for (i64 j = 0; j < range_int{mir.functions[i].values.len}.value(); ++j)
-            has_http_fire |= mir_has_http_fire(mir.functions[i].values[j]);
+        using LocalIndex = range_int<0, MirFunction::kMaxLocals>;
+        using LocalCursor = range_int<0, __int128_t{MirFunction::kMaxLocals} + 1>;
+        for (LocalCursor li; li < mir.functions[i].locals.len;) {
+            LocalIndex local_idx;
+            if (!local_idx.try_set(li.value())) break;
+            has_http_fire |= mir_has_http_fire(mir.functions[i].locals[local_idx.index()].init);
+            if (!li.try_set((li + range_constant<1>()).value())) break;
+        }
+        using ValueIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using ValueCursor = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        for (ValueCursor vi; vi < mir.functions[i].values.len;) {
+            ValueIndex value_idx;
+            if (!value_idx.try_set(vi.value())) break;
+            has_http_fire |= mir_has_http_fire(mir.functions[i].values[value_idx.index()]);
+            if (!vi.try_set((vi + range_constant<1>()).value())) break;
+        }
         const bool lexical_locals =
             callout_locals || timer_locals || lexical_checks || has_http_fire;
         u32 local_blocks[MirFunction::kMaxLocals]{};

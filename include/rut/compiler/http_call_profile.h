@@ -30,10 +30,23 @@ inline bool is_http_call(const Instruction& inst) {
 }
 [[nodiscard]] inline bool function_uses_http_fire(const Function& fn) {
     if (!fn.blocks) return false;
-    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
-        if (!fn.blocks[b].insts) continue;
-        for (i64 i = 0; i < range_int{fn.blocks[b].inst_count}.value(); ++i)
-            if (is_http_fire(fn.blocks[b].insts[i])) return true;
+    using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+    using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    const auto block_count = range_int{fn.block_count};
+    for (Count b; b < block_count.value();) {
+        Index block_idx;
+        if (!block_idx.try_set(b.value())) break;
+        const auto& block = fn.blocks[block_idx.index()];
+        if (block.insts) {
+            const auto inst_count = range_int{block.inst_count};
+            for (Count i; i < inst_count.value();) {
+                Index inst_idx;
+                if (!inst_idx.try_set(i.value())) break;
+                if (is_http_fire(block.insts[inst_idx.index()])) return true;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+        }
+        if (!b.try_set((b + range_constant<1>()).value())) break;
     }
     return false;
 }
