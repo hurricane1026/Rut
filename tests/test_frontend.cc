@@ -58245,6 +58245,83 @@ route POST "/all-fire" {
 )rut");
 }
 
+TEST(frontend, decompress_conditional_branch_avoids_eager_materialization) {
+    const auto assert_branch_guards_decompress = [&](const char* src) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        i64 decompress_count = 0;
+        i64 decompress_block = -1;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            for (i64 ii = 0; ii < range_int{fn.blocks[bi].inst_count}.value(); ++ii) {
+                const auto& inst = fn.blocks[bi].insts[ii];
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::Decompress)) {
+                    ++decompress_count;
+                    decompress_block = bi;
+                }
+            }
+        }
+        REQUIRE_EQ(decompress_count, 1);
+        CHECK_NE(decompress_block, 0);
+        bool guarded_by_br = false;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            const auto* term = fn.blocks[bi].terminator();
+            if (!term || term->op != rir::Opcode::Br) continue;
+            const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+            const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+            if (then_bb != else_bb && (then_bb == decompress_block || else_bb == decompress_block))
+                guarded_by_br = true;
+        }
+        CHECK(guarded_by_br);
+        rir.destroy();
+    };
+
+    assert_branch_guards_decompress(R"rut(
+func maybeDecompress(_ enabled: bool, _ enc: str, _ data: str) -> Bytes {
+    if enabled {
+        decompress(enc, data, 1024)
+    } else {
+        nil
+    }
+}
+route POST "/helper-cond-decompress" {
+    let enabled = req.header("X-Decompress").or("") == "1"
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = maybeDecompress(enabled, enc, req.body)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+)rut");
+
+    assert_branch_guards_decompress(R"rut(
+func maybeDecompressElse(_ skip: bool, _ enc: str, _ data: str) -> Bytes {
+    if skip {
+        nil
+    } else {
+        decompress(enc, data, 1024)
+    }
+}
+route POST "/helper-else-decompress" {
+    let skip = req.header("X-Skip").or("") == "1"
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = maybeDecompressElse(skip, enc, req.body)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+)rut");
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"

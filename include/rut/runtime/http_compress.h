@@ -198,10 +198,21 @@ private:
 [[nodiscard]] bool http_parse_encoding(Str name, HttpEncoding* out) noexcept;
 
 // One-shot bomb-safe bounded decompression for identity/gzip/deflate/br/zstd.
-// Rejects truncated streams, trailing garbage, unknown encodings, and decoded
-// payloads exceeding out_cap (capped at 65536 bytes).
+// Decoded output is capped at kMaxHttpDecompressBytes (65536 bytes). Compressed
+// input uses a separate ceiling (kMaxHttpDecompressInputBytes) because valid
+// incompressible payloads at the output limit exceed 65536 bytes after codec
+// framing overhead (e.g., gzip header + stored blocks + trailer). Codec state
+// is allocated exclusively from `pool` (no heap malloc/new on the hot path).
+// Rejects truncated streams, trailing garbage, unknown encodings, and payloads
+// exceeding the input or output limits.
 static constexpr i64 kMaxHttpDecompressBytes = 65536;
-[[nodiscard]] bool http_decompress_oneshot(
-    HttpEncoding encoding, const u8* in, i64 in_len, u8* out, i64 out_cap, i64* out_len) noexcept;
+static constexpr i64 kMaxHttpDecompressInputBytes = 131072;
+[[nodiscard]] bool http_decompress_oneshot(SlicePool& pool,
+                                           HttpEncoding encoding,
+                                           const u8* in,
+                                           i64 in_len,
+                                           u8* out,
+                                           i64 out_cap,
+                                           i64* out_len) noexcept;
 
 }  // namespace rut

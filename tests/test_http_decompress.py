@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import http.client
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -25,6 +26,20 @@ route POST "/decompress" {
     let decoded = decompress(enc, req.body, 1024)
     guard let plain = decoded else { return 400 }
     return response(200, body: plain)
+}
+
+route POST "/decompress-16k" {
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = decompress(enc, req.body, 16000)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+
+route POST "/decompress-max" {
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = decompress(enc, req.body)
+    guard let plain = decoded else { return 400 }
+    if plain.count == 65536 { return 200 } else { return 500 }
 }
 '''
 
@@ -61,10 +76,10 @@ route POST "/decompress" {
                         time.sleep(0.05)
                 assert ready, log.read_text(errors='replace')
 
-                def post(enc, body):
+                def post(enc, body, path='/decompress'):
                     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
                     hdrs = {'Content-Encoding': enc} if enc is not None else {}
-                    conn.request('POST', '/decompress', body=body, headers=hdrs)
+                    conn.request('POST', path, body=body, headers=hdrs)
                     resp = conn.getresponse()
                     data = resp.read()
                     conn.close()
@@ -103,7 +118,24 @@ route POST "/decompress" {
                 st, _ = post('lz4', sample)
                 assert st == 400, st
 
-                print(f'PASS: {args.backend} decompress (gzip, deflate, identity, bomb, malformed)')
+                # 7. Incompressible 16000-byte gzip input (> 16000 compressed bytes) succeeds
+                # end-to-end within H1's 16 KiB single-slice recv/send buffers (full 65536-byte
+                # incompressible gzip > 65536 is covered in test_http_compress.cc).
+                incompressible = os.urandom(16000)
+                incomp_gz = gzip.compress(incompressible)
+                assert len(incomp_gz) > 16000, len(incomp_gz)
+                st, data = post('gzip', incomp_gz, path='/decompress-16k')
+                assert st == 200 and data == incompressible, (st, len(data))
+
+                # 8. Default maxBytes (65536) accepts exactly 65536 bytes and rejects 65537 bytes
+                exact_max = gzip.compress(b'B' * 65536)
+                st, _ = post('gzip', exact_max, path='/decompress-max')
+                assert st == 200, st
+                over_max = gzip.compress(b'B' * 65537)
+                st, _ = post('gzip', over_max, path='/decompress-max')
+                assert st == 400, st
+
+                print(f'PASS: {args.backend} decompress (gzip, deflate, identity, bomb, malformed, incompressible-16k, max-64k)')
             finally:
                 if process.poll() is None:
                     process.terminate()

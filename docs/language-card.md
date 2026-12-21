@@ -3375,6 +3375,30 @@ MIME types can be written as strongly-typed dot-enums alongside string literals
 - `Content-Type` values: `.json`, `.text`, `.html`, `.xml`, `.js`, `.css`,
   `.svg`, `.wasm`, `.grpc`, `.octetStream`.
 
+## Bounded decompression (implemented)
+
+```rut
+route POST "/decompress" {
+    let enc = req.header("Content-Encoding").or("identity")
+    guard let plain = decompress(enc, req.body, 1024) else { return 400 }
+    return response(200, body: plain)
+}
+```
+
+Signature: `decompress(encoding: str, data: Bytes|str[, maxBytes: i32]) -> Bytes?`
+(no new keyword).
+
+- Supported encodings (case-insensitive ASCII): `identity`, `gzip` (alias
+  `x-gzip`), `deflate` (zlib stream), `br`, and `zstd`.
+- Arguments must be non-optional. `maxBytes` defaults to `65536` and must be in
+  `1..65536`.
+- Decoded output is bounded by `maxBytes` (at most `65536` bytes). Compressed
+  input has a separate ceiling of `131072` bytes so valid incompressible
+  65536-byte payloads with framing overhead (e.g., gzip) decompress cleanly.
+- Returns `nil` on unknown encoding, malformed or truncated input, trailing
+  garbage, `maxBytes` out of range, compressed input or decoded output
+  exceeding its limit, or decoder pool exhaustion.
+
 This is a bounded, per-shard, in-memory cache for public anonymous content.
 Requests with `Authorization`, `Proxy-Authorization`, `X-API-Key`, cookies,
 bodies, range/conditional headers, or `no-cache`/`no-store` bypass it. Use it
