@@ -11132,13 +11132,12 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     SSL_set_msg_callback_arg(first.ssl, &first_tickets);
     TlsClientPeer client;
     REQUIRE(tls_engine_handshake_loopback(first, client, true));
-    SSL_SESSION* captured_session = nullptr;
+    static SSL_SESSION* captured_session = nullptr;
+    captured_session = nullptr;
     SSL_CTX_set_session_cache_mode(client.ctx, SSL_SESS_CACHE_CLIENT);
-    SSL_set_ex_data(client.ssl, 0, &captured_session);
-    SSL_CTX_sess_set_new_cb(client.ctx, [](SSL* s, SSL_SESSION* sess) -> int {
-        auto** slot = static_cast<SSL_SESSION**>(SSL_get_ex_data(s, 0));
-        if (slot && !*slot) {
-            *slot = sess;
+    SSL_CTX_sess_set_new_cb(client.ctx, [](SSL*, SSL_SESSION* sess) -> int {
+        if (!captured_session) {
+            captured_session = sess;
             return 1;  // take ownership
         }
         return 0;
@@ -11175,6 +11174,7 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     reply(first, client, false);
     CHECK_EQ(first_tickets, 2u);
     SSL_SESSION* session = captured_session ? captured_session : SSL_get1_session(client.ssl);
+    captured_session = nullptr;
     REQUIRE(session != nullptr);
     REQUIRE_EQ(SSL_SESSION_is_resumable(session), 1);
 

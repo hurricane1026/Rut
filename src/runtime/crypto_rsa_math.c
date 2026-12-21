@@ -161,6 +161,8 @@ uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
     if (bits_u < 2048u || bits_u > 4096u)
         return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     const int bits = bounded_size_to_int(bits_u);
+    if (bits < 2048 || bits > 4096)
+        return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     if (!BN_set_bit(*input, bits + 64) || !BN_set_bit(*output, bits + 64) ||
         !BN_copy(*input, *modulus) || !BN_sub_word(*input, 1) ||
         !BN_mod_exp_mont(*output, *input, *exponent, *modulus, *scratch, *mont))
