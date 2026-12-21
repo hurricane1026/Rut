@@ -90,7 +90,7 @@ jobs:
   acceptance:
     # Preserve the stable check name even when the native matrix is omitted.
     name: CI scope and policy checks
-    needs: [plan, test, runtime-state-model, sanitizer, macos]
+    needs: [plan, test, audit, runtime-state-model, sanitizer, macos]
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
     steps:
@@ -101,6 +101,7 @@ jobs:
           MODELS: ${{ needs.plan.outputs.models }}
           SANITIZER: ${{ needs.plan.outputs.sanitizer }}
           TEST_RESULT: ${{ needs.test.result }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
           MODEL_RESULT: ${{ needs.runtime-state-model.result }}
           SANITIZER_RESULT: ${{ needs.sanitizer.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
@@ -113,6 +114,7 @@ jobs:
             esac
           }
           check_result "$NATIVE" "$TEST_RESULT" "Native matrix"
+          check_result "$NATIVE" "$AUDIT_RESULT" "AST and UAF audits"
           check_result "$MODELS" "$MODEL_RESULT" "Runtime model"
           check_result "$SANITIZER" "$SANITIZER_RESULT" "Sanitizer"
           check_result "$NATIVE" "$MACOS_RESULT" "macOS kqueue"
@@ -142,24 +144,50 @@ jobs:
     needs: plan
     if: needs.plan.outputs.format == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-lint-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-lint-
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-Debug-
       - name: Install tools
         run: |
           bash scripts/setup_llvm_apt.sh
-          sudo apt-get install -y clang-23 clang-tidy-23 llvm-23-dev cmake ninja-build libboost-dev ragel
+          sudo apt-get install -y clang-23 clang-tidy-23 llvm-23-dev cmake ninja-build libboost-dev ragel ccache
           clang-23 --version
           clang-tidy-23 --version
 
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DRUT_ENABLE_GEOIP=ON
+        run: |
+          ccache --zero-stats
+          cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DRUT_ENABLE_GEOIP=ON
 
       - name: Build pinned TLS dependency for lint
         # The compilation database names these headers; configuring alone leaves
         # an empty include directory and can silently select host OpenSSL headers.
-        run: cmake --build build --target rut_openssl
+        run: |
+          cmake --build build --target rut_openssl
+          ccache --show-stats
+
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Lint
         run: |
@@ -172,7 +200,7 @@ jobs:
             ! -path '*/simd/avx512.cc' \
             ! -path '*/simd/neon.cc' \
             ! -path '*/simd/sve.cc' | \
-            xargs -r -P 2 -n 1 clang-tidy-23 -p build --warnings-as-errors='bugprone-*,performance-*'
+            xargs -r -P "$(nproc)" -n 1 clang-tidy-23 -p build --warnings-as-errors='bugprone-*,performance-*'
 
   runtime-state-model:
     name: Runtime state model
@@ -257,8 +285,8 @@ jobs:
           path: /tmp/concurrency-reference-tlc
           if-no-files-found: ignore
 
-  test:
-    name: Build & Test (${{ matrix.compiler }}, ${{ matrix.build_type }}, shard ${{ matrix.shard }}/4)
+  audit:
+    name: AST and UAF audits
     needs: plan
     if: needs.plan.outputs.native == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
@@ -266,53 +294,37 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPILERCHECK: content
       CCACHE_MAXSIZE: 1G
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
-      # Cache compiler outputs, never test results. ccache revalidates compiler
-      # contents, flags and included files before reusing an object.
       - name: Restore compiler cache
-        id: compiler-cache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ github.sha }}
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-Debug-${{ github.sha }}
           restore-keys: |
-            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-${{ matrix.build_type }}-
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-Debug-
       - name: Install tools
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
             sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel ccache
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang-23
-            if [ "${{ matrix.shard }}" = "1" ]; then sudo apt-get install -y clang-tools-23 libclang-23-dev libclang-cpp23-dev; fi
-          fi
-
-      - name: Verify cached compiler source paths
-        env:
-          CI_COMPILER: ${{ matrix.compiler == 'clang' && 'clang-23' || 'gcc' }}
-        run: python3 scripts/check_ci_source_paths.py --compiler "$CI_COMPILER" --launcher ccache
+          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel ccache \
+            clang-23 clang-tools-23 libclang-23-dev libclang-cpp23-dev
 
       - name: Configure
         run: |
           ccache --zero-stats
-          LLVM_OPT="-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            if [ "${{ matrix.shard }}" = "1" ]; then LLVM_OPT+=" -DRUT_ENABLE_GEOIP=ON"; fi
-            CC=/usr/bin/clang-23 CXX=/usr/bin/clang++-23 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
-          else
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
-          fi
+          CC=/usr/bin/clang-23 CXX=/usr/bin/clang++-23 cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DRUT_ENABLE_GEOIP=ON
 
       - name: Verify compile-time borrow checks
-        if: matrix.compiler == 'clang' && matrix.shard == 1
         run: ctest --test-dir build --output-on-failure --no-tests=error -R '^test_borrow_compile$'
 
       - name: Build
@@ -320,25 +332,14 @@ jobs:
           ninja -C build
           ccache --show-stats
 
-      # Publish immediately after building so long-running tests do not delay
-      # cache availability. One writer per compiler/configuration avoids
-      # compressing and uploading the same immutable cache from all four shards.
-      - name: Save compiler cache
-        if: matrix.shard == 1 && steps.compiler-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache
-          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
-
       - name: Audit runtime integer arithmetic
-        if: matrix.compiler == 'clang' && matrix.shard == 1
         run: |
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 scripts/clang/check_ring_iterator.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_ring_iterator
           python3 scripts/check_ring_iterators.py build/check_ring_iterator build
-          python3 scripts/check_runtime_arithmetic.py build --clang-query clang-query-23 --clang-check clang-check-23 --inventory runtime-arithmetic.txt
+          python3 scripts/check_runtime_arithmetic.py build --clang-query clang-query-23 --clang-check clang-check-23 --jobs "$(nproc)" --inventory runtime-arithmetic.txt
+
       - name: Check integer ranges, explicit i64 conversions, and API style
-        if: matrix.compiler == 'clang' && matrix.shard == 1
         env:
           OVERFLOW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PARAMETER_PREVIOUS_HEAD: ${{ github.event_name == 'pull_request' && github.event.before || '' }}
@@ -358,7 +359,7 @@ jobs:
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
-            --audit-re2 re2-uaf-coverage.json
+            --jobs "$(nproc)" --audit-re2 re2-uaf-coverage.json
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_numeric_storage_gate.py build/check_u64_to_i64.so --clang clang-23
           python3 scripts/test_functional_cast_gate.py build/check_u64_to_i64.so --clang clang-23
@@ -430,6 +431,7 @@ jobs:
             audit_args+=(--u32-parameter-baseline-base "$PARAMETER_PREVIOUS_HEAD")
           fi
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
+            --jobs "$(nproc)" \
             --require-arithmetic-proofs --arithmetic-proof-base "$ARITHMETIC_PROOF_MIGRATION_BASE" \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
@@ -539,19 +541,20 @@ jobs:
             --strict-u32-parameters-in include/rut/runtime/ws_terminate.h \
             --strict-u32-parameters-in src/runtime/timer_list_contract.cc \
             "${audit_args[@]}"
+
       - name: Verify Linux Debug UAF inventory
-        if: matrix.compiler == 'clang' && matrix.shard == 1 && matrix.build_type == 'Debug'
         run: python3 scripts/check_uaf_inventory.py --reports . | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+
       - name: Compare range_int code generation with native integers
-        if: matrix.compiler == 'clang' && matrix.build_type == 'Debug' && matrix.shard == 1
         run: |
           python3 scripts/check_range_int_codegen.py --compiler clang++-23
           python3 scripts/check_range_int_codegen.py --compiler clang++-23 --target aarch64-linux-gnu
+
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.compiler == 'clang' && matrix.shard == 1
+        if: always()
         with:
-          name: runtime-arithmetic-${{ matrix.build_type }}
+          name: runtime-arithmetic-Debug
           path: |
             runtime-arithmetic.txt
             integer-arithmetic.txt
@@ -572,6 +575,74 @@ jobs:
             unsigned-32-parameter-identities.json
             nodiscard.txt
           if-no-files-found: ignore
+
+  test:
+    name: Build & Test (${{ matrix.compiler }}, ${{ matrix.build_type }}, shard ${{ matrix.shard }}/4)
+    needs: plan
+    if: needs.plan.outputs.native == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
+    runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      # Cache compiler outputs, never test results. ccache revalidates compiler
+      # contents, flags and included files before reusing an object.
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-${{ matrix.build_type }}-
+      - name: Install tools
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
+            sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel ccache
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            sudo apt-get install -y clang-23
+          fi
+
+      - name: Verify cached compiler source paths
+        env:
+          CI_COMPILER: ${{ matrix.compiler == 'clang' && 'clang-23' || 'gcc' }}
+        run: python3 scripts/check_ci_source_paths.py --compiler "$CI_COMPILER" --launcher ccache
+
+      - name: Configure
+        run: |
+          ccache --zero-stats
+          LLVM_OPT="-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            if [ "${{ matrix.shard }}" = "1" ]; then LLVM_OPT+=" -DRUT_ENABLE_GEOIP=ON"; fi
+            CC=/usr/bin/clang-23 CXX=/usr/bin/clang++-23 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
+          else
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} $LLVM_OPT
+          fi
+
+      - name: Build
+        run: |
+          ninja -C build
+          ccache --show-stats
+
+      # Publish immediately after building so long-running tests do not delay
+      # cache availability. One writer per compiler/configuration avoids
+      # compressing and uploading the same immutable cache from all four shards.
+      - name: Save compiler cache
+        if: matrix.shard == 1 && steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Set up Java for compiler-generated protocol models
         if: matrix.compiler == 'clang' && matrix.build_type == 'Debug' && matrix.shard == 1 && needs.plan.outputs.models == 'true'
@@ -651,7 +722,7 @@ jobs:
           if [[ "$CI_FULL" != true ]]; then
             selection=(--pr --changed-files-json "$CI_CHANGED_FILES")
           fi
-          python3 scripts/run_ci_shard.py --build-dir build --shard "$CI_SHARD" --shards 4 "${selection[@]}"
+          python3 scripts/run_ci_shard.py --build-dir build --shard "$CI_SHARD" --shards 4 --jobs 2 "${selection[@]}"
 
       - name: Preserve test results and shard inventory
         if: always()
@@ -670,10 +741,24 @@ jobs:
     if: needs.plan.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Release-nginx-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Release-nginx-
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Release-
 
       - name: Install tools
         run: |
@@ -681,7 +766,7 @@ jobs:
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
             sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel
+          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel ccache
 
       - name: Provision exact pinned nginx image
         run: |
@@ -718,13 +803,25 @@ jobs:
 
       - name: Configure
         run: |
+          ccache --zero-stats
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DRUT_ENABLE_JIT=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm
 
       - name: Build nginx differential targets
-        run: ninja -C build test_nginx_parser test_nginx_convert test_nginx_differential
+        run: |
+          ninja -C build test_nginx_parser test_nginx_convert test_nginx_differential
+          ccache --show-stats
+
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Test required nginx differentials
         run: |
@@ -737,10 +834,24 @@ jobs:
     if: needs.plan.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Release-envoy-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Release-envoy-
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Release-
 
       - name: Install tools
         run: |
@@ -748,7 +859,7 @@ jobs:
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
             sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel
+          sudo apt-get install -y cmake ninja-build llvm-23-dev libboost-dev ragel ccache
 
       - name: Provision exact pinned Envoy image
         run: |
@@ -785,18 +896,31 @@ jobs:
 
       - name: Configure
         run: |
+          ccache --zero-stats
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DRUT_ENABLE_JIT=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm
 
       - name: Build standalone Envoy helper
         run: |
-          cmake -S helpers/envoy -B build-envoy-helper -G Ninja
+          cmake -S helpers/envoy -B build-envoy-helper -G Ninja \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build-envoy-helper
 
       - name: Build Envoy differential targets
-        run: ninja -C build rut rut-envoy-convert test_envoy_parser test_envoy_convert test_envoy_differential
+        run: |
+          ninja -C build rut rut-envoy-convert test_envoy_parser test_envoy_convert test_envoy_differential
+          ccache --show-stats
+
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Test required Envoy differentials
         run: |
@@ -906,29 +1030,58 @@ jobs:
     needs: plan
     if: needs.plan.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Debug-nojit-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Debug-nojit-
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Debug-
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libboost-dev
+          sudo apt-get install -y cmake ninja-build libboost-dev ccache
 
       - name: Configure
-        run: cmake -B build -G Ninja -DRUT_ENABLE_JIT=OFF -DCMAKE_BUILD_TYPE=Debug
+        run: |
+          ccache --zero-stats
+          cmake -B build -G Ninja -DRUT_ENABLE_JIT=OFF -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        run: ninja -C build
+        run: |
+          ninja -C build
+          ccache --show-stats
+
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure --no-tests=error -j 1 --timeout 120
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j 2 --timeout 120
 
   test-no-websocket:
     name: Build & Test (no WebSocket)
     needs: plan
     if: needs.plan.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     # RUT_ENABLE_WEBSOCKET=0 is a shipped config (minimal mesh sidecars that never
     # proxy WebSocket). Build it so the #if RUT_ENABLE_WEBSOCKET runtime paths compile
     # out cleanly AND the parser rejects websocket() routes
@@ -937,22 +1090,46 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Debug-nows-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Debug-nows-
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-gcc-Debug-nojit-
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libboost-dev
+          sudo apt-get install -y cmake ninja-build libboost-dev ccache
       - name: Configure
-        run: cmake -B build -G Ninja -DRUT_ENABLE_WEBSOCKET=OFF -DRUT_ENABLE_JIT=OFF -DCMAKE_BUILD_TYPE=Debug
+        run: |
+          ccache --zero-stats
+          cmake -B build -G Ninja -DRUT_ENABLE_WEBSOCKET=OFF -DRUT_ENABLE_JIT=OFF -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: ninja -C build
+        run: |
+          ninja -C build
+          ccache --show-stats
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Test
-        run: ctest --test-dir build --output-on-failure --no-tests=error -j 1 --timeout 120
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j 2 --timeout 120
 
   sanitizer:
     name: Sanitizer (ASan+UBSan)
     needs: plan
     if: (needs.plan.outputs.full == 'true' || needs.plan.outputs.sanitizer == 'true') && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     # ubuntu-24.04 has a 6.x kernel, so the real-io_uring integration tests
     # (proxy-over-TLS keep-alive, watermark backpressure, recv re-arm) actually
     # run here under AddressSanitizer — the detector for the io_uring async-cancel /
@@ -962,19 +1139,37 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-sanitizer-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-sanitizer-
       - name: Install tools
         run: |
           bash scripts/setup_llvm_apt.sh
-          sudo apt-get install -y clang-23 libclang-rt-23-dev cmake ninja-build libboost-dev
+          sudo apt-get install -y clang-23 libclang-rt-23-dev cmake ninja-build libboost-dev ccache
       - name: Configure
         # Keep debug checks and symbols. The HTTP/2 wide-length test scans
         # multi-GiB inputs and exceeds the sanitizer timeout at -O0.
         run: |
+          ccache --zero-stats
           CC=clang-23 CXX=clang++-23 cmake -B build -G Ninja \
             -DRUT_ENABLE_JIT=OFF -DRUT_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -g -DDEBUG'
       - name: Build
-        run: ninja -C build
+        run: |
+          ninja -C build
+          ccache --show-stats
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
       - name: Test
         # halt_on_error=1: fail the job on the first ASan/UBSan report.
         # detect_leaks=0: the per-shard mmap arenas are intentionally never freed.
@@ -983,7 +1178,7 @@ jobs:
         env:
           FULL_RUN: ${{ needs.plan.outputs.full }}
         run: |
-          ctest_args=(--test-dir build --output-on-failure --no-tests=error -j 1 --timeout 300)
+          ctest_args=(--test-dir build --output-on-failure --no-tests=error -j 2 --timeout 300)
           if [[ "$FULL_RUN" != "true" ]]; then
             ctest_args+=(-L '^(unit|runtime|network|io_uring|tls)$' -E '^test_frontend\.')
           fi
@@ -996,17 +1191,29 @@ jobs:
     needs: plan
     if: needs.plan.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-coverage-${{ github.sha }}
+          restore-keys: |
+            ccache-v3-llvm23-${{ runner.os }}-${{ runner.arch }}-clang-coverage-
       - name: Install tools
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | \
             sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y clang-23 llvm-23 llvm-23-dev cmake ninja-build libboost-dev ragel
+          sudo apt-get install -y clang-23 llvm-23 llvm-23-dev cmake ninja-build libboost-dev ragel ccache
           echo "CC=/usr/bin/clang-23" >> "$GITHUB_ENV"
           echo "CXX=/usr/bin/clang++-23" >> "$GITHUB_ENV"
           echo "LLVM_PROFDATA=/usr/bin/llvm-profdata-23" >> "$GITHUB_ENV"
@@ -1014,58 +1221,44 @@ jobs:
 
       - name: Build with coverage
         run: |
+          ccache --zero-stats
           CC="$CC" CXX="$CXX" cmake -B build -G Ninja \
             -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_BUILD_TYPE=Debug \
             -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm
           ninja -C build
+          ccache --show-stats
+
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Run tests
         run: |
-          LLVM_PROFILE_FILE=build/test_buffer.profraw ./build/tests/test_buffer
-          LLVM_PROFILE_FILE=build/test_types.profraw ./build/tests/test_types
-          LLVM_PROFILE_FILE=build/test_network.profraw ./build/tests/test_network
-          LLVM_PROFILE_FILE=build/test_grpc_proxy.profraw ./build/tests/test_grpc_proxy
-          LLVM_PROFILE_FILE=build/test_integration.profraw ./build/tests/test_integration
-          LLVM_PROFILE_FILE=build/test_arena.profraw ./build/tests/test_arena
-          LLVM_PROFILE_FILE=build/test_expected.profraw ./build/tests/test_expected
-          LLVM_PROFILE_FILE=build/test_json.profraw ./build/tests/test_json
-          LLVM_PROFILE_FILE=build/test_parse_integer.profraw ./build/tests/test_parse_integer
-          LLVM_PROFILE_FILE=build/test_http_parser.profraw ./build/tests/test_http_parser
-          LLVM_PROFILE_FILE=build/test_drain.profraw ./build/tests/test_drain
-          LLVM_PROFILE_FILE=build/test_access_log.profraw ./build/tests/test_access_log
-          LLVM_PROFILE_FILE=build/test_fault_injection.profraw ./build/tests/test_fault_injection
-          LLVM_PROFILE_FILE=build/test_metrics.profraw ./build/tests/test_metrics
-          LLVM_PROFILE_FILE=build/test_chunked_parser.profraw ./build/tests/test_chunked_parser
-          LLVM_PROFILE_FILE=build/test_rir.profraw ./build/tests/test_rir
-          LLVM_PROFILE_FILE=build/test_frontend.profraw ./build/tests/test_frontend
-          LLVM_PROFILE_FILE=build/test_shard_control.profraw ./build/tests/test_shard_control
-          LLVM_PROFILE_FILE=build/test_traffic_capture.profraw ./build/tests/test_traffic_capture
-          LLVM_PROFILE_FILE=build/test_traffic_replay.profraw ./build/tests/test_traffic_replay
-          LLVM_PROFILE_FILE=build/test_sim.profraw ./build/tests/test_sim
-          LLVM_PROFILE_FILE=build/test_jit.profraw ./build/tests/test_jit
-          LLVM_PROFILE_FILE=build/test_simulate_engine.profraw ./build/tests/test_simulate_engine
-          LLVM_PROFILE_FILE=build/test_route_trie.profraw ./build/tests/test_route_trie
-          LLVM_PROFILE_FILE=build/test_route_art.profraw ./build/tests/test_route_art
-          LLVM_PROFILE_FILE=build/test_route_select.profraw ./build/tests/test_route_select
-          LLVM_PROFILE_FILE=build/test_http2.profraw ./build/tests/test_http2
-          LLVM_PROFILE_FILE=build/test_hpack.profraw ./build/tests/test_hpack
-          LLVM_PROFILE_FILE=build/test_hpack_diff.profraw ./build/tests/test_hpack_diff
-          LLVM_PROFILE_FILE=build/test_http2_conn.profraw ./build/tests/test_http2_conn
-          LLVM_PROFILE_FILE=build/test_ws_frame.profraw ./build/tests/test_ws_frame
-          LLVM_PROFILE_FILE=build/test_ws_terminate.profraw ./build/tests/test_ws_terminate
-          LLVM_PROFILE_FILE=build/test_ws_upgrade_admission.profraw ./build/tests/test_ws_upgrade_admission
-          LLVM_PROFILE_FILE=build/test_http_tokens.profraw ./build/tests/test_http_tokens
-          LLVM_PROFILE_FILE=build/test_http_cache.profraw ./build/tests/test_http_cache
-          LLVM_PROFILE_FILE=build/test_dns.profraw ./build/tests/test_dns
-          LLVM_PROFILE_FILE=build/test_https_fetch.profraw ./build/tests/test_https_fetch
-          LLVM_PROFILE_FILE=build/test_consumer_registry.profraw ./build/tests/test_consumer_registry
-          LLVM_PROFILE_FILE=build/test_remote_jwks_metadata.profraw ./build/tests/test_remote_jwks_metadata
-          LLVM_PROFILE_FILE=build/test_jwt_rs256.profraw ./build/tests/test_jwt_rs256
-          LLVM_PROFILE_FILE=build/test_public_key.profraw ./build/tests/test_public_key
-          LLVM_PROFILE_FILE=build/test_regex_capture.profraw ./build/tests/test_regex_capture
-          LLVM_PROFILE_FILE=build/test_target_transform.profraw ./build/tests/test_target_transform
-          LLVM_PROFILE_FILE=build/test_routing_properties.profraw ./build/tests/test_routing_properties
+          set -euo pipefail
+          # Network/integration suites run serially to avoid socket/timing contention.
+          for bin in test_network test_grpc_proxy test_integration test_https_fetch; do
+            LLVM_PROFILE_FILE="build/${bin}.profraw" "./build/tests/${bin}"
+          done
+          # Pure CPU unit suites run 2-way parallel with disjoint profraw outputs.
+          printf '%s\n' \
+            test_buffer test_types test_arena test_expected test_json \
+            test_parse_integer test_http_parser test_drain test_access_log \
+            test_fault_injection test_metrics test_chunked_parser test_rir \
+            test_frontend test_shard_control test_traffic_capture \
+            test_traffic_replay test_sim test_jit test_simulate_engine \
+            test_route_trie test_route_art test_route_select test_http2 \
+            test_hpack test_hpack_diff test_http2_conn test_ws_frame \
+            test_ws_terminate test_ws_upgrade_admission test_http_tokens \
+            test_http_cache test_dns test_consumer_registry \
+            test_remote_jwks_metadata test_jwt_rs256 test_public_key \
+            test_regex_capture test_target_transform test_routing_properties | \
+            xargs -r -P 2 -I {} bash -euc 'LLVM_PROFILE_FILE="build/$1.profraw" "./build/tests/$1"' _ {}
 
       - name: Generate coverage report
         run: |

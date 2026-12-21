@@ -519,20 +519,89 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
          BAD_LEAK_UPSTREAM_PAUSE_BRANCH BAD_DOUBLE_UPSTREAM_PAUSE)
 endif()
 
-foreach(case_macro IN LISTS negative_cases)
-    set(extra_flags)
-    if(case_macro MATCHES "^BAD_BATCH_")
-        set(extra_flags -DCHECK_BATCH)
-    elseif(case_macro STREQUAL "BAD_RAW_IO")
-        # Require a diagnostic for every member, beyond Clang's default limit.
-        set(extra_flags -ferror-limit=0)
-    endif()
-    execute_process(
-        COMMAND "${CXX_COMPILER}" ${common_flags} ${extra_flags} "-D${case_macro}"
-        RESULT_VARIABLE case_rc
-        OUTPUT_VARIABLE case_out
-        ERROR_VARIABLE case_err
+find_program(PYTHON3_BIN NAMES python3)
+set(results_dir "${test_dir}/results")
+set(used_parallel FALSE)
+if(PYTHON3_BIN)
+    file(MAKE_DIRECTORY "${results_dir}")
+    set(manifest_file "${test_dir}/cases.txt")
+    set(manifest_lines "")
+    foreach(case_macro IN LISTS negative_cases)
+        set(extra_flags "")
+        if(case_macro MATCHES "^BAD_BATCH_")
+            set(extra_flags "-DCHECK_BATCH")
+        elseif(case_macro STREQUAL "BAD_RAW_IO")
+            # Require a diagnostic for every member, beyond Clang's default limit.
+            set(extra_flags "-ferror-limit=0")
+        endif()
+        string(APPEND manifest_lines "${case_macro}\t${extra_flags}\n")
+    endforeach()
+    file(WRITE "${manifest_file}" "${manifest_lines}")
+    set(runner_py "${test_dir}/run_cases.py")
+    file(WRITE "${runner_py}" [=[
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+manifest = Path(sys.argv[1])
+results_dir = Path(sys.argv[2])
+base_cmd = sys.argv[3:]
+cases = []
+for line in manifest.read_text(encoding='utf-8').splitlines():
+    if not line:
+        continue
+    macro, _, extra = line.partition('\t')
+    cases.append((macro, extra.split() if extra else []))
+
+def run_case(item):
+    macro, extra = item
+    proc = subprocess.run(
+        [*base_cmd, *extra, f'-D{macro}'],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors='replace',
     )
+    (results_dir / f'{macro}.rc').write_text(str(proc.returncode), encoding='utf-8')
+    (results_dir / f'{macro}.err').write_text(proc.stderr, encoding='utf-8')
+
+workers = min(max(1, os.cpu_count() or 1), 4, max(1, len(cases)))
+with ThreadPoolExecutor(max_workers=workers) as pool:
+    list(pool.map(run_case, cases))
+]=])
+    execute_process(
+        COMMAND "${PYTHON3_BIN}" "${runner_py}" "${manifest_file}" "${results_dir}" "${CXX_COMPILER}" ${common_flags}
+        RESULT_VARIABLE batch_rc
+        ERROR_VARIABLE batch_err
+    )
+    if(NOT batch_rc EQUAL 0)
+        message(FATAL_ERROR "Parallel flight_ledger compile-fail runner failed (rc=${batch_rc}):\n${batch_err}")
+    endif()
+    set(used_parallel TRUE)
+endif()
+
+foreach(case_macro IN LISTS negative_cases)
+    if(used_parallel)
+        file(READ "${results_dir}/${case_macro}.rc" case_rc)
+        string(STRIP "${case_rc}" case_rc)
+        file(READ "${results_dir}/${case_macro}.err" case_err)
+    else()
+        set(extra_flags)
+        if(case_macro MATCHES "^BAD_BATCH_")
+            set(extra_flags -DCHECK_BATCH)
+        elseif(case_macro STREQUAL "BAD_RAW_IO")
+            # Require a diagnostic for every member, beyond Clang's default limit.
+            set(extra_flags -ferror-limit=0)
+        endif()
+        execute_process(
+            COMMAND "${CXX_COMPILER}" ${common_flags} ${extra_flags} "-D${case_macro}"
+            RESULT_VARIABLE case_rc
+            OUTPUT_VARIABLE case_out
+            ERROR_VARIABLE case_err
+        )
+    endif()
     if(case_rc EQUAL 0)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")

@@ -67,8 +67,8 @@ class AcceptanceTests(unittest.TestCase):
         job = workflow.split('  acceptance:\n', 1)[1].split('\n  format:', 1)[0]
         script = textwrap.dedent(job.split('        run: |\n', 1)[1])
         env = dict(PLAN='success', NATIVE='true', MODELS='true', SANITIZER='true',
-                   TEST_RESULT='success', MODEL_RESULT='success', SANITIZER_RESULT='success',
-                   MACOS_RESULT='success')
+                   TEST_RESULT='success', AUDIT_RESULT='success', MODEL_RESULT='success',
+                   SANITIZER_RESULT='success', MACOS_RESULT='success')
         result = subprocess.run(['bash', '-euc', script], env=dict(env, **overrides),
                                 capture_output=True)
         self.assertEqual(result.returncode == 0, expected, result)
@@ -76,11 +76,11 @@ class AcceptanceTests(unittest.TestCase):
     def test_native_and_docs(self):
         self.check_result(True)
         self.check_result(True, NATIVE='false', MODELS='false', SANITIZER='false',
-                          TEST_RESULT='skipped', MODEL_RESULT='skipped', SANITIZER_RESULT='skipped',
-                          MACOS_RESULT='skipped')
+                          TEST_RESULT='skipped', AUDIT_RESULT='skipped', MODEL_RESULT='skipped',
+                          SANITIZER_RESULT='skipped', MACOS_RESULT='skipped')
 
     def test_missing_plan_or_selected_job_blocks_merge(self):
         self.check_result(False, NATIVE='')
-        for job in ('PLAN', 'TEST_RESULT', 'MODEL_RESULT', 'SANITIZER_RESULT', 'MACOS_RESULT'):
+        for job in ('PLAN', 'TEST_RESULT', 'AUDIT_RESULT', 'MODEL_RESULT', 'SANITIZER_RESULT', 'MACOS_RESULT'):
             for status in ('skipped', 'failure', 'cancelled'):
                 self.check_result(False, **{job: status})
