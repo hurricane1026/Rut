@@ -2352,9 +2352,11 @@ let buckets = Cache<IP, i64>(capacity: 100000)   // top-level; per-shard lossy s
 
 route GET "/api" {
     let prev = buckets.get(req.remoteAddr).or(0) // i64? — a MISS IS NORMAL
-    buckets.set(req.remoteAddr, prev + 1)        // bare set: before guards/for;
-                                                 // ALL cache ops reject wait routes
-    if prev + 1 > 100 { return 429 } else { return 200 }
+    let next = prev + 1
+    if next.overflow { return 429 } else {
+        buckets.set(req.remoteAddr, next.value)
+        if next.value > 100 { return 429 } else { return 200 }
+    }
 }
 ```
 
@@ -2363,12 +2365,16 @@ route GET "/api" {
 - Entries may be evicted by colliding writes at any occupancy: never store
   anything whose absence gives a wrong answer. Capacity = slot count (rounded
   up to a power of two); provision ~2× your expected key count.
-- A leading state write runs at handler entry and must precede guards/for. A
-  write inside a selected `if`/`match` branch runs only on that branch, after
-  its local prelude guards and before its terminator. Routes containing
-  `wait`/`wait any` reject every cache op, including ops textually before the
-  wait; branch writes in static-for routes remain unsupported. Per-shard state:
-  effective limits ≈ limit × shard count.
+- A leading `set` must precede guards, waits and loops. Branch writes in
+  `if`/`match` run only on the selected branch after its guards. They require
+  a route without explicit waits or static loops. Each shard has its own state.
+- [wait-cache.rut](../examples/wait-cache.rut) reads and marks an IP before
+  suspending. A leading write runs once and is visible to other requests
+  during suspension. Cancellation does not roll it back. A bound read keeps
+  the original value or miss. A new `get` after resumption reads the current
+  shard table, including any intervening writes, eviction or registry reload.
+  This applies to ordinary event waits and two-arm HTTP races. Writes after
+  suspension and cross-shard `notify` in wait routes remain unsupported.
 - Synchronous WebSocket callbacks share this Cache API, including pure read
   predicates accepting `IP`. Counter values have type `i64`. Bare writes execute at their reached source
   position, after successful guards and only on selected branches. Cache remains
@@ -2557,11 +2563,11 @@ these values across I/O waits and `wait any` on downstream receive versus a
 timer. The initializers run once when reached. Optional results keep their
 original success or failure. Bind a new UUID only before the first wait.
 
-Routes with UUID, digest or HMAC local initializers and ordinary event waits
-store live values and an immutable request snapshot in the shared 256 KiB
+Routes combining ordinary event waits with UUID, digest, HMAC or Cache
+operations store live values and an immutable request snapshot in the shared 256 KiB
 request arena. The frame and snapshot are each limited to 8192 bytes.
 Insufficient frame or snapshot storage returns 503 before the first wait.
-Routes without these initializers keep their existing storage rules.
+Routes without these operations keep their existing storage rules.
 The four-wait limit, dynamic timer handle restrictions and prohibition on
 dynamic response bodies across waits still apply.
 
@@ -4161,8 +4167,9 @@ route POST "/race" {
 - **Race admission limits:** `wait any` with `httpCall` requires exactly 2 arms,
   no `where` arm guards, literal `httpCall` timeouts and `timer(ms)` literals in
   `1..60000` ms (no timer binding), optional `name = httpCall(...)` binding
-  (optional `Json`), and one race at route tail with no preceding/nested sequential calls, loops, other waits, cache ops, or
-  specialized password/forward-auth prefix, outside helpers and timer/WebSocket
+  (optional `Json`), and one race at route tail with no preceding/nested
+  sequential calls, loops, other waits, cache writes in arms or specialized
+  password/forward-auth prefix, outside helpers and timer/WebSocket
   callbacks. Each arm body admits bounded `let`, `guard`, `if`, `if let`, and
   nested `match` (decision depth <= 4, <= 16 leaf arms per subtree, <= 8 route
   decisions) ending in terminal `return`, `forward`, or `redirect`. Dynamic

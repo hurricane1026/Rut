@@ -315,10 +315,6 @@ constexpr Str kCacheSetStmtOnlyDetail = lit_str(
     "cache.set is a statement, not an expression — its result cannot be "
     "consumed (a set inside .or()/if arms/let would also run on the "
     "non-taken path)");
-constexpr Str kCacheWaitDetail = lit_str(
-    "cache ops in routes containing wait are not supported yet — locals "
-    "re-materialize on resume, so the op would run after the wait instead "
-    "of at its source position");
 constexpr Str kCacheNameCollisionDetail = lit_str(
     "Cache declaration name collides with another binding or a builtin "
     "receiver (req/resp/time/bitwise) — the cache would be unreachable");
@@ -7123,7 +7119,7 @@ static FrontendResult<HirExpr> make_string_transform(const HirExpr& text,
                                                      Str pattern,
                                                      Span span,
                                                      HirRoute* route) {
-    if (!route || route->is_timer || route->is_ws_callback || route->time_ops_blocked)
+    if (!route || route->is_timer || route->is_ws_callback || route->has_explicit_wait)
         return frontend_error(FrontendError::UnsupportedSyntax, span, kStringOwnedWaitDetail);
     for (const auto* value : {&text, &needle, &replacement})
         if (value->type != HirTypeKind::Str || value->may_nil || value->may_error)
@@ -7151,7 +7147,7 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
                                                  Span span,
                                                  HirRoute* route,
                                                  const HirModule& mod) {
-    if (!route || route->is_timer || route->is_ws_callback || route->time_ops_blocked)
+    if (!route || route->is_timer || route->is_ws_callback || route->has_explicit_wait)
         return frontend_error(FrontendError::UnsupportedSyntax, span, kStringSplitWaitDetail);
     if (text.type != HirTypeKind::Str || text.may_nil || text.may_error ||
         separator.type != HirTypeKind::Str || separator.may_nil || separator.may_error)
@@ -7437,12 +7433,6 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             const bool is_set = expr.name.eq({"set", 3});
             if (!is_get && !is_set)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kCacheGetDetail);
-            // Wait routes re-materialize locals on resume: the op would run
-            // after the wait, not at its source position — reject until
-            // state ops persist in handler slots.
-            if (route->cache_ops_blocked)
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, expr.span, kCacheWaitDetail);
             if (is_set) {
                 // One-shot permission from the bare-statement path; consumed
                 // here so a nested set (inside this set's own arguments, an
@@ -7511,12 +7501,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         const bool is_unix = expr.name.eq({"nowUnix", 7});
         if ((!is_micros && !is_unix) || expr.args.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kTimeMemberDetail);
-        // Wait routes re-materialize locals on resume: a pre-wait
-        // `let start = time.nowMicros()` would sample AFTER the wait — the
-        // one shape where a non-idempotent initializer breaks the pure
-        // re-materialization model. Rejected until state ops persist in
-        // handler slots.
-        if (route->time_ops_blocked)
+        // The time latch is per invocation. Keep timestamps out of wait
+        // routes until both initial and resumed sampling have defined semantics.
+        if (route->has_explicit_wait)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kTimeWaitDetail);
         HirExpr out{};
         out.kind = is_unix ? HirExprKind::TimeNowUnix : HirExprKind::TimeNowMicros;
@@ -7961,7 +7948,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                 FrontendError::UnsupportedSyntax, expr.span, expr.name);
                 }
                 if (expr.name.eq({"getAll", 6}) || kQuery) {
-                    if (route && route->time_ops_blocked)
+                    if (route && route->has_explicit_wait)
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               expr.span,
                                               kQuery ? kQueryAllWaitDetail : kHeaderAllWaitDetail);
@@ -18023,7 +18010,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (pipe_lhs != nullptr || first_arg_override != nullptr || expr.args.len != 1 ||
             expr.args[0] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-        if (route->time_ops_blocked)
+        if (route->has_explicit_wait)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
                 expr.span,
@@ -22748,10 +22735,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                 // Unlike route-entry synthetic effect carriers, arm effects are kept
                 // on the selected control-flow block and materialized there.
-                // Wait routes still reject Cache operations because resume
-                // rematerialization has no per-state effect model yet; static
-                // for routes use a separate unrolled step graph and are kept
-                // out of this first branch-effect slice as well.
+                // A write after suspension could overwrite a newer shard value
+                // with one derived from a pre-wait read. Keep writes in the
+                // leading region for wait routes. Static loops use a separate CFG.
                 const bool req_mutation_syntax =
                     inner.expr.kind == AstExprKind::MethodCall && inner.expr.lhs != nullptr &&
                     inner.expr.lhs->kind == AstExprKind::Ident &&
@@ -22762,7 +22748,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                           (inner.expr.name.eq(lit_str("schedule")) ||
                                            inner.expr.name.eq(lit_str("cancel")) ||
                                            inner.expr.name.eq(lit_str("reschedule")));
-                if ((route->cache_ops_blocked && !timer_syntax) || route->for_loops.len != 0)
+                if ((route->has_explicit_wait && !timer_syntax) || route->for_loops.len != 0)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         inner.span,
@@ -22781,7 +22767,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 const bool timer_effect = value->kind == HirExprKind::TimerSchedule ||
                                           value->kind == HirExprKind::TimerHandleCancel ||
                                           value->kind == HirExprKind::TimerHandleReschedule;
-                if (route->cache_ops_blocked && !timer_effect)
+                if (route->has_explicit_wait && !timer_effect)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         inner.span,
@@ -33471,13 +33457,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             }
         }
         bool seen_guard = route.guards.len > 0 || has_guarding_decorator;
-        // Wait routes re-materialize locals on resume (the initial call
-        // yields without running the entry block), so any cache op would
-        // execute after the wait regardless of source position. Pre-scan so
-        // ops BEFORE the first wait are rejected too.
-        // Pre-scan for waits: time.nowMicros() anywhere in a wait route is
-        // rejected (see kTimeWaitDetail) — the flag must be set before any
-        // statement is analyzed so pre-wait bindings are caught too.
+        // Apply wait restrictions to the whole route, including pre-wait
+        // timestamps and request mutations in selected branches.
         bool response_runtime_mutation_blocked = false;
         bool guarded_response_mutations = false;
         u32 last_explicit_guard = 0;
@@ -33485,8 +33466,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             const AstStatement& s = *position.at(route_decl.statements.data);
             if (s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
                 (s.kind == AstStmtKind::Let && s.expr.kind == AstExprKind::Wait)) {
-                route.cache_ops_blocked = true;
-                route.time_ops_blocked = true;
+                route.has_explicit_wait = true;
             }
             if (s.kind == AstStmtKind::Guard)
                 last_explicit_guard = position.to<decltype(last_explicit_guard)>();
@@ -33853,12 +33833,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
                     continue;
                 }
-                // Bare `cache.set(k, v)` statement — the only standalone
-                // expression form. Locals (which carry the write) all
-                // materialize in the entry block, so a set after any
-                // guard/wait/for would still run on rejected paths; restrict
-                // it to the leading let-region ("state writes run at handler
-                // entry", DESIGN.md §3.3.6).
+                // Keep bare cache.set in the leading region. A wait may
+                // interleave another request between a read and a later write.
                 // route.guards is consulted LIVE (not just seen_guard):
                 // respond-capable helper calls in preceding lets append
                 // guards during their analysis, after seen_guard was
@@ -34936,12 +34912,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   route.span,
                                   lit_str("asynchronous auth routes cannot contain explicit wait"));
-        // Wait-route backstop: the creation-time gates (kTimeWaitDetail /
-        // kCacheWaitDetail above) catch direct spellings, but not
-        // TimeNowMicros or CacheGet/CacheSet trees inlined from helper
-        // bodies (analyzed against a scratch route where the flags are
-        // off). route.waits is complete here — including wait-any arms —
-        // so scan every analyzed node: children live in the route.exprs
+        // Check helper bodies inlined from scratch routes too. The complete
+        // wait list includes wait-any arms. Children live in the route.exprs
         // arena; by-value roots are the local inits. Match-arm block lets
         // are assigned route-wide ref indices and appended to route.locals
         // by analyze_match_arm_body(); guard fail-body locals are separate.
@@ -34958,8 +34930,6 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (e.kind == HirExprKind::StringSplit) return kStringSplitWaitDetail;
                 if (e.kind == HirExprKind::TimeNowMicros || e.kind == HirExprKind::TimeNowUnix)
                     return kTimeWaitDetail;
-                if (e.kind == HirExprKind::CacheGet || e.kind == HirExprKind::CacheSet)
-                    return kCacheWaitDetail;
                 return Str{};
             };
             const HirExpr* found = nullptr;
@@ -35474,8 +35444,6 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (e.kind == HirExprKind::StringTransform || e.kind == HirExprKind::RegexReplace)
                     return kStringOwnedWaitDetail;
                 if (e.kind == HirExprKind::StringSplit) return kStringSplitWaitDetail;
-                if (e.kind == HirExprKind::CacheGet || e.kind == HirExprKind::CacheSet)
-                    return kCacheWaitDetail;
                 return {};
             };
             const HirExpr* found = nullptr;
