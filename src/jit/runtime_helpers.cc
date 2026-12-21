@@ -575,16 +575,16 @@ void rut_helper_req_header_at(const u8* req_data,
 
 enum class RequestFrameKind : u8 { HttpCall, EventWait };
 
-static void* request_value_frame(void* connection,
-                                 void* context,
-                                 u64 size,
-                                 const u8* request,
-                                 i64 length,
-                                 RequestFrameKind kind) {
+[[nodiscard]] static void* request_value_frame(void* connection,
+                                               void* context,
+                                               u64 size,
+                                               const u8* request,
+                                               i64 length,
+                                               RequestFrameKind kind) {
     const auto slot = kind == RequestFrameKind::EventWait ? kPersistentLocalSlotBase : 0u;
     if (!connection || !context) return nullptr;
-    auto& conn = *static_cast<ConnectionBase*>(connection);
-    auto& ctx = *static_cast<jit::HandlerCtx*>(context);
+    auto& conn = *reinterpret_cast<ConnectionBase*>(connection);
+    auto& ctx = *reinterpret_cast<jit::HandlerCtx*>(context);
     if (ctx.slot_count <= slot) return nullptr;
     auto* saved = ctx.load_slot<HttpCallFrameHeader*>(slot);
     if (kind == RequestFrameKind::EventWait && ctx.state != 0) {
