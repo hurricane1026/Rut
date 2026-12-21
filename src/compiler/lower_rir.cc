@@ -5746,6 +5746,13 @@ template <typename Predicate>
     return false;
 }
 
+[[nodiscard]] static bool mir_has_http_fire(const MirValue& value) {
+    return mir_has_operation(value, [](const MirValue& node) {
+        return node.kind == MirValueKind::JsonOp &&
+               node.int_value == range_int{u8(json::Op::HttpFire)}.value();
+    });
+}
+
 [[nodiscard]] static bool mir_has_http_call(const MirValue& value) {
     return mir_has_operation(value, [](const MirValue& node) {
         if (node.kind == MirValueKind::HttpCallFanout) return true;
@@ -7589,7 +7596,13 @@ template <typename Predicate>
                 if (!li.try_set((li + range_constant<1>()).value())) break;
             }
         }
-        const bool lexical_locals = callout_locals || timer_locals || lexical_checks;
+        bool has_http_fire = false;
+        for (u32 j = 0; j < mir.functions[i].locals.len; ++j)
+            has_http_fire |= mir_has_http_fire(mir.functions[i].locals[j].init);
+        for (u32 j = 0; j < mir.functions[i].values.len; ++j)
+            has_http_fire |= mir_has_http_fire(mir.functions[i].values[j]);
+        const bool lexical_locals =
+            callout_locals || timer_locals || lexical_checks || has_http_fire;
         u32 local_blocks[MirFunction::kMaxLocals]{};
         i64 local_order_start[MirFunction::kMaxLocals]{};
         const i64 local_count_i = range_int{mir.functions[i].locals.len}.value();

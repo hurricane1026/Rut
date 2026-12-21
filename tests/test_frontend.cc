@@ -52241,7 +52241,7 @@ route GET "/udp" {
 
 TEST(frontend, tcp_udp_reject_dynamic_destinations_and_wrong_handle_operations) {
     const char* invalid[] = {
-        R"rut(route GET "/" { let c = tcp(req.header("X-Destination").or("{}"), 100) return 200 })rut",
+        R"rut(route GET "/" { let c = tcp(123, 100) return 200 })rut",
         R"rut(route GET "/" { let c = tcp("{\"address\":\"127.0.0.1\",\"port\":1234}", 0) return 200 })rut",
         R"rut(route GET "/" { let c = udp("{\"address\":\"127.0.0.1\",\"port\":1234,\"tls\":true}", 100) return 200 })rut",
         R"rut(route GET "/" { let c = udp("{\"address\":\"127.0.0.1\",\"port\":1234}", 100) guard let s = c else { return 503 } let r = s.readLine(64, 100) return 200 })rut",
@@ -58069,6 +58069,35 @@ route POST "/fanout" {
         }
     }
     CHECK(saw_fanout);
+    rir.destroy();
+}
+
+TEST(frontend, http_fire_and_dynamic_tcp_udp_lower_and_verify) {
+    const char* src = R"rut(
+route POST "/fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    let ok = fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    if ok { return 200 } else { return 202 }
+}
+route POST "/dyn" {
+    let target = req.header("X-Target").or("")
+    let c = tcp(target, 500)
+    let u = udp(target, 500)
+    return 200
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
     rir.destroy();
 }
 

@@ -15218,6 +15218,27 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
             expr.span,
             lit_str("submit httpCall(...) must be bound directly in a route let statement"));
     }
+    if (expr.kind == AstExprKind::Fire) {
+        constexpr Str kFireDetail =
+            lit_str("fire expects httpCall(policy, request, timeoutMs) in an HTTP route");
+        if (!route || route->is_timer || route->is_ws_callback || expr.lhs == nullptr ||
+            expr.lhs->kind != AstExprKind::Call || !expr.lhs->name.eq(lit_str("httpCall")))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kFireDetail);
+        auto call = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
+        if (!call) return core::make_unexpected(call.error());
+        if (call->kind != HirExprKind::JsonOp ||
+            call->int_value != range_int{u8(json::Op::HttpCall)}.value() || call->args.len != 3 ||
+            !call->args[0] || !call->args[1] || !call->args[2])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kFireDetail);
+        return make_json_op(json::Op::HttpFire,
+                            HirTypeKind::Bool,
+                            false,
+                            call->args[0],
+                            call->args[1],
+                            call->args[2],
+                            expr.span,
+                            route);
+    }
     if (expr.kind == AstExprKind::Placeholder)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     if (expr.kind == AstExprKind::BoolLit) {
@@ -17860,8 +17881,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     }
     if ((expr.name.eq(lit_str("tcp")) || expr.name.eq(lit_str("udp"))) &&
         !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
-        constexpr auto detail =
-            lit_str("tcp/udp expects a fixed endpoint policy and literal timeoutMs (1...60000)");
+        constexpr auto detail = lit_str(
+            "tcp/udp expects an unwrapped str endpoint policy and literal timeoutMs (1...60000)");
         if (!route || route->is_timer || expr.args.len != 2 || pipe_lhs || first_arg_override)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         auto policy = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
@@ -17869,8 +17890,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
         const bool datagram = expr.name.eq(lit_str("udp"));
         NetEndpoint endpoint;
-        if (!policy || !timeout || policy->kind != HirExprKind::StrLit ||
-            !net_endpoint(policy->str_value, datagram, endpoint) ||
+        if (!policy || !timeout || policy->type != HirTypeKind::Str || policy->may_nil ||
+            policy->may_error ||
+            (policy->kind == HirExprKind::StrLit &&
+             !net_endpoint(policy->str_value, datagram, endpoint)) ||
             timeout->kind != HirExprKind::IntLit || timeout->int_value < 1 ||
             timeout->int_value > 60000)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
@@ -33684,6 +33707,22 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, stmt.span, kGuardedResponseSuffix);
             if (stmt.kind == AstStmtKind::Expr) {
+                if (stmt.expr.kind == AstExprKind::Fire) {
+                    auto fired = analyze_expr(
+                        stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                    if (!fired) return core::make_unexpected(fired.error());
+                    HirLocal local{};
+                    local.span = stmt.span;
+                    local.name = Str{};
+                    local.is_runtime_synthetic = true;
+                    local.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    local.type = HirTypeKind::Bool;
+                    local.init = fired.value();
+                    if (!route.locals.push(local))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    continue;
+                }
                 // Response builder mutation. Literal-only prefixes fold into
                 // the terminator's static header set. At the first dynamic
                 // value, this and every subsequent mutation becomes an ordered

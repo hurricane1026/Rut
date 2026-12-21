@@ -27,8 +27,10 @@ configured HTTPS callouts respectively.
 
 `tcp(policy, timeoutMs) -> TcpConnection?` connects a TCP client.
 `udp(policy, timeoutMs) -> UdpSocket?` creates a UDP client connected to one peer.
-Both take a policy JSON string resolved at compile/load time and a literal
-1–60000 ms timeout. Configuration may come from `env(...)`.
+Both take a policy JSON string (either a compile-time literal/config from
+`env(...)` validated at compile time, or a dynamic runtime unwrapped `str`
+validated fail-closed at runtime with `netError() == -4`) and a literal
+1–60000 ms timeout.
 
 Plain TCP or UDP:
 

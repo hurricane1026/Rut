@@ -66,8 +66,16 @@ core::Expected<void, Error> PasswordGateway::start() {
         worker.stop();
     }
     if (!calls) return calls;
+    auto fire = http_fire.start();
+    if (!fire) {
+        http_calls.stop();
+        forward_auth.stop();
+        worker.stop();
+        return fire;
+    }
     auto net = net_clients.start();
     if (!net) {
+        http_fire.stop();
         http_calls.stop();
         forward_auth.stop();
         worker.stop();
@@ -83,6 +91,7 @@ core::Expected<void, Error> PasswordGateway::start() {
         if (memory == MAP_FAILED) {
             const auto error = Error::from_errno(Error::Source::Mmap);
             net_clients.stop();
+            http_fire.stop();
             http_calls.stop();
             forward_auth.stop();
             worker.stop();
@@ -94,6 +103,7 @@ core::Expected<void, Error> PasswordGateway::start() {
             munmap(memory, sizeof(JwtSignGateway));
             signer = nullptr;
             net_clients.stop();
+            http_fire.stop();
             http_calls.stop();
             forward_auth.stop();
             worker.stop();
@@ -110,6 +120,7 @@ void PasswordGateway::stop() {
         signer = nullptr;
     }
     net_clients.stop();
+    http_fire.stop();
     http_calls.stop();
     forward_auth.stop();
     for (auto& entry : entries) {
@@ -535,6 +546,16 @@ HttpCallReply http_call_for_request(void* connection,
     if (poll == HttpCallWorker::BatchPoll::Ready) return out;
     fill_error(-1);
     return out;
+}
+[[nodiscard]] bool http_fire_for_request(void* connection,
+                                         const HttpsEndpoint& endpoint,
+                                         Str request,
+                                         u32 timeout_ms) {
+    if (!connection || !current_scope || !current_scope->gateway) return false;
+    HttpFireWorker::TimeoutMs bounded_timeout;
+    if (!bounded_timeout.try_set(timeout_ms)) return false;
+    return current_scope->gateway->http_fire.enqueue(
+        endpoint, request, jwt_monotonic_ms(), bounded_timeout);
 }
 [[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
                                                         HttpCallFrameHeader& frame,

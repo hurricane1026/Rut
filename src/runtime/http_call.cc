@@ -809,4 +809,117 @@ void HttpCallWorker::run() {
         nanosleep(&idle, nullptr);
     }
 }
+
+core::Expected<void, Error> HttpFireWorker::start() {
+    if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
+    constexpr auto kStorageSize =
+        range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>() + range_int<64, 65>{};
+    auto allocated = storage.init(kStorageSize.to_u64());
+    if (!allocated) return allocated;
+    slots = storage.alloc_array<Slot>(kCapacity);
+    if (!slots) {
+        storage.destroy();
+        return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
+    }
+    for (u32 i = 0; i < kCapacity; ++i) ::new (&slots[i]) Slot();
+    __atomic_store_n(&stopping, 0u, __ATOMIC_RELEASE);
+    const int code = pthread_create(&thread, nullptr, entry, this);
+    if (code) {
+        storage.destroy();
+        slots = nullptr;
+        return core::make_unexpected(Error::make(code, Error::Source::Thread));
+    }
+    started = true;
+    return {};
+}
+void HttpFireWorker::stop() {
+    if (!started) return;
+    __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
+    if (const int error = pthread_join(thread, nullptr); error != 0)
+        RUT_TRAP("HttpFireWorker::stop: pthread_join failed (error=%d)", error);
+    started = false;
+    OPENSSL_cleanse(slots, sizeof(Slot) * kCapacity);
+    storage.destroy();
+    slots = nullptr;
+}
+bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
+                             Str request,
+                             u64 now_ms,
+                             TimeoutMs timeout_ms) {
+    if (!started || !now_ms) {
+        __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
+        return false;
+    }
+    for (u32 i = 0; i < kCapacity; ++i) {
+        auto& slot = slots[i];
+        i64 expected = kEmpty;
+        if (!__atomic_compare_exchange_n(
+                &slot.state, &expected, kClaimed, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            continue;
+        if (!http_call_request(
+                endpoint, request, slot.request, sizeof(slot.request), slot.length)) {
+            OPENSSL_cleanse(slot.request, sizeof(slot.request));
+            __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
+            return false;
+        }
+        slot.endpoint = endpoint;
+        slot.started = now_ms;
+        slot.timeout_ms = timeout_ms;
+        __atomic_store_n(&slot.state, kQueued, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&accepted_count, 1u, __ATOMIC_RELAXED);
+        return true;
+    }
+    __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
+    return false;
+}
+void* HttpFireWorker::entry(void* self) {
+    static_cast<HttpFireWorker*>(self)->run();
+    return nullptr;
+}
+void HttpFireWorker::run() {
+    HttpsFetch fetches[kCapacity];
+    const timespec idle{0, 1000000};
+    while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+        for (u32 i = 0; i < kCapacity; ++i) {
+            auto& slot = slots[i];
+            auto& fetch = fetches[i];
+            const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+            if (state == kEmpty || state == kClaimed) continue;
+            if (state == kQueued) {
+                i64 expected = kQueued;
+                if (!__atomic_compare_exchange_n(&slot.state,
+                                                 &expected,
+                                                 kRunning,
+                                                 false,
+                                                 __ATOMIC_ACQ_REL,
+                                                 __ATOMIC_ACQUIRE))
+                    continue;
+                fetch.~HttpsFetch();
+                ::new (&fetch) HttpsFetch();
+                if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
+                    !fetch.start(slot.started, slot.timeout_ms.value()))
+                    fetch.cancel();
+            }
+            const u64 now = jwt_monotonic_ms();
+            fetch.advance(now);
+            if (fetch.state() == HttpsFetch::State::Busy) {
+                if (slot_within_timeout(now, slot.started, slot.timeout_ms)) continue;
+                fetch.cancel();
+                __atomic_add_fetch(&timed_out_count, 1u, __ATOMIC_RELAXED);
+            } else if (fetch.state() == HttpsFetch::State::Done) {
+                __atomic_add_fetch(&completed_count, 1u, __ATOMIC_RELAXED);
+            } else if (!slot_within_timeout(now, slot.started, slot.timeout_ms)) {
+                __atomic_add_fetch(&timed_out_count, 1u, __ATOMIC_RELAXED);
+            } else {
+                __atomic_add_fetch(&failed_count, 1u, __ATOMIC_RELAXED);
+            }
+            OPENSSL_cleanse(slot.request, sizeof(slot.request));
+            fetch.~HttpsFetch();
+            ::new (&fetch) HttpsFetch();
+            __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
+        }
+        nanosleep(&idle, nullptr);
+    }
+}
 }  // namespace rut

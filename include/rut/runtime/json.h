@@ -103,6 +103,7 @@ enum class Op : u8 {
     OauthFormComponent,
     JwtIssueRs256Async,
     JwtReissueRs256Async,
+    HttpFire,
 
 };
 

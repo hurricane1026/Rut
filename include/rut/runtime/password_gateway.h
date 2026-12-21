@@ -47,6 +47,7 @@ public:
     [[nodiscard]] JwtSignGateway* signing_gateway() { return signer; }
     ForwardAuthWorker forward_auth;
     HttpCallWorker http_calls;
+    HttpFireWorker http_fire;
     NetClientWorker net_clients;
     u64 next_race_epoch = 1;
     void stop();
@@ -180,6 +181,10 @@ HttpCallReply http_call_for_request(void* connection,
                                                       const HttpsEndpoint* endpoints,
                                                       const Str* requests,
                                                       const i64* timeouts_ms);
+[[nodiscard]] bool http_fire_for_request(void* connection,
+                                         const HttpsEndpoint& endpoint,
+                                         Str request,
+                                         u32 timeout_ms);
 
 NetReply net_call_for_request(void* connection,
                               NetOp operation,

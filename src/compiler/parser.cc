@@ -1136,6 +1136,19 @@ struct Parser {
             expr.span = Span{start.start, case_name.value()->end, start.line, start.col};
             return expr;
         }
+        if (take(TokenType::KwFire) ||
+            (cur().type == TokenType::Ident && cur().text.eq(lit_str("fire")) &&
+             peek().type == TokenType::Ident && peek().text.eq(lit_str("httpCall")))) {
+            if (prev().type != TokenType::KwFire) (void)advance();
+            auto op = parse_expr();
+            if (!op) return core::make_unexpected(op.error());
+            auto op_ptr = alloc_expr(op.value());
+            if (!op_ptr) return core::make_unexpected(op_ptr.error());
+            expr.kind = AstExprKind::Fire;
+            expr.lhs = op_ptr.value();
+            expr.span = Span{start.start, op.value().span.end, start.line, start.col};
+            return expr;
+        }
         if (take(TokenType::KwSubmit) ||
             (cur().type == TokenType::Ident && cur().text.eq(lit_str("submit")) &&
              peek().type == TokenType::Ident && peek().text.eq(lit_str("httpCall")))) {
@@ -4063,11 +4076,11 @@ struct Parser {
         // Bare method-call statement (`buckets.set(k, v)`): the only
         // expression form accepted in statement position. Analyze restricts
         // it further (cache state writes only, before guards/waits).
-        if (cur().type == TokenType::Ident) {
+        if (cur().type == TokenType::Ident || cur().type == TokenType::KwFire) {
             const Token start_tok = cur();
             auto expr = parse_expr();
             if (!expr) return core::make_unexpected(expr.error());
-            if (expr->kind == AstExprKind::MethodCall) {
+            if (expr->kind == AstExprKind::MethodCall || expr->kind == AstExprKind::Fire) {
                 AstStatement stmt{};
                 stmt.kind = AstStmtKind::Expr;
                 stmt.expr = expr.value();

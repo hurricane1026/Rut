@@ -24,6 +24,19 @@ inline bool is_http_call(const Instruction& inst) {
              inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async) ||
              is_net_call(inst)));
 }
+[[nodiscard]] inline bool is_http_fire(const Instruction& inst) {
+    return inst.op == Opcode::JsonOp &&
+           inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpFire);
+}
+[[nodiscard]] inline bool function_uses_http_fire(const Function& fn) {
+    if (!fn.blocks) return false;
+    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
+        if (!fn.blocks[b].insts) continue;
+        for (i64 i = 0; i < range_int{fn.blocks[b].inst_count}.value(); ++i)
+            if (is_http_fire(fn.blocks[b].insts[i])) return true;
+    }
+    return false;
+}
 [[nodiscard]] inline bool is_http_race(const Instruction& inst) {
     return inst.op == Opcode::YieldHttpRace;
 }
@@ -71,10 +84,9 @@ inline bool net_call_profile_valid(const Function& fn, const Instruction& inst) 
         definitions[i] = &fn.blocks[value.def_block.id].insts[value.def_inst];
         if (definitions[i]->result != id) return false;
     }
-    if (open) {
+    if (open && definitions[0]->op == Opcode::ConstStr) {
         NetEndpoint endpoint;
-        if (definitions[0]->op != Opcode::ConstStr ||
-            !net_endpoint(definitions[0]->imm.str_val, op == json::Op::NetUdp, endpoint))
+        if (!net_endpoint(definitions[0]->imm.str_val, op == json::Op::NetUdp, endpoint))
             return false;
     }
     if (!close) {

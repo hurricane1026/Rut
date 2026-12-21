@@ -367,7 +367,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             route.h2_buffer_forward_body = rir_function_buffers_h2_forward_body(fn, mod);
             route.needs_password_gateway =
                 (rir::function_uses_password(fn) || rir::function_uses_http_call(fn) ||
-                 rir::function_uses_http_race(fn))
+                 rir::function_uses_http_race(fn) || rir::function_uses_http_fire(fn))
                     ? 1
                     : 0;
             // @rateLimit decorators → stacked token-bucket rules, each with its own
