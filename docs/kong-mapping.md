@@ -119,14 +119,14 @@
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；`set_path` 可替换完整 origin-form target（含 query） | 缺结构化 query helpers 与 `req.setMethod` | S1.2 |
-| K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写 | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
+| K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写。S2.1f 支持[等待后按选中分支改写响应头](../examples/wait-chain-after.rut)（待合并） | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
 | K069 | JSON/XML 等结构转换 | 部分支持 | JSON 读写与可配置边界已支持 | 缺 `P2`（响应体读写）+ XML（`P3`） | S2.3 |
 | K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
 | K071 | 自定义网关错误、维护页、固定响应 | 部分支持 | `response(status, body:)` 与严格本地响应策略 | 缺拦截上游 4xx/5xx 并替换为自定义体（`P2`） | S2.3 |
 | K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | H1 cleartext `return redirect({...})` serialization 支持 `authority: .requestHost`、`port: .actualListener`、`query: .preserveRaw`，并有 inline/forward sibling 覆盖 | 缺任意表达式目标、HTTPS upgrade policy 与 H2 redirect coverage（`P2`） | S2.3 |
 | K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
 | K074 | 批量 HTTP 请求及响应汇总 | 缺失 | 当前仅有固定端点、顺序 `httpCall`；parallel fanout/handles 未实现 | `P1`（`submit`/`wait` 扇出）+ `.rut` 模块 | S2.1 |
-| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall` 与 S2.1a 有界循环组合（[#1395](https://github.com/hurricane1026/Rut/pull/1395)）、S2.1b 两臂 `wait any` HTTP callout 竞态（[#1396](https://github.com/hurricane1026/Rut/pull/1396)）已合并。S2.1c 增加跨竞态保留请求 ID、摘要与 HMAC 的能力（待合并） | 缺通用多句柄 `submit`/并行 fanout、取消与独立配额 `fire` 组合 | S2.1 |
+| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall` 与 S2.1a 有界循环组合（[#1395](https://github.com/hurricane1026/Rut/pull/1395)）、S2.1b 两臂 `wait any` HTTP callout 竞态（[#1396](https://github.com/hurricane1026/Rut/pull/1396)）已合并。S2.1c 保留请求 ID、摘要与 HMAC，S2.1f 在竞态选中返回路径后执行响应头操作（待合并） | 缺通用多句柄 `submit`/并行 fanout、取消与独立配额 `fire` 组合 | S2.1 |
 | K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`、局部 `var`/有界范围循环及已合并顺序 callout 组合 | 并行/回调工作流、通用 handles 与更广泛 response 编排不支持 | S2.1 / S2.3 |
 | K077 | API Mock | 部分支持 | 可直接 `return response(200, body: ...)` | 结合 `P3`/`P4`（动态 JSON 生成） | S1.2 |
 | K078 | 故障、延迟注入 | 部分支持 | 已有 `wait(ms)` 与 `return status` | 解除 `wait` 路由限制（`P1`）+ 百分比随机（`P3`） | S1.2 / S2.1 |

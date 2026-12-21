@@ -4764,6 +4764,37 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       rir::ValueId* race_aggregate_out) {
     if (local_count < 0 || local_count > range_constant<MirFunction::kMaxLocals>().value())
         return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+    if (term.commit_response_mutations) {
+        using Effects = checked_index_range<MirTerminator::kMaxHeaders>;
+        Effects effects;
+        if (!Effects::try_make(function.response_commit_effects.len, &effects))
+            return frontend_error(FrontendError::TooManyItems, term.span);
+        for (const auto slot : effects) {
+            const i64 index = function.response_commit_effects[slot.index()];
+            if (index < 0 || index >= range_int{function.values.len}.value())
+                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+            const auto& effect = function.values[index];
+            if (effect.kind != MirValueKind::RespSetHeader &&
+                effect.kind != MirValueKind::RespAddHeader &&
+                effect.kind != MirValueKind::RespRemoveHeader)
+                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+            auto emitted = materialize_value(effect,
+                                             mir,
+                                             variant_infos,
+                                             tuple_infos,
+                                             tuple_info_count,
+                                             error_scalar_infos,
+                                             error_variant_infos,
+                                             error_struct_infos,
+                                             user_struct_defs,
+                                             b,
+                                             locals,
+                                             local_count,
+                                             term.span,
+                                             race_ctx);
+            if (!emitted) return core::make_unexpected(emitted.error());
+        }
+    }
     if (term.kind == MirTerminatorKind::Jump) {
         if (term.then_block >= fn->block_count)
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
