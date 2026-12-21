@@ -2,6 +2,7 @@
 """Audit native runtime arithmetic with Clang AST matchers (no target code execution)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 
 
 _THIS_PARENT = Path(__file__).resolve().parents[1]
@@ -21,6 +23,7 @@ VALUE = f'ignoringParenImpCasts({ARITH})'
 ZERO = 'ignoringParenImpCasts(integerLiteral(equals(0)))'
 SYNTAX_CHECK = 'clang-check'
 VALIDATED = set()
+_VALIDATED_LOCK = threading.Lock()
 
 
 def paired_checker(query):
@@ -92,7 +95,9 @@ def unsigned_add_sub(scope):
 def match_queries(tool, file, queries, flags):
     target = f'{file} [{" ".join(flags)}]'
     validation_key = (str(file), tuple(flags))
-    if validation_key not in VALIDATED:
+    with _VALIDATED_LOCK:
+        already_validated = validation_key in VALIDATED
+    if not already_validated:
         syntax = subprocess.run([SYNTAX_CHECK, str(file), *flags], text=True, capture_output=True)
         # clang-check can return zero for an invalid driver option; its
         # unstructured driver line is the one exceptional diagnostic that
@@ -104,7 +109,8 @@ def match_queries(tool, file, queries, flags):
         if syntax.returncode or driver_error:
             raise RuntimeError(f'{target}: clang-check syntax validation failed\n'
                                f'{syntax.stderr}\n{syntax.stdout[-2000:]}')
-        VALIDATED.add(validation_key)
+        with _VALIDATED_LOCK:
+            VALIDATED.add(validation_key)
 
     # Clang-query retains one AST for every -c matcher in this invocation.
     # Keep syntax validation separate: clang-query can report matches even
@@ -318,6 +324,8 @@ def main():
     parser.add_argument('--clang-query', default='clang-query')
     parser.add_argument('--clang-check', default=None)
     parser.add_argument('--inventory', type=Path, help='write unique arithmetic sites for review')
+    parser.add_argument('--jobs', type=int, default=max(1, os.cpu_count() or 2),
+                        help='parallel clang-check/clang-query workers')
     args = parser.parse_args()
     global SYNTAX_CHECK
     if args.clang_check is None and args.clang_query != 'clang-query':
@@ -343,12 +351,18 @@ def main():
     bounds = set()
     post_checks = set()
     sites = set()
-    for file in units:
-        flags = ['-p', str(args.build.resolve())]
-        checks = [unsigned, gate, signed, bound]
-        if args.inventory:
-            checks.append(inventory)
-        results = match_queries(args.clang_query, file, checks, flags)
+    flags = ['-p', str(args.build.resolve())]
+    checks = [unsigned, gate, signed, bound]
+    if args.inventory:
+        checks.append(inventory)
+    workers = max(1, args.jobs)
+    if workers == 1 or len(units) <= 1:
+        all_results = [match_queries(args.clang_query, file, checks, flags) for file in units]
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(units))) as pool:
+            all_results = list(pool.map(
+                lambda file: match_queries(args.clang_query, file, checks, flags), units))
+    for results in all_results:
         for destination, locations in zip((operands, findings, post_checks, bounds, sites), results):
             destination.update(locations)
 

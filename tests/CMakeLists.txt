@@ -465,7 +465,7 @@ target_include_directories(test_network PRIVATE
 )
 target_compile_definitions(test_network PRIVATE RUT_TESTING=1)
 add_test(NAME test_network COMMAND test_network)
-set_tests_properties(test_network PROPERTIES LABELS "unit;network")
+set_tests_properties(test_network PROPERTIES LABELS "unit;network" RUN_SERIAL TRUE)
 
 set(TIMER_MODEL_CHECK_COMMAND ${CMAKE_COMMAND} -E true)
 set(TIMER_MODEL_CHECK_DEPENDS)
@@ -848,6 +848,7 @@ set_tests_properties(
     PROPERTIES
         LABELS "integration;network"
         RESOURCE_LOCK rut_integration
+        RUN_SERIAL TRUE
         TIMEOUT 300)
 
 endif()
@@ -960,7 +961,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_flight_ledger_compile_fail.cmake)
     # The compiler runs once per ownership probe. Linux adds io_uring cases.
-    set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" TIMEOUT 120)
+    set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" RUN_SERIAL TRUE TIMEOUT 120)
 endif()
 
 add_executable(test_expected test_expected.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
@@ -5452,7 +5453,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(test_grpc_proxy PRIVATE RUT_GRPC_JIT=1)
     endif()
     add_test(NAME test_grpc_proxy COMMAND test_grpc_proxy)
-    set_tests_properties(test_grpc_proxy PROPERTIES LABELS "network" TIMEOUT 60)
+    set_tests_properties(test_grpc_proxy PROPERTIES LABELS "network" RUN_SERIAL TRUE TIMEOUT 60)
 
     if(RUT_ENABLE_JIT AND RUT_ENABLE_WEBSOCKET)
         # Exercise the same wire scenarios using source-free native artifacts.

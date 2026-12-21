@@ -116,6 +116,31 @@ class CIShardingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(list(self.build.glob('*.ran')))
 
+    def test_heavy_tests_are_balanced_across_shards(self):
+        heavy = [
+            'test_jit',
+            'test_integration.shard_0_of_2',
+            'test_parse_integer',
+            'test_frontend.shard_0_of_4',
+            'test_integration.shard_1_of_2',
+            'test_frontend.shard_1_of_4',
+            'test_frontend.shard_2_of_4',
+            'test_frontend.shard_3_of_4',
+        ]
+        lines = [f'add_test({name} "{sys.executable}" "-c" "pass")' for name in heavy]
+        (self.build / 'CTestTestfile.cmake').write_text('\n'.join(lines) + '\n')
+        result = self.run_shard(1, '--plan-only')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads((self.build / 'ci-shard-inventory.json').read_text())
+        # Each of the 4 shards must get exactly 2 of the 8 heavyweight tests:
+        # one from the top-4 and one frontend shard.
+        self.assertEqual([len(shard) for shard in report['shards']], [2, 2, 2, 2])
+        top4 = {'test_jit', 'test_integration.shard_0_of_2', 'test_integration.shard_1_of_2', 'test_parse_integer'}
+        frontend4 = {f'test_frontend.shard_{i}_of_4' for i in range(4)}
+        for shard in report['shards']:
+            self.assertEqual(len(set(shard) & top4), 1)
+            self.assertEqual(len(set(shard) & frontend4), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
