@@ -378,6 +378,8 @@ if(RUT_ENABLE_JIT)
     set(BUILD_BENCHMARKS OFF CACHE BOOL "Build vectorscan benchmarks" FORCE)
     set(FAT_RUNTIME OFF CACHE BOOL "Build vectorscan fat runtime" FORCE)
     set(DUMP_SUPPORT OFF CACHE BOOL "Build vectorscan dump support" FORCE)
+    set(VECTORSCAN_USE_SAFECPP ON CACHE BOOL "Harden vectorscan hs_runtime with safecpp" FORCE)
+    set(VECTORSCAN_SAFECPP_DIR "${PROJECT_SOURCE_DIR}/libs/safecpp" CACHE PATH "In-tree safecpp path" FORCE)
     add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/vectorscan
         ${CMAKE_CURRENT_BINARY_DIR}/third_party/vectorscan
         EXCLUDE_FROM_ALL
