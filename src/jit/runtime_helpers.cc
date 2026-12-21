@@ -573,7 +573,7 @@ void rut_helper_req_header_at(const u8* req_data,
     return values;
 }
 
-enum class RequestFrameKind { HttpCall, EventWait };
+enum class RequestFrameKind : u8 { HttpCall, EventWait };
 
 static void* request_value_frame(void* connection,
                                  void* context,
