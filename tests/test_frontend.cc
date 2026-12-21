@@ -58174,6 +58174,48 @@ route POST "/helper-else-fire" {
 )rut");
 }
 
+TEST(frontend, http_fire_preserved_in_eager_any_and_all_folds) {
+    const auto assert_preserves_fire = [&](const char* src) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        i64 fire_count = 0;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            for (i64 ii = 0; ii < range_int{fn.blocks[bi].inst_count}.value(); ++ii) {
+                if (rir::is_http_fire(fn.blocks[bi].insts[ii])) ++fire_count;
+            }
+        }
+        CHECK_EQ(fire_count, 1);
+        rir.destroy();
+    };
+
+    assert_preserves_fire(R"rut(
+route POST "/any-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let ok = any(true, fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500))
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+
+    assert_preserves_fire(R"rut(
+route POST "/all-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let ok = all(fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500), true)
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"

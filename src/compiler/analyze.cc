@@ -18595,10 +18595,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return folded;
         }
         // Never-missing lhs would normally fold the whole any() to it — but
-        // the fallback operand is EAGERLY evaluated, so a presence test
-        // inside it must be kept (it consumes its carrier's runtime error).
+        // the fallback operand is EAGERLY evaluated, so a presence test or
+        // ordered side effect inside it must be kept.
         if (!lhs->may_nil && !lhs->may_error && !rhs->may_error &&
-            !hir_contains_fallible_has_value(rhs) && !hir_has_checked_arithmetic(*rhs)) {
+            !hir_contains_fallible_has_value(rhs) && !hir_has_checked_arithmetic(*rhs) &&
+            !hir_requires_ordered_evaluation(*rhs)) {
             HirExpr folded = *lhs;
             folded.span = expr.span;
             return folded;
@@ -18781,10 +18782,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return result;
         }
         // Same eager-evaluation rule as any(): dropping the never-missing
-        // lhs must not discard a presence test it contains.
+        // lhs must not discard a presence test or ordered side effect it
+        // contains.
         if (!lhs->may_nil && !lhs->may_error && !rhs->may_error &&
             !hir_contains_fallible_has_value(lhs) && !hir_has_checked_arithmetic(*lhs) &&
-            !hir_contains_respond_guard_then(*lhs)) {
+            !hir_contains_respond_guard_then(*lhs) && !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr folded = *rhs;
             folded.span = expr.span;
             return folded;
