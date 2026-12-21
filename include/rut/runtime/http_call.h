@@ -220,9 +220,9 @@ public:
     };
     HttpFireWorker() = default;
     HttpFireWorker(const HttpFireWorker&) = delete;
-    HttpFireWorker& operator=(const HttpFireWorker&) = delete;
+    [[nodiscard]] HttpFireWorker& operator=(const HttpFireWorker&) = delete;
     ~HttpFireWorker() { stop(); }
-    core::Expected<void, Error> start();
+    [[nodiscard]] core::Expected<void, Error> start();
     void stop();
     [[nodiscard]] bool enqueue(const HttpsEndpoint& endpoint,
                                Str request,
@@ -260,7 +260,7 @@ private:
     u64 completed_count = 0;
     u64 failed_count = 0;
     u64 timed_out_count = 0;
-    static void* entry(void* self);
+    [[nodiscard]] static void* entry(void* self);
     void run();
 };
 }  // namespace rut

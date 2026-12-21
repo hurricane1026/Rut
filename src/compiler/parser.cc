@@ -1139,7 +1139,7 @@ struct Parser {
         if (take(TokenType::KwFire) ||
             (cur().type == TokenType::Ident && cur().text.eq(lit_str("fire")) &&
              peek().type == TokenType::Ident && peek().text.eq(lit_str("httpCall")))) {
-            if (prev().type != TokenType::KwFire) (void)advance();
+            if (prev().type != TokenType::KwFire) advance();
             auto op = parse_expr();
             if (!op) return core::make_unexpected(op.error());
             auto op_ptr = alloc_expr(op.value());

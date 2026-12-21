@@ -810,7 +810,7 @@ void HttpCallWorker::run() {
     }
 }
 
-core::Expected<void, Error> HttpFireWorker::start() {
+[[nodiscard]] core::Expected<void, Error> HttpFireWorker::start() {
     static_assert(kCapacity > 0);
     using SlotIndex = range_int<0, kCapacity>;
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
@@ -905,8 +905,8 @@ bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
     __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
     return false;
 }
-void* HttpFireWorker::entry(void* self) {
-    static_cast<HttpFireWorker*>(self)->run();
+[[nodiscard]] void* HttpFireWorker::entry(void* self) {
+    reinterpret_cast<HttpFireWorker*>(self)->run();
     return nullptr;
 }
 void HttpFireWorker::run() {
