@@ -58480,6 +58480,99 @@ route POST "/helper-cond-open" {
                                  json::Op::AesGcmDecrypt);
 }
 
+TEST(frontend, aes_gcm_preserves_operand_respond_guard_order) {
+    const auto assert_operand_guards = [&](const char* src, json::Op expected_op) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir.value().routes.len, 1u);
+        const auto& route = hir.value().routes[0];
+        // Only the route's own `guard let out = result else { return 400 }` remains;
+        // all four helper respond guards (411, 412, 413, 414) are embedded into operands 0..3.
+        CHECK_EQ(route.guards.len, 1u);
+        REQUIRE_GE(route.locals.len, 1u);
+        const auto& gcm = route.locals[0].init;
+        REQUIRE(gcm.kind == HirExprKind::JsonOp);
+        REQUIRE_EQ(gcm.int_value, range_int{u8(expected_op)}.value());
+        REQUIRE_EQ(gcm.args.len, 4u);
+        const i64 expected_statuses[4] = {411, 412, 413, 414};
+        range_int<0, 4> oi;
+        for (;;) {
+            REQUIRE(gcm.args[oi.index()] != nullptr);
+            REQUIRE(gcm.args[oi.index()]->kind == HirExprKind::RespondGuardThen);
+            CHECK_EQ(gcm.args[oi.index()]->respond_status_code, oi.at(expected_statuses));
+            if (!oi.try_set((oi + range_constant<1>()).value())) break;
+        }
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    };
+
+    assert_operand_guards(R"rut(
+func checkedKey(_ s: str) -> str {
+    guard s != "bad-key" else { respond 411 }
+    s
+}
+func checkedNonce(_ s: str) -> str {
+    guard s != "bad-nonce" else { respond 412 }
+    s
+}
+func checkedData(_ s: str) -> str {
+    guard s != "bad-data" else { respond 413 }
+    s
+}
+func checkedAad(_ s: str) -> str {
+    guard s != "bad-aad" else { respond 414 }
+    s
+}
+route POST "/guarded-seal" {
+    let result = aesGcmEncrypt(
+        checkedKey(req.header("X-Key").or("")),
+        checkedNonce(req.header("X-Nonce").or("")),
+        checkedData(req.body),
+        checkedAad(req.header("X-AAD").or("")))
+    guard let out = result else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                          json::Op::AesGcmEncrypt);
+
+    assert_operand_guards(R"rut(
+func checkedKey(_ s: str) -> str {
+    guard s != "bad-key" else { respond 411 }
+    s
+}
+func checkedNonce(_ s: str) -> str {
+    guard s != "bad-nonce" else { respond 412 }
+    s
+}
+func checkedData(_ s: str) -> str {
+    guard s != "bad-data" else { respond 413 }
+    s
+}
+func checkedAad(_ s: str) -> str {
+    guard s != "bad-aad" else { respond 414 }
+    s
+}
+route POST "/guarded-open" {
+    let result = aesGcmDecrypt(
+        checkedKey(req.header("X-Key").or("")),
+        checkedNonce(req.header("X-Nonce").or("")),
+        checkedData(req.body),
+        checkedAad(req.header("X-AAD").or("")))
+    guard let out = result else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                          json::Op::AesGcmDecrypt);
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"
