@@ -29178,11 +29178,11 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             FrontendError::UnsupportedSyntax,
             use_span,
             lit_str("chain after helpers may contain only Response header effects"));
-    if (route->waits.len != 0 || route->for_loops.len != 0)
+    if (route->for_loops.len != 0)
         return frontend_error(
             FrontendError::UnsupportedSyntax,
             use_span,
-            lit_str("chain after Response effects cannot be combined with wait/for yet"));
+            lit_str("chain after Response effects cannot be combined with for yet"));
 
     const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
         if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
@@ -29249,6 +29249,21 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   lit_str("chain after Response header values cannot read time, "
                                           "randomness, cache, or response "
                                           "state until effects execute at response time"));
+        // A wait route evaluates these expressions only on the selected
+        // terminal edge. They cannot introduce their own continuation or
+        // depend on the order of an earlier, potentially failing initializer.
+        if (route->waits.len != 0 && effect->lhs && hir_needs_guard_ordering(*effect->lhs))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  effect->lhs->span,
+                                  lit_str("chain after on wait routes requires header values "
+                                          "without ordered effects or suspension"));
+        if (route->waits.len != 0) {
+            if (!route->exprs.push(effect.value()))
+                return frontend_error(FrontendError::OutOfMemory, step.span);
+            if (!route->response_commit_effects.push(route->exprs.last_index()))
+                return frontend_error(FrontendError::TooManyItems, step.span);
+            continue;
+        }
         HirLocal carrier{};
         carrier.span = step.span;
         carrier.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
@@ -34504,21 +34519,29 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         chain_use.span,
                         lit_str("guarded dynamic response headers cannot be combined with "
                                 "chain-after response effects"));
-                const u32 before_count = route.locals.len;
                 auto after = analyze_chain_after_response_step(step, chain_use.span, &route, mod);
                 if (!after) return core::make_unexpected(after.error());
-                if (route.locals.len != before_count) has_chain_after_response_effects = true;
+                has_chain_after_response_effects = true;
             }
         }
         if (has_chain_after_response_effects) {
-            auto mark_commit = [](HirTerminator& term) { term.commit_response_mutations = true; };
-            // Explicit status returns in guard failure bodies are response
-            // terminators too. Chain-after values are request-derived and are
-            // already materialized before guard dispatch; publish them on the
-            // selected rejection path without running later route statements.
-            auto mark_guard_status = [](HirTerminator& term) {
-                if (term.kind == HirTerminatorKind::ReturnStatus)
-                    term.commit_response_mutations = true;
+            // Mark the selected response, including explicit status rejections.
+            // Keep redirect and policies that rewrite the request before the
+            // mutation snapshot out of every leaf, including nested race arms.
+            const HirTerminator* conflict = nullptr;
+            auto mark_commit = [&](HirTerminator& term) {
+                term.commit_response_mutations = true;
+                if (conflict != nullptr) return;
+                if (term.kind == HirTerminatorKind::Redirect ||
+                    (term.kind == HirTerminatorKind::ForwardUpstream &&
+                     ((term.has_forward_target_transform &&
+                       term.forward_target_transform.mode ==
+                           ForwardTargetTransformMode::CleanPrefix) ||
+                      term.forward_request_policy_id != 0 || term.forward_response_policy_id != 0)))
+                    conflict = &term;
+            };
+            auto mark_guard_status = [&](HirTerminator& term) {
+                if (term.kind == HirTerminatorKind::ReturnStatus) mark_commit(term);
             };
             auto mark_guard = [&](HirGuard& guard) {
                 if (guard.fail_kind == HirGuard::FailKind::Term) {
@@ -34542,68 +34565,31 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 }
             };
             for (u32 gi = 0; gi < route.guards.len; ++gi) mark_guard(route.guards[gi]);
-            for (u32 ai = 0; ai < route.control.match_arms.len; ++ai) {
-                auto& arm = route.control.match_arms[ai];
-                for (u32 gi = 0; gi < arm.guards.len; ++gi) mark_guard(arm.guards[gi]);
-            }
+            auto mark_arms = [&](auto& arms) {
+                for (auto& arm : arms) {
+                    for (auto& guard : arm.guards) mark_guard(guard);
+                    if (arm.body_kind == HirMatchArm::BodyKind::Direct) {
+                        mark_commit(arm.direct_term);
+                    } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
+                        mark_commit(arm.then_term);
+                        mark_commit(arm.else_term);
+                    }
+                }
+            };
             if (route.control.kind == HirControlKind::Direct) {
                 mark_commit(route.control.direct_term);
             } else if (route.control.kind == HirControlKind::If) {
                 mark_commit(route.control.then_term);
                 mark_commit(route.control.else_term);
             } else {
-                for (u32 ai = 0; ai < route.control.match_arms.len; ai++) {
-                    auto& arm = route.control.match_arms[ai];
-                    if (arm.body_kind == HirMatchArm::BodyKind::Direct) {
-                        mark_commit(arm.direct_term);
-                    } else {
-                        mark_commit(arm.then_term);
-                        mark_commit(arm.else_term);
-                    }
-                }
+                mark_arms(route.control.match_arms);
             }
-
-            // Request-policy rewriting changes recv_buf before response-header
-            // mutation pointers are snapshotted.  Keep this unsupported at the
-            // source boundary; the runtime has a matching fail-closed guard for
-            // direct-RIR callers.
-            auto policy_mutation_conflict = [](const HirTerminator& term) {
-                if (term.kind == HirTerminatorKind::Redirect && term.commit_response_mutations)
-                    return true;
-                return term.kind == HirTerminatorKind::ForwardUpstream &&
-                       ((term.has_forward_target_transform &&
-                         term.forward_target_transform.mode ==
-                             ForwardTargetTransformMode::CleanPrefix &&
-                         term.commit_response_mutations) ||
-                        (term.forward_request_policy_id != 0 && term.commit_response_mutations) ||
-                        (term.forward_response_policy_id != 0 && term.commit_response_mutations));
-            };
-            const HirTerminator* conflict = nullptr;
-            if (route.control.kind == HirControlKind::Direct) {
-                if (policy_mutation_conflict(route.control.direct_term))
-                    conflict = &route.control.direct_term;
-            } else if (route.control.kind == HirControlKind::If) {
-                if (policy_mutation_conflict(route.control.then_term))
-                    conflict = &route.control.then_term;
-                else if (policy_mutation_conflict(route.control.else_term))
-                    conflict = &route.control.else_term;
-            } else {
-                for (u32 ai = 0; ai < route.control.match_arms.len; ai++) {
-                    const auto& arm = route.control.match_arms[ai];
-                    if (policy_mutation_conflict(arm.direct_term)) {
-                        conflict = &arm.direct_term;
-                        break;
-                    }
-                    if (policy_mutation_conflict(arm.then_term)) {
-                        conflict = &arm.then_term;
-                        break;
-                    }
-                    if (policy_mutation_conflict(arm.else_term)) {
-                        conflict = &arm.else_term;
-                        break;
-                    }
-                }
-            }
+            using Decisions = checked_index_range<HirRoute::kMaxTerminalDecisions>;
+            Decisions decisions;
+            if (!Decisions::try_make(route.terminal_decisions.len, &decisions))
+                return frontend_error(FrontendError::TooManyItems, route.span);
+            for (const auto slot : decisions)
+                mark_arms(route.terminal_decisions[slot.index()].arms);
             if (conflict != nullptr)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,

@@ -2211,6 +2211,23 @@ struct BlockPlan {
                 return frontend_error(FrontendError::TooManyItems, local.span);
         }
 
+        using ResponseEffects = checked_index_range<HirTerminator::kMaxHeaders>;
+        ResponseEffects response_effects;
+        if (!ResponseEffects::try_make(source_route.response_commit_effects.len, &response_effects))
+            return frontend_error(FrontendError::TooManyItems, source_route.span);
+        for (const auto slot : response_effects) {
+            const auto index = slot.at(source_route.response_commit_effects.data);
+            if (index < 0 || index >= source_route.exprs.len)
+                return frontend_error(FrontendError::UnsupportedSyntax, source_route.span);
+            const auto& source = source_route.exprs[index];
+            auto effect = mir_value(source, module, &fn);
+            if (!effect) return core::make_unexpected(effect.error());
+            if (!fn.values.push(effect.value()))
+                return frontend_error(FrontendError::OutOfMemory, source.span);
+            if (!fn.response_commit_effects.push(fn.values.last_index()))
+                return frontend_error(FrontendError::TooManyItems, source.span);
+        }
+
         auto set_term_from_hir = [&](MirTerminator* out,
                                      const HirTerminator& term,
                                      const ForLoopCtx* ctx = nullptr) {

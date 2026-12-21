@@ -251,7 +251,7 @@ exceptions, no try/catch. `!` is logical not only.
   `respond resp`.
   A helper-local Response may carry ordered literal `set`/`add`/`remove`
   mutations. A `chain after` helper may receive the runtime `Response` and add
-  ordered header effects to a successful handler response.
+  ordered header effects to the selected response, including an explicit guard rejection.
 
 ```swift
 struct Claims { sub: str role: str }
@@ -686,11 +686,19 @@ Dynamic handler-local Response mutations require a direct route with no guards,
 decorators, `wait`, or `for`, exactly one builder, and that builder must be
 returned directly. A `chain after` helper must have exactly one `Response`
 parameter and may use `set`/`add`/`remove` with literal names and runtime string
-values (`set` also accepts an optional string, with nil meaning removal); its effects apply to successful direct and forwarded responses on routes
-without `wait` or `for`. Pending mutations are published only by the selected
-success terminator, so guard and pre-middleware short circuits cannot inherit
-them. Reading or changing a buffered response body/status remains ⏳ and needs a
-resumable, stream-owned runtime Response object.
+values. For `set`, an optional string with value nil removes the header.
+The selected direct response, forward or explicit guard status return commits
+the mutations. A guard that forwards or redirects does not commit them.
+
+[wait-chain-after.rut](../examples/wait-chain-after.rut) shows a chain with
+two waits and early returns. Ordinary event waits and terminal two-arm HTTP
+races evaluate the chain's header values once on the selected response path.
+A suspended or cancelled request has no pending chain headers. Use literals
+or request reads such as `req.path` and `req.header("X-Tag")`. Expressions
+requiring ordered evaluation (including string concatenation), further
+suspension and `for` routes remain unsupported. Redirects, clean-prefix
+rewrites and explicit forward request/response policies keep their existing
+restrictions. Buffered response body/status access remains ⏳.
 
 After existing strict inventory and pre-route fail-closed fences, HTTP/1
 request admission rejects unsupported or ambiguous `Transfer-Encoding` and

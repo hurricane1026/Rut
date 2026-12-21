@@ -5363,6 +5363,87 @@ route GET "/api/users" use chain access { return 200 }
     rir.destroy();
 }
 
+TEST(jit, chain_after_wait_publishes_only_at_the_selected_response) {
+    const auto src = R"rut(
+func trace(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Path", req.path)
+    resp.add("X-Stage", "after")
+    resp.remove("Server")
+    0
+}
+chain access { after trace(req, resp) }
+route GET "/api/users" use chain access {
+    wait(1ms)
+    guard req.http11 else { return 505 }
+    wait(1ms)
+    return 200
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions[0].locals.len, 0u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    CHECK_FALSE(rir.module.functions[0].uses_event_frame);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        for (bool reject : {false, true}) {
+            conn->reset();
+            auto* ctx = conn->reset_jit_ctx();
+            const auto request = reject ? lit("GET /api/users HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                                        : lit(kGetApiRequest);
+            const auto invoke = [&]() {
+                return HandlerResult::unpack(handler(conn.get(),
+                                                     ctx,
+                                                     reinterpret_cast<const u8*>(request.ptr),
+                                                     request.len.value(),
+                                                     nullptr));
+            };
+            auto result = invoke();
+            auto resume = [&]() {
+                ctx->state = result.next_state;
+                ctx->resume_event_kind = std::to_underlying(result.yield_kind);
+                result = invoke();
+            };
+            REQUIRE(result.action == HandlerAction::Yield);
+            CHECK_EQ(conn->resp_header_mutation_pending_count, 0u);
+            CHECK_EQ(conn->resp_header_mutation_count, 0u);
+            resume();
+            if (!reject) {
+                REQUIRE(result.action == HandlerAction::Yield);
+                CHECK_EQ(conn->resp_header_mutation_pending_count, 0u);
+                CHECK_EQ(conn->resp_header_mutation_count, 0u);
+                resume();
+            }
+            REQUIRE(result.action == HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, reject ? 505u : 200u);
+            REQUIRE_EQ(conn->resp_header_mutation_count, 3u);
+            CHECK(conn->resp_header_mutations[0].value.eq(lit("/api/users")));
+            CHECK(conn->resp_header_mutations[1].value.eq(lit("after")));
+            CHECK(conn->resp_header_mutations[2].mode ==
+                  ConnectionBase::RespHeaderMutationMode::Remove);
+        }
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
 TEST(jit, cache_helpers_miss_and_out_of_range) {
     cache_registry_set_seed(0x5EEDu);
     const i64 caps[1] = {64};

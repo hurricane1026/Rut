@@ -47,8 +47,8 @@ each item should land with fix-it diagnostics matching DESIGN.md §3.6.
   `chain before` steps are implemented. `respond resp` accepts a Response
   builder and preserves its ordered literal `set`/`add`/`remove` header prefix
   through helper propagation. `chain after` helpers with exactly one `Response`
-  parameter can apply ordered runtime header mutations to successful direct and
-  forwarded responses; short-circuit branches do not publish those effects.
+  parameter apply ordered runtime header mutations to selected direct and
+  forwarded responses and explicit guard status returns.
 - [x] `guard` condition bool-only check + fix-it; guard-let usable-value
   semantics: known nil/error inits fold the condition to false (else always
   runs, binding skipped for known error); runtime error-capable inits lower
@@ -92,7 +92,7 @@ each item should land with fix-it diagnostics matching DESIGN.md §3.6.
   bounded per-request mutation log for direct routes; [x] `chain after`
   response-header mutation for direct and forwarded responses; [x] `req.queryAll`
   through the bounded `Collected<str>?` runtime. Still pending: buffered body/status
-  mutation and after middleware on `wait`/`for` routes (needs a resumable,
+  mutation and after middleware on `for` routes (needs a resumable,
   stream-owned runtime Response); `stats()/metrics()/reload()/upstream.mark()`
   declarations.
 - Diagnostics: [x] §3.6 fix-its for `?.`/`??`, postfix `!`, truthiness
@@ -248,11 +248,11 @@ without presenting lossy or per-shard state as exact shared state.
 - [x] Handler bodies reject `respond` with a `return` fix-it, while middleware
   functions reject status-`return` with a `respond` fix-it; valid helper
   `respond` propagation and ordinary function value expressions are unchanged.
-- [x] `chain after` supports ordered `Response` header `set`/`add`/`remove`
-  effects on successful direct and forwarded routes. Effects use the pending
-  response mutation log and commit only on the selected success terminator;
-  invalid helper shapes, empty-effect helpers, and wait/for routes are rejected
-  with targeted diagnostics.
+- [x] Kong plan #1379 S2.1f supports ordered `chain after` header
+  `set`/`add`/`remove` on ordinary waits and terminal two-arm HTTP races.
+  Only the selected return or forward evaluates and commits the effects.
+  See [wait-chain-after.rut](examples/wait-chain-after.rut). Loops and
+  header values that require ordered evaluation or suspension stay restricted.
 - [x] Dynamic direct-route Response mutations use a two-phase pending/commit
   log: `resp.header()` observes ordered pending writes, while only `return resp`
   publishes them. Guarded source-order lowering remains blocked until effects
