@@ -17913,39 +17913,65 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!route || pipe_lhs || first_arg_override ||
             (expr.args.len != 2 && expr.args.len != 3) || !expr.args[0] || !expr.args[1])
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        auto enc = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
-        if (!enc) return core::make_unexpected(enc.error());
-        auto data = analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
-        if (!data) return core::make_unexpected(data.error());
-        if (enc->type != HirTypeKind::Str || enc->may_nil || enc->may_error ||
-            (data->type != HirTypeKind::Bytes && data->type != HirTypeKind::Str) || data->may_nil ||
-            data->may_error)
+        HirExpr values[3]{};
+        HirGuardCount guard_begin[3]{};
+        HirGuardCount guard_end[3]{};
+        range_int<0, 4> arg_count;
+        if (!arg_count.try_set(expr.args.len))
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        HirExpr max_bytes{};
-        if (expr.args.len == 3) {
-            if (!expr.args[2])
+        for (range_int<0, 4> i{}; i.value() < arg_count.value();) {
+            range_int<0, 3> idx;
+            if (!idx.try_set(i.value()) || !expr.args[idx.index()])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-            auto mb = analyze_expr(*expr.args[2], route, mod, locals, checked_local_count, binding);
-            if (!mb) return core::make_unexpected(mb.error());
-            if (mb->type == HirTypeKind::Int) {
-                auto conv = convert_integer(mb.value(), HirTypeKind::I32, *route);
-                if (!conv) return core::make_unexpected(conv.error());
+            idx.at(guard_begin) = checked_guard_count(route->guards.len);
+            auto value = analyze_expr(
+                *expr.args[idx.index()], route, mod, locals, checked_local_count, binding);
+            if (!value) return core::make_unexpected(value.error());
+            idx.at(guard_end) = checked_guard_count(route->guards.len);
+            if (idx.value() == 0 &&
+                (value->type != HirTypeKind::Str || value->may_nil || value->may_error))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            if (idx.value() == 1 &&
+                ((value->type != HirTypeKind::Bytes && value->type != HirTypeKind::Str) ||
+                 value->may_nil || value->may_error))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            if (idx.value() == 2) {
+                if (value->type == HirTypeKind::Int) {
+                    auto conv = convert_integer(value.value(), HirTypeKind::I32, *route);
+                    if (!conv) return core::make_unexpected(conv.error());
+                }
+                if (value->type != HirTypeKind::I32 || value->may_nil || value->may_error)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, expr.args[idx.index()]->span, detail);
             }
-            if (mb->type != HirTypeKind::I32 || mb->may_nil || mb->may_error)
-                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[2]->span, detail);
-            max_bytes = mb.value();
-        } else {
-            max_bytes.kind = HirExprKind::IntLit;
-            max_bytes.type = HirTypeKind::I32;
-            max_bytes.int_value = kMaxHttpDecompressBytes;
-            max_bytes.span = expr.span;
+            idx.at(values) = value.value();
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
+        if (arg_count.value() == 2) {
+            constexpr range_int<0, 3> kMaxBytesSlot = range_constant<2>();
+            kMaxBytesSlot.at(values).kind = HirExprKind::IntLit;
+            kMaxBytesSlot.at(values).type = HirTypeKind::I32;
+            kMaxBytesSlot.at(values).int_value = kMaxHttpDecompressBytes;
+            kMaxBytesSlot.at(values).span = expr.span;
+        }
+        for (range_int<0, 4> i{}; i.value() < arg_count.value();) {
+            range_int<0, 3> idx;
+            if (!idx.try_set(i.value())) break;
+            if (idx.at(guard_end) != idx.at(guard_begin).value()) {
+                auto wrapped = embed_operand_guards(
+                    idx.at(values), *route, mod, idx.at(guard_begin), idx.at(guard_end));
+                if (!wrapped) return core::make_unexpected(wrapped.error());
+                idx.at(values) = wrapped.value();
+            }
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        rollback_guard_prefix(*route, range_constant<0>().at(guard_begin));
         return make_json_op(json::Op::Decompress,
                             HirTypeKind::Bytes,
                             true,
-                            &enc.value(),
-                            &data.value(),
-                            &max_bytes,
+                            &range_constant<0>().at(values),
+                            &range_constant<1>().at(values),
+                            &range_constant<2>().at(values),
                             expr.span,
                             route);
     }

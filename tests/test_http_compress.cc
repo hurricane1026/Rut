@@ -989,13 +989,19 @@ TEST(http_compress, oneshot_decompress_round_trip_bombs_and_malformed_inputs) {
     // above kMaxHttpDecompressBytes while still decoding within output cap.
     std::vector<u8> incomp(to_size_extent(kMaxHttpDecompressBytes));
     u64 state = 0x9e3779b97f4a7c15ULL;
-    for (size_t i = 0; i < incomp.size(); ++i) {
+    using IncompIndex = range_int<0, kMaxHttpDecompressBytes>;
+    using IncompCount = range_int<0, kMaxHttpDecompressBytes + 1>;
+    for (IncompCount cursor{}; cursor.value() < kMaxHttpDecompressBytes;) {
+        IncompIndex idx;
+        REQUIRE(idx.try_set(cursor.value()));
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
         range_int<0, 256> byte;
         REQUIRE(byte.try_set(state & 0xffu));
-        incomp[i] = byte.to<u8>();
+        incomp[idx.index()] = byte.to<u8>();
+        const bool advanced = cursor.try_set((cursor + range_constant<1>()).value());
+        REQUIRE(advanced);
     }
     for (HttpEncoding enc : codecs) {
         std::vector<u8> compressed(70000);

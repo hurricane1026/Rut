@@ -58340,6 +58340,53 @@ route POST "/helper-else-decompress" {
 )rut");
 }
 
+TEST(frontend, decompress_preserves_operand_respond_guard_order) {
+    const char* src = R"rut(
+func checkedEncoding(_ raw: str) -> str {
+    guard raw != "bad-enc" else { respond 415 }
+    raw
+}
+func checkedBody(_ body: str) -> str {
+    guard body != "bad-body" else { respond 422 }
+    body
+}
+route POST "/guarded-decompress" {
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = decompress(checkedEncoding(enc), checkedBody(req.body), 1024)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir.value().routes.len, 1u);
+    const auto& route = hir.value().routes[0];
+    // Only the route's own `guard let plain = decoded else { return 400 }` remains;
+    // both helper respond guards (415, 422) are embedded into operands 0 and 1.
+    CHECK_EQ(route.guards.len, 1u);
+    REQUIRE_GE(route.locals.len, 2u);
+    const auto& decomp = route.locals[1].init;
+    REQUIRE(decomp.kind == HirExprKind::JsonOp);
+    REQUIRE_EQ(decomp.int_value, range_int{u8(json::Op::Decompress)}.value());
+    REQUIRE_EQ(decomp.args.len, 3u);
+    REQUIRE(decomp.args[0] != nullptr);
+    REQUIRE(decomp.args[0]->kind == HirExprKind::RespondGuardThen);
+    CHECK_EQ(decomp.args[0]->respond_status_code, 415);
+    REQUIRE(decomp.args[1] != nullptr);
+    REQUIRE(decomp.args[1]->kind == HirExprKind::RespondGuardThen);
+    CHECK_EQ(decomp.args[1]->respond_status_code, 422);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"
