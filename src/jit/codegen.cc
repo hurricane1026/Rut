@@ -6998,14 +6998,17 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                             result->inner->inner != nullptr || result->struct_def != nullptr ||
                             result->inner->struct_def != nullptr)
                             return {nullptr, nullptr, false};
-                        for (u32 oi = 0; oi < 4; ++oi) {
-                            const rir::ValueId kId = inst.operand(oi);
+                        range_int<0, 4> oi;
+                        for (;;) {
+                            const rir::ValueId kId =
+                                inst.operand(oi.to<decltype(inst.operand_count)>());
                             if (kId == rir::kNoValue || kId.id >= fn.value_count)
                                 return {nullptr, nullptr, false};
                             const rir::Type* type = fn.values[kId.id].type;
                             if (type == nullptr || type->kind != rir::TypeKind::Str ||
                                 type->inner != nullptr || type->struct_def != nullptr)
                                 return {nullptr, nullptr, false};
+                            if (!oi.try_set((oi + range_constant<1>()).value())) break;
                         }
                     }
                 }

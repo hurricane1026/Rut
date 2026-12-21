@@ -2,6 +2,7 @@
 """Dual-backend E2E test for aesGcmEncrypt / aesGcmDecrypt with NIST SP 800-38D / RFC 5116 vectors and tamper checks."""
 import argparse
 import binascii
+import gzip
 import http.client
 from pathlib import Path
 import socket
@@ -46,6 +47,17 @@ route POST "/open" {
     guard let plain = opened else { return 403 }
     return response(200, body: plain)
 }
+
+route POST "/roundtrip-compressed" {
+    guard let expectedLen = parseInt(req.header("X-Expected-Len").or("")) else { return 400 }
+    guard let plain = decompress("gzip", req.bodyBytes, 65536) else { return 400 }
+    guard let sealed = aesGcmEncrypt("0123456789abcdef0123456789abcdef", "0123456789ab", plain, "aad") else { return 422 }
+    guard let opened = aesGcmDecrypt("0123456789abcdef0123456789abcdef", "0123456789ab", sealed, "aad") else { return 403 }
+    guard sealed.count == expectedLen else { return 500 }
+    guard opened == plain else { return 501 }
+    guard let bad = aesGcmDecrypt("0123456789abcdef0123456789abcdef", "0123456789ab", sealed, "bad") else { return 200 }
+    return 409
+}
 '''
 
     with tempfile.TemporaryDirectory(prefix='rut_aes_gcm_') as tmp:
@@ -81,7 +93,7 @@ route POST "/open" {
                         time.sleep(0.05)
                 assert ready, log.read_text(errors='replace')
 
-                def post(path, key_hex, nonce_hex, aad_hex, body):
+                def post(path, key_hex, nonce_hex, aad_hex, body, extra_headers=None):
                     key_b = binascii.unhexlify(key_hex)
                     nonce_b = binascii.unhexlify(nonce_hex)
                     aad_b = binascii.unhexlify(aad_hex)
@@ -89,12 +101,15 @@ route POST "/open" {
                     k_end = len(key_b)
                     n_end = k_end + len(nonce_b)
                     a_end = n_end + len(aad_b)
-                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-                    conn.request('POST', path, body=packed, headers={
+                    headers = {
                         'X-Key-End': str(k_end),
                         'X-Nonce-End': str(n_end),
                         'X-AAD-End': str(a_end),
-                    })
+                    }
+                    if extra_headers:
+                        headers.update(extra_headers)
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    conn.request('POST', path, body=packed, headers=headers)
                     resp = conn.getresponse()
                     data = resp.read()
                     conn.close()
@@ -162,7 +177,34 @@ route POST "/open" {
                 assert post('/seal', '00' * 24, iv12, aad, pt)[0] == 422
                 assert post('/seal', k256, '00' * 16, aad, pt)[0] == 422
 
-                print(f'PASS: {args.backend} AES-128/256-GCM NIST SP 800-38D vectors & tamper tests')
+                # Large payloads above the 16,352-byte ordinary slice boundary
+                # (16337 -> 16353B ciphertext+tag, plus 16384/20000/32768B plaintext;
+                # must allocate request-owned output via SliceArena::alloc_bulk).
+                # Sent gzip-compressed so the request fits within H1's 16 KiB single-slice recv buffer.
+                # Note: 32768B stays under the 256 KiB per-request arena budget even with the
+                # existing guard-let double evaluation of JsonOp results; full 65536B crypto
+                # coverage lives in test_crypto_c.c.
+                for large_len in (16337, 16384, 20000, 32768):
+                    large_pt = (b'0123456789abcdef' * ((large_len + 15) // 16))[:large_len]
+                    large_gz = gzip.compress(large_pt)
+                    assert len(large_gz) < 1024, len(large_gz)
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    conn.request('POST', '/roundtrip-compressed', body=large_gz,
+                                 headers={'X-Expected-Len': str(large_len + 16)})
+                    resp = conn.getresponse()
+                    resp.read()
+                    st = resp.status
+                    conn.close()
+                    assert st == 200, (large_len, st)
+
+                # Also verify raw wire round-trip right around 16 KiB single-slice H1 capacity.
+                wire_pt = bytes((i * 37 + 11) & 0xFF for i in range(16000))
+                st, wire_sealed = post('/seal', k256, iv12, aad, wire_pt)
+                assert st == 200 and len(wire_sealed) == 16016, (st, len(wire_sealed))
+                st, wire_opened = post('/open', k256, iv12, aad, wire_sealed)
+                assert st == 200 and wire_opened == wire_pt, (st, len(wire_opened))
+
+                print(f'PASS: {args.backend} AES-128/256-GCM NIST SP 800-38D vectors, tamper & bulk-payload tests')
             finally:
                 if process.poll() is None:
                     process.terminate()

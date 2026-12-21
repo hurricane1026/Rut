@@ -163,5 +163,83 @@ int main(void) {
         return 25;
     for (uint32_t i = 0; i < len; ++i)
         if (out[i] != (uint8_t)hex_expected[i]) return 26;
+    /* AES-256-GCM large payload round-trip above the 16,352-byte ordinary slice boundary
+     * and up to the 65,536-byte limit, plus tamper and over-limit checks. */
+    static const uint8_t gcm_key[32] = {0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c,
+                                        0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08,
+                                        0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c,
+                                        0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08};
+    static const uint8_t gcm_nonce[12] = {
+        0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad, 0xde, 0xca, 0xf8, 0x88};
+    static const uint8_t gcm_aad[4] = {0xaa, 0xbb, 0xcc, 0xdd};
+    static uint8_t gcm_plain[65537];
+    static uint8_t gcm_sealed[65552];
+    static uint8_t gcm_opened[65536];
+    for (size_t i = 0; i < sizeof(gcm_plain); ++i) {
+        const size_t byte_val = (i * 37u + 11u) & 0xffu;
+        gcm_plain[i] = byte_val;
+    }
+    static const rut_crypto_size_v1 kLargeSizes[] = {16384u, 65536u};
+    for (size_t s = 0; s < 2; ++s) {
+        const rut_crypto_size_v1 plen = kLargeSizes[s];
+        rut_crypto_size_v1 slen = 0;
+        rut_crypto_size_v1 olen = 0;
+        if (!rut_crypto_aes_gcm_seal_v1(gcm_key,
+                                        sizeof(gcm_key),
+                                        gcm_nonce,
+                                        sizeof(gcm_nonce),
+                                        gcm_plain,
+                                        plen,
+                                        gcm_aad,
+                                        sizeof(gcm_aad),
+                                        gcm_sealed,
+                                        sizeof(gcm_sealed),
+                                        &slen) ||
+            slen != plen + 16u)
+            return 27;
+        if (!rut_crypto_aes_gcm_open_v1(gcm_key,
+                                        sizeof(gcm_key),
+                                        gcm_nonce,
+                                        sizeof(gcm_nonce),
+                                        gcm_sealed,
+                                        slen,
+                                        gcm_aad,
+                                        sizeof(gcm_aad),
+                                        gcm_opened,
+                                        sizeof(gcm_opened),
+                                        &olen) ||
+            olen != plen)
+            return 28;
+        for (size_t i = 0; i < plen; ++i)
+            if (gcm_opened[i] != gcm_plain[i]) return 29;
+        gcm_sealed[slen - 1u] ^= 0x01u;
+        if (rut_crypto_aes_gcm_open_v1(gcm_key,
+                                       sizeof(gcm_key),
+                                       gcm_nonce,
+                                       sizeof(gcm_nonce),
+                                       gcm_sealed,
+                                       slen,
+                                       gcm_aad,
+                                       sizeof(gcm_aad),
+                                       gcm_opened,
+                                       sizeof(gcm_opened),
+                                       &olen) ||
+            olen != 0)
+            return 30;
+    }
+    rut_crypto_size_v1 over_len = 999;
+    if (rut_crypto_aes_gcm_seal_v1(gcm_key,
+                                   sizeof(gcm_key),
+                                   gcm_nonce,
+                                   sizeof(gcm_nonce),
+                                   gcm_plain,
+                                   sizeof(gcm_plain),
+                                   gcm_aad,
+                                   sizeof(gcm_aad),
+                                   gcm_sealed,
+                                   sizeof(gcm_sealed),
+                                   &over_len) ||
+        over_len != 0)
+        return 31;
     return 0;
 }

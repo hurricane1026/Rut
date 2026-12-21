@@ -1665,8 +1665,12 @@ struct Builder {
         for (u32 i = 0; i < count; ++i)
             if (!valid_val(args[i])) return err(RirError::InvalidState);
         if (kAesGcm) {
-            for (u32 i = 0; i < 4; ++i)
-                if (!val_has_type(args[i], TypeKind::Str)) return err(RirError::InvalidState);
+            range_int<0, 4> i;
+            for (;;) {
+                if (!val_has_type(args[i.index()], TypeKind::Str))
+                    return err(RirError::InvalidState);
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
             if (result != TypeKind::Str || !optional) return err(RirError::InvalidState);
         }
         if (kJwtIssue || kJwtIssueWithId || kJwtIssueWithIdAndScope) {

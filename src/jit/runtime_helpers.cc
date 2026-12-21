@@ -1162,8 +1162,8 @@ extern "C" void rut_helper_http_decompress(ConnectionBase* conn,
 }
 
 static void rut_helper_aes_gcm_impl(bool encrypt,
-                                    void* conn,
-                                    void* arena,
+                                    ConnectionBase* conn,
+                                    SliceArena* arena,
                                     const char* key,
                                     i64 key_len,
                                     const char* nonce,
@@ -1222,9 +1222,8 @@ static void rut_helper_aes_gcm_impl(bool encrypt,
         *has = 1;
         return;
     }
-    auto* storage = static_cast<SliceArena*>(arena);
-    if (storage == nullptr && conn != nullptr)
-        storage = &static_cast<ConnectionBase*>(conn)->json_arena;
+    SliceArena* storage = arena;
+    if (storage == nullptr && conn != nullptr) storage = &conn->json_arena;
     range_int<1, 65553> checked_len;
     if (!checked_len.try_set(produced) || !storage || !storage->backend.pool ||
         storage->space_used() > (range_constant<262144>() - checked_len).to_u64() ||
@@ -1232,11 +1231,12 @@ static void rut_helper_aes_gcm_impl(bool encrypt,
         rut_crypto_clear_v1(scratch, sizeof(scratch));
         return;
     }
-    auto* result = static_cast<char*>(storage->alloc(checked_len.to_u64()));
-    if (!result) {
+    void* raw_storage = storage->alloc_bulk(checked_len.value());
+    if (!raw_storage) {
         rut_crypto_clear_v1(scratch, sizeof(scratch));
         return;
     }
+    auto* result = ::new (raw_storage) char[checked_len.to_u64()];
     __builtin_memcpy(result, scratch, checked_len.to_u64());
     rut_crypto_clear_v1(scratch, checked_len.to<rut_crypto_size_v1>());
     *out_ptr = result;
@@ -1244,8 +1244,8 @@ static void rut_helper_aes_gcm_impl(bool encrypt,
     *has = 1;
 }
 
-extern "C" void rut_helper_aes_gcm_encrypt(void* conn,
-                                           void* arena,
+extern "C" void rut_helper_aes_gcm_encrypt(ConnectionBase* conn,
+                                           SliceArena* arena,
                                            const char* key,
                                            i64 key_len,
                                            const char* nonce,
@@ -1273,8 +1273,8 @@ extern "C" void rut_helper_aes_gcm_encrypt(void* conn,
                             out_len);
 }
 
-extern "C" void rut_helper_aes_gcm_decrypt(void* conn,
-                                           void* arena,
+extern "C" void rut_helper_aes_gcm_decrypt(ConnectionBase* conn,
+                                           SliceArena* arena,
                                            const char* key,
                                            i64 key_len,
                                            const char* nonce,

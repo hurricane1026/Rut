@@ -17919,18 +17919,22 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.int_value = u8(expr.name.eq(lit_str("aesGcmEncrypt")) ? json::Op::AesGcmEncrypt
                                                                   : json::Op::AesGcmDecrypt);
         out.span = expr.span;
-        for (u32 i = 0; i < 4; ++i) {
-            if (!expr.args[i])
+        range_int<0, 4> i;
+        for (;;) {
+            if (!expr.args[i.index()])
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-            auto v = analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, binding);
+            auto v = analyze_expr(
+                *expr.args[i.index()], route, mod, locals, checked_local_count, binding);
             if (!v) return core::make_unexpected(v.error());
             if ((v->type != HirTypeKind::Bytes && v->type != HirTypeKind::Str) || v->may_nil ||
                 v->may_error)
-                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span, detail);
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, expr.args[i.index()]->span, detail);
             if (!route->exprs.push(v.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
         }
         return out;
     }
