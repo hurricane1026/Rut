@@ -1286,8 +1286,10 @@ def main():
             elif path == ROOT / 'tests/test_kqueue.cc':
                 flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-Iinclude', '-Itesting')
             elif path == ROOT / 'tests/simdjson/allocator_probe.cc':
+                simdjson_inc = args.build.resolve() / '_deps/rut_simdjson_source-src/include'
                 flags = ('-std=c++23', '-fno-exceptions', '-fno-rtti', '-DSIMDJSON_EXCEPTIONS=0',
-                         '-DSIMDJSON_RUT_ALLOCATOR=1', '-Ithird_party/simdjson/include')
+                         '-DSIMDJSON_RUT_ALLOCATOR=1', '-DSIMDJSON_USE_SAFECPP=1',
+                         '-isystem', str(simdjson_inc), '-isystem', str(SAFECPP_INCLUDE))
             elif path == SAFECPP_ROOT / 'tests/test_safecpp_headers.cc':
                 flags = ('-std=c++23', f'-I{SAFECPP_INCLUDE}')
             else:
