@@ -149,7 +149,7 @@
 |---|---|---|---|---|---|
 | K086 | 请求量、延迟、错误率（Prometheus/Datadog/StatsD） | 部分支持 | 内置 `/metrics`（固定基数指标） | 缺预声明自定义 `metric.*`（`P5`）与 Datadog/StatsD 导出（`.rut`） | S3.3 |
 | K087 | 分布式追踪（OTLP/Zipkin/SkyWalking） | 缺失 | 无 | W3C/B3 上下文读写 + 批量异步导出（`P1`/`P5`） | S3.3 |
-| K088 | 请求 ID 与上下游日志关联 | 部分支持 | `uuid()` + `req.set`/`req.add` 已可用。S2.1c 允许[两臂 HTTP 竞态](../examples/http-race-id.rut)复用同一请求 ID（待合并） | 缺结构化日志关联（`P5`） | S3.3 |
+| K088 | 请求 ID 与上下游日志关联 | 部分支持 | `uuid()` + `req.set`/`req.add` 已可用。S2.1c/d 允许[两臂 HTTP 竞态](../examples/http-race-id.rut)与[普通事件等待](../examples/wait-request-id.rut)复用同一请求 ID（待合并） | 缺结构化日志关联（`P5`） | S3.3 |
 | K089 | 文件、HTTP、TCP、UDP、Syslog 日志 | 部分支持 | 固定格式文件 `accessLog`；固定端点 [net-clients.md](net-clients.md) | `P5`（`log.emit`）+ `P1`（`fire`）+ `.rut` 格式化 | S2.2 / S3.3 |
 | K090 | Kafka 日志 | 缺失 | 无 | 依赖 K099 Kafka `.rut` 协议模块 | S4.2 |
 | K091 | RocketMQ/ClickHouse/ES/Loki/Splunk/Loggly 等 | 缺失 | 无 | HTTP 类依赖 `P1` `fire`（S3.3）；TCP 协议类依赖 S4.2 | S3.3 / S4.2 |

@@ -14,6 +14,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/common/uri_normalize.h"
+#include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/jit/regex_owner.h"
@@ -572,19 +573,33 @@ void rut_helper_req_header_at(const u8* req_data,
     return values;
 }
 
-extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
-    void* connection, void* context, u64 size, const u8* request, i64 length) {
-    range_int<1, 8193> request_bytes;
-    range_int<0, 8193> frame_bytes;
-    if (!connection || !context || !request || !request_bytes.try_set(length) ||
-        !frame_bytes.try_set(size) || size < sizeof(HttpCallFrameHeader))
-        return nullptr;
+enum class RequestFrameKind { HttpCall, EventWait };
+
+static void* request_value_frame(void* connection,
+                                 void* context,
+                                 u64 size,
+                                 const u8* request,
+                                 i64 length,
+                                 RequestFrameKind kind) {
+    const auto slot = kind == RequestFrameKind::EventWait ? kPersistentLocalSlotBase : 0u;
+    if (!connection || !context) return nullptr;
     auto& conn = *static_cast<ConnectionBase*>(connection);
     auto& ctx = *static_cast<jit::HandlerCtx*>(context);
-    if (!ctx.slot_count) return nullptr;
-    HttpCallFrameHeader* saved = nullptr;
-    __builtin_memcpy(static_cast<void*>(&saved), ctx.slots(), sizeof(HttpCallFrameHeader*));
-    if (saved) return saved;
+    if (ctx.slot_count <= slot) return nullptr;
+    auto* saved = ctx.load_slot<HttpCallFrameHeader*>(slot);
+    if (kind == RequestFrameKind::EventWait && ctx.state != 0) {
+        // Consume only the state that actually suspended. The original
+        // receive buffer may have changed or been retired since then.
+        if (!saved || saved->state != ctx.state) return nullptr;
+        saved->state = 0;
+        return saved;
+    }
+    range_int<1, 8193> request_bytes;
+    range_int<0, 8193> frame_bytes;
+    if (!request || !request_bytes.try_set(length) || !frame_bytes.try_set(size) ||
+        size < sizeof(HttpCallFrameHeader))
+        return nullptr;
+    if (saved) return kind == RequestFrameKind::HttpCall ? saved : nullptr;
     auto& arena = conn.json_arena;
     const auto kRemaining = range_int<262144, 262145>{} - frame_bytes - request_bytes;
     if (!arena.backend.pool || (!arena.current && !arena.init(arena.backend.pool)) ||
@@ -614,9 +629,22 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
         if (param.value_len < 0 || param.value_len > kAvailable.value()) continue;
         param.value = reinterpret_cast<const char*>(snapshot + offset.value());
     }
-    __builtin_memcpy(ctx.slots(), static_cast<const void*>(&frame), sizeof(HttpCallFrameHeader*));
+    ctx.store_slot(slot, frame);
     return frame;
 }
+
+extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
+    void* connection, void* context, u64 size, const u8* request, i64 length) {
+    return request_value_frame(
+        connection, context, size, request, length, RequestFrameKind::HttpCall);
+}
+
+extern "C" [[nodiscard]] void* rut_helper_event_wait_frame(
+    void* connection, void* context, u64 size, const u8* request, i64 length) {
+    return request_value_frame(
+        connection, context, size, request, length, RequestFrameKind::EventWait);
+}
+
 extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
                                                  u32 operation,
                                                  u32 handle,

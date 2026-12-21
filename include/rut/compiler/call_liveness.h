@@ -127,7 +127,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             } else if (term->op == Opcode::Jmp) {
                 targets[0] = term->imm.block_targets[0].id;
                 successors = 1;
-            } else if (term->op == Opcode::YieldHttpRace) {
+            } else if (term->op == Opcode::YieldHttpRace ||
+                       (fn.uses_event_frame && term->op == Opcode::YieldTimer)) {
                 if (!fn.has_explicit_resume_blocks) return false;
                 range_int<0, kI64ExclusiveEnd> checked_imm;
                 if (!checked_imm.try_set(term->imm.i64_val)) return false;
@@ -198,7 +199,8 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                 for (u32 o = 0; o < inst.operand_count; ++o) set(live, inst.operand(o).id);
             // Poll/resume reuses the call arguments too, even when no later
             // source instruction refers to them.
-            if (is_http_call(inst) || is_http_race(inst)) {
+            if (is_http_call(inst) || is_http_race(inst) ||
+                (fn.uses_event_frame && inst.op == Opcode::YieldTimer)) {
                 for (range_int<0, kCallLivenessMaxValueCount + 1> value;
                      value < candidate_count.value();) {
                     const auto slot = value.min(range_constant<kCallLivenessMaxValueCount - 1>());

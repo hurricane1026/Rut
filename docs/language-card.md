@@ -2419,7 +2419,7 @@ route GET "/id" {
 
 Linux makes one nonblocking `getrandom` call; macOS uses `getentropy`. Failures, including short reads, return nil without fallback or retry. Each call is fresh; reusing a bound local preserves its value. Results use the existing request-owned JSON arena and share its 256 KiB used-byte budget (40 bytes per UUID after alignment). Views remain valid until request retirement/reset, and HTTP/2 local responses copy their body into stream-owned storage before that reset.
 
-The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. A route with a single terminal two-arm HTTP `wait any` may generate an ID before the race and reuse it in either arm. Other explicit waits still exclude UUID calls. Timers and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
+The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. Generate the ID before the first wait. It keeps its value across up to four ordinary event waits or a terminal two-arm HTTP race. Dynamic timer handles use a separate scalar-only wait profile. Timer callbacks and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
 
 ## Math library (implemented)
 
@@ -2548,6 +2548,22 @@ struct User {
     role: str
 }
 ```
+
+## Request values across event waits
+
+[wait-request-id.rut](../examples/wait-request-id.rut) generates an ID and
+computes its SHA-256 digest before two timer waits. A route can also retain
+these values across I/O waits and `wait any` on downstream receive versus a
+timer. The initializers run once when reached. Optional results keep their
+original success or failure. Bind a new UUID only before the first wait.
+
+Routes with UUID, digest or HMAC local initializers and ordinary event waits
+store live values and an immutable request snapshot in the shared 256 KiB
+request arena. The frame and snapshot are each limited to 8192 bytes.
+Insufficient frame or snapshot storage returns 503 before the first wait.
+Routes without these initializers keep their existing storage rules.
+The four-wait limit, dynamic timer handle restrictions and prohibition on
+dynamic response bodies across waits still apply.
 
 ## Builtin test workload responses
 
@@ -3191,9 +3207,9 @@ independent. No new dependency or language keyword is added.
 
 Calls may appear in ordinary request helpers, nested expressions after optional
 unwrapping, and route local bindings. User functions/bindings shadow builtin
-names. A terminal two-arm HTTP `wait any` preserves digest and HMAC results
-across suspension. Hashing in `const`, timer callbacks and routes with other
-explicit waits fails at compilation. SHA-3, SHA-512/224, SHA-512/256 and arbitrary digest
+names. Ordinary event waits and a terminal two-arm HTTP `wait any` preserve
+precomputed digest and HMAC results across suspension. Hashing in `const`
+and timer callbacks fails at compilation. SHA-3, SHA-512/224, SHA-512/256 and arbitrary digest
 selection are not part of this implemented set. MD5/SHA-1 remain compatibility
 algorithms; authentication modules select their permitted algorithms explicitly.
 See [hashing.rut](../examples/hashing.rut).

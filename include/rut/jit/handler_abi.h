@@ -172,7 +172,7 @@ struct alignas(alignof(u64)) HandlerCtx {
         static_assert(sizeof(T) <= 8, "Slot values must be <= 8 bytes");
         T val{};
         const u8* src = slots() + range_int{idx}.scaled_by<8>().index();
-        __builtin_memcpy(&val, src, sizeof(T));
+        __builtin_memcpy(static_cast<void*>(&val), src, sizeof(T));
         return val;
     }
 
@@ -182,7 +182,7 @@ struct alignas(alignof(u64)) HandlerCtx {
         u8* dst = slots() + range_int{idx}.scaled_by<8>().index();
         u64 zero = 0;
         __builtin_memcpy(dst, &zero, 8);
-        __builtin_memcpy(dst, &val, sizeof(T));
+        __builtin_memcpy(dst, static_cast<const void*>(&val), sizeof(T));
     }
 };
 

@@ -5789,6 +5789,19 @@ Concrete boundary and C++ mutation tests bridge the contract to the runtime;
 see [scheduler verification](docs/user-code-formal-verification.md#runtime-continuation-scheduling)
 for bounds and the remaining implementation-refinement gap.
 
+For event waits with UUID, digest or HMAC local initializers, lowering binds
+locals in source order. Liveness follows each yield to its explicit resume
+block. Generated code saves only values needed after suspension and retains
+an immutable request snapshot so views survive receive-buffer reuse. The
+frame and snapshot each have an 8192-byte limit within the shared 256 KiB
+request arena. The first eight handler slots still hold four event results.
+Slot 8 holds the frame pointer. Verification excludes scalar spills and
+event-result access to the private slot in this profile. The event loop
+continues to dispatch via `HandlerCtx::state`. Each yield records the next
+state in the frame, and a matching resume consumes it. Missing storage or a
+mismatched continuation returns 503. Plain waits and dynamic timer handles
+retain their existing storage model.
+
 For dynamic-length fan-out, use `for` + `submit`:
 ```swift
 for host in healthCheckHosts {
@@ -6247,9 +6260,9 @@ uuid()                        // implemented: str? — RFC 9562 UUID v4
 // The builtin must directly initialize a top-level route let. Bind that optional
 // local with guard let/if let before use; generation inside a guard-let/if-let
 // expression or helper is rejected to avoid re-materializing fresh values.
-// A top-level let before a terminal two-arm HTTP wait any retains the same
-// ID in either arm. Other explicit waits, timer callbacks and chain-after
-// random effects remain unsupported. A direct route can set or append an unwrapped ID
+// A top-level let before the first wait retains the ID through ordinary
+// event waits or either arm of a two-arm HTTP race. Timer callbacks and
+// chain-after random effects remain unsupported. A direct route can send the ID
 // to an upstream request header.
 
 // --- Encoding / Decoding ---
@@ -11532,9 +11545,9 @@ helper copies each output into the request arena with a shared 256 KiB budget,
 so multiple results stay independent. Missing storage or exceeding limits
 returns nil rather than exposing stack or thread-local views.
 
-HTTP races preserve request-owned hashes across suspension. Hashing in
-constants, ordinary event waits and timer callbacks remains unsupported,
-as do additional SHA families. Existing SHA-256 HMAC verification and JWT identity
+Event waits and HTTP races preserve request-owned hashes across suspension.
+Hashing in constants and timer callbacks remains unsupported, as do
+additional SHA families. Existing SHA-256 HMAC verification and JWT identity
 policies do not acquire an algorithm downgrade fallback when weak compatibility
 digests are made available as general-purpose functions.
 

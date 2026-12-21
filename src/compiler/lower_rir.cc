@@ -7375,11 +7375,22 @@ template <typename Predicate>
             }
         }
         bool checked_locals = false;
-        for (i64 j = 0; j < range_int{mir.functions[i].locals.len}.value(); ++j)
-            checked_locals |= mir_has_checked_arithmetic(mir.functions[i].locals[j].init);
+        const bool kEventWait =
+            mir.functions[i].waits.len != 0 && mir.functions[i].waits[0].kind == WaitKind::Event;
+        // Only event waits with request-owned initializers need an SSA frame.
+        // HTTP races already use the callout frame and its own dispatch.
+        for (const auto kSlot : error_local_slots) {
+            const auto& init = mir.functions[i].locals.data[kSlot.index()].init;
+            checked_locals |= mir_has_checked_arithmetic(init);
+            if (kEventWait && !fn.value()->uses_event_frame) {
+                fn.value()->uses_event_frame = mir_has_operation(init, [](const MirValue& node) {
+                    return node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest;
+                });
+            }
+        }
+        const bool kEventFrame = fn.value()->uses_event_frame;
         const bool checked_wait_locals = checked_locals && mir.functions[i].waits.len != 0;
-        const bool lexical_checks =
-            checked_locals && (mir.functions[i].waits.len == 0 || checked_wait_locals);
+        const bool lexical_checks = checked_locals || kEventFrame;
         const bool has_error_prelude = error_local_count != 0 && !lexical_checks;
         bool has_action_managed_local = false;
         bool action_managed_local_ref[MirFunction::kMaxLocals]{};
@@ -7418,8 +7429,13 @@ template <typename Predicate>
                                   mir.functions[i].span,
                                   lit_str("timer operations require explicit error recovery "
                                           "outside WebSocket callbacks"));
-        const bool persistent_frame_locals =
-            (timer_locals || checked_wait_locals) && mir.functions[i].waits.len != 0;
+        if (kEventFrame && timer_locals)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  mir.functions[i].span,
+                                  lit_str("dynamic timer handles require scalar wait locals"));
+        const bool persistent_frame_locals = !kEventFrame &&
+                                             (timer_locals || checked_wait_locals) &&
+                                             mir.functions[i].waits.len != 0;
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
         i64 frame_slots[MirFunction::kMaxLocals]{};
         i64 frame_overflow_slots[MirFunction::kMaxLocals]{};

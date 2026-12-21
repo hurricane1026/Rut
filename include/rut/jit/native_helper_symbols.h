@@ -118,6 +118,7 @@
     X(rut_helper_signed_request_valid)                \
     X(rut_helper_forward_auth_header)                 \
     X(rut_helper_http_call_frame)                     \
+    X(rut_helper_event_wait_frame)                    \
     X(rut_helper_net_call)                            \
     X(rut_helper_net_error)                           \
     X(rut_helper_http_call)                           \
