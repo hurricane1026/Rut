@@ -277,8 +277,6 @@ constexpr Str kTimeWaitDetail = lit_str(
     "time.nowMicros() and time.nowUnix() in routes containing wait are not supported yet — "
     "locals re-materialize on resume, so a pre-wait timestamp would be "
     "sampled after the wait");
-constexpr Str kUuidWaitDetail =
-    lit_str("uuid() requires a route without waits or a single HTTP wait any race");
 constexpr Str kHeaderAllWaitDetail = lit_str("req.getAll() requires a route without explicit wait");
 constexpr Str kQueryAllWaitDetail =
     lit_str("req.queryAll() requires a route without explicit wait");
@@ -18006,8 +18004,6 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   lit_str("uuid() expects no arguments; use it directly"));
-        // Only the completed wait list distinguishes HTTP races from ordinary waits.
-        // Check that distinction in the route-wide validation below.
         if (!route->uuid_init_ok)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
@@ -33446,24 +33442,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         // way any other non-let non-wait does, but are called out
         // separately because they're common pre-terminal filters.
         //
-        // Mechanism (slice 1, pure-expression surface): codegen routes
-        // states 0..N-1 to dead-end yield blocks that emit the packed
-        // Yield; state N (terminal) runs the original entry block,
-        // which re-materializes every local fresh via
-        // materialize_local_init. For pure initializers that's
-        // idempotent, so pre-wait locals reach the post-wait terminal
-        // with the right value. The HandlerCtx slot helpers
-        // (load_slot/store_slot in include/rut/jit/handler_abi.h) are
-        // NOT used today — they stay parked until impure initializers
-        // (I/O expressions) arrive and re-materialization becomes
-        // incorrect.
-        //
-        // `let` after the first `wait` is rejected: it would still
-        // execute in the terminal block (so pure inits would work in
-        // principle), but the source order would misrepresent when
-        // the initializer actually runs, and the mechanism extends
-        // awkwardly once impure inits land. Deferring until the
-        // state-machine has real per-state code gen.
+        // Ordinary waits with request-owned UUID or digest locals use a
+        // continuation frame. Dynamic timer operations have their own scalar
+        // slot profile. Keep the existing placement rules for post-wait lets.
         //
         // wait(0) is rejected: it has no meaning for a sleep primitive
         // and would stall 1s under the wheel fallback.
@@ -34965,16 +34946,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         // are assigned route-wide ref indices and appended to route.locals
         // by analyze_match_arm_body(); guard fail-body locals are separate.
         if (route.waits.len > 0) {
-            // HTTP races save live values in the request-owned callout frame.
-            // Ordinary event waits can re-evaluate non-scalar local initializers.
-            const bool kHttpRace =
-                route.waits.len == 1 && route.waits[0].kind == WaitKind::HttpRace;
-            auto blocked_kind = [kHttpRace](const HirExpr& e) -> Str {
-                if (!kHttpRace && e.kind == HirExprKind::HashDigest)
-                    return lit_str(
-                        "hash results require a route without waits or a single "
-                        "HTTP wait any race");
-                if (!kHttpRace && e.kind == HirExprKind::Uuid) return kUuidWaitDetail;
+            auto blocked_kind = [](const HirExpr& e) -> Str {
                 if (e.kind == HirExprKind::RandomBytes)
                     return lit_str(
                         "randomBytes() in routes containing wait is not supported yet; locals "

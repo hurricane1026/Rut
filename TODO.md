@@ -234,8 +234,12 @@ without presenting lossy or per-shard state as exact shared state.
 
 - [x] Kong plan #1379 S2.1c preserves a precomputed request ID, digest or HMAC
   across a two-arm HTTP race, including a timer winner. See
-  [http-race-id.rut](examples/http-race-id.rut). Ordinary event waits still
-  need a way to retain these values without replaying initializers.
+  [http-race-id.rut](examples/http-race-id.rut).
+
+- [x] Kong plan #1379 S2.1d preserves UUID, digest and HMAC locals and
+  earlier event results across up to four ordinary event waits. See
+  [wait-request-id.rut](examples/wait-request-id.rut). Dynamic timer handles
+  still use scalar slots.
 
 - [x] Handler bodies reject `respond` with a `return` fix-it, while middleware
   functions reject status-`return` with a `respond` fix-it; valid helper

@@ -48023,13 +48023,12 @@ route GET "/" {
     }
 }
 
-TEST(frontend, uuid_rejects_arguments_waits_and_unsafely_rematerialized_positions) {
+TEST(frontend, uuid_rejects_arguments_post_wait_calls_and_unsafe_positions) {
     const char* invalid[] = {
         "route GET \"/\" { let id = uuid(1) return 200 }",
         "route GET \"/\" { guard let id = uuid() else { return 503 } return 200 }",
         "route GET \"/\" { if let id = uuid() { return 200 } else { return 503 } }",
         "route GET \"/\" { let id = uuid().or(\"\") return 200 }",
-        "route GET \"/\" { let id = uuid() wait(1ms) return 200 }",
         "func makeId() => uuid()\nroute GET \"/\" { let id = makeId() wait(1ms) return 200 }",
         "route GET \"/\" { wait(1ms) let id = uuid() return 200 }",
         "timer tick, every: 1s { let id = uuid() }",
@@ -48901,7 +48900,6 @@ TEST(frontend, hash_builtins_reject_wrong_types_arity_and_unwrapped_optional_inp
         R"rut(route GET "/" { let x = hmacMd5(1, "data") return 200 })rut",
         R"rut(route GET "/" { let x = hmacSha1("key", "data", "extra") return 200 })rut",
         R"rut(route GET "/" { let x = sha256(sha256("data")) return 200 })rut",
-        R"rut(route GET "/" { let x = sha256("data") wait(1s) return 200 })rut",
         R"rut(timer tick, every: 1s { let x = sha256("data") })rut",
     };
     for (const char* source : invalid) {
@@ -50424,22 +50422,23 @@ TEST(frontend, forward_auth_prefix_is_verified_and_rejects_replay_effects) {
     }
 }
 
-TEST(frontend, http_race_owned_values_do_not_relax_other_wait_restrictions) {
+TEST(frontend, owned_values_do_not_relax_other_wait_restrictions) {
     const struct {
         const char* source;
         Str reason;
     } invalid[] = {
         {R"rut(route GET "/" {
+            let pending = randomBytes(16)
+            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
+        })rut",
+         lit("randomBytes() in routes containing wait")},
+        {R"rut(route GET "/" {
             let pending = uuid()
-            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
+            let t = time.nowMicros()
+            wait(1ms)
+            return 204
         })rut",
-         lit("uuid() requires a route without waits")},
-        {R"rut(func digest(_ data: str) => sha256(data)
-        route GET "/" {
-            let signature = digest(req.path)
-            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
-        })rut",
-         lit("hash results require a route without waits")},
+         lit("time.nowMicros()")},
         {R"rut(route POST "/" {
             let entropy = randomBytes(16)
             guard let request = json.parse(req.body) else { return 400 }

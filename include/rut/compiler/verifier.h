@@ -1449,6 +1449,9 @@ inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId
 
 [[nodiscard]] inline bool valid_persistent_scalar_slots(const Function& fn) {
     if (fn.block_count > 0 && fn.blocks == nullptr) return false;
+    if (fn.uses_event_frame && (!fn.has_explicit_resume_blocks || fn.yield_count == 0 ||
+                                fn.yield_count > kMaxRouteWaits || fn.is_timer))
+        return false;
     // 0 = unused, 1 = 1-slot non-Int, 2 = 1-slot compact Int,
     // 3 = 2-slot Int head, 4 = 2-slot Int tail.
     u8 slot_state[kMaxJitHandlerSlots]{};
@@ -1460,6 +1463,14 @@ inline bool verify_phi_dominates(const Function& fn, BlockId definition, BlockId
             const Instruction& inst = blk.insts[ii.index()];
             const bool load = inst.op == Opcode::CtxLoadSlotScalar;
             const bool store = inst.op == Opcode::CtxStoreSlotScalar;
+            if (fn.uses_event_frame) {
+                // No RIR instruction may alias the private frame pointer.
+                if (load || store || inst.op == Opcode::YieldHttpRace) return false;
+                if ((inst.op == Opcode::CtxLoadSlotI32 || inst.op == Opcode::CtxStoreSlotI32) &&
+                    (inst.imm.i32_val < 0 ||
+                     inst.imm.i32_val >= range_constant<kPersistentLocalSlotBase>().value()))
+                    return false;
+            }
             if (load || store) {
                 if (!valid_persistent_scalar(fn, inst)) return false;
                 const ValueId value = store ? inst.operands[0] : inst.result;

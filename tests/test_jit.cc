@@ -24041,6 +24041,122 @@ route GET "/x" {
     rir.destroy();
 }
 
+TEST(jit, event_frame_retains_owned_values_and_wait_results_across_four_yields) {
+    const auto source = R"rut(
+route GET "/wait-id" {
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    let signature = hmacSha256("fixture", id)
+    let path = req.path
+    let size = path.len + 1
+    guard !size.overflow else { return 413 }
+    let ev = wait(downstream.recv())
+    wait(1ms)
+    wait(1ms)
+    wait(1ms)
+    guard ev.result == 7 else { return 409 }
+    guard size.value == 9 else { return 411 }
+    guard path == "/wait-id" else { return 412 }
+    guard id.len == 36 else { return 414 }
+    guard signature.or("").len == 64 else { return 415 }
+    return 204
+}
+route GET "/plain" { wait(1ms) return 204 }
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto& fn = rir.module.functions[0];
+    REQUIRE(fn.uses_event_frame);
+    CHECK(!rir.module.functions[1].uses_event_frame);
+
+    // A malformed event-result write must not be able to replace the frame pointer.
+    auto& first = fn.blocks[fn.resume_blocks[1]];
+    REQUIRE(first.inst_count >= 2);
+    auto& store = first.insts[1];
+    REQUIRE(store.op == Opcode::CtxStoreSlotI32);
+    const auto kSlot = store.imm.i32_val;
+    store.imm.i32_val = kPersistentLocalSlotBase;
+    CHECK(!rir::verify_module(rir.module).ok);
+    CHECK(!codegen(rir.module).ok);
+    store.imm.i32_val = kSlot;
+
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        conn->reset();
+        conn->json_arena.backend.pool = &pool;
+        auto* ctx = conn->reset_jit_ctx();
+        char request[] = "GET /wait-id HTTP/1.1\r\nHost: example\r\n\r\n";
+        auto invoke = [&]() {
+            return HandlerResult::unpack(handler(conn.get(),
+                                                 ctx,
+                                                 reinterpret_cast<const u8*>(request),
+                                                 sizeof(request) - 1,
+                                                 nullptr));
+        };
+        // Both limits are enforced before reserving arena space.
+        u8 oversized[8193]{};
+        CHECK(!rut_helper_event_wait_frame(
+            conn.get(), ctx, sizeof(HttpCallFrameHeader), oversized, sizeof(oversized)));
+        CHECK(!rut_helper_event_wait_frame(
+            conn.get(), ctx, 8193, reinterpret_cast<const u8*>(request), sizeof(request) - 1));
+        ctx->slot_count = kPersistentLocalSlotBase;
+        CHECK_EQ(invoke().status_code, 503u);
+        ctx = conn->reset_jit_ctx();
+        ctx->state = 1;
+        CHECK_EQ(invoke().status_code, 503u);
+        CHECK_EQ(conn->json_arena.space_used(), 0u);
+
+        ctx = conn->reset_jit_ctx();
+        auto result = invoke();
+        REQUIRE(result.action == HandlerAction::Yield);
+        CHECK(result.yield_kind == YieldKind::Recv);
+        const auto kUsed = conn->json_arena.space_used();
+        REQUIRE(kUsed > sizeof(HttpCallFrameHeader));
+        ctx->state = 2;
+        CHECK_EQ(invoke().status_code, 503u);
+        // The receive buffer may change after suspension. Reusing the original
+        // string view or replaying either initializer would be observable.
+        request[5] = 'X';
+        for (const u16 state : {1, 2, 3, 4}) {
+            REQUIRE(result.action == HandlerAction::Yield);
+            REQUIRE_EQ(result.next_state, state);
+            ctx->state = state;
+            ctx->resume_event_kind = std::to_underlying(result.yield_kind);
+            ctx->resume_event_result = state == 1 ? 7 : 0;
+            result = invoke();
+            CHECK_EQ(conn->json_arena.space_used(), kUsed);
+        }
+        CHECK(result.action == HandlerAction::ReturnStatus);
+        CHECK_EQ(result.status_code, 204u);
+        CHECK_EQ(ctx->load_slot<decltype(HandlerCtx::resume_event_result)>(1), 7);
+        CHECK_EQ(invoke().status_code, 503u);
+        conn->json_arena.destroy();
+        pool.destroy();
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
 TEST(jit, frontend_route_wait_result_fields_drive_control_flow) {
     const auto src = R"rut(
 route GET "/x" {
