@@ -4879,8 +4879,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         if (!Effects::try_make(function.response_commit_effects.len, &effects))
             return frontend_error(FrontendError::TooManyItems, term.span);
         for (const auto slot : effects) {
-            const auto index = slot.at(function.response_commit_effects.data);
-            if (index < 0 || index >= function.values.len)
+            const i64 index = function.response_commit_effects[slot.index()];
+            if (index < 0 || index >= range_int{function.values.len}.value())
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
             const auto& effect = function.values[index];
             if (effect.kind != MirValueKind::RespSetHeader &&
