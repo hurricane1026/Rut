@@ -2419,7 +2419,7 @@ route GET "/id" {
 
 Linux makes one nonblocking `getrandom` call; macOS uses `getentropy`. Failures, including short reads, return nil without fallback or retry. Each call is fresh; reusing a bound local preserves its value. Results use the existing request-owned JSON arena and share its 256 KiB used-byte budget (40 bytes per UUID after alignment). Views remain valid until request retirement/reset, and HTTP/2 local responses copy their body into stream-owned storage before that reset.
 
-The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. `wait` routes reject UUID calls. Timers and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
+The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. A route with a single terminal two-arm HTTP `wait any` may generate an ID before the race and reuse it in either arm. Other explicit waits still exclude UUID calls. Timers and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
 
 ## Math library (implemented)
 
@@ -3191,8 +3191,9 @@ independent. No new dependency or language keyword is added.
 
 Calls may appear in ordinary request helpers, nested expressions after optional
 unwrapping, and route local bindings. User functions/bindings shadow builtin
-names. Hashing in `const`, timers and routes with `wait` is not implemented;
-these fail at compilation. SHA-3, SHA-512/224, SHA-512/256 and arbitrary digest
+names. A terminal two-arm HTTP `wait any` preserves digest and HMAC results
+across suspension. Hashing in `const`, timer callbacks and routes with other
+explicit waits fails at compilation. SHA-3, SHA-512/224, SHA-512/256 and arbitrary digest
 selection are not part of this implemented set. MD5/SHA-1 remain compatibility
 algorithms; authentication modules select their permitted algorithms explicitly.
 See [hashing.rut](../examples/hashing.rut).
@@ -4122,14 +4123,19 @@ route POST "/race" {
     wait any {
         reply = httpCall(env("PRIMARY"), request, 500) => {
             guard let doc = reply else { return 502 }
-            guard let body = json(doc) else { return 502 }
-            return response(200, body: body)
+            guard let value = json.get(doc, "/status") else { return 502 }
+            if json.int(value).or(0) == 200 { return 204 } else { return 502 }
         }
         timer(250) => { return 504 }
     }
 }
 ```
 
+- **Values across suspension.** A direct top-level `let pending = uuid()`
+  before the race runs once. Both arms can use the same unwrapped ID and any
+  precomputed digest or HMAC. This includes a winning `timer(ms)` arm.
+  [http-race-id.rut](../examples/http-race-id.rut) sends an ID and its SHA-256
+  digest to two HTTPS echo endpoints and checks the first reply.
 - **Shared per-request HTTP budget (16 max):** every request permits at most 16
   semantic dynamic HTTP invocations, including immediate `invalidRequest`,
   `capacity` and `transport` outcomes. Sequential calls and HTTP/`timer` races
@@ -4143,7 +4149,9 @@ route POST "/race" {
   specialized password/forward-auth prefix, outside helpers and timer/WebSocket
   callbacks. Each arm body admits bounded `let`, `guard`, `if`, `if let`, and
   nested `match` (decision depth <= 4, <= 16 leaf arms per subtree, <= 8 route
-  decisions) ending in terminal `return`, `forward`, or `redirect`.
+  decisions) ending in terminal `return`, `forward`, or `redirect`. Dynamic
+  response bodies require a direct route terminator and cannot be returned
+  from a race arm.
 - **Source-order selection & loser cancellation:** polls check arms in source
   order, so arm 0 wins same-poll ties. Two-HTTP races reserve 2 of the 8
   per-shard slots atomically and validate both requests before publishing either

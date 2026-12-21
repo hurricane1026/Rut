@@ -2,6 +2,7 @@
 """Real TLS HTTP race callouts: 2-HTTP race, HTTP+timer race, errors, H2, and cancellation."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import http.client
 import http.server
 import json
@@ -13,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 
 
 def main():
@@ -23,6 +25,7 @@ def main():
     args = parser.parse_args()
 
     received = []
+    both_echoes = threading.Barrier(2, timeout=3)
     lock = threading.Lock()
     entered_a, release_a = threading.Event(), threading.Event()
     entered_b, release_b = threading.Event(), threading.Event()
@@ -47,8 +50,13 @@ def main():
                     release_b.wait(3)
                 else:
                     time.sleep(0.015)
-            try:
+            if self.path in ('/echo0', '/echo1'):
+                # Force a suspension and observe both requests before either can win.
+                both_echoes.wait()
+                output = body
+            else:
                 output = f'{self.path}:{body.decode("utf-8", "replace")}'.encode()
+            try:
                 self.send_response(200)
                 self.send_header('Content-Length', str(len(output)))
                 self.send_header('Connection', 'close')
@@ -151,19 +159,28 @@ route POST "/race-transport" {
 }
 route POST "/race-http-timer" {
     let tag = req.header("X-Tag").or("none")
-    guard let request = json.parse(req.body) else { return 400 }
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    let signature = hmacSha256("fixture", id)
+    let size = req.body.len + 1
+    guard !size.overflow else { return 413 }
+    guard let original = json.parse(req.body) else { return 400 }
+    guard let payload = json.value(id + ":" + tag) else { return 503 }
+    guard let request = json.set(original, "/body", payload) else { return 503 }
     wait any {
         a = httpCall(env("RACE_ARM0"), request, 500) => {
             guard let reply = a else { return 502 }
             guard let bval = json.get(reply, "/body") else { return 503 }
             guard let body = json.string(bval) else { return 503 }
-            if body == "/arm0:" + tag {
+            if body == "/arm0:" + id + ":" + tag {
                 return 200
             } else {
                 return 418
             }
         }
         timer(90) => {
+            guard let digest = signature else { return 503 }
+            guard digest == hmacSha256("fixture", id).or("") else { return 500 }
             if tag == "ht2" {
                 return 504
             } else {
@@ -199,7 +216,8 @@ route POST "/race-timer-http" {
 
     with tempfile.TemporaryDirectory(prefix='rut_http_race_') as tmp:
         script = Path(tmp) / 'race.rut'
-        script.write_text(source, encoding='utf-8')
+        example = Path(__file__).resolve().parents[1] / 'examples/http-race-id.rut'
+        script.write_text(source + example.read_text(encoding='utf-8'), encoding='utf-8')
         log = Path(tmp) / 'rut.log'
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         probe.bind(('127.0.0.1', 0))
@@ -209,6 +227,8 @@ route POST "/race-timer-http" {
         env['RACE_ARM0'] = json.dumps(policy0)
         env['RACE_ARM1'] = json.dumps(policy1)
         env['RACE_BAD'] = json.dumps(bad_policy)
+        env['ECHO_ARM0'] = json.dumps(dict(policy0, path='/echo0'))
+        env['ECHO_ARM1'] = json.dumps(dict(policy0, path='/echo1'))
         cmd = [args.server, '--port', str(port), '--shards', '1',
                '--backend', args.backend, str(script)]
         with open(log, 'wb') as log_file:
@@ -246,6 +266,22 @@ route POST "/race-timer-http" {
                     data = resp.read()
                     conn.close()
                     return resp.status, data
+
+                # The example sends identical bytes to both replicas and checks
+                # the original values after resuming. Verify each request independently.
+                for _ in range(2):
+                    with lock:
+                        start = len(received)
+                    status, _ = req('/race-id')
+                    assert status == 204, status
+                    with lock:
+                        pair = received[start:]
+                    assert len(pair) == 2, pair
+                    assert {row[0] for row in pair} == {'/echo0', '/echo1'}, pair
+                    assert pair[0][2] == pair[1][2], pair
+                    request_id, digest = pair[0][2].split(b':')
+                    assert uuid.UUID(request_id.decode('ascii')).version == 4
+                    assert digest == hashlib.sha256(request_id).hexdigest().encode('ascii')
 
                 # 1. 2-HTTP race: arm0 wins (arm1 slow), then arm1 wins (arm0 slow)
                 entered_b.clear(); release_b.clear()
@@ -387,6 +423,11 @@ route POST "/race-timer-http" {
                     # HPACK :status 201 (indexed name 8 + Huffman "201" = 0x48 0x82 0x10 0x03)
                     assert b'201' in hdr5 or hdr5.startswith(b'\x48\x82\x10\x03'), hdr5
                     release_a.set()
+
+                    # Reuse the connection for a request with live ID and digest values.
+                    h2_send(h2s, 7, '/race-id')
+                    hdr7 = h2_wait_end(h2s, 7)
+                    assert hdr7.startswith(b'\x89') or b'204' in hdr7, hdr7
 
                 print(f'PASS: {args.backend} HTTP race (2-HTTP, HTTP+timer, timeout, transport, cancel, H2)')
             finally:

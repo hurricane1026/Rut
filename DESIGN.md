@@ -6247,9 +6247,9 @@ uuid()                        // implemented: str? — RFC 9562 UUID v4
 // The builtin must directly initialize a top-level route let. Bind that optional
 // local with guard let/if let before use; generation inside a guard-let/if-let
 // expression or helper is rejected to avoid re-materializing fresh values.
-// Wait routes, timer bodies, and response-time
-// chain-after random effects are rejected until their lifetime/evaluation model
-// can preserve freshness. A direct route can set or append an unwrapped ID
+// A top-level let before a terminal two-arm HTTP wait any retains the same
+// ID in either arm. Other explicit waits, timer callbacks and chain-after
+// random effects remain unsupported. A direct route can set or append an unwrapped ID
 // to an upstream request header.
 
 // --- Encoding / Decoding ---
@@ -11532,8 +11532,9 @@ helper copies each output into the request arena with a shared 256 KiB budget,
 so multiple results stay independent. Missing storage or exceeding limits
 returns nil rather than exposing stack or thread-local views.
 
-Hash const-evaluation, wait-route rematerialization, timer storage and additional
-SHA families remain pending. Existing SHA-256 HMAC verification and JWT identity
+HTTP races preserve request-owned hashes across suspension. Hashing in
+constants, ordinary event waits and timer callbacks remains unsupported,
+as do additional SHA families. Existing SHA-256 HMAC verification and JWT identity
 policies do not acquire an algorithm downgrade fallback when weak compatibility
 digests are made available as general-purpose functions.
 
@@ -12502,6 +12503,12 @@ stack-built request and subsequent synthesized-buffer parking. Bounded runtime
 range loops may make sequential calls with current loop-carried values, and a
 terminal two-arm `wait any` statement may race either two `httpCall` arms or one
 `httpCall` arm against a positive integer literal `timer(ms)` arm (`1..60000`).
+The same callout frame saves live UUID, digest and HMAC results for either
+winner. Even when checked arithmetic introduces persistent scalar locals,
+RIR lowering skips ordinary event-wait initializer replay for HTTP races.
+This keeps the original ID and avoids charging the arena again for the same
+digest on resume.
+
 Admission restricts `wait any` HTTP races to two arms without `where` arm
 guards, forbids bindings on `timer` arms, requires HTTP `timeoutMs` in `1..60000`,
 exposes an optional-Json binding on HTTP arms, caps arm decision trees at
