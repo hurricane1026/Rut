@@ -94,6 +94,8 @@ extern "C" {
                                              rut::i32 start);
 [[nodiscard]] void* rut_helper_http_call_frame(
     void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::i64 length);
+[[nodiscard]] void* rut_helper_event_wait_frame(
+    void* conn, void* ctx, rut::u64 size, const rut::u8* request, rut::i64 length);
 [[nodiscard]] rut::u64 rut_helper_net_call(void* connection,
                                            rut::u32 operation,
                                            rut::u32 handle,

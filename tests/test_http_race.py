@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 
+from auth_h2_fixture import request as h2_request
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -212,12 +214,25 @@ route POST "/race-timer-http" {
         }
     }
 }
+
+func waitDigest(_ data: str) => sha256(data)
+route GET "/wait-any-id" {
+    let signature = waitDigest(req.header("X-Tag").or(""))
+    wait any {
+        downstream.recv() => { return 408 }
+        timer(5) => {
+            if signature.or("") == sha256("fixture").or("") { return 204 } else { return 403 }
+        }
+    }
+}
 '''
 
     with tempfile.TemporaryDirectory(prefix='rut_http_race_') as tmp:
         script = Path(tmp) / 'race.rut'
-        example = Path(__file__).resolve().parents[1] / 'examples/http-race-id.rut'
-        script.write_text(source + example.read_text(encoding='utf-8'), encoding='utf-8')
+        examples = Path(__file__).resolve().parents[1] / 'examples'
+        for name in ('http-race-id.rut', 'wait-request-id.rut'):
+            source += (examples / name).read_text(encoding='utf-8')
+        script.write_text(source, encoding='utf-8')
         log = Path(tmp) / 'rut.log'
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         probe.bind(('127.0.0.1', 0))
@@ -266,6 +281,22 @@ route POST "/race-timer-http" {
                     data = resp.read()
                     conn.close()
                     return resp.status, data
+
+                # The connection is reused, but each request has its own event frame.
+                client = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                try:
+                    for path, tag, expected in [('/wait-id', '', 204),
+                                                ('/wait-any-id', 'other', 403),
+                                                ('/wait-any-id', 'fixture', 204),
+                                                ('/wait-id', '', 204)]:
+                        client.request('GET', path, headers={'X-Tag': tag})
+                        response = client.getresponse()
+                        response.read()
+                        assert response.status == expected, (path, response.status)
+                        assert not response.will_close
+                finally:
+                    client.close()
+                assert h2_request(port, '/wait-id', [])[0] == 204
 
                 # The example sends identical bytes to both replicas and checks
                 # the original values after resuming. Verify each request independently.

@@ -220,6 +220,7 @@ struct Builder {
         fn->state_zero_entry_block = 0;
         fn->resume_terminal_block = 0;
         fn->has_explicit_resume_blocks = false;
+        fn->uses_event_frame = false;
         for (u32 i = 0; i < Function::kMaxResumeBlocks; i++) fn->resume_blocks[i] = 0;
         fn->yield_payload = nullptr;
         fn->yield_kinds = nullptr;

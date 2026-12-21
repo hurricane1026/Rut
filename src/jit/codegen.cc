@@ -189,7 +189,7 @@ struct Ctx {
     // by redirecting disabled writes and missing-slot reads to an internal
     // i64 sink.
     LLVMValueRef ctx_store_sink = nullptr;
-    // Only callout handlers use a request-owned value frame. It preserves SSA
+    // Callouts and event waits with owned results preserve live SSA
     // values and the exact continuation without replaying earlier effects.
     LLVMValueRef call_frame = nullptr;
     LLVMTypeRef call_frame_type = nullptr;
@@ -5807,6 +5807,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             const auto next_state = bounded_remainder<0x10000u>(packed >> 32u).to<u16>();
             u8 yield_kind = bounded_remainder<0x100u>(packed >> 48u).to<u8>();
             if (yield_kind == 0) yield_kind = std::to_underlying(YieldKind::Timer);
+            if (c.cur_fn->uses_event_frame) {
+                auto pc =
+                    LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "event.pc");
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, next_state, 0), pc);
+            }
             // Clear the prime before suspending; the resume re-primes at entry.
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, c.make_result_yield(next_state, yield_kind, payload));
@@ -6112,7 +6117,9 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         ~MapStorage() { arena.destroy(); }
     } maps;
     const bool kHasCalls = rir::function_uses_http_call(fn) || rir::function_uses_http_race(fn);
-    if ((fn.value_cap > 512 || fn.block_cap > 64 || kHasCalls) && !maps.arena.init(4096))
+    if (kHasCalls && fn.uses_event_frame) return false;
+    const bool kNeedsFrame = kHasCalls || fn.uses_event_frame;
+    if ((fn.value_cap > 512 || fn.block_cap > 64 || kNeedsFrame) && !maps.arena.init(4096))
         return false;
     c.value_map =
         fn.value_cap <= 512 ? small_values : maps.arena.alloc_array<LLVMValueRef>(fn.value_cap);
@@ -6191,7 +6198,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     c.call_frame_type = nullptr;
     c.call_dispatch = nullptr;
     c.call_state = {};
-    if (kHasCalls) {
+    LLVMBasicBlockRef frame_failure = nullptr;
+    if (kNeedsFrame) {
         range_int<0, rir::kCallLivenessMaxValueCount + 1> call_values;
         if (!call_values.try_set(fn.value_count)) return false;
         using CallFrameField = core::RemoveRef_t<decltype(c.call_frame_fields[0])>;
@@ -6222,14 +6230,14 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         auto entry = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.entry");
         LLVMMoveBasicBlockBefore(entry, c.block_map[fn.blocks[0].id.id]);
         auto dispatch = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.dispatch");
-        auto failed = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.frame.failed");
+        frame_failure = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "call.frame.failed");
         LLVMPositionBuilderAtEnd(c.builder, entry);
-        c.ctx_store_sink =
-            LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
         LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
         auto type = LLVMFunctionType(c.ptr_ty, params, 5, 0);
-        auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_call_frame");
-        if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_call_frame", type);
+        const char* helper_name =
+            fn.uses_event_frame ? "rut_helper_event_wait_frame" : "rut_helper_http_call_frame";
+        auto helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
+        if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
         LLVMValueRef args[] = {
             c.param_conn,
             c.param_ctx,
@@ -6239,8 +6247,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         c.call_frame = LLVMBuildCall2(c.builder, type, helper, args, 5, "call.frame");
         auto valid = LLVMBuildICmp(
             c.builder, LLVMIntNE, c.call_frame, LLVMConstNull(c.ptr_ty), "call.frame.valid");
-        LLVMBuildCondBr(c.builder, valid, dispatch, failed);
-        LLVMPositionBuilderAtEnd(c.builder, failed);
+        LLVMBuildCondBr(c.builder, valid, dispatch, frame_failure);
+        LLVMPositionBuilderAtEnd(c.builder, frame_failure);
         LLVMBuildRet(c.builder, c.make_result_status(503));
         LLVMPositionBuilderAtEnd(c.builder, dispatch);
         auto request =
@@ -6249,27 +6257,24 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 2, "call.snapshot.len");
         c.param_req_data = LLVMBuildLoad2(c.builder, c.ptr_ty, request, "call.snapshot");
         c.param_req_len = LLVMBuildLoad2(c.builder, c.i32_ty, length, "call.snapshot.size");
-        if (kNeedsParse) c.emit_parse_prime();
-        if (kNeedsTimeUnlatch) c.emit_time_unlatch();
+    } else if (fn.yield_count > 0) {
+        auto dispatch = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "dispatch");
+        LLVMMoveBasicBlockBefore(dispatch, c.block_map[fn.blocks[0].id.id]);
+        LLVMPositionBuilderAtEnd(c.builder, dispatch);
+    } else {
+        LLVMPositionBuilderAtEnd(c.builder, c.block_map[fn.blocks[0].id.id]);
+    }
+    c.ctx_store_sink =
+        LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
+    if (kNeedsParse) c.emit_parse_prime();
+    if (kNeedsTimeUnlatch) c.emit_time_unlatch();
+
+    if (kHasCalls) {
         auto pc = LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "call.pc");
         auto state = LLVMBuildLoad2(c.builder, c.i32_ty, pc, "call.state");
-        c.call_dispatch = LLVMBuildSwitch(c.builder, state, failed, 17);
+        c.call_dispatch = LLVMBuildSwitch(c.builder, state, frame_failure, 17);
         LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, 0, 0), c.block_map[fn.blocks[0].id.id]);
     } else if (fn.yield_count > 0) {
-        LLVMBasicBlockRef dispatch_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, "dispatch");
-        // Move dispatch to be the first block; it will become the function's
-        // entry point automatically because LLVM uses block-append order and
-        // we append it AFTER the other blocks — so move it to the front.
-        LLVMMoveBasicBlockBefore(dispatch_bb, c.block_map[fn.blocks[0].id.id]);
-
-        LLVMPositionBuilderAtEnd(c.builder, dispatch_bb);
-        c.ctx_store_sink =
-            LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
-        // Parse-once: prime the per-thread parse cache before any state runs,
-        // so every req_* helper in this invocation shares one parse. Skipped
-        // for handlers that never read the request (status/forward only).
-        if (kNeedsParse) c.emit_parse_prime();
-        if (kNeedsTimeUnlatch) c.emit_time_unlatch();
         // HandlerCtx layout: state (u16) @ offset 0.
         LLVMValueRef state = LLVMBuildLoad2(c.builder, c.i16_ty, c.param_ctx, "state");
 
@@ -6325,14 +6330,6 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             LLVMBuildRet(c.builder, result);
             LLVMAddCase(sw, LLVMConstInt(c.i16_ty, current_state.to_u64(), 0), yield_bb);
         }
-    } else {
-        LLVMPositionBuilderAtEnd(c.builder, c.block_map[fn.blocks[0].id.id]);
-        c.ctx_store_sink =
-            LLVMBuildAlloca(c.builder, LLVMInt128TypeInContext(c.llvm_ctx), "ctx.slot.store.sink");
-        // Parse-once: prime the per-thread parse cache at handler entry,
-        // unless the handler never reads the request.
-        if (kNeedsParse) c.emit_parse_prime();
-        if (kNeedsTimeUnlatch) c.emit_time_unlatch();
     }
 
     // Block IDs are allocation order, not SSA definition order: inlined
