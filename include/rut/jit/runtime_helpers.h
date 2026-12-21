@@ -196,6 +196,32 @@ void rut_helper_http_decompress(rut::ConnectionBase* conn,
                                 rut::u8* has,
                                 const char** out_ptr,
                                 rut::i64* out_len);
+void rut_helper_aes_gcm_encrypt(void* conn,
+                                void* arena,
+                                const char* key,
+                                rut::i64 key_len,
+                                const char* nonce,
+                                rut::i64 nonce_len,
+                                const char* plaintext,
+                                rut::i64 plaintext_len,
+                                const char* aad,
+                                rut::i64 aad_len,
+                                rut::u8* has,
+                                const char** out_ptr,
+                                rut::i64* out_len);
+void rut_helper_aes_gcm_decrypt(void* conn,
+                                void* arena,
+                                const char* key,
+                                rut::i64 key_len,
+                                const char* nonce,
+                                rut::i64 nonce_len,
+                                const char* ciphertext,
+                                rut::i64 ciphertext_len,
+                                const char* aad,
+                                rut::i64 aad_len,
+                                rut::u8* has,
+                                const char** out_ptr,
+                                rut::i64* out_len);
 
 // ── Request Access ─────────────────────────────────────────────────
 [[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);

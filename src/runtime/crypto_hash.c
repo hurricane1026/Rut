@@ -1,5 +1,6 @@
 #include "crypto_hash_internal.h"
 
+#include <openssl/aead.h>
 #include <openssl/crypto.h>
 #include <openssl/md5.h>
 #include <openssl/sha.h>
@@ -213,4 +214,96 @@ rut_crypto_flag_v1 rut_crypto_hmac_long_key_v1(rut_crypto_digest_id_v1 algorithm
     const rut_crypto_span_v1 part = {data, data_len};
     return rut_crypto_digest_unbounded_internal(
         algorithm, &part, 1, key, key_len, 1, output, capacity, output_len);
+}
+
+static const EVP_AEAD* rut_aes_gcm_aead(rut_crypto_size_v1 key_len) {
+    if (key_len == 16) return EVP_aead_aes_128_gcm();
+    if (key_len == 32) return EVP_aead_aes_256_gcm();
+    return NULL;
+}
+
+rut_crypto_flag_v1 rut_crypto_aes_gcm_seal_v1(const uint8_t* key,
+                                              rut_crypto_size_v1 key_len,
+                                              const uint8_t* nonce,
+                                              rut_crypto_size_v1 nonce_len,
+                                              const uint8_t* plaintext,
+                                              rut_crypto_size_v1 plaintext_len,
+                                              const uint8_t* aad,
+                                              rut_crypto_size_v1 aad_len,
+                                              uint8_t* output,
+                                              rut_crypto_size_v1 output_cap,
+                                              rut_crypto_size_v1* output_len) {
+    if (!output_len) return 0;
+    *output_len = 0;
+    const EVP_AEAD* aead = rut_aes_gcm_aead(key_len);
+    if (!aead || !key || !nonce || nonce_len != 12 || !output) return 0;
+    if (plaintext_len > 65536 || aad_len > 16384) return 0;
+    if ((plaintext_len > 0 && !plaintext) || (aad_len > 0 && !aad)) return 0;
+    if (output_cap < plaintext_len + 16) return 0;
+    EVP_AEAD_CTX ctx;
+    EVP_AEAD_CTX_zero(&ctx);
+    if (!EVP_AEAD_CTX_init(&ctx, aead, key, key_len, 16, NULL)) return 0;
+    size_t written = 0;
+    const int ok = EVP_AEAD_CTX_seal(&ctx,
+                                     output,
+                                     &written,
+                                     output_cap,
+                                     nonce,
+                                     nonce_len,
+                                     plaintext,
+                                     plaintext_len,
+                                     aad,
+                                     aad_len);
+    EVP_AEAD_CTX_cleanup(&ctx);
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
+    if (!ok || written != (size_t)plaintext_len + 16) {
+        OPENSSL_cleanse(output, output_cap);
+        return 0;
+    }
+    *output_len = (rut_crypto_size_v1)written;
+    return 1;
+}
+
+rut_crypto_flag_v1 rut_crypto_aes_gcm_open_v1(const uint8_t* key,
+                                              rut_crypto_size_v1 key_len,
+                                              const uint8_t* nonce,
+                                              rut_crypto_size_v1 nonce_len,
+                                              const uint8_t* ciphertext,
+                                              rut_crypto_size_v1 ciphertext_len,
+                                              const uint8_t* aad,
+                                              rut_crypto_size_v1 aad_len,
+                                              uint8_t* output,
+                                              rut_crypto_size_v1 output_cap,
+                                              rut_crypto_size_v1* output_len) {
+    if (!output_len) return 0;
+    *output_len = 0;
+    const EVP_AEAD* aead = rut_aes_gcm_aead(key_len);
+    if (!aead || !key || !nonce || nonce_len != 12 || !ciphertext) return 0;
+    if (ciphertext_len < 16 || ciphertext_len > 65552 || aad_len > 16384) return 0;
+    if (aad_len > 0 && !aad) return 0;
+    const rut_crypto_size_v1 plain_len = ciphertext_len - 16;
+    if (output_cap < plain_len || (plain_len > 0 && !output)) return 0;
+    EVP_AEAD_CTX ctx;
+    EVP_AEAD_CTX_zero(&ctx);
+    if (!EVP_AEAD_CTX_init(&ctx, aead, key, key_len, 16, NULL)) return 0;
+    size_t written = 0;
+    uint8_t dummy = 0;
+    const int ok = EVP_AEAD_CTX_open(&ctx,
+                                     plain_len > 0 ? output : &dummy,
+                                     &written,
+                                     plain_len > 0 ? output_cap : 0,
+                                     nonce,
+                                     nonce_len,
+                                     ciphertext,
+                                     ciphertext_len,
+                                     aad,
+                                     aad_len);
+    EVP_AEAD_CTX_cleanup(&ctx);
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
+    if (!ok || written != (size_t)plain_len) {
+        if (output && output_cap > 0) OPENSSL_cleanse(output, output_cap);
+        return 0;
+    }
+    *output_len = (rut_crypto_size_v1)written;
+    return 1;
 }

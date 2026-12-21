@@ -1161,6 +1161,147 @@ extern "C" void rut_helper_http_decompress(ConnectionBase* conn,
     *has = 1;
 }
 
+static void rut_helper_aes_gcm_impl(bool encrypt,
+                                    void* conn,
+                                    void* arena,
+                                    const char* key,
+                                    i64 key_len,
+                                    const char* nonce,
+                                    i64 nonce_len,
+                                    const char* input,
+                                    i64 input_len,
+                                    const char* aad,
+                                    i64 aad_len,
+                                    u8* has,
+                                    const char** out_ptr,
+                                    i64* out_len) {
+    *has = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    range_int<16, 33> klen;
+    range_int<0, 65553> ilen;
+    range_int<0, 16385> alen;
+    if ((key_len != 16 && key_len != 32) || !klen.try_set(key_len) || !key || nonce_len != 12 ||
+        !nonce || !ilen.try_set(input_len) || !alen.try_set(aad_len) || (input_len > 0 && !input) ||
+        (aad_len > 0 && !aad))
+        return;
+    const i64 max_in = encrypt ? 65536 : 65552;
+    if (input_len > max_in || (!encrypt && input_len < 16)) return;
+    static thread_local u8 scratch[65552];
+    rut_crypto_size_v1 produced = 0;
+    const rut_crypto_flag_v1 ok =
+        encrypt ? rut_crypto_aes_gcm_seal_v1(reinterpret_cast<const uint8_t*>(key),
+                                             klen.to<rut_crypto_size_v1>(),
+                                             reinterpret_cast<const uint8_t*>(nonce),
+                                             12u,
+                                             reinterpret_cast<const uint8_t*>(input),
+                                             ilen.to<rut_crypto_size_v1>(),
+                                             reinterpret_cast<const uint8_t*>(aad),
+                                             alen.to<rut_crypto_size_v1>(),
+                                             scratch,
+                                             sizeof(scratch),
+                                             &produced)
+                : rut_crypto_aes_gcm_open_v1(reinterpret_cast<const uint8_t*>(key),
+                                             klen.to<rut_crypto_size_v1>(),
+                                             reinterpret_cast<const uint8_t*>(nonce),
+                                             12u,
+                                             reinterpret_cast<const uint8_t*>(input),
+                                             ilen.to<rut_crypto_size_v1>(),
+                                             reinterpret_cast<const uint8_t*>(aad),
+                                             alen.to<rut_crypto_size_v1>(),
+                                             scratch,
+                                             sizeof(scratch),
+                                             &produced);
+    if (!ok) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return;
+    }
+    if (produced == 0) {
+        *out_ptr = "";
+        *out_len = 0;
+        *has = 1;
+        return;
+    }
+    auto* storage = static_cast<SliceArena*>(arena);
+    if (storage == nullptr && conn != nullptr)
+        storage = &static_cast<ConnectionBase*>(conn)->json_arena;
+    range_int<1, 65553> checked_len;
+    if (!checked_len.try_set(produced) || !storage || !storage->backend.pool ||
+        storage->space_used() > (range_constant<262144>() - checked_len).to_u64() ||
+        (storage->current == nullptr && !storage->init(storage->backend.pool))) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return;
+    }
+    auto* result = static_cast<char*>(storage->alloc(checked_len.to_u64()));
+    if (!result) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return;
+    }
+    __builtin_memcpy(result, scratch, checked_len.to_u64());
+    rut_crypto_clear_v1(scratch, checked_len.to<rut_crypto_size_v1>());
+    *out_ptr = result;
+    *out_len = checked_len.value();
+    *has = 1;
+}
+
+extern "C" void rut_helper_aes_gcm_encrypt(void* conn,
+                                           void* arena,
+                                           const char* key,
+                                           i64 key_len,
+                                           const char* nonce,
+                                           i64 nonce_len,
+                                           const char* plaintext,
+                                           i64 plaintext_len,
+                                           const char* aad,
+                                           i64 aad_len,
+                                           u8* has,
+                                           const char** out_ptr,
+                                           i64* out_len) {
+    rut_helper_aes_gcm_impl(true,
+                            conn,
+                            arena,
+                            key,
+                            key_len,
+                            nonce,
+                            nonce_len,
+                            plaintext,
+                            plaintext_len,
+                            aad,
+                            aad_len,
+                            has,
+                            out_ptr,
+                            out_len);
+}
+
+extern "C" void rut_helper_aes_gcm_decrypt(void* conn,
+                                           void* arena,
+                                           const char* key,
+                                           i64 key_len,
+                                           const char* nonce,
+                                           i64 nonce_len,
+                                           const char* ciphertext,
+                                           i64 ciphertext_len,
+                                           const char* aad,
+                                           i64 aad_len,
+                                           u8* has,
+                                           const char** out_ptr,
+                                           i64* out_len) {
+    rut_helper_aes_gcm_impl(false,
+                            conn,
+                            arena,
+                            key,
+                            key_len,
+                            nonce,
+                            nonce_len,
+                            ciphertext,
+                            ciphertext_len,
+                            aad,
+                            aad_len,
+                            has,
+                            out_ptr,
+                            out_len);
+}
+
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,
                                                  const u8* data,
                                                  u32 length,

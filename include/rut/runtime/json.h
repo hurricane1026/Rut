@@ -105,6 +105,8 @@ enum class Op : u8 {
     JwtReissueRs256Async,
     HttpFire,
     Decompress,
+    AesGcmEncrypt,
+    AesGcmDecrypt,
 
 };
 

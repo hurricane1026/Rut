@@ -6219,8 +6219,8 @@ jwtVerifyEs256(token, policy)               // Json? — approved P-256 key + is
 // ⏳ jwtEncode(claims, privateKey: pem, alg: .RS256)
 
 // --- Encryption ---
-aesGcmEncrypt(key, plaintext, nonce)        // [u8] — AES-256-GCM authenticated encryption
-aesGcmDecrypt(key, ciphertext)              // error-capable decrypt + verify tag
+aesGcmEncrypt(key, nonce, plaintext, aad)   // Bytes? — AES-128/256-GCM (16/32B key, 12B nonce, <=64KiB data, <=16KiB AAD; returns ciphertext || 16B tag)
+aesGcmDecrypt(key, nonce, ciphertext, aad)  // Bytes? — AES-128/256-GCM decrypt + 16B tag verification (nil on tamper/truncation/invalid bounds)
 
 // --- Random ---
 randomBytes(n)                // str? — 1..4096 CSPRNG bytes, request-owned
@@ -6645,7 +6645,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 |---|---|
 | Buffered response / body rewrite | Existing `httpCall` binds status/headers/body, streaming response compression is implemented (`#1467`), and bounded `decompress(encoding, data[, maxBytes]) -> Bytes?` is implemented; generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, automatic request/response decompression, and `chain after` on `wait`/`for` routes remain pending (`S2.1`–`S2.3`) |
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`), bounded two-arm `wait any` races (`#1396`), bounded 1–4 handle parallel `submit`/`wait` fanout (`S2.1`), non-blocking sidecar `fire httpCall(...)` with isolated 32-slot worker (`S2.2`), and runtime dynamic-endpoint `tcp`/`udp` (`S2.2`) are implemented in codegen/runtime |
-| Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
+| Remaining scalar / crypto primitives | `aesGcmEncrypt` / `aesGcmDecrypt` (AES-128/256-GCM, `S2.4a`), `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are implemented; RSA-OAEP and JWE remain pending (`S2.4`) |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
 | Exact state & distributed limits | Lossy `Cache<IP, i64>` and fixed `@rateLimit` remain; bounded Redis client/session/replay profiles exist, while strict `Hash`, `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |

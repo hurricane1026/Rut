@@ -4582,6 +4582,69 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 break;
             }
+            if (kJsonOp == json::Op::AesGcmEncrypt || kJsonOp == json::Op::AesGcmDecrypt) {
+                auto key = c.get_value(inst.operand(0));
+                auto nonce = c.get_value(inst.operand(1));
+                auto data = c.get_value(inst.operand(2));
+                auto aad = c.get_value(inst.operand(3));
+                auto has = LLVMBuildAlloca(c.builder, c.i8_ty, "gcm.has");
+                auto out = LLVMBuildAlloca(c.builder, c.ptr_ty, "gcm.out");
+                auto length = LLVMBuildAlloca(c.builder, c.i64_ty, "gcm.len");
+                LLVMTypeRef params[] = {c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty};
+                auto type = LLVMFunctionType(c.void_ty, params, 13, 0);
+                const char* helper_name = kJsonOp == json::Op::AesGcmEncrypt
+                                              ? "rut_helper_aes_gcm_encrypt"
+                                              : "rut_helper_aes_gcm_decrypt";
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
+                LLVMValueRef args[] = {c.param_conn,
+                                       c.param_arena,
+                                       LLVMBuildExtractValue(c.builder, key, 0, "gcm.key.ptr"),
+                                       LLVMBuildExtractValue(c.builder, key, 1, "gcm.key.len"),
+                                       LLVMBuildExtractValue(c.builder, nonce, 0, "gcm.nonce.ptr"),
+                                       LLVMBuildExtractValue(c.builder, nonce, 1, "gcm.nonce.len"),
+                                       LLVMBuildExtractValue(c.builder, data, 0, "gcm.data.ptr"),
+                                       LLVMBuildExtractValue(c.builder, data, 1, "gcm.data.len"),
+                                       LLVMBuildExtractValue(c.builder, aad, 0, "gcm.aad.ptr"),
+                                       LLVMBuildExtractValue(c.builder, aad, 1, "gcm.aad.len"),
+                                       has,
+                                       out,
+                                       length};
+                LLVMBuildCall2(c.builder, type, helper, args, 13, "");
+                auto result = LLVMGetUndef(c.opt_str_ty);
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i8_ty, has, "gcm.has.val"),
+                                         0,
+                                         "gcm.result");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.ptr_ty, out, "gcm.out.val"),
+                                         1,
+                                         "gcm.result");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i64_ty, length, "gcm.len.val"),
+                                         2,
+                                         "gcm.result");
+                c.set_value(inst.result, result);
+                break;
+            }
             if (kJsonOp == json::Op::Decompress) {
                 auto enc = c.get_value(inst.operand(0));
                 auto data = c.get_value(inst.operand(1));
@@ -6920,6 +6983,27 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                             const auto expected =
                                 oi == kStringCount ? rir::TypeKind::I32 : rir::TypeKind::Str;
                             if (type == nullptr || type->kind != expected ||
+                                type->inner != nullptr || type->struct_def != nullptr)
+                                return {nullptr, nullptr, false};
+                        }
+                    }
+                    if (kJsonOp == json::Op::AesGcmEncrypt || kJsonOp == json::Op::AesGcmDecrypt) {
+                        if (inst.operand_count != 4 || inst.extra_operands == nullptr ||
+                            inst.result == rir::kNoValue || inst.result.id >= fn.value_count ||
+                            fn.values == nullptr)
+                            return {nullptr, nullptr, false};
+                        const rir::Type* result = fn.values[inst.result.id].type;
+                        if (result == nullptr || result->kind != rir::TypeKind::Optional ||
+                            result->inner == nullptr || result->inner->kind != rir::TypeKind::Str ||
+                            result->inner->inner != nullptr || result->struct_def != nullptr ||
+                            result->inner->struct_def != nullptr)
+                            return {nullptr, nullptr, false};
+                        for (u32 oi = 0; oi < 4; ++oi) {
+                            const rir::ValueId kId = inst.operand(oi);
+                            if (kId == rir::kNoValue || kId.id >= fn.value_count)
+                                return {nullptr, nullptr, false};
+                            const rir::Type* type = fn.values[kId.id].type;
+                            if (type == nullptr || type->kind != rir::TypeKind::Str ||
                                 type->inner != nullptr || type->struct_def != nullptr)
                                 return {nullptr, nullptr, false};
                         }

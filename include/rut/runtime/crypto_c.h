@@ -203,6 +203,33 @@ RUT_CRYPTO_NODISCARD rut_crypto_rsa_verifier_v1* rut_crypto_rsa_verifier_set_sel
     const uint8_t** canonical_id,
     rut_crypto_size_v1* canonical_id_len);
 
+/* Bounded AES-128-GCM / AES-256-GCM AEAD (RFC 5116 / NIST SP 800-38D).
+ * key_len must be 16 or 32; nonce_len must be 12; tag is 16 bytes appended to
+ * ciphertext. Returns 1 on success, 0 on any validation or authentication failure. */
+RUT_CRYPTO_NODISCARD rut_crypto_flag_v1 rut_crypto_aes_gcm_seal_v1(const uint8_t* key,
+                                                                   rut_crypto_size_v1 key_len,
+                                                                   const uint8_t* nonce,
+                                                                   rut_crypto_size_v1 nonce_len,
+                                                                   const uint8_t* plaintext,
+                                                                   rut_crypto_size_v1 plaintext_len,
+                                                                   const uint8_t* aad,
+                                                                   rut_crypto_size_v1 aad_len,
+                                                                   uint8_t* output,
+                                                                   rut_crypto_size_v1 output_cap,
+                                                                   rut_crypto_size_v1* output_len);
+RUT_CRYPTO_NODISCARD rut_crypto_flag_v1
+rut_crypto_aes_gcm_open_v1(const uint8_t* key,
+                           rut_crypto_size_v1 key_len,
+                           const uint8_t* nonce,
+                           rut_crypto_size_v1 nonce_len,
+                           const uint8_t* ciphertext,
+                           rut_crypto_size_v1 ciphertext_len,
+                           const uint8_t* aad,
+                           rut_crypto_size_v1 aad_len,
+                           uint8_t* output,
+                           rut_crypto_size_v1 output_cap,
+                           rut_crypto_size_v1* output_len);
+
 #undef RUT_CRYPTO_NODISCARD
 
 #ifdef __cplusplus
