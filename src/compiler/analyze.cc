@@ -33519,7 +33519,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             if (s.tuple_let_count != 0 && s.expr.args.len >= 2) return true;
             if (s.tuple_let_count == 0 && s.expr.args.len == 0 && s.expr.lhs != nullptr &&
                 s.expr.lhs->kind == AstExprKind::Ident) {
-                for (u32 si = 0; si < submitted_names.len; ++si)
+                for (i64 si = 0; si < submitted_names.len; ++si)
                     if (submitted_names[si].eq(s.expr.lhs->name)) return true;
             }
             return false;
@@ -33992,13 +33992,13 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         !stmt.expr.lhs->name.eq(lit_str("httpCall")))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, stmt.span, kSubmitDetail);
-                    for (u32 li = 0; li < route.locals.len; ++li) {
+                    for (i64 li = 0; li < route.locals.len; ++li) {
                         if (route.locals[li].name.len.value() != 0 &&
                             route.locals[li].name.eq(stmt.name))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
                     }
-                    for (u32 si = 0; si < route.submitted_http_calls.len; ++si) {
+                    for (i64 si = 0; si < route.submitted_http_calls.len; ++si) {
                         if (route.submitted_http_calls[si].name.eq(stmt.name))
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
@@ -34047,22 +34047,22 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                 lit_str("wait(...) handle count must match destructured bindings"));
                         HirRoute::HttpFanoutSpec spec{};
                         spec.arm_count = static_cast<u8>(stmt.expr.args.len);
-                        u32 chosen_indices[HirRoute::HttpFanoutSpec::kMaxArms]{};
-                        for (u32 ai = 0; ai < stmt.expr.args.len; ++ai) {
+                        i64 chosen_indices[HirRoute::HttpFanoutSpec::kMaxArms]{};
+                        for (i64 ai = 0; ai < stmt.expr.args.len; ++ai) {
                             const auto* arg = stmt.expr.args[ai];
                             if (!arg || arg->kind != AstExprKind::Ident)
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax,
                                     arg ? arg->span : stmt.expr.span,
                                     lit_str("wait(...) expects submitted httpCall handle names"));
-                            u32 found = 0xffffffffu;
-                            for (u32 si = 0; si < route.submitted_http_calls.len; ++si) {
+                            i64 found = -1;
+                            for (i64 si = 0; si < route.submitted_http_calls.len; ++si) {
                                 if (route.submitted_http_calls[si].name.eq(arg->name)) {
                                     found = si;
                                     break;
                                 }
                             }
-                            if (found == 0xffffffffu)
+                            if (found < 0)
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax,
                                     arg->span,
@@ -34072,7 +34072,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                     FrontendError::UnsupportedSyntax,
                                     arg->span,
                                     lit_str("submitted httpCall handle was already awaited"));
-                            for (u32 prev = 0; prev < ai; ++prev) {
+                            for (i64 prev = 0; prev < ai; ++prev) {
                                 if (chosen_indices[prev] == found)
                                     return frontend_error(
                                         FrontendError::UnsupportedSyntax,
@@ -34085,30 +34085,30 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                             spec.request_expr_index[ai] = entry.request_expr_index;
                             spec.timeout_expr_index[ai] = entry.timeout_expr_index;
                         }
-                        for (u32 ni = 0; ni < stmt.tuple_let_count; ++ni) {
+                        for (i64 ni = 0; ni < stmt.tuple_let_count; ++ni) {
                             const Str name = stmt.tuple_let_names[ni];
                             if (name.len.value() == 0)
                                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
-                            for (u32 li = 0; li < route.locals.len; ++li) {
+                            for (i64 li = 0; li < route.locals.len; ++li) {
                                 if (route.locals[li].name.len.value() != 0 &&
                                     route.locals[li].name.eq(name))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           stmt.span);
                             }
-                            for (u32 si = 0; si < route.submitted_http_calls.len; ++si) {
+                            for (i64 si = 0; si < route.submitted_http_calls.len; ++si) {
                                 if (route.submitted_http_calls[si].name.eq(name))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           stmt.span);
                             }
-                            for (u32 nj = 0; nj < ni; ++nj) {
+                            for (i64 nj = 0; nj < ni; ++nj) {
                                 if (stmt.tuple_let_names[nj].eq(name))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           stmt.span);
                             }
                         }
-                        for (u32 ai = 0; ai < stmt.expr.args.len; ++ai)
+                        for (i64 ai = 0; ai < stmt.expr.args.len; ++ai)
                             route.submitted_http_calls[chosen_indices[ai]].consumed = true;
-                        const u32 fanout_index = route.http_fanouts.len;
+                        const i64 fanout_index = route.http_fanouts.len;
                         if (!route.http_fanouts.push(spec))
                             return frontend_error(FrontendError::TooManyItems, stmt.span);
                         HirLocal carrier{};
@@ -34125,7 +34125,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         carrier.init.span = stmt.expr.span;
                         if (!route.locals.push(carrier))
                             return frontend_error(FrontendError::TooManyItems, stmt.span);
-                        for (u32 ni = 0; ni < stmt.tuple_let_count; ++ni) {
+                        for (i64 ni = 0; ni < stmt.tuple_let_count; ++ni) {
                             HirExpr ref{};
                             ref.kind = HirExprKind::LocalRef;
                             ref.type = HirTypeKind::Unknown;
@@ -34356,31 +34356,30 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                 "let (r1, r2) = wait(h1, h2)"));
                 if (stmt.expr.kind == AstExprKind::Wait && stmt.expr.args.len == 0 &&
                     stmt.expr.lhs != nullptr && stmt.expr.lhs->kind == AstExprKind::Ident) {
-                    u32 found = 0xffffffffu;
-                    for (u32 hi = 0; hi < route.submitted_http_calls.len; ++hi) {
+                    i64 found = -1;
+                    for (i64 hi = 0; hi < route.submitted_http_calls.len; ++hi) {
                         if (route.submitted_http_calls[hi].name.eq(stmt.expr.lhs->name)) {
                             found = hi;
                             break;
                         }
                     }
-                    if (found != 0xffffffffu) {
+                    if (found >= 0) {
                         if (route.submitted_http_calls[found].consumed)
                             return frontend_error(
                                 FrontendError::UnsupportedSyntax,
                                 stmt.expr.lhs->span,
                                 lit_str("submitted httpCall handle was already awaited"));
-                        for (u32 li = 0; li < route.locals.len; ++li) {
+                        for (i64 li = 0; li < route.locals.len; ++li) {
                             if (route.locals[li].name.len.value() != 0 &&
                                 route.locals[li].name.eq(stmt.name))
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
                         }
-                        for (u32 hi = 0; hi < route.submitted_http_calls.len; ++hi) {
+                        for (i64 hi = 0; hi < route.submitted_http_calls.len; ++hi) {
                             if (route.submitted_http_calls[hi].name.eq(stmt.name))
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
                         }
-                        route.submitted_http_calls[found].consumed = true;
                         const auto& entry = route.submitted_http_calls[found];
                         HirLocal local{};
                         local.span = stmt.span;
@@ -34398,6 +34397,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                             !local.init.args.push(&route.exprs[entry.request_expr_index]) ||
                             !local.init.args.push(&route.exprs[entry.timeout_expr_index]))
                             return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        auto typed = apply_declared_type_to_expr(&local.init, mod, stmt, route);
+                        if (!typed) return core::make_unexpected(typed.error());
+                        route.submitted_http_calls[found].consumed = true;
                         if (!route.locals.push(local))
                             return frontend_error(FrontendError::TooManyItems, stmt.span);
                         continue;
@@ -34780,7 +34782,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             break;
         }
 
-        for (u32 hi = 0; hi < route.submitted_http_calls.len; ++hi) {
+        for (i64 hi = 0; hi < route.submitted_http_calls.len; ++hi) {
             if (!route.submitted_http_calls[hi].consumed)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,

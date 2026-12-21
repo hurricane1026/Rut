@@ -58060,10 +58060,10 @@ route POST "/fanout" {
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
     bool saw_fanout = false;
-    for (u32 fi = 0; fi < rir.module.func_count; ++fi) {
+    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
         const auto& fn = rir.module.functions[fi];
-        for (u32 bi = 0; bi < fn.block_count; ++bi) {
-            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
+        for (i64 bi = 0; bi < fn.block_count; ++bi) {
+            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
                 if (fn.blocks[bi].insts[ii].op == rir::Opcode::HttpFanout) saw_fanout = true;
             }
         }
@@ -58115,5 +58115,50 @@ TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch
         auto hir = analyze_file_heap(ast.value());
         REQUIRE_FALSE(hir.has_value());
         CHECK(hir.error().detail.eq(lit(c.detail)));
+    }
+}
+
+TEST(frontend, http_fanout_single_wait_validates_declared_type) {
+    const std::string p =
+        "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"
+        "\\\"localhost\\\","
+        "\\\"caFile\\\":\\\"/tmp/ca.pem\\\",\\\"path\\\":\\\"/a\\\"}\"";
+    const std::string invalid_src =
+        "route POST \"/a\" { guard let reqj = json.parse(req.body) else { return 400 } "
+        "let h0 = submit httpCall(" +
+        p + ", reqj, 500) let reply: bool = wait(h0) return 200 }";
+    {
+        auto tokens = lex(lit(invalid_src.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+    const std::string valid_cases[] = {
+        "route POST \"/a\" { guard let reqj = json.parse(req.body) else { return 400 } "
+        "let h0 = submit httpCall(" +
+            p +
+            ", reqj, 500) let reply: Json = wait(h0) guard let doc = reply else { return 502 } "
+            "return 200 }",
+        "route POST \"/a\" { guard let reqj = json.parse(req.body) else { return 400 } "
+        "let h0 = submit httpCall(" +
+            p +
+            ", reqj, 500) let reply = wait(h0) guard let doc = reply else { return 502 } "
+            "return 200 }",
+    };
+    for (const auto& src : valid_cases) {
+        auto tokens = lex(lit(src.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        rir.destroy();
     }
 }

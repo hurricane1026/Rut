@@ -2366,12 +2366,12 @@ struct Builder {
         for (i64 i = 0; i < operand_count.value(); ++i)
             if (!valid_val(operands[i])) return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(Opcode::HttpFanout, result_type, loc));
-        auto set = set_operands(inst, operands, operand_count.to<u32>());
+        auto set = set_operands(inst, operands, operand_count.to<decltype(inst->operand_count)>());
         if (!set) {
             rollback_emit({inst, vid});
             return core::make_unexpected(set.error());
         }
-        inst->imm.i32_val = arms.to<i32>();
+        inst->imm.i32_val = arms.to<decltype(inst->imm.i32_val)>();
         return vid;
     }
 

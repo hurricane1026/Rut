@@ -466,7 +466,7 @@ HttpCallReply http_call_for_request(void* connection,
                                                       const i64* timeouts_ms) {
     HttpFanoutReply out{};
     out.count = count;
-    auto fill_error = [&](i32 status) {
+    auto fill_error = [&](decltype(HttpCallReply::status) status) {
         for (u8 a = 0; a < count && a < HttpCallWorker::kMaxBatchArms; ++a)
             out.replies[a].status = status;
     };
@@ -521,7 +521,7 @@ HttpCallReply http_call_for_request(void* connection,
     reservation.count = count;
     for (u8 a = 0; a < count; ++a) reservation.slots[a] = frame.race_slot(a);
     u8 timed_out_mask = frame.race_timed_out_mask();
-    u32 retry_ms = 10;
+    i64 retry_ms = 10;
     const auto poll = current_scope->gateway->http_calls.poll_all(
         reservation, now_ms, &timed_out_mask, out.replies, &retry_ms);
     if (poll == HttpCallWorker::BatchPoll::Pending) {

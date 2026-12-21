@@ -121,12 +121,12 @@ inline bool http_call_profile_valid(const Function& fn) {
                 if (!arms.try_set(inst.imm.i32_val)) return false;
                 const auto next_calls = calls.value() + arms.value();
                 if (next_calls > 16 || !calls.try_set(next_calls)) return false;
-                if (inst.operand_count != arms.scaled_by<3>().to<u32>() ||
+                if (range_int{inst.operand_count}.value() != arms.scaled_by<3>().value() ||
                     inst.result == kNoValue || inst.result.id >= fn.value_count)
                     return false;
                 const auto* result = fn.values[inst.result.id].type;
                 if (!result || result->kind != TypeKind::Struct || !result->struct_def ||
-                    result->struct_def->field_count != arms.to<u32>())
+                    range_int{result->struct_def->field_count}.value() != arms.value())
                     return false;
                 for (i64 k = 0; k < arms.value(); ++k) {
                     const auto* fty = result->struct_def->fields()[k].type;
@@ -135,8 +135,11 @@ inline bool http_call_profile_valid(const Function& fn) {
                         fty->inner->struct_def)
                         return false;
                     const Instruction* arm_args[3]{};
-                    for (u32 a = 0; a < 3; ++a) {
-                        const auto id = inst.operand(static_cast<u32>(k * 3 + a));
+                    for (i64 a = 0; a < 3; ++a) {
+                        range_int<0, HttpCallWorker::kMaxBatchArms * 3> operand_index;
+                        if (!operand_index.try_set(k * 3 + a)) return false;
+                        const auto id =
+                            inst.operand(operand_index.to<decltype(inst.operand_count)>());
                         if (id == kNoValue || id.id >= fn.value_count) return false;
                         const auto& value = fn.values[id.id];
                         if (!value.type ||

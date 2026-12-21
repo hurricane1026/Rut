@@ -535,11 +535,11 @@ struct MirFunction {
     struct HttpFanoutSpec {
         static constexpr u8 kMaxArms = 4;
         u8 arm_count = 0;
-        u32 policy_val[kMaxArms]{};
-        u32 request_val[kMaxArms]{};
-        u32 timeout_val[kMaxArms]{};
+        i64 policy_val[kMaxArms]{};
+        i64 request_val[kMaxArms]{};
+        i64 timeout_val[kMaxArms]{};
     };
-    static constexpr u32 kMaxHttpFanouts = 8;
+    static constexpr i64 kMaxHttpFanouts = 8;
     FixedVec<HttpFanoutSpec, kMaxHttpFanouts> http_fanouts;
     FixedVec<Wait, kMaxWaits> waits;
     bool state_zero_enters_entry = false;

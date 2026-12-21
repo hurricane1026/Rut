@@ -84,7 +84,7 @@ public:
                                      u64 now_ms,
                                      u8* timed_out_mask,
                                      HttpCallReply* replies,
-                                     u32* retry_ms);
+                                     i64* retry_ms);
     [[nodiscard]] bool cancel_batch_arm(BatchReservation reservation, u8 arm);
     [[nodiscard]] bool cancel_batch(BatchReservation reservation);
     [[nodiscard]] bool retire_batch(BatchReservation reservation);

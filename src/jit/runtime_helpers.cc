@@ -1046,7 +1046,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
     if (!connection || !frame || !policies || !policy_lens || !requests || !request_lens ||
         !timeouts)
         return 0;
-    auto publish_all_status = [&](i32 status) {
+    auto publish_all_status = [&](decltype(HttpCallReply::status) status) {
         HttpCallReply err{};
         err.status = status;
         for (u8 a = 0; a < arm_count; ++a)

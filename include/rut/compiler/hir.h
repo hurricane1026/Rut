@@ -1690,8 +1690,8 @@ struct HirRoute {
         i64 request_expr_index[kMaxArms]{};
         i64 timeout_expr_index[kMaxArms]{};
     };
-    static constexpr u32 kMaxSubmittedHttpCalls = 16;
-    static constexpr u32 kMaxHttpFanouts = 8;
+    static constexpr i64 kMaxSubmittedHttpCalls = 16;
+    static constexpr i64 kMaxHttpFanouts = 8;
     FixedVec<SubmittedHttpCall, kMaxSubmittedHttpCalls> submitted_http_calls;
     FixedVec<HttpFanoutSpec, kMaxHttpFanouts> http_fanouts;
     FixedVec<Wait, kMaxWaits> waits;

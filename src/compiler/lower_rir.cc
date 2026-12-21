@@ -2830,9 +2830,10 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             return frontend_error(FrontendError::UnsupportedSyntax, span);
         rir::ValueId operands[MirFunction::HttpFanoutSpec::kMaxArms * 3]{};
         for (i64 a = 0; a < arms.value(); ++a) {
-            const u32 indices[3] = {spec.policy_val[a], spec.request_val[a], spec.timeout_val[a]};
-            for (u32 k = 0; k < 3; ++k) {
-                if (indices[k] >= race_ctx->function->values.len)
+            const i64 indices[3] = {spec.policy_val[a], spec.request_val[a], spec.timeout_val[a]};
+            for (i64 k = 0; k < 3; ++k) {
+                if (indices[k] < 0 ||
+                    indices[k] >= range_int{race_ctx->function->values.len}.value())
                     return frontend_error(FrontendError::UnsupportedSyntax, span);
                 auto lowered = materialize_value(race_ctx->function->values[indices[k]],
                                                  mir,
@@ -2867,7 +2868,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                                                     lit_str("HttpFanoutResult3"),
                                                     lit_str("HttpFanoutResult4")};
             for (i64 a = 0; a < arms.value(); ++a) fields[a] = {kFieldNames[a], opt_str_ty.value()};
-            auto sdef = b.create_struct(kStructNames[type_slot], fields, arms.to<u32>());
+            auto sdef = b.create_struct(
+                kStructNames[type_slot], fields, arms.to<decltype(rir::StructDef::field_count)>());
             if (!sdef) return frontend_error(FrontendError::OutOfMemory, span);
             auto sty = b.make_type(rir::TypeKind::Struct, nullptr, sdef.value());
             if (!sty) return frontend_error(FrontendError::OutOfMemory, span);

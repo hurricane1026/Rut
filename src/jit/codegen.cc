@@ -5990,7 +5990,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::HttpFanout: {
             range_int<2, HttpCallWorker::kMaxBatchArms + 1> arms;
             if (!c.call_frame || !c.call_dispatch || !arms.try_set(inst.imm.i32_val) ||
-                inst.operand_count != arms.scaled_by<3>().to<u32>()) {
+                range_int{inst.operand_count}.value() != arms.scaled_by<3>().value()) {
                 c.failed = true;
                 break;
             }
