@@ -50,8 +50,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/tcp.h>
+#include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/obj_mac.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <poll.h>
@@ -657,8 +659,20 @@ static bool write_test_client_certificate(bool expired,
     }
     FILE* cert_file = fdopen(cert_fd, "w");
     FILE* key_file = fdopen(key_fd, "w");
-    EVP_PKEY* key =
-        trusted_issuer ? nullptr : EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+    EVP_PKEY* key = nullptr;
+    if (!trusted_issuer) {
+        EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+        if (ec && EC_KEY_generate_key(ec) == 1) {
+            key = EVP_PKEY_new();
+            if (!key || EVP_PKEY_assign_EC_KEY(key, ec) != 1) {
+                EVP_PKEY_free(key);
+                key = nullptr;
+                EC_KEY_free(ec);
+            }
+        } else {
+            EC_KEY_free(ec);
+        }
+    }
     if (trusted_issuer) {
         FILE* input = fopen(kTestKeyPath, "r");
         if (input) {
@@ -784,13 +798,15 @@ static bool test_mtls_client_rejected(u16 port,
     }
     char ssl_state[128] = "no SSL object";
     if (ssl) snprintf(ssl_state, sizeof(ssl_state), "%s", SSL_state_string_long(ssl));
-    if (!ok)
+    if (!ok) {
+        const unsigned long openssl_error = ERR_peek_last_error();
         fprintf(stderr,
                 "mTLS rejection failed version=%x state=%s errno=%d openssl_error=%lu\n",
                 version,
                 ssl_state,
                 errno,
-                ERR_peek_last_error());
+                openssl_error);
+    }
     if (ssl) SSL_free(ssl);
     if (fd >= 0) close(fd);
     SSL_CTX_free(client_ctx);
@@ -9259,7 +9275,7 @@ TEST(tls_engine, unrelated_error_queue_does_not_poison_io_retries) {
 
     // An unrelated failed crypto operation on this shard must not turn the
     // next connection's ordinary WANT_READ into a fatal SSL_ERROR_SSL.
-    ERR_raise(ERR_LIB_USER, ERR_R_INTERNAL_ERROR);
+    ERR_put_error(ERR_LIB_USER, 0, ERR_R_INTERNAL_ERROR, __FILE__, __LINE__);
     REQUIRE(ERR_peek_error() != 0);
     CHECK(tls_engine_handshake(engine) == TlsOp::WantRead);
     CHECK_EQ(ERR_peek_error(), 0ul);
@@ -9271,12 +9287,12 @@ TEST(tls_engine, unrelated_error_queue_does_not_poison_io_retries) {
     result = TlsOp::Ok;
     CHECK_EQ(tls_engine_read(engine, plain, i64{INT32_MAX} + 1, &result), 0);
     CHECK(result == TlsOp::Error);
-    ERR_raise(ERR_LIB_USER, ERR_R_INTERNAL_ERROR);
+    ERR_put_error(ERR_LIB_USER, 0, ERR_R_INTERNAL_ERROR, __FILE__, __LINE__);
     CHECK_EQ(tls_engine_read(engine, plain, sizeof(plain), &result), 0);
     CHECK(result == TlsOp::WantRead);
     CHECK_EQ(ERR_peek_error(), 0ul);
 
-    ERR_raise(ERR_LIB_USER, ERR_R_INTERNAL_ERROR);
+    ERR_put_error(ERR_LIB_USER, 0, ERR_R_INTERNAL_ERROR, __FILE__, __LINE__);
     CHECK_EQ(tls_engine_write(engine, reinterpret_cast<const u8*>("x"), 1, &result), 0);
     CHECK(result == TlsOp::WantRead);
     CHECK_EQ(ERR_peek_error(), 0ul);
@@ -11116,7 +11132,16 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     SSL_set_msg_callback_arg(first.ssl, &first_tickets);
     TlsClientPeer client;
     REQUIRE(tls_engine_handshake_loopback(first, client, true));
+    static SSL_SESSION* captured_session = nullptr;
+    captured_session = nullptr;
     SSL_CTX_set_session_cache_mode(client.ctx, SSL_SESS_CACHE_CLIENT);
+    SSL_CTX_sess_set_new_cb(client.ctx, [](SSL*, SSL_SESSION* sess) -> int {
+        if (!captured_session) {
+            captured_session = sess;
+            return 1;  // take ownership
+        }
+        return 0;
+    });
     CHECK_EQ(first_tickets, 0u);
     CHECK_EQ(tls_engine_output_len(first), 0u);
 
@@ -11148,7 +11173,8 @@ TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
     CHECK_EQ(first_tickets, 2u);
     reply(first, client, false);
     CHECK_EQ(first_tickets, 2u);
-    SSL_SESSION* session = SSL_get1_session(client.ssl);
+    SSL_SESSION* session = captured_session ? captured_session : SSL_get1_session(client.ssl);
+    captured_session = nullptr;
     REQUIRE(session != nullptr);
     REQUIRE_EQ(SSL_SESSION_is_resumable(session), 1);
 

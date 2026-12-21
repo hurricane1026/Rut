@@ -13,9 +13,11 @@
 
 #include <fcntl.h>
 #include <openssl/bn.h>
-#include <openssl/core_names.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
+#include <openssl/obj_mac.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/x509.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -91,10 +93,12 @@ TEST(rsa_sign_worker, verifies_and_consumes) {
 TEST(rsa_sign_worker, reject_ec_signing_keys) {
     Fixture fixture;
     REQUIRE(fixture.ready);
-    const char* curves[] = {"prime256v1", "secp384r1"};
-    for (const char* curve : curves) {
-        EVP_PKEY* key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", curve);
-        REQUIRE(key);
+    const int curves[] = {NID_X9_62_prime256v1, NID_secp384r1};
+    for (const int curve : curves) {
+        EC_KEY* ec = EC_KEY_new_by_curve_name(curve);
+        REQUIRE(ec && EC_KEY_generate_key(ec) == 1);
+        EVP_PKEY* key = EVP_PKEY_new();
+        REQUIRE(key && EVP_PKEY_assign_EC_KEY(key, ec) == 1);
         FILE* file = fopen(fixture.path, "w");
         const bool written =
             file && PEM_write_PrivateKey(file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1;
@@ -176,18 +180,20 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     REQUIRE(cert);
     EVP_PKEY* key = X509_get_pubkey(cert);
     REQUIRE(key);
-    BIGNUM* modulus = nullptr;
-    REQUIRE(EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_N, &modulus) == 1);
+    const RSA* rsa = EVP_PKEY_get0_RSA(key);
+    REQUIRE(rsa);
+    const BIGNUM* modulus = nullptr;
+    RSA_get0_key(rsa, &modulus, nullptr, nullptr);
+    REQUIRE(modulus);
     u8 raw_modulus[512];
-    int modulus_len = BN_num_bytes(modulus);
+    const size_t modulus_len = BN_num_bytes(modulus);
     REQUIRE(modulus_len > 0 && modulus_len <= 512);
     REQUIRE(BN_bn2bin(modulus, raw_modulus) == modulus_len);
-    BN_free(modulus);
     u8 encoded_modulus[700];
-    int encoded_len = EVP_EncodeBlock(encoded_modulus, raw_modulus, modulus_len);
+    size_t encoded_len = EVP_EncodeBlock(encoded_modulus, raw_modulus, modulus_len);
     REQUIRE(encoded_len > 0);
     while (encoded_len > 0 && encoded_modulus[encoded_len - 1] == '=') --encoded_len;
-    for (int i = 0; i < encoded_len; ++i) {
+    for (size_t i = 0; i < encoded_len; ++i) {
         if (encoded_modulus[i] == '+') encoded_modulus[i] = '-';
         if (encoded_modulus[i] == '/') encoded_modulus[i] = '_';
     }

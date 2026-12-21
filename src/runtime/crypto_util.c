@@ -116,21 +116,22 @@ rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
     _Static_assert(sizeof(int) == sizeof(rut_crypto_size_v1),
                    "OpenSSL int must match rut_crypto_size_v1");
     if (length > 1024u * 1024u) return 0;
-    const int64_t input_len = length;
+    int raw_input_len = 0;
+    __builtin_memcpy(&raw_input_len, &length, sizeof(raw_input_len));
+    const int input_len = raw_input_len;
     if (input_len < 0 || input_len > 1024 * 1024) return 0;
-    const int64_t groups = (input_len + 2) / 3;
+    const int groups = (input_len + 2) / 3;
     if (groups < 0 || groups > 1024 * 1024) return 0;
-    const int64_t groups2 = groups + groups;
+    const int groups2 = groups + groups;
     if (groups2 < 0 || groups2 > 2 * 1024 * 1024) return 0;
-    const int64_t needed = groups2 + groups2;
+    const int needed = groups2 + groups2;
     if (needed < 0 || needed > 4 * 1024 * 1024) return 0;
-    const int64_t output_capacity = capacity;
-    if (output_capacity <= needed) return 0;
-    int input_size = 0;
-    __builtin_memcpy(&input_size, &length, sizeof(input_size));
+    rut_crypto_size_v1 expected_len = 0;
+    __builtin_memcpy(&expected_len, &needed, sizeof(expected_len));
+    if (capacity <= expected_len) return 0;
     static const uint8_t empty = 0;
-    const int written = EVP_EncodeBlock(output, input ? input : &empty, input_size);
-    if (written < 0 || written != needed) return 0;
-    __builtin_memcpy(output_len, &written, sizeof(*output_len));
+    const size_t written = EVP_EncodeBlock(output, input ? input : &empty, length);
+    if (written != expected_len) return 0;
+    *output_len = expected_len;
     return 1;
 }

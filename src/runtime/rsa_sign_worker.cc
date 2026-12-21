@@ -8,7 +8,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/bn.h>
-#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -55,14 +54,11 @@ namespace {
         BIO_free(input);
     }
     OPENSSL_cleanse(bytes, sizeof(bytes));
-    BIGNUM* exponent = nullptr;
-    EVP_PKEY_CTX* check = key ? EVP_PKEY_CTX_new(key, nullptr) : nullptr;
-    const bool valid = key && EVP_PKEY_is_a(key, "RSA") && !EVP_PKEY_is_a(key, "RSA-PSS") &&
-                       EVP_PKEY_get_bits(key) >= 2048 && EVP_PKEY_get_bits(key) <= 4096 &&
-                       EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_E, &exponent) == 1 &&
-                       BN_is_word(exponent, 65537) && check && EVP_PKEY_private_check(check) == 1;
-    BN_free(exponent);
-    EVP_PKEY_CTX_free(check);
+    const RSA* rsa = (key && EVP_PKEY_id(key) == EVP_PKEY_RSA) ? EVP_PKEY_get0_RSA(key) : nullptr;
+    const BIGNUM* exponent = nullptr;
+    if (rsa) RSA_get0_key(rsa, nullptr, &exponent, nullptr);
+    const bool valid = rsa && EVP_PKEY_bits(key) >= 2048 && EVP_PKEY_bits(key) <= 4096 &&
+                       exponent && BN_is_word(exponent, 65537) && RSA_check_key(rsa) == 1;
     if (!valid) {
         EVP_PKEY_free(key);
         return nullptr;

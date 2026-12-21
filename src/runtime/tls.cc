@@ -17,7 +17,6 @@
 #include <openssl/evp.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
-#include <openssl/prov_ssl.h>
 #include <openssl/safestack.h>
 #include <openssl/ssl.h>
 #include <openssl/tls1.h>
@@ -45,7 +44,7 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     // A certificate-only CA bundle keeps this explicit CRL authoritative.
     // Do not let another CRL imported by the CA loader compete with it.
     const STACK_OF(X509_OBJECT)* objects = X509_STORE_get0_objects(store);
-    for (int i = 0; i < sk_X509_OBJECT_num(objects); ++i)
+    for (size_t i = 0; i < sk_X509_OBJECT_num(objects); ++i)
         if (X509_OBJECT_get_type(sk_X509_OBJECT_value(objects, i)) == X509_LU_CRL) return false;
     const int kFd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (kFd < 0) return false;
@@ -114,7 +113,7 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
         X509* issuer = nullptr;
         range_int<0, __int128_t{INT_MAX} + 1> matches;
         const X509_NAME* name = X509_CRL_get_issuer(crl);
-        for (int i = 0; i < sk_X509_OBJECT_num(objects); ++i) {
+        for (size_t i = 0; i < sk_X509_OBJECT_num(objects); ++i) {
             X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);
             if (X509_OBJECT_get_type(object) != X509_LU_X509) continue;
             X509* certificate = X509_OBJECT_get0_X509(object);

@@ -75,9 +75,7 @@ fail:
 EVP_PKEY* rut_crypto_rsa_from_modulus_internal(const uint8_t* modulus, uint32_t length) {
     if (!modulus || length < 256 || length > 512) return 0;
     RSA* rsa = RSA_new();
-    const int modulus_size =
-        bounded_size_to_int(length); /* Validated to be 256 through 512 bytes. */
-    BIGNUM* n = BN_bin2bn(modulus, modulus_size, 0);
+    BIGNUM* n = BN_bin2bn(modulus, length, 0);
     BIGNUM* e = BN_new();
     EVP_PKEY* owner = EVP_PKEY_new();
     EVP_PKEY* accepted = 0;
@@ -159,7 +157,10 @@ uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
     *mont = BN_MONT_CTX_new();
     if (!*input || !*output || !*scratch || !*mont || !BN_MONT_CTX_set(*mont, *modulus, *scratch))
         return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
-    const int bits = BN_num_bits(*modulus);
+    const unsigned int bits_u = BN_num_bits(*modulus);
+    if (bits_u < 2048u || bits_u > 4096u)
+        return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
+    const int bits = bounded_size_to_int(bits_u);
     if (bits < 2048 || bits > 4096)
         return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     if (!BN_set_bit(*input, bits + 64) || !BN_set_bit(*output, bits + 64) ||
@@ -191,7 +192,7 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
     const int signature_size =
         bounded_size_to_int(bytes); /* Validated to be 256 through 512 bytes. */
     if (signature_size < 256 || signature_size > 512) return 0;
-    if (!BN_bin2bn(signature, signature_size, input) || BN_cmp(input, modulus) >= 0 ||
+    if (!BN_bin2bn(signature, bytes, input) || BN_cmp(input, modulus) >= 0 ||
         !BN_mod_exp_mont(output, input, exponent, modulus, scratch, mont))
         return 0;
     uint8_t actual[512];

@@ -2,6 +2,7 @@
 #include "rut/runtime/tls.h"
 
 #include <openssl/asn1.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
@@ -226,7 +227,20 @@ int main(int argc, char** argv) {
              crl(issuer, key, argv[2], "short.pem", false, -60, 30);
         if (ok) printf("%lld\n", static_cast<long long>(kDeadline));
     } else if (ok) {
-        EVP_PKEY* other = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+        EVP_PKEY* other = nullptr;
+        {
+            EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+            if (ec && EC_KEY_generate_key(ec) == 1) {
+                other = EVP_PKEY_new();
+                if (!other || EVP_PKEY_assign_EC_KEY(other, ec) != 1) {
+                    EVP_PKEY_free(other);
+                    other = nullptr;
+                    EC_KEY_free(ec);
+                }
+            } else {
+                EC_KEY_free(ec);
+            }
+        }
         ok = other && client(issuer, key, 1, argv[2], "first.pem") &&
              client(issuer, key, 2, argv[2], "second.pem") &&
              crl(issuer, key, argv[2], "revoked.pem") &&

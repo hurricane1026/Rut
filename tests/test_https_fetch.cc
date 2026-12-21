@@ -203,7 +203,7 @@ TEST(https_fetch, authenticated_tls_fetch_and_wrong_hostname_rejection) {
     const u64 now = jwt_monotonic_ms();
     REQUIRE(fetch.start(now, 5000));
     for (u32 i = 0; i < 5000 && fetch.state() == HttpsFetch::State::Busy; ++i) {
-        ERR_raise(ERR_LIB_USER, 1);
+        ERR_put_error(ERR_LIB_USER, 0, 1, __FILE__, __LINE__);
         fetch.advance(jwt_monotonic_ms());
         usleep(1000);
     }
