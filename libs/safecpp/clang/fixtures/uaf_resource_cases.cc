@@ -59,6 +59,7 @@ void replace(Cell& cell SAFECPP_INVALIDATES);
 Cell default_shared;
 const char* default_read(const Cell& source SAFECPP_VIEW = default_shared);
 void reset(Cell& cell SAFECPP_INVALIDATES);
+void replace_default(Cell& target SAFECPP_INVALIDATES = default_shared);
 Cell& select(Cell& source SAFECPP_VIEW);
 void close_conn(Session& other, Session& target SAFECPP_INVALIDATES);
 void inspect_only(const char*);
@@ -140,6 +141,23 @@ void omitted_default_view() {
     const char* bytes = default_read();
     inspect_only(bytes);
     reset(default_shared);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void omitted_default_invalidation() {
+    const char* bytes = default_shared.inspect();
+    inspect_only(bytes);
+    replace_default();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void explicit_default_invalidation(Cell& other) {
+    const char* bytes = default_shared.inspect();
+    replace_default(other);
+    inspect_only(bytes);
+    replace_default(default_shared);
     // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
     inspect_only(bytes);
 }

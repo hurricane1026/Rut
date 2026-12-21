@@ -6491,6 +6491,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         while (expr) {
             expr = strip_wrappers(expr);
             if (!expr) break;
+            if (const auto* default_arg = dyn_cast<CXXDefaultArgExpr>(expr)) {
+                expr = default_arg->getExpr();
+                continue;
+            }
             if (const auto* cast = dyn_cast<ExplicitCastExpr>(expr)) {
                 expr = cast->getSubExpr();
                 continue;
