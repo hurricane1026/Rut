@@ -60,6 +60,7 @@ find_package(Threads REQUIRED)
 
 # zstd — pinned safecpp-hardened rutlang-ai/zstd fork (fast + doubleFast only).
 include(${PROJECT_SOURCE_DIR}/cmake/RutZstd.cmake)
+include(${PROJECT_SOURCE_DIR}/cmake/RutSimdjson.cmake)
 
 # Each platform owns its native backend; Linux's implementations stay intact.
 if(APPLE)

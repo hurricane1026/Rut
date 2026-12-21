@@ -1,59 +1,34 @@
-// Standalone patch probe, not a production C++ ABI implementation.
+// Standalone zero-libstdc++ probe for rutlang-ai/simdjson (safecpp fork).
+// Links with -nostdlib++ and NO C++ runtime stubs (no operator new/delete,
+// no std::__throw_*, no __cxa_pure_virtual).
 #include "simdjson.h"
 #ifdef SIMDJSON_THREADS_ENABLED
 #error "allocator probe requires simdjson's non-threaded profile"
 #endif
+
 #include <cstdio>
 #include <cstdlib>
-#include <new>
 
 namespace {
 alignas(64) unsigned char storage[256 * 1024];
 size_t used = 0;
-unsigned calls = 0, active = 0, fail_at = 0;
+unsigned calls = 0;
+unsigned active = 0;
+unsigned fail_at = 0;
 }  // namespace
+
 extern "C" void* simdjson_rut_allocate(size_t bytes, size_t alignment) noexcept {
     if (++calls == fail_at) return nullptr;
-    size_t offset = (used + alignment - 1) & ~(alignment - 1);
+    const size_t mask = alignment - 1;
+    const size_t offset = (used + mask) & ~mask;
     if (offset > sizeof(storage) || bytes > sizeof(storage) - offset) return nullptr;
     used = offset + bytes;
     ++active;
     return storage + offset;
 }
+
 extern "C" void simdjson_rut_deallocate(void* p) noexcept {
     if (p) --active;
-}
-// Retained upstream DOM paths need these symbols. Any use fails the probe:
-// this deliberately does not hide ordinary allocations behind malloc/free.
-namespace std {
-const nothrow_t nothrow{};
-void __throw_length_error(const char*) {
-    abort();
-}
-void __throw_logic_error(const char*) {
-    abort();
-}
-}  // namespace std
-void* operator new(size_t) {
-    abort();
-}
-void* operator new(size_t, const std::nothrow_t&) noexcept {
-    abort();
-}
-void* operator new[](size_t, const std::nothrow_t&) noexcept {
-    abort();
-}
-void operator delete(void*) noexcept {
-    abort();
-}
-void operator delete(void*, size_t) noexcept {
-    abort();
-}
-void operator delete[](void*) noexcept {
-    abort();
-}
-extern "C" void __cxa_pure_virtual() {
-    abort();
 }
 
 int main() {
@@ -73,13 +48,15 @@ int main() {
     }
     if (active) return 5;
     for (unsigned failure = 1; failure <= allocation_count; ++failure) {
-        used = calls = active = 0;
+        used = 0;
+        calls = 0;
+        active = 0;
         fail_at = failure;
         {
             simdjson::ondemand::parser parser;
-            auto error = parser.allocate(8192, 64);
+            const auto error = parser.allocate(8192, 64);
             if (error != simdjson::MEMALLOC) {
-                std::fprintf(stderr, "failure=%u error=%d calls=%u\n", failure, int(error), calls);
+                std::fprintf(stderr, "failure=%u calls=%u\n", failure, calls);
                 return 6;
             }
             // Recovery on the same parser must work after allocation failure.
@@ -90,4 +67,5 @@ int main() {
     }
     std::printf("PASS: %u allocator failure points; 10000 parses without allocation\n",
                 allocation_count);
+    return 0;
 }
