@@ -37,6 +37,16 @@ struct TlsServerContext {
     Method socket_bio_method;
     Method bridge_bio_method;
     Context ssl_ctx;
+    // Bounded downstream SNI multi-certificate table (exact + single-label wildcard).
+    static constexpr u32 kMaxSniCerts = 16;
+    struct SniEntry {
+        char host[254]{};
+        u16 host_len = 0;
+        bool wildcard = false;
+        Context ssl_ctx;
+    };
+    SniEntry sni_entries[kMaxSniCerts]{};
+    u32 sni_count = 0;
     // Whether the ALPN select callback advertises "h2". When false the server
     // only ever selects "http/1.1", so an h2-capable client downgrades.
     bool offer_h2 = false;
@@ -84,6 +94,17 @@ bool tls_handshake_finished(SSL* ssl);
     const char* cert_path,
     const char* key_path,
     bool offer_h2 = false,
+    const char* client_ca_path = nullptr,
+    const char* client_crl_path = nullptr,
+    bool verify_crl_issuer = false);
+
+// Add a host-specific SNI certificate (exact hostname or single-label wildcard
+// "*.example.com") to an existing TlsServerContext before serving.
+[[nodiscard]] core::Expected<void, Error> add_tls_server_sni_cert(
+    TlsServerContext* ctx,
+    const char* host,
+    const char* cert_path,
+    const char* key_path,
     const char* client_ca_path = nullptr,
     const char* client_crl_path = nullptr,
     bool verify_crl_issuer = false);

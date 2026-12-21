@@ -511,6 +511,145 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     return ctx;
 }
 
+static bool normalize_sni_pattern(const char* raw,
+                                  char out[254],
+                                  u16& out_len,
+                                  bool& out_wildcard) {
+    out_len = 0;
+    out_wildcard = false;
+    if (!raw || raw[0] == '\0') return false;
+    const char* p = raw;
+    if (p[0] == '*' && p[1] == '.') {
+        out_wildcard = true;
+        p += 1;  // keep leading '.' (e.g. ".beta.example.com")
+        if (p[1] == '\0' || p[1] == '.') return false;
+    }
+    u32 n = 0;
+    bool prev_dot = false;
+    for (; *p != '\0'; ++p) {
+        if (n >= 253) return false;
+        unsigned char c = static_cast<unsigned char>(*p);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + ('a' - 'A'));
+        const bool is_label =
+            (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+        if (!is_label) return false;
+        if (c == '.') {
+            if (prev_dot || (!out_wildcard && n == 0)) return false;
+            prev_dot = true;
+        } else {
+            prev_dot = false;
+        }
+        out[n++] = static_cast<char>(c);
+    }
+    if (n == 0 || prev_dot) return false;
+    if (out_wildcard) {
+        // Require at least one dot after the leading dot (e.g. ".example.com", not ".com").
+        bool inner_dot = false;
+        for (u32 i = 1; i < n; ++i)
+            if (out[i] == '.') inner_dot = true;
+        if (!inner_dot) return false;
+    }
+    out[n] = '\0';
+    out_len = static_cast<u16>(n);
+    return true;
+}
+
+static int sni_select_cb(SSL* ssl, int* /*ad*/, void* arg) {
+    auto* ctx = static_cast<TlsServerContext*>(arg);
+    if (!ctx || ctx->sni_count == 0) return SSL_TLSEXT_ERR_OK;
+    const char* raw = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if (!raw || raw[0] == '\0') return SSL_TLSEXT_ERR_NOACK;
+    char lower[254]{};
+    u32 len = 0;
+    for (; raw[len] != '\0'; ++len) {
+        if (len >= 253) return SSL_TLSEXT_ERR_OK;
+        unsigned char c = static_cast<unsigned char>(raw[len]);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + ('a' - 'A'));
+        lower[len] = static_cast<char>(c);
+    }
+    // 1. Exact match takes precedence over wildcard.
+    for (u32 i = 0; i < ctx->sni_count && i < TlsServerContext::kMaxSniCerts; ++i) {
+        const auto& e = ctx->sni_entries[i];
+        if (!e.wildcard && e.ssl_ctx && e.host_len == len &&
+            __builtin_memcmp(lower, e.host, len) == 0) {
+            SSL_set_SSL_CTX(ssl, e.ssl_ctx.get());
+            return SSL_TLSEXT_ERR_OK;
+        }
+    }
+    // 2. Single-label wildcard match (RFC 6125: "*.beta.example.com" matches
+    //    "api.beta.example.com", NOT "beta.example.com" and NOT "a.b.beta.example.com").
+    u32 first_dot = 0;
+    while (first_dot < len && lower[first_dot] != '.') ++first_dot;
+    if (first_dot > 0 && first_dot < len) {
+        const char* suffix = lower + first_dot;  // includes leading '.'
+        const u32 suffix_len = len - first_dot;
+        for (u32 i = 0; i < ctx->sni_count && i < TlsServerContext::kMaxSniCerts; ++i) {
+            const auto& e = ctx->sni_entries[i];
+            if (e.wildcard && e.ssl_ctx && e.host_len == suffix_len &&
+                __builtin_memcmp(suffix, e.host, suffix_len) == 0) {
+                SSL_set_SSL_CTX(ssl, e.ssl_ctx.get());
+                return SSL_TLSEXT_ERR_OK;
+            }
+        }
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+[[nodiscard]] core::Expected<void, Error> add_tls_server_sni_cert(TlsServerContext* ctx,
+                                                                  const char* host,
+                                                                  const char* cert_path,
+                                                                  const char* key_path,
+                                                                  const char* client_ca_path,
+                                                                  const char* client_crl_path,
+                                                                  bool verify_crl_issuer) {
+    if (!ctx || !ctx->ssl_ctx || !host || !cert_path || !key_path ||
+        ctx->sni_count >= TlsServerContext::kMaxSniCerts)
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    char norm[254]{};
+    u16 norm_len = 0;
+    bool wildcard = false;
+    if (!normalize_sni_pattern(host, norm, norm_len, wildcard))
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    for (u32 i = 0; i < ctx->sni_count; ++i) {
+        if (ctx->sni_entries[i].wildcard == wildcard && ctx->sni_entries[i].host_len == norm_len &&
+            __builtin_memcmp(ctx->sni_entries[i].host, norm, norm_len) == 0)
+            return core::make_unexpected(Error::make(EEXIST, Error::Source::Socket));
+    }
+    auto sni_ssl_ctx = TlsServerContext::Context::adopt(SSL_CTX_new(TLS_server_method()));
+    if (!sni_ssl_ctx) return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
+    SSL_CTX* raw_ctx = sni_ssl_ctx.get();
+    SSL_CTX_set_min_proto_version(raw_ctx, TLS1_2_VERSION);
+    SSL_CTX_set_mode(raw_ctx, SSL_MODE_RELEASE_BUFFERS);
+    if (SSL_CTX_use_certificate_chain_file(raw_ctx, cert_path) != 1 ||
+        SSL_CTX_use_PrivateKey_file(raw_ctx, key_path, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_check_private_key(raw_ctx) != 1) {
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+    if (ctx->require_client_certificate) {
+        if (!client_ca_path || client_ca_path[0] == '\0' ||
+            SSL_CTX_load_verify_locations(raw_ctx, client_ca_path, nullptr) != 1 ||
+            (client_crl_path && !load_client_crl(raw_ctx, client_crl_path, verify_crl_issuer))) {
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+        }
+        SSL_CTX_set_verify(raw_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+        SSL_CTX_set_session_cache_mode(raw_ctx, SSL_SESS_CACHE_OFF);
+        SSL_CTX_set_options(raw_ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
+        if (SSL_CTX_set_num_tickets(raw_ctx, 0) != 1)
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+    SSL_CTX_set_alpn_select_cb(raw_ctx, alpn_select_cb, ctx);
+    auto& slot = ctx->sni_entries[ctx->sni_count++];
+    __builtin_memcpy(slot.host, norm, norm_len + 1);
+    slot.host_len = norm_len;
+    slot.wildcard = wildcard;
+    slot.ssl_ctx = static_cast<TlsServerContext::Context&&>(sni_ssl_ctx);
+    if (ctx->sni_count == 1) {
+        SSL_CTX_set_tlsext_servername_callback(ctx->ssl_ctx.get(), sni_select_cb);
+        SSL_CTX_set_tlsext_servername_arg(ctx->ssl_ctx.get(), ctx);
+    }
+    return {};
+}
+
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd) {
     if (!ctx || !ctx->ssl_ctx)
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
