@@ -4113,9 +4113,23 @@ request snapshot and generated value frame are each limited to 8192 bytes,
 within the shared 256 KiB request budget; frame exhaustion returns 503 before a
 call. HTTP/2 retains its single suspended-stream restriction.
 
-This slice supports sequential calls, bounded runtime range loops, and a
-terminal two-arm `wait any` race combining either two `httpCall(...)` arms or one
-`httpCall(...)` arm with one `timer(ms)` arm (in either source order):
+This slice supports sequential calls, bounded runtime range loops, bounded
+multi-handle parallel fanout (`submit httpCall(...)` + `wait(h1, ...)` for
+1–4 handles), and a terminal two-arm `wait any` race combining either two
+`httpCall(...)` arms or one `httpCall(...)` arm with one `timer(ms)` arm (in
+either source order):
+
+```rut
+route POST "/fanout" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let h0 = submit httpCall(env("PRIMARY"), request, 500)
+    let h1 = submit httpCall(env("SECONDARY"), request, 500)
+    let (r0, r1) = wait(h0, h1)
+    guard let doc0 = r0 else { return 502 }
+    guard let doc1 = r1 else { return 502 }
+    return 200
+}
+```
 
 ```rut
 route POST "/race" {
@@ -4139,9 +4153,19 @@ route POST "/race" {
 - **Shared per-request HTTP budget (16 max):** every request permits at most 16
   semantic dynamic HTTP invocations, including immediate `invalidRequest`,
   `capacity` and `transport` outcomes. Sequential calls and HTTP/`timer` races
-  consume 1 invocation; a two-HTTP `wait any` checks and consumes 2 before
-  worker submission. Pending repolls consume 0; exceeding the remaining budget
-  returns `capacity` (on arm 0 for races) without starting any worker call.
+  consume 1 invocation; two-HTTP `wait any` races consume 2; `wait(h1, ..., hN)`
+  fanouts check and consume `N` (`2..4`) before worker submission. Pending
+  repolls consume 0; exceeding the remaining budget returns `capacity` without
+  starting any worker call.
+- **Parallel fanout (`submit` + `wait`):** `let h = submit httpCall(policy,
+  request, timeoutMs)` binds a linear route-local handle (contextual `submit`,
+  no new lexer keyword) that must be awaited exactly once by `let r = wait(h)`
+  or `let (r1, ..., rN) = wait(h1, ..., hN)` (`2 <= N <= 4`, matching arity, no
+  duplicates). All `N` arms reserve worker slots atomically and execute in
+  parallel with independent per-arm timeouts and error envelopes; client
+  disconnect or HTTP/2 `RST_STREAM` cancels all pending arms. Fanout routes
+  compose with sequential `httpCall`, `Cache`, `uuid()`, `sha256()`/`hash`, and
+  `chain after` response-header effects.
 - **Race admission limits:** `wait any` with `httpCall` requires exactly 2 arms,
   no `where` arm guards, literal `httpCall` timeouts and `timer(ms)` literals in
   `1..60000` ms (no timer binding), optional `name = httpCall(...)` binding

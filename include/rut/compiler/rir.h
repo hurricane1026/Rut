@@ -466,6 +466,9 @@ enum class Opcode : u8 {
     // %r = yield.http_race (policy, request, timeout) x2, or one HTTP arm
     // plus an immediate timer arm. Result is an explicit race aggregate.
     YieldHttpRace,
+    // %r = http.fanout (policy, request, timeout) x N (2..4).
+    // Result is a Struct with N Optional<Str> fields.
+    HttpFanout,
     JsonOp,
     RespBody,
     // %r = auth.signed_request_valid(method, target, authorization, date,

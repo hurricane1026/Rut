@@ -162,6 +162,8 @@ enum class MirValueKind : u8 {
     RandomBytes,
     JsonOp,
     JsonDecode,
+    HttpCallFanout,
+    HttpCallFanoutSlot,
     MaxInt,
     MinInt,
     Or,
@@ -530,6 +532,15 @@ struct MirFunction {
     NodePool<MirRespondMetadata> respond_metadata;
     FixedVec<MirLocal, kMaxLocals> locals;
     FixedVec<MirBlock, kMaxBlocks> blocks;
+    struct HttpFanoutSpec {
+        static constexpr u8 kMaxArms = 4;
+        u8 arm_count = 0;
+        u32 policy_val[kMaxArms]{};
+        u32 request_val[kMaxArms]{};
+        u32 timeout_val[kMaxArms]{};
+    };
+    static constexpr u32 kMaxHttpFanouts = 8;
+    FixedVec<HttpFanoutSpec, kMaxHttpFanouts> http_fanouts;
     FixedVec<Wait, kMaxWaits> waits;
     bool state_zero_enters_entry = false;
     u32 resume_terminal_block = 0;
@@ -566,6 +577,7 @@ struct MirFunction {
           respond_metadata(other.respond_metadata),
           locals(other.locals),
           blocks(other.blocks),
+          http_fanouts(other.http_fanouts),
           waits(other.waits),
           state_zero_enters_entry(other.state_zero_enters_entry),
           resume_terminal_block(other.resume_terminal_block),
@@ -597,6 +609,7 @@ struct MirFunction {
         respond_metadata = other.respond_metadata;
         locals = other.locals;
         blocks = other.blocks;
+        http_fanouts = other.http_fanouts;
         waits = other.waits;
         state_zero_enters_entry = other.state_zero_enters_entry;
         resume_terminal_block = other.resume_terminal_block;
@@ -628,6 +641,7 @@ struct MirFunction {
           respond_metadata(other.respond_metadata),
           locals(other.locals),
           blocks(other.blocks),
+          http_fanouts(other.http_fanouts),
           waits(other.waits),
           state_zero_enters_entry(other.state_zero_enters_entry),
           resume_terminal_block(other.resume_terminal_block),
@@ -659,6 +673,7 @@ struct MirFunction {
         respond_metadata = other.respond_metadata;
         locals = other.locals;
         blocks = other.blocks;
+        http_fanouts = other.http_fanouts;
         waits = other.waits;
         state_zero_enters_entry = other.state_zero_enters_entry;
         resume_terminal_block = other.resume_terminal_block;

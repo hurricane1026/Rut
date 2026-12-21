@@ -27,6 +27,7 @@ public:
     // batch slots. Worker and shard coordinate slot/reply lifetime through
     // acquire/release state transitions.
     static constexpr u32 kCapacity = 8;
+    static constexpr u8 kMaxBatchArms = 4;
     static constexpr i64 kMaxTimeoutMs = 60000;
     using ConnectionId = range_int<0, kMaxConnectionCapacity>;
     using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
@@ -36,10 +37,10 @@ public:
         u64 generation = 0;
         u64 race_epoch = 0;
         u8 count = 0;
-        u8 slots[2]{};
+        u8 slots[kMaxBatchArms]{};
         [[nodiscard]] bool valid() const {
             return owner != nullptr && generation != 0 && race_epoch != 0 && count >= 1 &&
-                   count <= 2;
+                   count <= kMaxBatchArms;
         }
     };
     enum class BatchPoll : u8 { Invalid, Pending, Ready, Cancelled, TimedOut };
@@ -58,7 +59,8 @@ public:
     void cancel(ConnectionId connection_id, u64 generation = 0);
     [[nodiscard]] BatchReservation reserve_batch(ConnectionId connection_id,
                                                  u64 generation,
-                                                 u64 race_epoch);
+                                                 u64 race_epoch,
+                                                 u8 count = 2);
     [[nodiscard]] bool release_batch(BatchReservation reservation);
     [[nodiscard]] bool publish_batch(BatchReservation reservation,
                                      const HttpsEndpoint* endpoints,
@@ -78,6 +80,11 @@ public:
                                       u64 now_ms,
                                       u8* winner,
                                       HttpCallReply& reply);
+    [[nodiscard]] BatchPoll poll_all(BatchReservation reservation,
+                                     u64 now_ms,
+                                     u8* timed_out_mask,
+                                     HttpCallReply* replies,
+                                     u32* retry_ms);
     [[nodiscard]] bool cancel_batch_arm(BatchReservation reservation, u8 arm);
     [[nodiscard]] bool cancel_batch(BatchReservation reservation);
     [[nodiscard]] bool retire_batch(BatchReservation reservation);
@@ -96,7 +103,8 @@ private:
         u64 generation = 0;
         u64 race_epoch = 0;
         u8 arm = 0;
-        u8 batch_peer = 0xff;
+        u8 batch_count = 0;
+        u8 batch_slots[kMaxBatchArms]{};
         u64 started = 0;
         TimeoutMs timeout_ms;
         HttpsEndpoint endpoint{};
@@ -123,7 +131,8 @@ struct HttpCallFrameHeader {
     i64 http_call_active = 0;
     u64 race_epoch = 0;
     u64 race_started_ms = 0;
-    u64 race_meta = 0;  // bit 0: active, bits 8..15: slot0, bits 16..23: slot1
+    u64 race_meta =
+        0;  // bit 0: active, bits 4..7: count, bits 8..39: slot0..3, bits 40..43: timed_out_mask
 
     [[nodiscard]] const u8* request_ptr() const {
         return reinterpret_cast<const u8*>(request_snapshot);
@@ -131,13 +140,39 @@ struct HttpCallFrameHeader {
     void set_request(const u8* ptr) { request_snapshot = reinterpret_cast<const char*>(ptr); }
 
     [[nodiscard]] bool race_active() const { return (race_meta & 1u) != 0; }
+    [[nodiscard]] u8 race_count() const {
+        const auto c = bounded_remainder<16>(race_meta >> 4u).to<u8>();
+        return c == 0 ? u8{2} : c;
+    }
     [[nodiscard]] u8 race_slot0() const { return bounded_remainder<256>(race_meta >> 8u).to<u8>(); }
     [[nodiscard]] u8 race_slot1() const {
         return bounded_remainder<256>(race_meta >> 16u).to<u8>();
     }
+    [[nodiscard]] u8 race_slot(u8 arm) const {
+        if (arm == 0) return bounded_remainder<256>(race_meta >> 8u).to<u8>();
+        if (arm == 1) return bounded_remainder<256>(race_meta >> 16u).to<u8>();
+        if (arm == 2) return bounded_remainder<256>(race_meta >> 24u).to<u8>();
+        if (arm == 3) return bounded_remainder<256>(race_meta >> 32u).to<u8>();
+        return 0xff;
+    }
+    [[nodiscard]] u8 race_timed_out_mask() const {
+        return bounded_remainder<16>(race_meta >> 40u).to<u8>();
+    }
+    void set_race_timed_out_mask(u8 mask) {
+        const u64 cleared = race_meta & ~(u64{0xf} << 40u);
+        race_meta = cleared | (u64{mask & 0xfu} << 40u);
+    }
     void set_race_active(u8 slot0, u8 slot1) {
-        race_meta = 1u | range_int{slot0}.scaled_by<(u64{1} << 8u)>().to_u64() |
-                    range_int{slot1}.scaled_by<(u64{1} << 16u)>().to_u64();
+        const u8 s[2] = {slot0, slot1};
+        set_batch_active(2, s);
+    }
+    void set_batch_active(u8 count, const u8* slots) {
+        u64 meta = 1u | (u64{count & 0xfu} << 4u);
+        if (count >= 1) meta |= range_int{slots[0]}.scaled_by<(u64{1} << 8u)>().to_u64();
+        if (count >= 2) meta |= range_int{slots[1]}.scaled_by<(u64{1} << 16u)>().to_u64();
+        if (count >= 3) meta |= range_int{slots[2]}.scaled_by<(u64{1} << 24u)>().to_u64();
+        if (count >= 4) meta |= range_int{slots[3]}.scaled_by<(u64{1} << 32u)>().to_u64();
+        race_meta = meta;
     }
     void clear_race() {
         race_epoch = 0;
@@ -159,5 +194,12 @@ struct HttpRaceReply {
     bool pending = false;
     bool timer_won = false;
     HttpCallReply reply{};
+};
+
+struct HttpFanoutReply {
+    bool pending = false;
+    i64 retry_ms = 0;
+    u8 count = 0;
+    HttpCallReply replies[HttpCallWorker::kMaxBatchArms]{};
 };
 }  // namespace rut

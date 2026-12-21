@@ -283,6 +283,8 @@ enum class HirExprKind : u8 {
     RandomBytes,
     JsonOp,
     JsonDecode,
+    HttpCallFanout,
+    HttpCallFanoutSlot,
     // `max(a, b)` / `min(a, b)` builtins — same-width {I32,I64} binary,
     // signed; single evaluation (real opcodes, not an IfElse desugar).
     MaxInt,
@@ -1673,6 +1675,25 @@ struct HirRoute {
     FixedVec<HirAssign, kMaxAssigns> assigns;
     FixedVec<DecoratorRef, kMaxDecorators> decorators;
     u32 decorator_guard_count = 0;
+    struct SubmittedHttpCall {
+        Span span{};
+        Str name{};
+        i64 policy_expr_index = 0xffffffff;
+        i64 request_expr_index = 0xffffffff;
+        i64 timeout_expr_index = 0xffffffff;
+        bool consumed = false;
+    };
+    struct HttpFanoutSpec {
+        static constexpr u8 kMaxArms = 4;
+        u8 arm_count = 0;
+        i64 policy_expr_index[kMaxArms]{};
+        i64 request_expr_index[kMaxArms]{};
+        i64 timeout_expr_index[kMaxArms]{};
+    };
+    static constexpr u32 kMaxSubmittedHttpCalls = 16;
+    static constexpr u32 kMaxHttpFanouts = 8;
+    FixedVec<SubmittedHttpCall, kMaxSubmittedHttpCalls> submitted_http_calls;
+    FixedVec<HttpFanoutSpec, kMaxHttpFanouts> http_fanouts;
     FixedVec<Wait, kMaxWaits> waits;
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
     static constexpr i64 kMaxTerminalDecisions = 8;
@@ -1725,6 +1746,7 @@ struct HirRoute {
           assigns(other.assigns),
           decorators(other.decorators),
           decorator_guard_count(other.decorator_guard_count),
+          http_fanouts(other.http_fanouts),
           waits(other.waits),
           for_loops(other.for_loops),
           terminal_decisions(other.terminal_decisions),
@@ -1761,6 +1783,7 @@ struct HirRoute {
         assigns = other.assigns;
         decorators = other.decorators;
         decorator_guard_count = other.decorator_guard_count;
+        http_fanouts = other.http_fanouts;
         waits = other.waits;
         for_loops = other.for_loops;
         terminal_decisions = other.terminal_decisions;
@@ -1797,6 +1820,7 @@ struct HirRoute {
           assigns(other.assigns),
           decorators(other.decorators),
           decorator_guard_count(other.decorator_guard_count),
+          http_fanouts(other.http_fanouts),
           waits(other.waits),
           for_loops(other.for_loops),
           terminal_decisions(other.terminal_decisions),
@@ -1833,6 +1857,7 @@ struct HirRoute {
         assigns = other.assigns;
         decorators = other.decorators;
         decorator_guard_count = other.decorator_guard_count;
+        http_fanouts = other.http_fanouts;
         waits = other.waits;
         for_loops = other.for_loops;
         terminal_decisions = other.terminal_decisions;

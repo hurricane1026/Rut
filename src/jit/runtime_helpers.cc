@@ -1024,6 +1024,71 @@ extern "C" [[nodiscard]] u64 rut_helper_http_race_timer(ConnectionBase* connecti
     return 0;
 }
 
+extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
+                                                    i64 count,
+                                                    const char* const* policies,
+                                                    const i64* policy_lens,
+                                                    const char* const* requests,
+                                                    const i64* request_lens,
+                                                    const JitHttpCallTimeoutMs* timeouts,
+                                                    HttpCallFrameHeader* frame,
+                                                    u8* out_has,
+                                                    const char** out_ptrs,
+                                                    i64* out_lens) {
+    range_int<2, HttpCallWorker::kMaxBatchArms + 1> checked_count;
+    if (!checked_count.try_set(count) || !out_has || !out_ptrs || !out_lens) return 0;
+    const u8 arm_count = checked_count.to<u8>();
+    for (u8 a = 0; a < arm_count; ++a) {
+        out_has[a] = 0;
+        out_ptrs[a] = nullptr;
+        out_lens[a] = 0;
+    }
+    if (!connection || !frame || !policies || !policy_lens || !requests || !request_lens ||
+        !timeouts)
+        return 0;
+    auto publish_all_status = [&](i32 status) {
+        HttpCallReply err{};
+        err.status = status;
+        for (u8 a = 0; a < arm_count; ++a)
+            copy_http_reply_to_arena(connection, err, &out_has[a], &out_ptrs[a], &out_lens[a]);
+    };
+    for (u8 a = 0; a < arm_count; ++a) {
+        if (policy_lens[a] < 0 || request_lens[a] < 0 || (policy_lens[a] != 0 && !policies[a]) ||
+            (request_lens[a] != 0 && !requests[a])) {
+            publish_all_status(-4);
+            return 0;
+        }
+    }
+    if (!frame->race_active()) {
+        range_int<INT64_MIN, 17> started;
+        if (!started.try_set(frame->http_calls_started) ||
+            started.value() + checked_count.value() > 16) {
+            publish_all_status(-3);
+            return 0;
+        }
+        frame->http_calls_started = started.value() + checked_count.value();
+    }
+    HttpsEndpoint endpoints[HttpCallWorker::kMaxBatchArms]{};
+    Str reqs[HttpCallWorker::kMaxBatchArms]{};
+    i64 timeout_vals[HttpCallWorker::kMaxBatchArms]{};
+    for (u8 a = 0; a < arm_count; ++a) {
+        if (!http_call_policy({policies[a], policy_lens[a]}, endpoints[a])) {
+            frame->clear_race();
+            publish_all_status(-4);
+            return 0;
+        }
+        reqs[a] = {requests[a], request_lens[a]};
+        timeout_vals[a] = timeouts[a];
+    }
+    const auto fanout =
+        http_fanout_for_request(connection, *frame, arm_count, endpoints, reqs, timeout_vals);
+    if (fanout.pending) return pack_http_race_pending_retry(fanout.retry_ms);
+    for (u8 a = 0; a < arm_count; ++a)
+        copy_http_reply_to_arena(
+            connection, fanout.replies[a], &out_has[a], &out_ptrs[a], &out_lens[a]);
+    return 0;
+}
+
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,
                                                  const u8* data,
                                                  u32 length,

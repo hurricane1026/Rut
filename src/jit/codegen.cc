@@ -5987,6 +5987,162 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMBuildBr(c.builder, c.get_block(resume_target));
             break;
         }
+        case rir::Opcode::HttpFanout: {
+            range_int<2, HttpCallWorker::kMaxBatchArms + 1> arms;
+            if (!c.call_frame || !c.call_dispatch || !arms.try_set(inst.imm.i32_val) ||
+                inst.operand_count != arms.scaled_by<3>().to<u32>()) {
+                c.failed = true;
+                break;
+            }
+            if (!c.advance_call_state()) break;
+            auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
+            auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.fanout.poll");
+            auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.fanout.pending");
+            auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "http.fanout.ready");
+            const auto state = c.call_state.to_u64();
+            LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
+            LLVMBuildBr(c.builder, poll);
+            LLVMPositionBuilderAtEnd(c.builder, poll);
+
+            const unsigned kN = arms.to<unsigned>();
+            LLVMTypeRef ptr_arr_ty = LLVMArrayType(c.ptr_ty, kN);
+            LLVMTypeRef i64_arr_ty = LLVMArrayType(c.i64_ty, kN);
+            LLVMTypeRef i32_arr_ty = LLVMArrayType(c.i32_ty, kN);
+            LLVMTypeRef i8_arr_ty = LLVMArrayType(c.i8_ty, kN);
+            auto policies_arr = LLVMBuildAlloca(c.builder, ptr_arr_ty, "fanout.policies");
+            auto policy_lens_arr = LLVMBuildAlloca(c.builder, i64_arr_ty, "fanout.policy.lens");
+            auto reqs_arr = LLVMBuildAlloca(c.builder, ptr_arr_ty, "fanout.reqs");
+            auto req_lens_arr = LLVMBuildAlloca(c.builder, i64_arr_ty, "fanout.req.lens");
+            auto timeouts_arr = LLVMBuildAlloca(c.builder, i32_arr_ty, "fanout.timeouts");
+            auto out_has_arr = LLVMBuildAlloca(c.builder, i8_arr_ty, "fanout.out.has");
+            auto out_ptrs_arr = LLVMBuildAlloca(c.builder, ptr_arr_ty, "fanout.out.ptrs");
+            auto out_lens_arr = LLVMBuildAlloca(c.builder, i64_arr_ty, "fanout.out.lens");
+
+            LLVMValueRef zero_idx = LLVMConstInt(c.i32_ty, 0, 0);
+            for (unsigned k = 0; k < kN; ++k) {
+                LLVMValueRef idx = LLVMConstInt(c.i32_ty, k, 0);
+                LLVMValueRef gep_idx[] = {zero_idx, idx};
+                auto p_val = c.get_value(inst.operand(k * 3u));
+                auto r_val = c.get_value(inst.operand(k * 3u + 1u));
+                auto t_val = c.get_value(inst.operand(k * 3u + 2u));
+                LLVMBuildStore(
+                    c.builder,
+                    LLVMBuildExtractValue(c.builder, p_val, 0, "fanout.p.ptr"),
+                    LLVMBuildGEP2(c.builder, ptr_arr_ty, policies_arr, gep_idx, 2, "fanout.p.gep"));
+                LLVMBuildStore(
+                    c.builder,
+                    LLVMBuildExtractValue(c.builder, p_val, 1, "fanout.p.len"),
+                    LLVMBuildGEP2(
+                        c.builder, i64_arr_ty, policy_lens_arr, gep_idx, 2, "fanout.pl.gep"));
+                LLVMBuildStore(
+                    c.builder,
+                    LLVMBuildExtractValue(c.builder, r_val, 0, "fanout.r.ptr"),
+                    LLVMBuildGEP2(c.builder, ptr_arr_ty, reqs_arr, gep_idx, 2, "fanout.r.gep"));
+                LLVMBuildStore(
+                    c.builder,
+                    LLVMBuildExtractValue(c.builder, r_val, 1, "fanout.r.len"),
+                    LLVMBuildGEP2(
+                        c.builder, i64_arr_ty, req_lens_arr, gep_idx, 2, "fanout.rl.gep"));
+                LLVMBuildStore(
+                    c.builder,
+                    t_val,
+                    LLVMBuildGEP2(c.builder, i32_arr_ty, timeouts_arr, gep_idx, 2, "fanout.t.gep"));
+            }
+
+            LLVMTypeRef params[] = {c.ptr_ty,
+                                    c.i64_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty,
+                                    c.ptr_ty};
+            auto helper_ty = LLVMFunctionType(c.i64_ty, params, 11, 0);
+            auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_fanout");
+            if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_fanout", helper_ty);
+            LLVMValueRef args[] = {c.param_conn,
+                                   LLVMConstInt(c.i64_ty, kN, 0),
+                                   policies_arr,
+                                   policy_lens_arr,
+                                   reqs_arr,
+                                   req_lens_arr,
+                                   timeouts_arr,
+                                   c.call_frame,
+                                   out_has_arr,
+                                   out_ptrs_arr,
+                                   out_lens_arr};
+            auto reply = LLVMBuildCall2(c.builder, helper_ty, helper, args, 11, "fanout.reply");
+            auto status = LLVMBuildTrunc(c.builder, reply, c.i32_ty, "fanout.status");
+            auto waiting = LLVMBuildICmp(c.builder,
+                                         LLVMIntEQ,
+                                         status,
+                                         LLVMConstInt(c.i32_ty, 0x80000000u, 0),
+                                         "fanout.waiting");
+            LLVMBuildCondBr(c.builder, waiting, pending, ready);
+
+            LLVMPositionBuilderAtEnd(c.builder, pending);
+            auto pc =
+                LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "fanout.pc");
+            LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state, 0), pc);
+            auto ms =
+                LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "fanout.retry");
+            auto packed =
+                LLVMBuildOr(c.builder,
+                            LLVMBuildShl(c.builder, ms, LLVMConstInt(c.i64_ty, 8, 0), "fanout.ms"),
+                            c.make_result_yield(0, std::to_underlying(YieldKind::Timer), 0),
+                            "fanout.yield");
+            c.emit_parse_unprime();
+            c.emit_time_unlatch();
+            LLVMBuildRet(c.builder, packed);
+
+            LLVMPositionBuilderAtEnd(c.builder, ready);
+            LLVMTypeRef result_struct_ty = c.map_value_type(inst.result);
+            auto agg = LLVMGetUndef(result_struct_ty);
+            for (unsigned k = 0; k < kN; ++k) {
+                LLVMValueRef idx = LLVMConstInt(c.i32_ty, k, 0);
+                LLVMValueRef gep_idx[] = {zero_idx, idx};
+                auto elem = LLVMGetUndef(c.opt_str_ty);
+                elem = LLVMBuildInsertValue(
+                    c.builder,
+                    elem,
+                    LLVMBuildLoad2(
+                        c.builder,
+                        c.i8_ty,
+                        LLVMBuildGEP2(
+                            c.builder, i8_arr_ty, out_has_arr, gep_idx, 2, "fanout.has.gep"),
+                        "fanout.has.val"),
+                    0,
+                    "fanout.elem");
+                elem = LLVMBuildInsertValue(
+                    c.builder,
+                    elem,
+                    LLVMBuildLoad2(
+                        c.builder,
+                        c.ptr_ty,
+                        LLVMBuildGEP2(
+                            c.builder, ptr_arr_ty, out_ptrs_arr, gep_idx, 2, "fanout.ptr.gep"),
+                        "fanout.ptr.val"),
+                    1,
+                    "fanout.elem");
+                elem = LLVMBuildInsertValue(
+                    c.builder,
+                    elem,
+                    LLVMBuildLoad2(
+                        c.builder,
+                        c.i64_ty,
+                        LLVMBuildGEP2(
+                            c.builder, i64_arr_ty, out_lens_arr, gep_idx, 2, "fanout.len.gep"),
+                        "fanout.len.val"),
+                    2,
+                    "fanout.elem");
+                agg = LLVMBuildInsertValue(c.builder, agg, elem, k, "fanout.agg");
+            }
+            c.set_value(inst.result, agg);
+            break;
+        }
 
         default:
             // Unhandled opcode in Phase 1 — emit unreachable as a placeholder.

@@ -2355,6 +2355,26 @@ struct Builder {
         return vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_http_fanout(const Type* result_type,
+                                                   const ValueId* operands,
+                                                   i64 arm_count,
+                                                   SourceLoc loc = {}) {
+        range_int<2, 5> arms;
+        if (!cur_func || !result_type || !operands || !arms.try_set(arm_count))
+            return err(RirError::InvalidState);
+        const auto operand_count = arms.scaled_by<3>();
+        for (i64 i = 0; i < operand_count.value(); ++i)
+            if (!valid_val(operands[i])) return err(RirError::InvalidState);
+        auto [inst, vid] = TRY(emit(Opcode::HttpFanout, result_type, loc));
+        auto set = set_operands(inst, operands, operand_count.to<u32>());
+        if (!set) {
+            rollback_emit({inst, vid});
+            return core::make_unexpected(set.error());
+        }
+        inst->imm.i32_val = arms.to<i32>();
+        return vid;
+    }
+
     VoidResult emit_yield_timer(u32 ms, u16 next_state, SourceLoc loc = {}) {
         return emit_yield_event(kDefaultYieldKind, ms, next_state, loc);
     }
