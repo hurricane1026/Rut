@@ -7597,9 +7597,9 @@ template <typename Predicate>
             }
         }
         bool has_http_fire = false;
-        for (u32 j = 0; j < mir.functions[i].locals.len; ++j)
+        for (i64 j = 0; j < range_int{mir.functions[i].locals.len}.value(); ++j)
             has_http_fire |= mir_has_http_fire(mir.functions[i].locals[j].init);
-        for (u32 j = 0; j < mir.functions[i].values.len; ++j)
+        for (i64 j = 0; j < range_int{mir.functions[i].values.len}.value(); ++j)
             has_http_fire |= mir_has_http_fire(mir.functions[i].values[j]);
         const bool lexical_locals =
             callout_locals || timer_locals || lexical_checks || has_http_fire;

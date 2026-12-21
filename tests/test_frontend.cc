@@ -58101,6 +58101,79 @@ route POST "/dyn" {
     rir.destroy();
 }
 
+TEST(frontend, http_fire_conditional_branch_avoids_eager_materialization) {
+    const auto assert_branch_guards_fire = [&](const char* src) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        i64 fire_count = 0;
+        i64 fire_block = -1;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            for (i64 ii = 0; ii < range_int{fn.blocks[bi].inst_count}.value(); ++ii) {
+                if (rir::is_http_fire(fn.blocks[bi].insts[ii])) {
+                    ++fire_count;
+                    fire_block = bi;
+                }
+            }
+        }
+        REQUIRE_EQ(fire_count, 1);
+        CHECK_NE(fire_block, 0);
+        bool guarded_by_br = false;
+        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
+            const auto* term = fn.blocks[bi].terminator();
+            if (!term || term->op != rir::Opcode::Br) continue;
+            const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+            const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+            if (then_bb != else_bb && (then_bb == fire_block || else_bb == fire_block))
+                guarded_by_br = true;
+        }
+        CHECK(guarded_by_br);
+        rir.destroy();
+    };
+
+    assert_branch_guards_fire(R"rut(
+func maybeMirror(_ enabled: bool, _ request: Json) -> bool {
+    if enabled {
+        fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    } else {
+        false
+    }
+}
+route POST "/helper-cond-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let enabled = req.header("X-Mirror").or("") == "1"
+    let ok = maybeMirror(enabled, request)
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+
+    assert_branch_guards_fire(R"rut(
+func maybeMirrorElse(_ skip: bool, _ request: Json) -> bool {
+    if skip {
+        false
+    } else {
+        fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    }
+}
+route POST "/helper-else-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let skip = req.header("X-Skip").or("") == "1"
+    let ok = maybeMirrorElse(skip, request)
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"

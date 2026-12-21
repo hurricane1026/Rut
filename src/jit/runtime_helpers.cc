@@ -1100,10 +1100,9 @@ extern "C" [[nodiscard]] u8 rut_helper_http_fire(ConnectionBase* connection,
         return 0;
     HttpsEndpoint endpoint{};
     if (!http_call_policy({policy, policy_len}, endpoint)) return 0;
-    range_int<1, HttpFireWorker::kMaxTimeoutMs + 1> bounded_timeout;
+    HttpFireWorker::TimeoutMs bounded_timeout;
     if (!bounded_timeout.try_set(timeout)) return 0;
-    return http_fire_for_request(
-               connection, endpoint, {request, request_len}, bounded_timeout.to<u32>())
+    return http_fire_for_request(connection, endpoint, {request, request_len}, bounded_timeout)
                ? u8{1}
                : u8{0};
 }

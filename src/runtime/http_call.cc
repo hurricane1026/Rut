@@ -813,20 +813,30 @@ void HttpCallWorker::run() {
 core::Expected<void, Error> HttpFireWorker::start() {
     if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
     constexpr auto kStorageSize =
-        range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>() + range_int<64, 65>{};
+        range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>() +
+        range_int<sizeof(HttpsFetch), sizeof(HttpsFetch) + 1>{}.scaled_by<kCapacity>() +
+        range_int<128, 129>{};
     auto allocated = storage.init(kStorageSize.to_u64());
     if (!allocated) return allocated;
     slots = storage.alloc_array<Slot>(kCapacity);
-    if (!slots) {
-        storage.destroy();
-        return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
-    }
-    for (u32 i = 0; i < kCapacity; ++i) ::new (&slots[i]) Slot();
-    __atomic_store_n(&stopping, 0u, __ATOMIC_RELEASE);
-    const int code = pthread_create(&thread, nullptr, entry, this);
-    if (code) {
+    fetches = storage.alloc_array<HttpsFetch>(kCapacity);
+    if (!slots || !fetches) {
         storage.destroy();
         slots = nullptr;
+        fetches = nullptr;
+        return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
+    }
+    for (i64 i = 0; i < kCapacity; ++i) {
+        ::new (&slots[i]) Slot();
+        ::new (&fetches[i]) HttpsFetch();
+    }
+    __atomic_store_n(&stopping, i64{0}, __ATOMIC_RELEASE);
+    const int code = pthread_create(&thread, nullptr, entry, this);
+    if (code) {
+        for (i64 i = 0; i < kCapacity; ++i) fetches[i].~HttpsFetch();
+        storage.destroy();
+        slots = nullptr;
+        fetches = nullptr;
         return core::make_unexpected(Error::make(code, Error::Source::Thread));
     }
     started = true;
@@ -834,13 +844,15 @@ core::Expected<void, Error> HttpFireWorker::start() {
 }
 void HttpFireWorker::stop() {
     if (!started) return;
-    __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&stopping, i64{1}, __ATOMIC_RELEASE);
     if (const int error = pthread_join(thread, nullptr); error != 0)
         RUT_TRAP("HttpFireWorker::stop: pthread_join failed (error=%d)", error);
     started = false;
+    for (i64 i = 0; i < kCapacity; ++i) fetches[i].~HttpsFetch();
     OPENSSL_cleanse(slots, sizeof(Slot) * kCapacity);
     storage.destroy();
     slots = nullptr;
+    fetches = nullptr;
 }
 bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
                              Str request,
@@ -850,19 +862,21 @@ bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
         __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
         return false;
     }
-    for (u32 i = 0; i < kCapacity; ++i) {
+    for (i64 i = 0; i < kCapacity; ++i) {
         auto& slot = slots[i];
         i64 expected = kEmpty;
         if (!__atomic_compare_exchange_n(
                 &slot.state, &expected, kClaimed, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             continue;
+        decltype(HttpCallReply::length) request_length = 0;
         if (!http_call_request(
-                endpoint, request, slot.request, sizeof(slot.request), slot.length)) {
+                endpoint, request, slot.request, sizeof(slot.request), request_length)) {
             OPENSSL_cleanse(slot.request, sizeof(slot.request));
             __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
             __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
             return false;
         }
+        slot.length = request_length;
         slot.endpoint = endpoint;
         slot.started = now_ms;
         slot.timeout_ms = timeout_ms;
@@ -878,10 +892,9 @@ void* HttpFireWorker::entry(void* self) {
     return nullptr;
 }
 void HttpFireWorker::run() {
-    HttpsFetch fetches[kCapacity];
     const timespec idle{0, 1000000};
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        for (u32 i = 0; i < kCapacity; ++i) {
+        for (i64 i = 0; i < kCapacity; ++i) {
             auto& slot = slots[i];
             auto& fetch = fetches[i];
             const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);

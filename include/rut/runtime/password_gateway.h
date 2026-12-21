@@ -184,7 +184,7 @@ HttpCallReply http_call_for_request(void* connection,
 [[nodiscard]] bool http_fire_for_request(void* connection,
                                          const HttpsEndpoint& endpoint,
                                          Str request,
-                                         u32 timeout_ms);
+                                         HttpFireWorker::TimeoutMs timeout_ms);
 
 NetReply net_call_for_request(void* connection,
                               NetOp operation,

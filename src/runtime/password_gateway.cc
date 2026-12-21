@@ -550,12 +550,10 @@ HttpCallReply http_call_for_request(void* connection,
 [[nodiscard]] bool http_fire_for_request(void* connection,
                                          const HttpsEndpoint& endpoint,
                                          Str request,
-                                         u32 timeout_ms) {
+                                         HttpFireWorker::TimeoutMs timeout_ms) {
     if (!connection || !current_scope || !current_scope->gateway) return false;
-    HttpFireWorker::TimeoutMs bounded_timeout;
-    if (!bounded_timeout.try_set(timeout_ms)) return false;
     return current_scope->gateway->http_fire.enqueue(
-        endpoint, request, jwt_monotonic_ms(), bounded_timeout);
+        endpoint, request, jwt_monotonic_ms(), timeout_ms);
 }
 [[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
                                                         HttpCallFrameHeader& frame,

@@ -208,7 +208,7 @@ struct HttpFanoutReply {
 // request-blocking slots; drops immediately with atomic accounting when full.
 class HttpFireWorker {
 public:
-    static constexpr u32 kCapacity = 32;
+    static constexpr i64 kCapacity = 32;
     static constexpr i64 kMaxTimeoutMs = 60000;
     using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
     struct Stats {
@@ -247,12 +247,13 @@ private:
         TimeoutMs timeout_ms;
         HttpsEndpoint endpoint{};
         char request[6144]{};
-        u32 length = 0;
+        i64 length = 0;
     };
     MmapArena storage;
     Slot* slots = nullptr;
+    HttpsFetch* fetches = nullptr;
     pthread_t thread{};
-    u32 stopping = 0;
+    i64 stopping = 0;
     bool started = false;
     u64 accepted_count = 0;
     u64 dropped_count = 0;
