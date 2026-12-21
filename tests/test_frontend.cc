@@ -58260,28 +58260,46 @@ TEST(frontend, decompress_conditional_branch_avoids_eager_materialization) {
         REQUIRE(rir::verify_module(rir.module).ok);
         REQUIRE(rir.module.func_count >= 1);
         const auto& fn = rir.module.functions[0];
-        i64 decompress_count = 0;
+        using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using DecompressCount = range_int<0, 1024>;
+        const auto block_count = range_int{fn.block_count};
+        DecompressCount decompress_count;
         i64 decompress_block = -1;
-        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
-            for (i64 ii = 0; ii < range_int{fn.blocks[bi].inst_count}.value(); ++ii) {
-                const auto& inst = fn.blocks[bi].insts[ii];
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto& block = fn.blocks[block_idx.index()];
+            const auto inst_count = range_int{block.inst_count};
+            for (Count ii; ii < inst_count.value();) {
+                Index inst_idx;
+                REQUIRE(inst_idx.try_set(ii.value()));
+                const auto& inst = block.insts[inst_idx.index()];
                 if (inst.op == rir::Opcode::JsonOp &&
                     inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::Decompress)) {
-                    ++decompress_count;
-                    decompress_block = bi;
+                    REQUIRE(
+                        decompress_count.try_set((decompress_count + range_constant<1>()).value()));
+                    decompress_block = block_idx.value();
                 }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
             }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
         }
-        REQUIRE_EQ(decompress_count, 1);
+        REQUIRE_EQ(decompress_count.value(), 1);
         CHECK_NE(decompress_block, 0);
         bool guarded_by_br = false;
-        for (i64 bi = 0; bi < range_int{fn.block_count}.value(); ++bi) {
-            const auto* term = fn.blocks[bi].terminator();
-            if (!term || term->op != rir::Opcode::Br) continue;
-            const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
-            const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
-            if (then_bb != else_bb && (then_bb == decompress_block || else_bb == decompress_block))
-                guarded_by_br = true;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto* term = fn.blocks[block_idx.index()].terminator();
+            if (term && term->op == rir::Opcode::Br) {
+                const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+                const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+                if (then_bb != else_bb &&
+                    (then_bb == decompress_block || else_bb == decompress_block))
+                    guarded_by_br = true;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
         }
         CHECK(guarded_by_br);
         rir.destroy();
