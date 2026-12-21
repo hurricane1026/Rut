@@ -17,6 +17,8 @@
     X(rut_helper_req_tls_client_cert_sha256)          \
     X(rut_helper_req_tls_field)                       \
     X(rut_helper_req_set_backend_index)               \
+    X(rut_helper_metric_op)                           \
+    X(rut_helper_log_emit)                            \
     X(rut_helper_req_body)                            \
     X(rut_helper_req_http_version)                    \
     X(rut_helper_req_flag)                            \

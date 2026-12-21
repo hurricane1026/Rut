@@ -41,6 +41,7 @@
 #include "rut/runtime/jwt_hs256.h"
 #include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/mapped_array.h"
+#include "rut/runtime/metrics.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/oauth_introspection.h"
 #include "rut/runtime/parse_integer.h"
@@ -64,11 +65,10 @@
 
 #include <openssl/crypto.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/random.h>
-#else
-#include <unistd.h>
 #endif
 #include <hs.h>
 #include <hs_common.h>
@@ -351,6 +351,73 @@ extern "C" void rut_helper_req_set_backend_index(void* conn, i64 index) {
     } else {
         spec.hash_status = 503;
     }
+}
+
+extern "C" [[nodiscard]] u8 rut_helper_metric_op(
+    void* conn, u32 op, const char* name, i64 name_len, i64 value) {
+    if (!conn || !name || name_len <= 0) return 0;
+    auto* c = static_cast<ConnectionBase*>(conn);
+    auto* metrics = static_cast<ShardMetrics*>(c->shard_metrics);
+    if (!metrics) return 0;
+    if (op == 0) return metrics->inc_custom_counter(name, name_len, value) ? 1 : 0;
+    if (op == 1) return metrics->set_custom_gauge(name, name_len, value) ? 1 : 0;
+    if (op == 2) return metrics->observe_custom_histogram(name, name_len, value) ? 1 : 0;
+    return 0;
+}
+
+extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* conn,
+                                                const char* level,
+                                                i64 level_len,
+                                                const char* msg,
+                                                i64 msg_len,
+                                                const char* fields,
+                                                i64 fields_len) {
+    auto* metrics =
+        conn ? static_cast<ShardMetrics*>(static_cast<ConnectionBase*>(conn)->shard_metrics)
+             : nullptr;
+    if (!level || level_len <= 0 || level_len > 16 || msg_len < 0 || msg_len > 2048 ||
+        (msg_len > 0 && !msg) || fields_len < 0 || fields_len > 2048 ||
+        (fields_len > 0 && !fields)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    char line[4096];
+    json::Writer w{line, sizeof(line) - 1};
+    timespec ts{};
+    i64 unix_us = 0;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec >= 0) {
+        unix_us = static_cast<i64>(ts.tv_sec) * 1'000'000LL + static_cast<i64>(ts.tv_nsec) / 1000;
+    }
+    char ts_buf[32];
+    const int ts_n = snprintf(ts_buf, sizeof(ts_buf), "%lld", static_cast<long long>(unix_us));
+    w.text(lit_str("{\"ts\":"));
+    if (ts_n > 0 && ts_n < static_cast<int>(sizeof(ts_buf)))
+        w.text({ts_buf, ts_n});
+    else
+        w.put('0');
+    w.text(lit_str(",\"level\":"));
+    if (!json::quote({level, level_len}, w)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    w.text(lit_str(",\"msg\":"));
+    if (!json::quote({msg ? msg : "", msg_len}, w)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    if (fields_len > 0) {
+        w.text(lit_str(",\"fields\":"));
+        w.text({fields, fields_len});
+    }
+    w.text(lit_str("}\n"));
+    if (!w.ok || w.len <= 0) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    const ssize_t written = ::write(STDERR_FILENO, line, static_cast<size_t>(w.len));
+    const bool ok = written == w.len;
+    if (metrics) metrics->on_custom_log(ok);
+    return ok ? 1 : 0;
 }
 
 void rut_helper_req_path(const u8* req_data,

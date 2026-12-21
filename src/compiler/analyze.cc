@@ -7505,6 +7505,113 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
+    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
+        expr.lhs->name.eq(lit_str("metric")) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("metric"))) {
+        const bool is_inc = expr.name.eq(lit_str("inc"));
+        const bool is_set = expr.name.eq(lit_str("set"));
+        const bool is_obs = expr.name.eq(lit_str("observe"));
+        constexpr auto detail = lit_str(
+            "metric.inc(name[, delta]) / metric.set(name, val) / metric.observe(name, "
+            "val) require a valid literal metric name and unwrapped integer value");
+        if (!route || (!is_inc && !is_set && !is_obs) ||
+            (is_inc ? (expr.args.len != 1 && expr.args.len != 2) : (expr.args.len != 2)) ||
+            !expr.args[0])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        auto name_val = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        if (!name_val) return core::make_unexpected(name_val.error());
+        if (name_val->kind != HirExprKind::StrLit || name_val->str_value.len.value() <= 0 ||
+            name_val->str_value.len.value() > 64)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+        const Str mname = name_val->str_value;
+        auto is_prom_char = [](char c, bool first) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' ||
+                   (!first && c >= '0' && c <= '9');
+        };
+        for (i64 i = 0; i < mname.len.value(); ++i)
+            if (!is_prom_char(mname.ptr[i], i == 0))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+        HirExpr val_expr{};
+        if (expr.args.len == 2) {
+            if (!expr.args[1])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto v = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!v) return core::make_unexpected(v.error());
+            if ((v->type != HirTypeKind::I32 && v->type != HirTypeKind::I64 &&
+                 v->type != HirTypeKind::Int) ||
+                v->may_nil || v->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[1]->span, detail);
+            val_expr = v.value();
+        } else {
+            val_expr.kind = HirExprKind::IntLit;
+            val_expr.type = HirTypeKind::I64;
+            val_expr.int_value = 1;
+            val_expr.span = expr.span;
+        }
+        HirExpr out{};
+        out.kind = HirExprKind::JsonOp;
+        out.type = HirTypeKind::Bool;
+        out.may_nil = false;
+        out.int_value = u8(is_inc ? json::Op::MetricInc
+                                  : (is_set ? json::Op::MetricSet : json::Op::MetricObserve));
+        out.span = expr.span;
+        if (!route->exprs.push(name_val.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        if (!out.args.push(&route->exprs.back()))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        if (!route->exprs.push(val_expr))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        if (!out.args.push(&route->exprs.back()))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        return out;
+    }
+    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
+        expr.lhs->name.eq(lit_str("log")) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("log"))) {
+        constexpr auto detail = lit_str(
+            "log.emit(level, message[, fieldsJson]) requires level in "
+            "\"debug\"|\"info\"|\"warn\"|\"error\", unwrapped str message, and optional "
+            "unwrapped Json");
+        if (!route || !expr.name.eq(lit_str("emit")) ||
+            (expr.args.len != 2 && expr.args.len != 3) || !expr.args[0] || !expr.args[1])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        auto lvl = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        if (!lvl) return core::make_unexpected(lvl.error());
+        if (lvl->kind != HirExprKind::StrLit ||
+            (!lvl->str_value.eq(lit_str("debug")) && !lvl->str_value.eq(lit_str("info")) &&
+             !lvl->str_value.eq(lit_str("warn")) && !lvl->str_value.eq(lit_str("error"))))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+        auto msg = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        if (!msg) return core::make_unexpected(msg.error());
+        if (msg->type != HirTypeKind::Str || msg->may_nil || msg->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[1]->span, detail);
+        HirExpr fields{};
+        if (expr.args.len == 3) {
+            if (!expr.args[2])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto f = analyze_expr(*expr.args[2], route, mod, locals, local_count, binding);
+            if (!f) return core::make_unexpected(f.error());
+            if (f->type != HirTypeKind::Json || f->may_nil || f->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[2]->span, detail);
+            fields = f.value();
+        } else {
+            fields.kind = HirExprKind::StrLit;
+            fields.type = HirTypeKind::Str;
+            fields.str_value = lit_str("");
+            fields.span = expr.span;
+        }
+        HirExpr out{};
+        out.kind = HirExprKind::JsonOp;
+        out.type = HirTypeKind::Bool;
+        out.may_nil = false;
+        out.int_value = u8(json::Op::LogEmit);
+        out.span = expr.span;
+        if (!route->exprs.push(lvl.value()) || !out.args.push(&route->exprs.back()) ||
+            !route->exprs.push(msg.value()) || !out.args.push(&route->exprs.back()) ||
+            !route->exprs.push(fields) || !out.args.push(&route->exprs.back()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        return out;
+    }
     // `bitwise`: any user binding named `time` wins.
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         expr.lhs->name.eq({"time", 4}) &&
@@ -34249,6 +34356,30 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (guarded_response_mutations)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kGuardedResponseSuffix);
+                const bool observability_stmt =
+                    stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.lhs != nullptr &&
+                    stmt.expr.lhs->kind == AstExprKind::Ident &&
+                    ((stmt.expr.lhs->name.eq(lit_str("metric")) &&
+                      (stmt.expr.name.eq(lit_str("inc")) || stmt.expr.name.eq(lit_str("set")) ||
+                       stmt.expr.name.eq(lit_str("observe")))) ||
+                     (stmt.expr.lhs->name.eq(lit_str("log")) &&
+                      stmt.expr.name.eq(lit_str("emit"))));
+                if (observability_stmt) {
+                    auto value = analyze_expr(
+                        stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                    if (!value) return core::make_unexpected(value.error());
+                    HirLocal local{};
+                    local.span = stmt.span;
+                    local.name = Str{};
+                    local.is_runtime_synthetic = true;
+                    local.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    local.type = value->type;
+                    local.init = value.value();
+                    if (!route.locals.push(local))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    continue;
+                }
                 const bool req_mutation_syntax =
                     stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.lhs != nullptr &&
                     stmt.expr.lhs->kind == AstExprKind::Ident &&

@@ -39,6 +39,18 @@ struct Writer {
     void str(const char* s) {
         while (*s != '\0') ch(*s++);
     }
+    void strn(const char* s, u32 n) {
+        for (u32 i = 0; i < n; ++i) ch(s[i]);
+    }
+    void i64v(i64 v) {
+        if (v < 0) {
+            ch('-');
+            u64 mag = v == INT64_MIN ? (u64{1} << 63u) : static_cast<u64>(-v);
+            u64v(mag);
+        } else {
+            u64v(static_cast<u64>(v));
+        }
+    }
     void u64v(u64 v) {
         char tmp[20];
         const Str digits = format_unsigned_integer(v, tmp);
@@ -259,6 +271,62 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
                 "Connection slots in use.",
                 "gauge",
                 m.memory_connections_used);
+    emit_scalar(w,
+                "rut_custom_logs_emitted_total",
+                "Structured log records emitted via log.emit.",
+                "counter",
+                m.custom_logs_emitted);
+    emit_scalar(w,
+                "rut_custom_logs_dropped_total",
+                "Structured log records dropped via log.emit.",
+                "counter",
+                m.custom_logs_dropped);
+    if (m.custom) {
+        for (u32 cm = 0; cm < m.custom->count && cm < CustomMetricsTable::kMaxCustomMetrics; ++cm) {
+            const auto& slot = m.custom->slots[cm];
+            if (slot.kind == CustomMetricsTable::Kind::Counter) {
+                w.str("# TYPE rut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.str(" counter\nrut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.ch(' ');
+                w.u64v(slot.counter_val);
+                w.ch('\n');
+            } else if (slot.kind == CustomMetricsTable::Kind::Gauge) {
+                w.str("# TYPE rut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.str(" gauge\nrut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.ch(' ');
+                w.i64v(slot.gauge_val);
+                w.ch('\n');
+            } else if (slot.kind == CustomMetricsTable::Kind::Histogram) {
+                w.str("# TYPE rut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.str(" histogram\n");
+                u64 cum = 0;
+                for (u32 b = 0; b < LatencyHistogram::kBucketCount; ++b) {
+                    TelemetryCounter<u64>::increment(&cum, slot.hist.buckets[b]);
+                    w.str("rut_custom_");
+                    w.strn(slot.name, slot.name_len);
+                    w.str("_bucket{le=\"");
+                    w.str(kPromLatencyLe[b]);
+                    w.str("\"} ");
+                    w.u64v(cum);
+                    w.ch('\n');
+                }
+                w.str("rut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.str("_sum ");
+                w.seconds_from_us(slot.hist.sum_us);
+                w.str("\nrut_custom_");
+                w.strn(slot.name, slot.name_len);
+                w.str("_count ");
+                w.u64v(slot.hist.count);
+                w.ch('\n');
+            }
+        }
+    }
 
     decltype(cap) written = 0;
     return w.ok && w.len.to(&written) ? written : 0;

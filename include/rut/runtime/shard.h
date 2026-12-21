@@ -185,6 +185,7 @@ struct Shard {
 
         // Init and wire per-shard metrics.
         shard_metrics.init();
+        shard_metrics.attach_custom(id);
         loop->metrics = &shard_metrics;
 
         // Init per-shard control block and epoch.

@@ -182,6 +182,7 @@ template <typename Loop>
                                                            Loop* loop,
                                                            Http2WireStreamId stream = 0) {
     if (!fn || !conn || !loop) return {};
+    if constexpr (requires { loop->metrics; }) conn->shard_metrics = loop->metrics;
     if (auto* gateway = request_password_gateway(loop)) {
         if constexpr (requires {
                           loop->conn_handle_of(*conn);

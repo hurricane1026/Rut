@@ -2512,7 +2512,13 @@ time:    time.nowMicros() -> i64 (monotonic µs; latched per invocation — all
          — time(s)/Duration arithmetic still ⏳
 math:    max(a, b) min(a, b) (integer builtins; imported lib/math.rut also
          provides generic math.min/max/clamp)
-misc:    env(k) json(v) log.info/warn/error(msg, key: val, ...)
+misc:    env(k) json(v)
+         log.emit(level, msg[, fieldsJson]) -> bool (structured JSON log line to
+         stderr; level literal in "debug"|"info"|"warn"|"error"; tracks
+         rut_custom_logs_emitted_total / rut_custom_logs_dropped_total on /metrics)
+         metric.inc(name[, delta]) / metric.set(name, val) / metric.observe(name, us)
+         -> bool (literal Prometheus metric name, <=32 per-shard slots, aggregated
+         and exposed as rut_custom_<name> on GET /metrics)
 admin:   stats() metrics() reload() upstream_status() config_dump() shard_stats()
 ```
 

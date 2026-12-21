@@ -4391,9 +4391,10 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             // truncated/invalid body) and we respond 500 instead of emitting
             // malformed Prometheus text. If the metric set ever outgrows 8 KiB,
             // bump this buffer — the 500 is the signal, not silent truncation.
-            char mbuf[8192];
+            char mbuf[16384];
+            CustomMetricsTable agg_custom;
             const ShardMetrics kAgg =
-                aggregate_metrics(loop->all_shard_metrics, loop->shard_metrics_count);
+                aggregate_metrics(loop->all_shard_metrics, loop->shard_metrics_count, &agg_custom);
             range_int<0, range_constant<sizeof(mbuf)>().value() + 1> prometheus_len;
             const auto kLen = prometheus_len.try_set(format_prometheus(kAgg, mbuf, sizeof(mbuf)))
                                   ? prometheus_len.to<unsigned>()

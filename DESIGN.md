@@ -6653,7 +6653,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
 | Exact state & distributed limits | Lossy `Cache<IP, i64>` and fixed `@rateLimit` remain; bounded Redis client/session/replay profiles exist, while strict `Hash`, `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS, Host scopes, programmable `forward(up, backend: idx)` (`S3.2`), and handshake-captured `req.tlsServerName` / `req.tlsClientSubject` / `req.tlsClientIssuer` / `req.tlsClientSan` (`S3.2`) are implemented; SNI multi-cert and connection-reuse gaps remain pending (`S3.2`) |
-| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
+| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles and custom observability (`metric.inc`/`set`/`observe` + structured `log.emit`, `S3.3a`) exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S3.3`–`S4.2`) |
 
 #### Out of Scope (permanently replaced by Rut modules)
 

@@ -117,6 +117,10 @@ enum class Op : u8 {
     ReqTlsClientIssuer,
     ReqTlsClientSan,
     ReqSetBackendIndex,
+    MetricInc,
+    MetricSet,
+    MetricObserve,
+    LogEmit,
 
 };
 

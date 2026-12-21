@@ -4623,6 +4623,54 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 c.set_value(inst.result, result);
                 break;
             }
+            if (kJsonOp == json::Op::MetricInc || kJsonOp == json::Op::MetricSet ||
+                kJsonOp == json::Op::MetricObserve) {
+                const u32 op_id = kJsonOp == json::Op::MetricInc   ? 0u
+                                  : kJsonOp == json::Op::MetricSet ? 1u
+                                                                   : 2u;
+                auto name = c.get_value(inst.operand(0));
+                auto val = c.get_value(inst.operand(1));
+                if (LLVMTypeOf(val) != c.i64_ty)
+                    val = LLVMBuildSExt(c.builder, val, c.i64_ty, "metric.val");
+                LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.i64_ty, c.i64_ty};
+                auto type = LLVMFunctionType(c.i8_ty, params, 5, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_metric_op");
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_metric_op", type);
+                LLVMValueRef args[] = {c.param_conn,
+                                       LLVMConstInt(c.i32_ty, op_id, 0),
+                                       LLVMBuildExtractValue(c.builder, name, 0, "metric.name.ptr"),
+                                       LLVMBuildExtractValue(c.builder, name, 1, "metric.name.len"),
+                                       val};
+                auto res = LLVMBuildCall2(c.builder, type, helper, args, 5, "metric.ok");
+                c.set_value(
+                    inst.result,
+                    LLVMBuildICmp(
+                        c.builder, LLVMIntNE, res, LLVMConstInt(c.i8_ty, 0, 0), "metric.b"));
+                break;
+            }
+            if (kJsonOp == json::Op::LogEmit) {
+                auto lvl = c.get_value(inst.operand(0));
+                auto msg = c.get_value(inst.operand(1));
+                auto fields = c.get_value(inst.operand(2));
+                LLVMTypeRef params[] = {
+                    c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty};
+                auto type = LLVMFunctionType(c.i8_ty, params, 7, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_log_emit");
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_log_emit", type);
+                LLVMValueRef args[] = {
+                    c.param_conn,
+                    LLVMBuildExtractValue(c.builder, lvl, 0, "log.lvl.ptr"),
+                    LLVMBuildExtractValue(c.builder, lvl, 1, "log.lvl.len"),
+                    LLVMBuildExtractValue(c.builder, msg, 0, "log.msg.ptr"),
+                    LLVMBuildExtractValue(c.builder, msg, 1, "log.msg.len"),
+                    LLVMBuildExtractValue(c.builder, fields, 0, "log.fields.ptr"),
+                    LLVMBuildExtractValue(c.builder, fields, 1, "log.fields.len")};
+                auto res = LLVMBuildCall2(c.builder, type, helper, args, 7, "log.ok");
+                c.set_value(
+                    inst.result,
+                    LLVMBuildICmp(c.builder, LLVMIntNE, res, LLVMConstInt(c.i8_ty, 0, 0), "log.b"));
+                break;
+            }
             if (kJsonOp == json::Op::ReqSetBackendIndex) {
                 auto idx = c.get_value(inst.operand(0));
                 auto idx_ty = LLVMTypeOf(idx);

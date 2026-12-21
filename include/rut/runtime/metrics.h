@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/modular_int.h"
+#include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/rate_limit.h"
 #include <utility>
@@ -71,6 +72,73 @@ enum class BackgroundTimerEvent : u8 {
     Count,
 };
 
+struct CustomMetricsTable {
+    static constexpr u32 kMaxCustomMetrics = 32;
+    static constexpr u32 kMaxCustomMetricNameLen = 64;
+    enum class Kind : u8 { None = 0, Counter = 1, Gauge = 2, Histogram = 3 };
+    struct Slot {
+        char name[kMaxCustomMetricNameLen]{};
+        u8 name_len = 0;
+        Kind kind = Kind::None;
+        u64 counter_val = 0;
+        i64 gauge_val = 0;
+        LatencyHistogram hist{};
+    };
+    Slot slots[kMaxCustomMetrics]{};
+    u32 count = 0;
+
+    void init() {
+        count = 0;
+        for (u32 i = 0; i < kMaxCustomMetrics; ++i) {
+            __builtin_memset(slots[i].name, 0, sizeof(slots[i].name));
+            slots[i].name_len = 0;
+            slots[i].kind = Kind::None;
+            slots[i].counter_val = 0;
+            slots[i].gauge_val = 0;
+            slots[i].hist.init();
+        }
+    }
+
+    static bool valid_name(const char* name, i64 len) {
+        if (!name || len <= 0 || len > static_cast<i64>(kMaxCustomMetricNameLen)) return false;
+        const char c0 = name[0];
+        if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' || c0 == ':'))
+            return false;
+        for (i64 i = 1; i < len; ++i) {
+            const char c = name[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_' || c == ':'))
+                return false;
+        }
+        return true;
+    }
+
+    Slot* find_or_add(const char* name, i64 len, Kind kind) {
+        if (!valid_name(name, len)) return nullptr;
+        for (u32 i = 0; i < count && i < kMaxCustomMetrics; ++i) {
+            auto& slot = slots[i];
+            if (slot.name_len == static_cast<u8>(len) &&
+                __builtin_memcmp(slot.name, name, static_cast<size_t>(len)) == 0) {
+                return slot.kind == kind ? &slot : nullptr;
+            }
+        }
+        if (count >= kMaxCustomMetrics) return nullptr;
+        auto& slot = slots[count++];
+        __builtin_memcpy(slot.name, name, static_cast<size_t>(len));
+        slot.name_len = static_cast<u8>(len);
+        slot.kind = kind;
+        slot.counter_val = 0;
+        slot.gauge_val = 0;
+        slot.hist.init();
+        return &slot;
+    }
+};
+
+inline CustomMetricsTable* shard_custom_metrics_storage(u32 shard_id) {
+    static CustomMetricsTable tables[kMaxShards]{};
+    return shard_id < kMaxShards ? &tables[shard_id] : nullptr;
+}
+
 // Per-shard metrics are written by their owning shard thread only.
 // Read by the metrics/Prometheus endpoint (cross-thread, but reads of u64
 // on x86-64 are atomic at aligned addresses).
@@ -118,6 +186,12 @@ struct ShardMetrics {
     // --- Connection metrics ---
     u64 connections_total;   // total accepted
     u64 connections_active;  // currently open
+
+    // --- Custom user metrics & structured logs (S3.3a, out-of-line table keeps ShardMetrics small)
+    // ---
+    CustomMetricsTable* custom = nullptr;
+    u64 custom_logs_emitted = 0;
+    u64 custom_logs_dropped = 0;
     u64 connections_closed;  // total closed
 
     // --- Latency ---
@@ -153,6 +227,45 @@ struct ShardMetrics {
         memory_slices_used = 0;
         memory_slices_free = 0;
         memory_connections_used = 0;
+        custom = nullptr;
+        custom_logs_emitted = 0;
+        custom_logs_dropped = 0;
+    }
+
+    void attach_custom(u32 shard_id) {
+        custom = shard_custom_metrics_storage(shard_id);
+        if (custom) custom->init();
+    }
+
+    bool inc_custom_counter(const char* name, i64 len, i64 delta) {
+        if (delta < 0 || !custom) return false;
+        auto* slot = custom->find_or_add(name, len, CustomMetricsTable::Kind::Counter);
+        if (!slot) return false;
+        TelemetryCounter<u64>::increment(&slot->counter_val, static_cast<u64>(delta));
+        return true;
+    }
+
+    bool set_custom_gauge(const char* name, i64 len, i64 value) {
+        if (!custom) return false;
+        auto* slot = custom->find_or_add(name, len, CustomMetricsTable::Kind::Gauge);
+        if (!slot) return false;
+        slot->gauge_val = value;
+        return true;
+    }
+
+    bool observe_custom_histogram(const char* name, i64 len, i64 value_us) {
+        if (value_us < 0 || !custom) return false;
+        auto* slot = custom->find_or_add(name, len, CustomMetricsTable::Kind::Histogram);
+        if (!slot) return false;
+        slot->hist.record(static_cast<u64>(value_us));
+        return true;
+    }
+
+    void on_custom_log(bool emitted) {
+        if (emitted)
+            TelemetryCounter<u64>::increment(&custom_logs_emitted);
+        else
+            TelemetryCounter<u64>::increment(&custom_logs_dropped);
     }
 
     // --- Recording helpers (called from shard thread) ---
@@ -234,9 +347,15 @@ struct ShardMetrics {
 // Aggregate metrics across all shards (for Prometheus endpoint).
 // Caller provides array of ShardMetrics pointers and count.
 // Result is a single ShardMetrics with summed counters and merged histograms.
-inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
+inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards,
+                                      u32 count,
+                                      CustomMetricsTable* custom_out = nullptr) {
     ShardMetrics agg;
     agg.init();
+    if (custom_out) {
+        custom_out->init();
+        agg.custom = custom_out;
+    }
 
     for (u32 i = 0; i < count; i++) {
         const auto& s = *shards[i];
@@ -286,6 +405,30 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
         }
         TelemetryCounter<u64>::increment(&agg.request_latency.sum_us, s.request_latency.sum_us);
         TelemetryCounter<u64>::increment(&agg.request_latency.count, s.request_latency.count);
+
+        TelemetryCounter<u64>::increment(&agg.custom_logs_emitted, s.custom_logs_emitted);
+        TelemetryCounter<u64>::increment(&agg.custom_logs_dropped, s.custom_logs_dropped);
+        if (custom_out && s.custom) {
+            for (u32 cm = 0; cm < s.custom->count && cm < CustomMetricsTable::kMaxCustomMetrics;
+                 ++cm) {
+                const auto& src = s.custom->slots[cm];
+                auto* dst = custom_out->find_or_add(src.name, src.name_len, src.kind);
+                if (!dst) continue;
+                if (src.kind == CustomMetricsTable::Kind::Counter) {
+                    TelemetryCounter<u64>::increment(&dst->counter_val, src.counter_val);
+                } else if (src.kind == CustomMetricsTable::Kind::Gauge) {
+                    i64 sum = 0;
+                    dst->gauge_val =
+                        add_overflow(dst->gauge_val, src.gauge_val, &sum) ? INT64_MAX : sum;
+                } else if (src.kind == CustomMetricsTable::Kind::Histogram) {
+                    for (u32 b = 0; b < LatencyHistogram::kBucketCount; ++b)
+                        TelemetryCounter<u64>::increment(&dst->hist.buckets[b],
+                                                         src.hist.buckets[b]);
+                    TelemetryCounter<u64>::increment(&dst->hist.sum_us, src.hist.sum_us);
+                    TelemetryCounter<u64>::increment(&dst->hist.count, src.hist.count);
+                }
+            }
+        }
     }
     return agg;
 }
