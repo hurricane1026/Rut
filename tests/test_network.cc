@@ -12695,7 +12695,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
     memset(input + input_len + kFrameHeaderSize, 0, 4);
     input_len += kFrameHeaderSize + 4;
     append_headers(3, "/next");
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     REQUIRE_EQ(conn->recv_buf.write(input, input_len), input_len);
     staged_body_route_calls = 0;
@@ -12777,7 +12777,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
     };
     append_headers(1, "/next");
     append_headers(3, "/body");
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     REQUIRE_EQ(conn->recv_buf.write(input, input_len), input_len);
     staged_body_route_calls = 0;
@@ -12962,7 +12962,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     input_len += kFrameHeaderSize;
     input[input_len++] = 'x';
     REQUIRE_EQ(conn->recv_buf.write(input, input_len), input_len);
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     loop.backend.inject(make_ev(conn_id, IoEventType::Recv, static_cast<i32>(input_len)));
     IoEvent events[8];
@@ -13062,7 +13062,7 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     rst_h2.init();
     rst_loop.bind_h2(*rst_conn, &rst_h2);
     REQUIRE_EQ(rst_conn->recv_buf.write(input, reset_len), reset_len);
-    rst_conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    rst_conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(rst_loop.submit_recv(*rst_conn));
     rst_loop.backend.inject(make_ev(rst_id, IoEventType::Recv, static_cast<i32>(reset_len)));
     IoEvent rst_events[8];
@@ -13188,7 +13188,7 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
         }
     };
 
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     dispatch_recv(first, first_len);
     REQUIRE_GT(conn->send_buf.len(), 0u);
@@ -13416,7 +13416,7 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
         }
     };
 
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     dispatch_recv(first, first_len);
     REQUIRE_GT(conn->send_buf.len(), 0u);
@@ -13583,7 +13583,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
     write_frame_header(input + input_len, reset);
     memset(input + input_len + kFrameHeaderSize, 0, 4);
     input_len += kFrameHeaderSize + 4;
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     REQUIRE_EQ(conn->recv_buf.write(input, input_len), input_len);
     staged_body_route_calls = 0;
@@ -13679,7 +13679,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
     write_frame_header(input + input_len, reset);
     memset(input + input_len + kFrameHeaderSize, 0, 4);
     input_len += kFrameHeaderSize + 4;
-    conn->transition_to_reading_header(&on_h2_data<SmallLoop>);
+    conn->transition_to_reading_h2(&on_h2_data<SmallLoop>);
     REQUIRE(loop.submit_recv(*conn));
     REQUIRE_EQ(conn->recv_buf.write(input, input_len), input_len);
     staged_body_route_calls = 0;
@@ -27418,7 +27418,10 @@ TEST(exact_local_response,
 
     // pipeline_dispatch is the only writer of true. The incomplete parse then
     // re-enters ReadingHeader without replacing that old-boundary provenance.
-    pipeline_dispatch<SmallLoop>(&loop, *conn);
+    conn->keep_alive = true;
+    auto permit = KeepAliveLedger::try_prove_http1_keep_alive(*conn, /*loop_draining=*/false);
+    REQUIRE(static_cast<bool>(permit));
+    pipeline_dispatch<SmallLoop>(&loop, *conn, permit.transfer());
     REQUIRE_GE(conn->fd, 0);
     CHECK(conn->http1_pipeline_boundary_owners_settled);
     CHECK_EQ(conn->http1_pipeline_request_generation, 0u);
@@ -56364,7 +56367,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->recv_buf.write(kRequest, sizeof(kRequest) - 1u), sizeof(kRequest) - 1u);
     const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     const u32 backend_pending_before = loop->backend.pending;
-    conn->transition_to_reading_header(&on_header_received<IoUringEventLoop>);
+    conn->continue_reading_header(&on_header_received<IoUringEventLoop>);
     REQUIRE(loop->submit_recv(*conn));
     {
         test_fault::ScopedSocketFailure socket_failure;
@@ -56434,7 +56437,7 @@ TEST(iouring_preconnect_failure,
     REQUIRE_EQ(conn->recv_buf.write(kRequest, sizeof(kRequest) - 1u), sizeof(kRequest) - 1u);
     const u32 sq_tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     const u32 backend_pending_before = loop->backend.pending;
-    conn->transition_to_reading_header(&on_header_received<IoUringEventLoop>);
+    conn->continue_reading_header(&on_header_received<IoUringEventLoop>);
     REQUIRE(loop->submit_recv(*conn));
     {
         test_fault::ScopedIoUringSubmitFailure connect_failure(/*connect_failures=*/1);

@@ -2820,7 +2820,7 @@ template <typename Loop>
 inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn);
 
 template <typename Loop>
-void pipeline_dispatch(Loop* loop, Connection& conn);
+void pipeline_dispatch(Loop* loop, Connection& conn, RUT_CONSUME_PARAM KeepAlivePermit&& permit);
 template <typename Loop>
 void proxy_stream_complete(Loop* loop, Connection& conn);
 
@@ -3702,14 +3702,14 @@ inline bool http1_pipeline_predecessor_owners_are_settled(const Connection& conn
 }
 
 template <typename Loop>
-void pipeline_dispatch(Loop* loop, Connection& conn) {
-    // Snapshot before transition_to_reading_header clears the previous callback
-    // slots. The remaining ledgers are checked again by the selector-time
-    // predicate after a complete successor parse; fragmented reparses retain
-    // this bit until that point.
+void pipeline_dispatch(Loop* loop, Connection& conn, RUT_CONSUME_PARAM KeepAlivePermit&& permit) {
+    // Snapshot before transition_to_reading_next_http1_header clears the
+    // previous callback slots. The remaining ledgers are checked again by the
+    // selector-time predicate after a complete successor parse; fragmented
+    // reparses retain this bit until that point.
     conn.http1_pipeline_boundary_owners_settled =
         conn.pipeline_depth >= 1 && http1_pipeline_predecessor_owners_are_settled(conn);
-    conn.transition_to_reading_header(&on_header_received<Loop>);
+    conn.transition_to_reading_next_http1_header(permit.transfer(), &on_header_received<Loop>);
     // Refresh keepalive timer — synthetic dispatch skips the normal
     // EventLoop::dispatch() which calls timer.refresh().
     loop->timer.refresh(&conn, loop->keepalive_timeout);
@@ -3858,7 +3858,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         if (kPf == ParseStatus::Incomplete) {
             // A strict prefix of the preface so far — wait for the full 24 bytes
             // before committing to h2c.
-            conn.transition_to_reading_header(&on_header_received<Loop>);
+            conn.continue_reading_header(&on_header_received<Loop>);
             loop->submit_recv(conn);
             return;
         }
@@ -3905,7 +3905,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         // spin. This preserves the old no-TE malformed-request behavior once
         // the delimiter arrives while preventing a partial framing field from
         // reaching routing before its later TE field can be witnessed.
-        conn.transition_to_reading_header(&on_header_received<Loop>);
+        conn.continue_reading_header(&on_header_received<Loop>);
         if (conn.recv_buf.write_avail() == 0 || !loop->submit_recv(conn)) loop->close_conn(conn);
         return;
     }
@@ -4989,24 +4989,27 @@ void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
     detach_upstream_close(loop, conn);
     conn.upstream_idx = 0;
 
-    if (loop->is_draining() || !conn.keep_alive) {
+    auto keep_alive_permit = KeepAliveLedger::try_prove_http1_keep_alive(conn, loop->is_draining());
+    if (!keep_alive_permit) {
         close_conn_after_complete_response(loop, conn);
         return;
     }
 
     const PipelineTransitionResult kTransition = pipeline_shift(conn);
     if (kTransition == PipelineTransitionResult::Advanced) {
-        pipeline_dispatch<Loop>(loop, conn);
+        pipeline_dispatch<Loop>(loop, conn, keep_alive_permit.transfer());
         return;
     }
     if (kTransition == PipelineTransitionResult::LimitExceeded) {
+        keep_alive_permit.dismiss();
         loop->close_conn(conn);
         return;
     }
     conn.pipeline_depth = 0;
     conn.http1_pipeline_boundary_owners_settled = false;
     conn.reset_request_receive_buffer();
-    conn.transition_to_reading_header(&on_header_received<Loop>);
+    conn.transition_to_reading_next_http1_header(keep_alive_permit.transfer(),
+                                                 &on_header_received<Loop>);
     if (!loop->submit_recv(conn)) loop->close_conn(conn);
 }
 
@@ -12711,49 +12714,7 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
         if (loop->defer_http1_request_boundary(conn)) return;
     }
 
-    if (conn.pipeline_stash_len > 0 && conn.recv_buf.len() > 0) {
-        if (pipeline_transition_status(conn) != PipelineTransitionResult::Advanced) {
-            loop->close_conn(conn);
-            return;
-        }
-        // Shift the late bytes in their own buffer. Its capacity can exceed the
-        // upstream receive slice once the downstream buffer has grown.
-        if (pipeline_recover(conn) != PipelineTransitionResult::Advanced) {
-            conn.pipeline_stash_len = 0;
-            conn.send_buf.reset();
-            loop->close_conn(conn);
-            return;
-        }
-        conn.upstream_recv_buf.reset();
-        pipeline_dispatch<Loop>(loop, conn);
-        return;
-    }
-    const PipelineTransitionResult kTransition = pipeline_recover(conn);
-    if (kTransition == PipelineTransitionResult::Advanced) {
-        pipeline_dispatch<Loop>(loop, conn);
-        return;
-    }
-    if (kTransition == PipelineTransitionResult::LimitExceeded) {
-        loop->close_conn(conn);
-        return;
-    }
-    if (conn.recv_buf.len() > 0) {
-        const PipelineTransitionResult kBufferedTransition = pipeline_advance(conn);
-        if (kBufferedTransition == PipelineTransitionResult::LimitExceeded) {
-            loop->close_conn(conn);
-            return;
-        }
-        pipeline_dispatch<Loop>(loop, conn);
-        return;
-    }
-    conn.pipeline_depth = 0;
-    conn.http1_pipeline_boundary_owners_settled = false;
-    conn.reset_request_receive_buffer();
-    conn.transition_to_reading_header(&on_header_received<Loop>);
-    if constexpr (requires { loop->process_buffered_tls_input(conn); }) {
-        if (loop->process_buffered_tls_input(conn)) return;
-    }
-    if (!loop->submit_recv(conn) && conn.uses_iouring_tls()) close_conn_if_live(loop, conn);
+    continue_http1_request_boundary(loop, conn);
 }
 
 template <typename Loop>
@@ -15844,23 +15805,26 @@ void on_validated_preconnect_failure_sent(void* lp, Connection& conn, IoEvent ev
     loop->epoch_leave();
     conn.response_header_buf.reset();
     conn.send_buf.reset();
-    if (loop->is_draining() || !conn.keep_alive) {
+    auto keep_alive_permit = KeepAliveLedger::try_prove_http1_keep_alive(conn, loop->is_draining());
+    if (!keep_alive_permit) {
         close_conn_after_complete_response(loop, conn);
         return;
     }
     const PipelineTransitionResult kTransition = pipeline_shift(conn);
     if (kTransition == PipelineTransitionResult::Advanced) {
-        pipeline_dispatch<Loop>(loop, conn);
+        pipeline_dispatch<Loop>(loop, conn, keep_alive_permit.transfer());
         return;
     }
     if (kTransition == PipelineTransitionResult::LimitExceeded) {
+        keep_alive_permit.dismiss();
         loop->close_conn(conn);
         return;
     }
     conn.pipeline_depth = 0;
     conn.http1_pipeline_boundary_owners_settled = false;
     conn.reset_request_receive_buffer();
-    conn.transition_to_reading_header(&on_header_received<Loop>);
+    conn.transition_to_reading_next_http1_header(keep_alive_permit.transfer(),
+                                                 &on_header_received<Loop>);
     if (!loop->submit_recv(conn)) loop->close_conn(conn);
 }
 
@@ -18508,45 +18472,55 @@ void on_prebuilt_http1_header_sent(void* lp, Connection& conn, IoEvent ev) {
 
 template <typename Loop>
 void continue_http1_request_boundary(Loop* loop, Connection& conn) {
+    auto keep_alive_permit = KeepAliveLedger::try_prove_http1_keep_alive(conn, loop->is_draining());
+    if (!keep_alive_permit) {
+        close_conn_after_complete_response(loop, conn);
+        return;
+    }
     if (conn.pipeline_stash_len > 0 && conn.recv_buf.len() > 0) {
         if (pipeline_transition_status(conn) != PipelineTransitionResult::Advanced) {
+            keep_alive_permit.dismiss();
             loop->close_conn(conn);
             return;
         }
         // Shift the late bytes in their own buffer. Its capacity can exceed the
         // upstream receive slice once the downstream buffer has grown.
         if (pipeline_recover(conn) != PipelineTransitionResult::Advanced) {
+            keep_alive_permit.dismiss();
             conn.pipeline_stash_len = 0;
             conn.send_buf.reset();
             loop->close_conn(conn);
             return;
         }
         conn.upstream_recv_buf.reset();
-        pipeline_dispatch<Loop>(loop, conn);
+        pipeline_dispatch<Loop>(loop, conn, keep_alive_permit.transfer());
         return;
     }
     const PipelineTransitionResult kTransition = pipeline_recover(conn);
     if (kTransition == PipelineTransitionResult::Advanced) {
-        pipeline_dispatch<Loop>(loop, conn);
+        pipeline_dispatch<Loop>(loop, conn, keep_alive_permit.transfer());
         return;
     }
     if (kTransition == PipelineTransitionResult::LimitExceeded) {
+        keep_alive_permit.dismiss();
         loop->close_conn(conn);
         return;
     }
     if (conn.recv_buf.len() > 0) {
         const PipelineTransitionResult kBufferedTransition = pipeline_advance(conn);
         if (kBufferedTransition == PipelineTransitionResult::LimitExceeded) {
+            keep_alive_permit.dismiss();
             loop->close_conn(conn);
             return;
         }
-        pipeline_dispatch<Loop>(loop, conn);
+        pipeline_dispatch<Loop>(loop, conn, keep_alive_permit.transfer());
         return;
     }
     conn.pipeline_depth = 0;
     conn.http1_pipeline_boundary_owners_settled = false;
     conn.reset_request_receive_buffer();
-    conn.transition_to_reading_header(&on_header_received<Loop>);
+    conn.transition_to_reading_next_http1_header(keep_alive_permit.transfer(),
+                                                 &on_header_received<Loop>);
     if constexpr (requires { loop->process_buffered_tls_input(conn); }) {
         if (loop->process_buffered_tls_input(conn)) return;
     }

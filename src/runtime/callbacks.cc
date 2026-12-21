@@ -1345,7 +1345,9 @@ template void on_request_complete<NativeReactorEventLoop>(NativeReactorEventLoop
                                                           Connection&,
                                                           u16,
                                                           i64);
-template void pipeline_dispatch<NativeReactorEventLoop>(NativeReactorEventLoop*, Connection&);
+template void pipeline_dispatch<NativeReactorEventLoop>(NativeReactorEventLoop*,
+                                                        Connection&,
+                                                        RUT_CONSUME_PARAM KeepAlivePermit&&);
 template void on_header_received<NativeReactorEventLoop>(void*, Connection&, IoEvent);
 template void on_response_sent<NativeReactorEventLoop>(void*, Connection&, IoEvent);
 template void on_jit_wait_send_sent<NativeReactorEventLoop>(void*, Connection&, IoEvent);
@@ -1437,7 +1439,9 @@ template bool h1_tls_dispatch_owner_event<IoUringEventLoop>(IoUringEventLoop*,
                                                             Connection&,
                                                             IoEvent);
 template void on_request_complete<IoUringEventLoop>(IoUringEventLoop*, Connection&, u16, i64);
-template void pipeline_dispatch<IoUringEventLoop>(IoUringEventLoop*, Connection&);
+template void pipeline_dispatch<IoUringEventLoop>(IoUringEventLoop*,
+                                                  Connection&,
+                                                  RUT_CONSUME_PARAM KeepAlivePermit&&);
 template void on_header_received<IoUringEventLoop>(void*, Connection&, IoEvent);
 template void on_response_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
 template void on_jit_wait_send_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
