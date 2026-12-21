@@ -92,8 +92,8 @@ each item should land with fix-it diagnostics matching DESIGN.md §3.6.
   bounded per-request mutation log for direct routes; [x] `chain after`
   response-header mutation for direct and forwarded responses; [x] `req.queryAll`
   through the bounded `Collected<str>?` runtime. Still pending: buffered body/status
-  mutation and after middleware on `for` routes (needs a resumable,
-  stream-owned runtime Response); `stats()/metrics()/reload()/upstream.mark()`
+  mutation (needs a resumable, stream-owned runtime Response) and
+  `stats()/metrics()/reload()/upstream.mark()`
   declarations.
 - Diagnostics: [x] §3.6 fix-its for `?.`/`??`, postfix `!`, truthiness
   guards, bitwise symbols, placeholder-less pipelines, and `case`/colon match
@@ -251,8 +251,10 @@ without presenting lossy or per-shard state as exact shared state.
 - [x] Kong plan #1379 S2.1f supports ordered `chain after` header
   `set`/`add`/`remove` on ordinary waits and terminal two-arm HTTP races.
   Only the selected return or forward evaluates and commits the effects.
-  See [wait-chain-after.rut](examples/wait-chain-after.rut). Loops and
-  header values that require ordered evaluation or suspension stay restricted.
+  See [wait-chain-after.rut](examples/wait-chain-after.rut).
+- [x] Kong plan #1379 S2.1g extends those header operations to static and
+  bounded range loops. See [loop-chain-after.rut](examples/loop-chain-after.rut).
+  Header values that require ordered evaluation or suspension stay restricted.
 - [x] Dynamic direct-route Response mutations use a two-phase pending/commit
   log: `resp.header()` observes ordered pending writes, while only `return resp`
   publishes them. Guarded source-order lowering remains blocked until effects

@@ -15155,21 +15155,41 @@ route GET "/users" use chain access { return 200 }
     }
 }
 
-TEST(frontend, chain_after_wait_keeps_loop_and_ordered_value_restrictions) {
+TEST(frontend, chain_after_wait_and_loop_reject_ordered_values_and_redirects) {
     struct Case {
         const char* source;
         const char* detail;
     };
     const Case cases[] = {
         {R"rut(
-func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
-chain access { after mutate(resp) }
+func mutate(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Test", req.path + "!")
+    0
+}
+chain access { after mutate(req, resp) }
 route GET "/users" use chain access {
     for i in [1, 2] { let x = i }
     return 200
 }
 )rut",
-         "chain after Response effects cannot be combined with for yet"},
+         "chain after on wait or for routes requires header values without "
+         "ordered effects or suspension"},
+        {R"rut(
+func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
+chain access { after mutate(resp) }
+route GET "/users" use chain access {
+    for i in [1, 2] {
+        if i == 1 { continue } else {
+            return redirect({scheme: .http, authority: .requestHost, port: .actualListener,
+                path: .static, query: .preserveRaw, date: .current, connection: .close,
+                status: 301, reason: "Moved Permanently", server: "nginx/1.29.7",
+                content_type: "text/html", target_path: "/api/", body: b"OK"})
+        }
+    }
+    return 200
+}
+)rut",
+         "redirect cannot be combined with response header mutations"},
         {R"rut(
 func mutate(_ req: i32, _ resp: Response) -> i32 {
     resp.set("X-Test", req.path + "!")
@@ -15178,7 +15198,8 @@ func mutate(_ req: i32, _ resp: Response) -> i32 {
 chain access { after mutate(req, resp) }
 route GET "/users" use chain access { wait(1) return 200 }
 )rut",
-         "chain after on wait routes requires header values without ordered effects or suspension"},
+         "chain after on wait or for routes requires header values without "
+         "ordered effects or suspension"},
         {R"rut(
 func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
 chain access { after mutate(resp) }
@@ -15198,7 +15219,8 @@ route POST "/users" use chain access {
     }
 }
 )rut",
-         "redirect cannot be combined with response header mutations"}};
+         "redirect cannot be combined with response header mutations"},
+    };
     for (const auto& test : cases) {
         auto lexed = lex(lit(test.source));
         REQUIRE(lexed);
@@ -15208,6 +15230,57 @@ route POST "/users" use chain access {
         REQUIRE_FALSE(hir.has_value());
         CHECK(hir.error().detail.eq(lit(test.detail)));
     }
+}
+
+TEST(frontend, chain_after_loop_marks_timer_guard_failures_and_terminal_branches) {
+    const char* src = R"rut(
+timer tick { return 204 }
+func mutate(_ resp: Response) -> i32 { resp.add("X-Stage", "checked") 0 }
+chain access { after mutate(resp) }
+route POST "/users" use chain access {
+    for n in [1] {
+        match n {
+            1 => {
+                let h = tick.schedule(after: 100)
+                guard h.scheduled else { return 503 }
+                h.cancel()
+                return 204
+            }
+            _ => return 403
+        }
+    }
+    return 500
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions.len, 2u);
+    auto& fn = mir->functions[1];
+    REQUIRE_FALSE(fn.is_timer);
+    REQUIRE_EQ(fn.response_commit_effects.len, 1u);
+    bool saw_guard = false;
+    bool saw_success = false;
+    bool saw_fallback = false;
+    for (const auto& block : fn.blocks) {
+        const auto& term = block.term;
+        if (term.kind != MirTerminatorKind::ReturnStatus) {
+            CHECK_FALSE(term.commit_response_mutations);
+            continue;
+        }
+        if (term.status_code == 503) saw_guard = true;
+        if (term.status_code == 204) saw_success = true;
+        if (term.status_code == 403) saw_fallback = true;
+        CHECK(term.commit_response_mutations);
+    }
+    CHECK(saw_guard);
+    CHECK(saw_success);
+    CHECK(saw_fallback);
 }
 
 TEST(frontend, chain_after_wait_decorates_nested_race_leaves_and_guard_rejections) {
