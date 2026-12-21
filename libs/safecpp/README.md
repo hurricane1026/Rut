@@ -82,6 +82,9 @@ build/safecpp/safecpp check -p build -j 4 --incremental --sarif build/lifetimes.
   ordinary compiler warnings. Failed and incomplete checks are never cached.
   Inputs such as explicit PCH files, forced headers (`-include`), module flags,
   embed directives and response files passed after `--` run without reuse.
+  Compilation database config files (`--config`) are rejected because they can
+  hide output-producing options. Expand them before checking. Direct `--`
+  compiler flags remain allowed and are checked without cache reuse when opaque.
   The checker rejects response files in compilation databases because they can
   hide build output options. Expand them before checking. Use a trusted local
   cache and leave incremental mode off for independent CI verification.

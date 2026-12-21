@@ -46,10 +46,19 @@ class SuccessCache:
         self.env = sorted(os.environ.items())
 
     def lookup(self, cwd, source, command, flags):
+        volatile = re.compile(r'__(?:TIME|DATE|TIMESTAMP)__')
+        for index, flag in enumerate(flags):
+            definition = flag
+            if flag == '-D' and index + 1 < len(flags):
+                definition = f'-D{flags[index + 1]}'
+            if definition.startswith('-D') and volatile.search(definition):
+                return None, None
         # Re-resolve includes on every run, including newly shadowed headers.
         # Opaque compiler inputs cannot be fingerprinted by rewriting includes.
-        if any(f.startswith(('@', '-include', '-imacros', '--config', '-fmodule', '-ivfsoverlay', '-Xclang',
-                             '-fplugin', '-Wp,', '-M', '-P', '-o')) for f in flags):
+        opaque_prefixes = ('@', '-include', '-imacros', '--config', '-fmodule',
+                           '-fprebuilt-module-path', '-ivfsoverlay', '-Xclang',
+                           '-fplugin', '-Wp,', '-M', '-P', '-o')
+        if any(f.startswith(opaque_prefixes) for f in flags):
             return None, None
         scan = subprocess.run([command[0], *flags, '-E', '-frewrite-includes'],
                               cwd=cwd, capture_output=True)

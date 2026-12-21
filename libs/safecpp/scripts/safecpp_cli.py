@@ -72,6 +72,9 @@ def compile_flags(entry):
         next(args, None)
     flags = []
     for flag in args:
+        if flag == '--config' or flag.startswith('--config='):
+            raise ValueError(
+                f'{flag}: compilation database config files are unsupported; expand arguments')
         if flag == '-Xclang':
             operand = next(args, None)
             if operand is None:

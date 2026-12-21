@@ -88,6 +88,26 @@ void acquire(SlicePool& pool) { pool.alloc(); }
         unsuppressed = self.run_cli(1, '--checks', 'pointer,allocator', '-p', self.root)
         self.assertIn('SAFECPP_WARNING_PROBE', unsuppressed)
 
+    def test_database_config_files_are_rejected_but_direct_flags_are_allowed(self):
+        config = self.root / 'checker.cfg'
+        config.write_text('-DTEST_POINTER\n-MD\n-MF\nexisting.d\n')
+        depfile = self.root / 'existing.d'
+        depfile.write_text('preserve\n')
+        database = self.root / 'compile_commands.json'
+        for spelling in (f'--config={config}', '--config'):
+            arguments = ['clang++', '-std=c++23', spelling]
+            if spelling == '--config':
+                arguments.append(str(config))
+            arguments.extend(['-c', self.source.name])
+            database.write_text(json.dumps([dict(directory=str(self.root), file=self.source.name,
+                                                 arguments=arguments)]))
+            result = self.run_cli(2, '-p', database)
+            self.assertIn('compilation database config files are unsupported', result)
+            self.assertEqual(depfile.read_text(), 'preserve\n')
+        safe_config = self.root / 'safe.cfg'
+        safe_config.write_text('-DTEST_POINTER\n')
+        self.assertIn('pointer=1', self.run_cli(1, self.source, '--', '--config', safe_config))
+
     def test_incremental_invalidation(self):
         cache = self.root / 'shared cache'
         header = self.root / 'actual.h'
@@ -159,6 +179,49 @@ void acquire(SlicePool& pool) { pool.alloc(); }
                 subprocess.run([compiler, '-std=c++23', '-DENABLED=1', '-x', 'c++-header',
                                 header, '-o', pch], check=True, cwd=self.root)
                 self.assertIn('static assertion failed', self.run_cli(1, *options))
+
+    def test_incremental_prebuilt_module_rebuild(self):
+        compiler = (CLI[CLI.index('--clang') + 1] if '--clang' in CLI else
+                    os.environ.get('SAFECPP_CLANG', 'clang++'))
+        module = self.root / 'value.cppm'
+        pcm = self.root / 'value.pcm'
+        module.write_text('export module value;\nexport constexpr int answer = 1;\n')
+        subprocess.run([compiler, '-std=c++23', '--precompile', module, '-o', pcm],
+                       check=True, cwd=self.root)
+        self.source.write_text('import value;\nstatic_assert(answer == 1);\n')
+        options = ['--incremental', '--cache-dir', self.root / 'module-cache', self.source,
+                   '--', '-fprebuilt-module-path=' + str(self.root)]
+        self.assertIn('0 cached', self.run_cli(0, *options))
+        self.assertIn('0 cached', self.run_cli(0, *options))
+        module.write_text('export module value;\nexport constexpr int answer = 2;\n')
+        subprocess.run([compiler, '-std=c++23', '--precompile', module, '-o', pcm],
+                       check=True, cwd=self.root)
+        self.assertIn('static assertion failed', self.run_cli(1, *options))
+
+    def test_incremental_volatile_definitions(self):
+        self.source.write_text('''
+#ifndef STAMP
+#error STAMP missing
+#endif
+static_assert(sizeof(STAMP) > 0);
+''')
+        definitions = (('-DSTAMP=__TIME__',), ('-D', 'STAMP=__TIME__'),
+                       ('-DSTAMP=__DATE__',), ('-D', 'STAMP=__DATE__'),
+                       ('-DSTAMP=__TIMESTAMP__',), ('-D', 'STAMP=__TIMESTAMP__'))
+        for index, flags in enumerate(definitions):
+            with self.subTest(flags=flags):
+                stamp = 1_700_000_000 + index * 86_400
+                os.utime(self.source, (stamp, stamp))
+                options = ['--incremental', '--cache-dir',
+                           self.root / f'volatile-cache-{index}', self.source, '--', *flags]
+                self.assertIn('0 cached', self.run_cli(0, *options))
+                os.utime(self.source, (stamp + 86_400, stamp + 86_400))
+                self.assertIn('0 cached', self.run_cli(0, *options))
+        self.source.write_text('static_assert(STABLE == 1);\n')
+        options = ['--incremental', '--cache-dir', self.root / 'stable-cache', self.source,
+                   '--', '-DSTABLE=1']
+        self.assertIn('0 cached', self.run_cli(0, *options))
+        self.assertIn('1 cached', self.run_cli(0, *options))
 
     def test_incremental_embed_is_not_cached(self):
         cache = self.root / 'embed-cache'

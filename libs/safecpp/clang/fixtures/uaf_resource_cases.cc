@@ -56,6 +56,9 @@ struct SAFECPP_SLOT PassiveCallableCell {
 
 void consume(Ticket<char>&&);
 void replace(Cell& cell SAFECPP_INVALIDATES);
+Cell default_shared;
+const char* default_read(const Cell& source SAFECPP_VIEW = default_shared);
+void reset(Cell& cell SAFECPP_INVALIDATES);
 Cell& select(Cell& source SAFECPP_VIEW);
 void close_conn(Session& other, Session& target SAFECPP_INVALIDATES);
 void inspect_only(const char*);
@@ -131,6 +134,20 @@ const Cell& cast_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
 
 const char* wrapped_declared(const Cell& declared SAFECPP_VIEW) {
     return static_cast<const char*>(declared.inspect());
+}
+
+void omitted_default_view() {
+    const char* bytes = default_read();
+    inspect_only(bytes);
+    reset(default_shared);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void explicit_default_view(Cell& source, Cell& other) {
+    const char* bytes = default_read(source);
+    reset(other);
+    inspect_only(bytes);
 }
 
 const char& wrong_field(const Cell& declared SAFECPP_VIEW, const Cell& other) {

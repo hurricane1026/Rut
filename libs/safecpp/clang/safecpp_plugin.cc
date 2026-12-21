@@ -5339,6 +5339,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* callee = call->getDirectCallee();
         if (!callee) return sources;
         auto add = [&](const Expr* source) {
+            if (const auto* default_arg = dyn_cast_or_null<CXXDefaultArgExpr>(source))
+                source = default_arg->getExpr();
             if (source && is_tracked_owner_type(source->getType())) sources.push_back(source);
         };
         const unsigned offset = call_arg_offset(call, callee);
