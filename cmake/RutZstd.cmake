@@ -76,8 +76,8 @@ target_compile_options(zstd_compress PRIVATE
 )
 set_target_properties(zstd_compress PROPERTIES LINKER_LANGUAGE C)
 
-# Test-only decompressor for round-trip verification (avoids host libzstd dependency).
-add_library(rut_zstd_dec_test STATIC EXCLUDE_FROM_ALL ${_rut_zstd_decompress_sources})
+# Static zstd decompressor (avoids host libzstd dependency).
+add_library(rut_zstd_dec_test STATIC ${_rut_zstd_decompress_sources})
 target_include_directories(rut_zstd_dec_test SYSTEM PUBLIC "${_rut_zstd_lib_dir}" "${_rut_zstd_lib_dir}/common")
 target_include_directories(rut_zstd_dec_test SYSTEM PRIVATE "${_rut_zstd_safecpp_include}")
 target_compile_definitions(rut_zstd_dec_test PRIVATE

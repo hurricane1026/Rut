@@ -193,4 +193,15 @@ private:
                                          i64* out_len,
                                          bool require_smaller = true) noexcept;
 
+// Parse an HTTP Content-Encoding token ("identity", "gzip", "x-gzip",
+// "deflate", "br", "zstd", case-insensitive ASCII).
+[[nodiscard]] bool http_parse_encoding(Str name, HttpEncoding* out) noexcept;
+
+// One-shot bomb-safe bounded decompression for identity/gzip/deflate/br/zstd.
+// Rejects truncated streams, trailing garbage, unknown encodings, and decoded
+// payloads exceeding out_cap (capped at 65536 bytes).
+static constexpr i64 kMaxHttpDecompressBytes = 65536;
+[[nodiscard]] bool http_decompress_oneshot(
+    HttpEncoding encoding, const u8* in, i64 in_len, u8* out, i64 out_cap, i64* out_len) noexcept;
+
 }  // namespace rut

@@ -17906,6 +17906,49 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             expr.span,
                             route);
     }
+    if (expr.name.eq(lit_str("decompress")) &&
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
+        constexpr auto detail =
+            lit_str("decompress expects (encoding: str, data: Bytes|str[, maxBytes: i32])");
+        if (!route || pipe_lhs || first_arg_override ||
+            (expr.args.len != 2 && expr.args.len != 3) || !expr.args[0] || !expr.args[1])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        auto enc = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
+        if (!enc) return core::make_unexpected(enc.error());
+        auto data = analyze_expr(*expr.args[1], route, mod, locals, checked_local_count, binding);
+        if (!data) return core::make_unexpected(data.error());
+        if (enc->type != HirTypeKind::Str || enc->may_nil || enc->may_error ||
+            (data->type != HirTypeKind::Bytes && data->type != HirTypeKind::Str) || data->may_nil ||
+            data->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr max_bytes{};
+        if (expr.args.len == 3) {
+            if (!expr.args[2])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto mb = analyze_expr(*expr.args[2], route, mod, locals, checked_local_count, binding);
+            if (!mb) return core::make_unexpected(mb.error());
+            if (mb->type == HirTypeKind::Int) {
+                auto conv = convert_integer(mb.value(), HirTypeKind::I32, *route);
+                if (!conv) return core::make_unexpected(conv.error());
+            }
+            if (mb->type != HirTypeKind::I32 || mb->may_nil || mb->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[2]->span, detail);
+            max_bytes = mb.value();
+        } else {
+            max_bytes.kind = HirExprKind::IntLit;
+            max_bytes.type = HirTypeKind::I32;
+            max_bytes.int_value = kMaxHttpDecompressBytes;
+            max_bytes.span = expr.span;
+        }
+        return make_json_op(json::Op::Decompress,
+                            HirTypeKind::Bytes,
+                            true,
+                            &enc.value(),
+                            &data.value(),
+                            &max_bytes,
+                            expr.span,
+                            route);
+    }
     if (expr.name.eq(lit_str("netError")) &&
         !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         if (!route || route->is_timer || expr.args.len || pipe_lhs || first_arg_override)

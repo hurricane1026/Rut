@@ -228,7 +228,7 @@ target_link_libraries(rut_runtime PUBLIC
     crypto
     Threads::Threads
 )
-target_link_libraries(rut_runtime PRIVATE rut_ws_zlib rut_brotli_enc)
+target_link_libraries(rut_runtime PRIVATE rut_ws_zlib rut_brotli_enc rut_brotli_dec_test rut_zstd_dec_test)
 
 # Shared project harness contracts. This layer intentionally has no compiler,
 # JIT, or runtime dependency beyond common/handler ABI value types.

@@ -924,6 +924,83 @@ TEST(http_compress, h1_head_emits_negotiated_headers_and_compressed_content_leng
     REQUIRE(head_len - head_hdr_len - 4 == 0);
 }
 
+TEST(http_compress, oneshot_decompress_round_trip_bombs_and_malformed_inputs) {
+    TestPool tp;
+    REQUIRE(tp.init());
+    HttpCompressPolicy policy{};
+    policy.enable_deflate = true;
+
+    HttpEncoding parsed = HttpEncoding::Identity;
+    REQUIRE(http_parse_encoding(lit_str("GZIP"), &parsed) && parsed == HttpEncoding::Gzip);
+    REQUIRE(http_parse_encoding(lit_str("x-gzip"), &parsed) && parsed == HttpEncoding::Gzip);
+    REQUIRE(http_parse_encoding(lit_str("Deflate"), &parsed) && parsed == HttpEncoding::Deflate);
+    REQUIRE(http_parse_encoding(lit_str("BR"), &parsed) && parsed == HttpEncoding::Brotli);
+    REQUIRE(http_parse_encoding(lit_str("zstd"), &parsed) && parsed == HttpEncoding::Zstd);
+    REQUIRE(http_parse_encoding(lit_str("identity"), &parsed) && parsed == HttpEncoding::Identity);
+    REQUIRE_FALSE(http_parse_encoding(lit_str("lz4"), &parsed));
+    REQUIRE_FALSE(http_parse_encoding(lit_str(""), &parsed));
+
+    const auto payload = make_http_json_payload(4096);
+    const HttpEncoding codecs[] = {
+        HttpEncoding::Gzip, HttpEncoding::Deflate, HttpEncoding::Brotli, HttpEncoding::Zstd};
+    for (HttpEncoding enc : codecs) {
+        u8 compressed[8192]{};
+        i64 comp_len = 0;
+        REQUIRE(http_compress_oneshot(tp.pool,
+                                      enc,
+                                      policy,
+                                      payload.data(),
+                                      to_i64_extent(payload.size()),
+                                      compressed,
+                                      sizeof(compressed),
+                                      &comp_len,
+                                      true));
+        REQUIRE(comp_len > 0);
+
+        // Exact round-trip
+        u8 decoded[8192]{};
+        i64 dec_len = 0;
+        REQUIRE(
+            http_decompress_oneshot(enc, compressed, comp_len, decoded, sizeof(decoded), &dec_len));
+        REQUIRE_EQ(dec_len, to_i64_extent(payload.size()));
+        REQUIRE(__builtin_memcmp(decoded, payload.data(), payload.size()) == 0);
+
+        // Bomb protection: output cap smaller than decoded size fails closed
+        u8 small_out[512]{};
+        i64 small_len = 0;
+        REQUIRE_FALSE(http_decompress_oneshot(
+            enc, compressed, comp_len, small_out, sizeof(small_out), &small_len));
+
+        // Truncated input fails closed
+        REQUIRE_FALSE(http_decompress_oneshot(
+            enc, compressed, comp_len / 2, decoded, sizeof(decoded), &dec_len));
+
+        // Trailing garbage fails closed
+        u8 trailing[8193]{};
+        __builtin_memcpy(trailing, compressed, to_size_extent(comp_len));
+        trailing[comp_len] = 0x5au;
+        REQUIRE_FALSE(http_decompress_oneshot(
+            enc, trailing, comp_len + 1, decoded, sizeof(decoded), &dec_len));
+    }
+
+    // Identity round-trip + cap enforcement
+    u8 id_out[8192]{};
+    i64 id_len = 0;
+    REQUIRE(http_decompress_oneshot(HttpEncoding::Identity,
+                                    payload.data(),
+                                    to_i64_extent(payload.size()),
+                                    id_out,
+                                    sizeof(id_out),
+                                    &id_len));
+    REQUIRE_EQ(id_len, to_i64_extent(payload.size()));
+    REQUIRE_FALSE(http_decompress_oneshot(HttpEncoding::Identity,
+                                          payload.data(),
+                                          to_i64_extent(payload.size()),
+                                          id_out,
+                                          512,
+                                          &id_len));
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
