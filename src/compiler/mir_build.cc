@@ -2993,6 +2993,11 @@ struct BlockPlan {
                             failure.label = fail_label();
                             failure.term.kind = MirTerminatorKind::ReturnStatus;
                             failure.term.span = local.span;
+                            // This explicit guard return has no HIR terminator.
+                            // Apply the route's deferred chain just as for a
+                            // guard written directly in the loop body.
+                            failure.term.commit_response_mutations =
+                                !fn.response_commit_effects.empty();
                             if (!status.try_to_signed(&failure.term.status_code))
                                 return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                             if (!fn.blocks.push(failure))

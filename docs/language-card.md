@@ -693,12 +693,19 @@ the mutations. A guard that forwards or redirects does not commit them.
 [wait-chain-after.rut](../examples/wait-chain-after.rut) shows a chain with
 two waits and early returns. Ordinary event waits and terminal two-arm HTTP
 races evaluate the chain's header values once on the selected response path.
-A suspended or cancelled request has no pending chain headers. Use literals
-or request reads such as `req.path` and `req.header("X-Tag")`. Expressions
-requiring ordered evaluation (including string concatenation), further
-suspension and `for` routes remain unsupported. Redirects, clean-prefix
-rewrites and explicit forward request/response policies keep their existing
-restrictions. Buffered response body/status access remains ⏳.
+A suspended or cancelled request has no pending chain headers.
+
+[loop-chain-after.rut](../examples/loop-chain-after.rut) applies the same
+rule to `for`. Static array loops and bounded range loops run the chain once
+when the route returns or forwards. This includes an explicit guard status
+inside a loop and the response after a loop with zero iterations. A `break`,
+`continue` or suspended `httpCall` does not run the chain.
+
+On wait and loop routes, use literals or request reads such as `req.path` and
+`req.header("X-Tag")`. Header values that require ordered evaluation (including
+string concatenation) or another suspension remain unsupported. Redirects,
+clean-prefix rewrites and explicit forward request/response policies keep
+their existing restrictions. Buffered response body/status access remains ⏳.
 
 After existing strict inventory and pre-route fail-closed fences, HTTP/1
 request admission rejects unsupported or ambiguous `Transfer-Encoding` and

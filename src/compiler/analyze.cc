@@ -29184,11 +29184,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             FrontendError::UnsupportedSyntax,
             use_span,
             lit_str("chain after helpers may contain only Response header effects"));
-    if (route->for_loops.len != 0)
-        return frontend_error(
-            FrontendError::UnsupportedSyntax,
-            use_span,
-            lit_str("chain after Response effects cannot be combined with for yet"));
+    const bool defer_to_exit = !route->waits.empty() || !route->for_loops.empty();
 
     const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
         if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
@@ -29255,15 +29251,15 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   lit_str("chain after Response header values cannot read time, "
                                           "randomness, cache, or response "
                                           "state until effects execute at response time"));
-        // A wait route evaluates these expressions only on the selected
-        // terminal edge. They cannot introduce their own continuation or
-        // depend on the order of an earlier, potentially failing initializer.
-        if (route->waits.len != 0 && effect->lhs && hir_needs_guard_ordering(*effect->lhs))
-            return frontend_error(FrontendError::UnsupportedSyntax,
-                                  effect->lhs->span,
-                                  lit_str("chain after on wait routes requires header values "
-                                          "without ordered effects or suspension"));
-        if (route->waits.len != 0) {
+        // Waits and loops evaluate headers only on a selected response
+        // edge. A header expression cannot create another continuation or
+        // depend on the order of a potentially failing initializer.
+        if (defer_to_exit) {
+            if (effect->lhs && hir_needs_guard_ordering(*effect->lhs))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      effect->lhs->span,
+                                      lit_str("chain after on wait or for routes requires header "
+                                              "values without ordered effects or suspension"));
             if (!route->exprs.push(effect.value()))
                 return frontend_error(FrontendError::OutOfMemory, step.span);
             if (!route->response_commit_effects.push(route->exprs.last_index()))
@@ -34811,17 +34807,21 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             auto mark_guard_status = [&](HirTerminator& term) {
                 if (term.kind == HirTerminatorKind::ReturnStatus) mark_commit(term);
             };
+            auto mark_body = [](auto& body, const auto& mark) {
+                using Kind = decltype(body.body_kind);
+                if (body.body_kind == Kind::Direct) {
+                    mark(body.direct_term);
+                } else if (body.body_kind == Kind::If) {
+                    mark(body.then_term);
+                    mark(body.else_term);
+                }
+            };
             auto mark_guard = [&](HirGuard& guard) {
                 if (guard.fail_kind == HirGuard::FailKind::Term) {
                     mark_guard_status(guard.fail_term);
                 } else if (guard.fail_kind == HirGuard::FailKind::Body) {
-                    if (guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
-                        mark_guard_status(guard.fail_body.then_term);
-                        mark_guard_status(guard.fail_body.else_term);
-                    } else {
-                        mark_guard_status(guard.fail_body.direct_term);
-                    }
-                } else {
+                    mark_body(guard.fail_body, mark_guard_status);
+                } else if (guard.fail_kind == HirGuard::FailKind::Match) {
                     for (decltype(guard.fail_match_count) ai = 0; ai < guard.fail_match_count;
                          ++ai) {
                         range_int<0, HirModule::kMaxGuardMatchArms> slot;
@@ -34832,18 +34832,54 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     }
                 }
             };
-            for (u32 gi = 0; gi < route.guards.len; ++gi) mark_guard(route.guards[gi]);
+            for (auto& guard : route.guards) mark_guard(guard);
             auto mark_arms = [&](auto& arms) {
                 for (auto& arm : arms) {
                     for (auto& guard : arm.guards) mark_guard(guard);
-                    if (arm.body_kind == HirMatchArm::BodyKind::Direct) {
-                        mark_commit(arm.direct_term);
-                    } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
-                        mark_commit(arm.then_term);
-                        mark_commit(arm.else_term);
-                    }
+                    mark_body(arm, mark_commit);
                 }
             };
+            // Nested static loops are separate entries in this route's pool.
+            // Only actual exits commit. Assignments and loop control can run
+            // many times before the first response is selected.
+            for (auto& loop : route.for_loops) {
+                auto& body = loop.body;
+                // has_term also covers an exhaustive if or match. Only a
+                // Term step uses body.term. Guard storage is likewise shared
+                // with timer branches that are not guard failures.
+                for (const auto& step : body.steps) {
+                    using Kind = HirForLoopBody::Step::Kind;
+                    if (step.kind == Kind::Term) mark_commit(body.term);
+                    if (step.kind == Kind::Guard) mark_guard(body.guards[step.index]);
+                }
+                for (auto& branch : body.ifs) {
+                    auto mark_branch =
+                        [&](HirForLoopIf::BranchKind kind, i64 body_index, HirTerminator& term) {
+                            if (kind != HirForLoopIf::BranchKind::Term) return;
+                            // Compound timer branches store their body in a
+                            // guard slot, but they are ordinary route exits.
+                            if (body_index < body.guards.len)
+                                mark_body(body.guards[body_index].fail_body, mark_commit);
+                            else
+                                mark_commit(term);
+                        };
+                    mark_branch(branch.then_kind, branch.then_body_index, branch.then_term);
+                    mark_branch(branch.else_kind, branch.else_body_index, branch.else_term);
+                }
+                for (auto& match : body.matches) {
+                    for (auto& arm : match.arms) {
+                        using Guards = checked_index_range<HirForLoopMatchArm::kMaxPreludeGuards>;
+                        Guards guards;
+                        if (!Guards::try_make(arm.prelude_guard_count(), &guards))
+                            return frontend_error(FrontendError::TooManyItems, arm.span);
+                        for (const auto slot : guards) mark_guard(slot.at(arm.guards.data));
+                        if (arm.timer_body_index < arm.guards.len)
+                            mark_body(arm.guards[arm.timer_body_index].fail_body, mark_commit);
+                        else
+                            mark_body(arm, mark_commit);
+                    }
+                }
+            }
             if (route.control.kind == HirControlKind::Direct) {
                 mark_commit(route.control.direct_term);
             } else if (route.control.kind == HirControlKind::If) {

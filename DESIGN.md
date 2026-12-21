@@ -6663,7 +6663,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 
 | Feature | Current Boundary / Remaining Gap |
 |---|---|
-| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body and streaming response compression is implemented (`#1467`); generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, request/response decompression, and `chain after` on `for` routes remain pending (`S2.1`–`S2.3`) |
+| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body and streaming response compression is implemented (`#1467`); generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, and request/response decompression remain pending (`S2.3`) |
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
@@ -11795,17 +11795,25 @@ may serialize already-committed mutations without changing mutation commit state
 `add` still requires a non-optional string. This general primitive lets the CORS module omit
 credentials/preflight/exposure headers without adding conditional effect syntax.
 
-On routes with explicit event waits or a two-arm HTTP race, HIR and MIR
-store up to 16 ordered chain-after header effects by expression index. Keeping
-these indices separate from route locals leaves scoped race bindings intact.
+On routes with explicit event waits, a two-arm HTTP race or a `for` loop,
+HIR and MIR store up to 16 ordered chain-after header effects by expression
+index. Keeping these indices separate from route locals preserves the
+bindings of race arms and loop iterations.
 Lowering emits the effects at each marked response terminator, including
 nested decision leaves and explicit guard status returns. Only the selected
 path evaluates the request-derived values. A yield leaves no pending header
 mutations or borrowed header pointers in the continuation. Cancellation before
 that terminator discards the request without running the effects.
 Expressions that require ordered evaluation or another suspension remain
-unsupported, as do chains with `for` loops. See
-[wait-chain-after.rut](examples/wait-chain-after.rut).
+unsupported. See [wait-chain-after.rut](examples/wait-chain-after.rut).
+
+For static array and bounded range loops, only a response exit runs the
+chain. An early return or forward inside a nested loop selects that exit.
+An explicit status rejection inside a timer branch also commits the headers,
+even when MIR constructs the guard failure block directly. A back edge,
+`break`, `continue` or suspended `httpCall` leaves the header log untouched.
+If the loop finishes normally or has no iterations, the later route exit
+runs the chain once. See [loop-chain-after.rut](examples/loop-chain-after.rut).
 
 An HTTP route with guards may mutate a local Response's headers dynamically
 in the final mutation sequence immediately before returning the builder.

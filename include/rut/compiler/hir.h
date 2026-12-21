@@ -1696,8 +1696,8 @@ struct HirRoute {
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
     static constexpr i64 kMaxTerminalDecisions = 8;
     NodePool<HirTerminalDecision, 1> terminal_decisions;
-    // Wait-route headers index exprs separately from route locals. Race
-    // arms have already assigned their own scoped local references.
+    // Wait and loop routes keep header expressions separate from locals.
+    // Scoped bindings already own their references when chains are applied.
     FixedVec<i64, HirTerminator::kMaxHeaders> response_commit_effects;
     HirControl control{};
     bool allow_respond_effects = false;
