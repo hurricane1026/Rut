@@ -27420,7 +27420,10 @@ TEST(exact_local_response,
     // re-enters ReadingHeader without replacing that old-boundary provenance.
     conn->keep_alive = true;
     auto permit = KeepAliveLedger::try_prove_http1_keep_alive(*conn, /*loop_draining=*/false);
-    REQUIRE(static_cast<bool>(permit));
+    if (!permit) {
+        REQUIRE(false);
+        return;
+    }
     pipeline_dispatch<SmallLoop>(&loop, *conn, permit.transfer());
     REQUIRE_GE(conn->fd, 0);
     CHECK(conn->http1_pipeline_boundary_owners_settled);

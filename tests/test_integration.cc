@@ -10409,7 +10409,10 @@ TEST(tls_iouring, tls13_key_update_with_request_is_observed_and_reciprocated) {
                client_flight_len);
     conn.on_recv = &tls_recv<TlsIouringHarness>;
     auto permit = KeepAliveLedger::try_prove_http1_keep_alive(conn, /*loop_draining=*/false);
-    REQUIRE(static_cast<bool>(permit));
+    if (!permit) {
+        REQUIRE(false);
+        return;
+    }
     conn.transition_to_reading_next_http1_header(permit.transfer(),
                                                  &tls_key_update_plaintext_probe);
     IoEvent recv = {};

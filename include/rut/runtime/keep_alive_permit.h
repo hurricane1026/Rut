@@ -41,7 +41,6 @@ struct Http1KeepAliveBoundaryInput {
             return false;
         switch (body_framing) {
             case Http1BodyFraming::None:
-                return req_body_remaining == 0;
             case Http1BodyFraming::ContentLength:
                 return req_body_remaining == 0;
             case Http1BodyFraming::Chunked:
