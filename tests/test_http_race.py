@@ -88,7 +88,28 @@ def main():
     bad_policy = dict(policy0, port=refused_port, path='/arm0')
 
     source = '''
+let marks = Cache<IP, i64>(capacity: 64)
 route GET "/ready" { return 204 }
+route POST "/mark" {
+    let previous = marks.get(req.remoteAddr).or(0)
+    marks.set(req.remoteAddr, 22)
+    if previous == 11 { return 204 } else { return 409 }
+}
+route POST "/race-cache" {
+    let previous = marks.get(req.remoteAddr).or(0)
+    marks.set(req.remoteAddr, 11)
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        a = httpCall(env("RACE_ARM0"), request, 2000) => {
+            guard let reply = a else { return 502 }
+            guard let status = json.get(reply, "/status") else { return 502 }
+            guard json.int(status).or(0) == 200 else { return 502 }
+            guard previous == 0 else { return 409 }
+            if marks.get(req.remoteAddr).or(0) == 22 { return 204 } else { return 412 }
+        }
+        timer(2000) => { return 504 }
+    }
+}
 route POST "/race-two" {
     let tag = req.header("X-Tag").or("none")
     guard let request = json.parse(req.body) else { return 400 }
@@ -230,7 +251,7 @@ route GET "/wait-any-id" {
     with tempfile.TemporaryDirectory(prefix='rut_http_race_') as tmp:
         script = Path(tmp) / 'race.rut'
         examples = Path(__file__).resolve().parents[1] / 'examples'
-        for name in ('http-race-id.rut', 'wait-request-id.rut'):
+        for name in ('http-race-id.rut', 'wait-request-id.rut', 'wait-cache.rut'):
             source += (examples / name).read_text(encoding='utf-8')
         script.write_text(source, encoding='utf-8')
         log = Path(tmp) / 'rut.log'
@@ -297,6 +318,24 @@ route GET "/wait-any-id" {
                 finally:
                     client.close()
                 assert h2_request(port, '/wait-id', [])[0] == 204
+
+                # A pre-wait miss survives the write. A second request sees the hit.
+                assert req('/wait-cache')[0] == 200
+                assert req('/wait-cache')[0] == 204
+                assert h2_request(port, '/wait-cache', [], method='POST')[0] == 204
+
+                # Hold the HTTPS origin until a second request has observed and
+                # updated the same key on this shard. Resume must not replay the set.
+                entered_a.clear()
+                release_a.clear()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(req, '/race-cache', mode='slow0')
+                    try:
+                        assert entered_a.wait(2)
+                        assert req('/mark')[0] == 204
+                    finally:
+                        release_a.set()
+                    assert pending.result(timeout=4)[0] == 204
 
                 # The example sends identical bytes to both replicas and checks
                 # the original values after resuming. Verify each request independently.

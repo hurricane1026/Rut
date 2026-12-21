@@ -104,7 +104,7 @@
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K057 | 按 API、Consumer、IP 等维度限流 | 部分支持 | `@rateLimit`（最多 4 条）、`examples/ratelimit.rut` | 缺按动态验证后 Consumer ID 精确限流（`P4`） | S3.1 |
-| K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表） | 缺精确不丢失配额表（`P4`） | S3.1 |
+| K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表）。S2.1e 支持[等待前写入与恢复后查询](../examples/wait-cache.rut)（待合并） | 缺精确不丢失配额表（`P4`） | S3.1 |
 | K059 | 跨实例共享计数 | 部分支持 | `examples/clients/redis-client.rut` 已提供 bounded Redis `redisIncr`/`redisDecr`，含 signed-i64 结果与 Redis overflow/error 传播；配置的 shared Redis endpoint 可跨 gateway instance 使用 | 缺 middleware/gateway integration、明确的故障降级与 retry/fencing 保证；动态 `tcp` 不是该 Redis client 的前置条件 | S3.1 |
 | K060 | 滑动窗口与高级分布式限流 | 缺失 | 无 | `P4`（精确状态）+ Redis `.rut` 模块 | S3.1 |
 | K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例 | 缺延迟排队的真漏桶阻塞能力（`P1` `wait` 结合 `P4`） | S3.1 |

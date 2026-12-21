@@ -1603,13 +1603,11 @@ struct HirRoute {
     // concrete attached route. NOT the same as a concrete route whose path
     // happens to be empty (PR #164 round 7).
     bool is_helper_scratch = false;
-    // Analysis-only flags (never serialized). cache_ops_blocked: the route
-    // body contains a wait, so CacheGet/CacheSet are rejected (locals
-    // re-materialize on resume — the op would run after the wait).
+    // Set by the route pre-scan, including waits after the current expression.
+    bool has_explicit_wait = false;
     // cache_set_stmt_ok: one-shot permission set by a supported bare-statement
     // path and consumed by the cache.set receiver. A set remains illegal in
     // value position, where eager lowering could run it on non-taken paths.
-    bool cache_ops_blocked = false;
     bool cache_set_stmt_ok = false;
     const AstExpr* timer_operation_expr = nullptr;
     bool timer_in_static_loop = false;
@@ -1617,10 +1615,6 @@ struct HirRoute {
     // One-shot permission for a bare `req.set(...)` statement. Like Cache.set,
     // request mutation cannot escape into an eager/lazy value expression.
     bool req_header_mutation_stmt_ok = false;
-    // Analysis-only (never serialized): the route body contains a wait, so
-    // time.nowMicros() is rejected — locals re-materialize on resume, and a
-    // pre-wait timestamp binding would sample after the wait.
-    bool time_ops_blocked = false;
     // UUID generation is only supported in a direct route-let initializer.
     // A raw guard-let expression is currently materialized twice.
     bool uuid_init_ok = false;

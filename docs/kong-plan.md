@@ -52,7 +52,7 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 
 剩余需补齐的正交底座原语分为 5 组：
 
-1. **异步出站能力的剩余缺口**：顺序、固定端点的 `httpCall` 已接入 codegen/runtime，S2.1a（`#1395`）已合并有界循环内的顺序组合与每请求动态 HTTP budget，S2.1b（`#1396`）已合并两臂 `wait any` HTTP callout 竞态；S2.1c/d 分别处理两臂 HTTP 竞态和普通事件等待中的 `uuid()` 与摘要。仍需支持 `Cache`/`chain after` 组合、通用多句柄 `submit`/fanout 和独立配额的非阻塞 `fire`。
+1. **异步出站能力的剩余缺口**：顺序、固定端点的 `httpCall` 已接入 codegen/runtime，S2.1a（`#1395`）已合并有界循环内的顺序组合与每请求动态 HTTP budget，S2.1b（`#1396`）已合并两臂 `wait any` HTTP callout 竞态；S2.1c/d 分别处理两臂 HTTP 竞态和普通事件等待中的 `uuid()` 与摘要。S2.1e 支持等待前写入 `Cache` 和恢复后读取。仍需支持 `chain after` 组合、通用多句柄 `submit`/fanout 和独立配额的非阻塞 `fire`。
 2. **Stream-owned `Response` 与流式体处理**：流式 HTTP 响应压缩（`gzip`/`deflate`/`br`/`zstd` 与 `@compress`，`#1467`/`#1468`）已落地；仍需 `forward(..., buffered: true)` 返回与 `response()` 统一的可读写响应对象、`chain after` 支持读取/改写状态码与有界响应体（含 `wait`/`for` 路由）、按**实际接收字节**限制请求体（chunked/H2 DATA）、请求/响应解压、SSE/LLM Token 流式分块钩子与 WS 帧改写。
 3. **补齐标量/时间/密码/网络原语**：S1.2 已完成 `IpInCidr`、handler 局部 `var`/有界范围循环、墙钟 `time.nowUnix()` 与 `randomBytes(n)`；checked 范围整数（`Int<Lo...Hi>`）与按需 `i64->i128` 宽度选择（`#1394`/`#1401`/`#1466`）以及有界 RS256 签发/重签（`#1427`）已落地；仍需 `aesGcm`、RSA-OAEP、JWE、通用运行时动态地址 `tcp()`/`udp()`（突破 [net-clients.md](net-clients.md) 固定端点限制）。
 4. **最小精确状态表**：严格不丢失的 `Hash<K, V>`（满即显式报错）、`LRU<K, V>`（TTL + 回源合并）、连接托管 `Gauge`（断连自动单次释放）、`Set<CIDR>`（LPM）。#1387 的可配置 JSON/AST 限制已合并；剩余的 callout header/body、wire、envelope 与 inbound snapshot/value-frame 边界是各协议的独立容量约束，不作为一个未实现的全局配置项追踪。
@@ -90,6 +90,7 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 | **S2.1b** | ✅ 已合并（[#1396](https://github.com/hurricane1026/Rut/pull/1396)） | **两臂 HTTP Callout 竞态（`wait any`）**：支持有界两臂出站 HTTP callout 在 `wait any` 中竞速与取消清理 | S2.1a | 双后端竞态、取消、超时与资源回收测试通过 |
 | **S2.1c** | 🟡 待合并 | **两臂 HTTP 竞态中的请求 ID 与摘要**。在挂起前生成 `uuid()`、摘要或 HMAC，恢复时复用请求帧中的原值。见 [http-race-id.rut](../examples/http-race-id.rut) | S2.1b | 双后端 TLS 验证两副本收到相同内容，HTTP 与定时器获胜路径均可复用原值。受检算术不触发重复求值 |
 | **S2.1d** | 🟡 待合并 | **普通事件等待中的请求 ID 与摘要**。最多连续等待四次，保留请求快照、仍需使用的值及各次事件结果。见 [wait-request-id.rut](../examples/wait-request-id.rut) | S2.1c | O0/O2 验证连续恢复、帧不足和乱序恢复。双后端覆盖连接复用、HTTP/2 与接收事件和定时器的竞态 |
+| **S2.1e** | 🟡 待合并 | **等待与分片缓存**。允许在首次等待前写入 `Cache<IP, i64>`，保留之前读取的值或未命中结果，恢复后可以重新查询。见 [wait-cache.rut](../examples/wait-cache.rut) | S2.1d | 双后端验证并发更新和 HTTP 竞态。O0/O2 验证缓存声明重排、键跨等待保存和写入不重放。拒绝恢复后写入 |
 | **S2.1** | 📋 规划中 | **通用异步 HTTP Callout**：在 S2.1a/b 之后再评估通用多句柄 `submit`/并行 fanout、取消与独立配额；这些形式当前仍是语言卡 ⏳ 目标，不是已实现能力 | S2.1b | 仅在语法、verifier、双后端生命周期与配额测试实际合入后更新状态 |
 | **S2.2** | 🟡 已有固定端点 [net-clients.md](net-clients.md) | **非阻塞旁路 `fire` + 动态地址 `tcp`/`udp`**：对动态选定 endpoint 提供独立队列上限/超时/丢弃计数；固定端点 Redis client 不依赖本批动态 TCP 前置条件 | S2.1 | 慢/黑洞对端不阻塞主请求、无 fd 泄漏；纯 `.rut` 交付 Traffic Mirror 与异步日志发送 |
 | **S2.3** | 🟡 已有 `chain after` 头改写与流式响应压缩（`#1467`/`#1468`） | **统一 Stream-owned `Response` + 实际体限长 + 解压**：流式响应压缩（`gzip`/`deflate`/`br`/`zstd` + `@compress`）已合入；继续补 `forward(..., buffered: true)` 产出可读写 `Response`、按实际接收字节限流（chunked/H2 DATA）与解压原语 | S2.1 | 覆盖 H1.0/HEAD/204/304/H2 流控取消；纯 `.rut` 交付 Response/Exit Transformer、OAS 校验、脱敏 |
