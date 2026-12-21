@@ -18,9 +18,10 @@ chain secure_upload {
 `before` steps run before the handler. They may fail closed, so each step must
 declare the status returned on failure.
 
-`after` is reserved for the same chain model, but it is not implemented yet. The
-parser accepts it so the design can be discussed in one syntax, but analysis
-rejects chains containing `after` until response-side lowering exists.
+`after` is implemented for `Response` header mutations (`set`/`add`/`remove` with
+literal header names and runtime string values, applied to successful direct
+and forwarded responses on routes without `wait` or `for`). Full buffered
+response body/status `after` middleware remains pending (`S2.3`).
 
 If a route needs more precise control than "before handler" or "after handler",
 write that logic directly inside the handler with ordinary `guard`, `wait`,
@@ -98,14 +99,17 @@ review, replay, and generated code do not need an extra execution model.
 
 Rut Core should keep chains intentionally narrow:
 
-- `before` is the only implemented route-level extension point.
+- `before` steps support fail-closed gating; `after` steps support `Response`
+  header `set`/`add`/`remove` mutations on direct and forwarded routes without
+  `wait` or `for` (buffered body/status `after` lowering remains pending).
 - A `before` step must be a direct call. A bool predicate must declare
   `else <status>` (its only rejection channel); a respond-capable helper
   (one whose body uses `guard ... else { respond <status>[, body] }`) must
   NOT — it carries its own status, and its respond guards expand at the
   chain position. This is the DESIGN "middleware = ordinary functions"
   surface: `respond` short-circuits, `return` passes through.
-- `after` is reserved; until lowering exists, chains containing it are rejected.
+- Full buffered body/status `after` steps require a stream-owned `Response`
+  before they can be lowered.
 - Chain order is source order only; there is no priority or phase dispatch.
 - A route entry should attach at most one entry chain.
 - Chains are statically expanded before route verification.

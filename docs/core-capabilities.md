@@ -3,6 +3,16 @@
 Rut should keep the gateway capabilities needed for production, but each
 capability needs one canonical syntax and one verifier-visible meaning.
 
+The pinned `main` baseline for the current capability audit is
+`0d7649160` (through `#1475`). It includes the merged S1.2/S1.3 primitive
+batches (`#1380`/`#1381`/`#1383`/`#1387`/`#1389`/`#1391`/`#1392`), S2.1a/S2.1b
+HTTP callout composition and two-arm `wait any` races (`#1395`/`#1396`),
+checked/range-bounded integers and on-demand `i64->i128` width selection
+(`#1394`/`#1401`/`#1466`), bounded enterprise auth/session profiles
+(`#1404`/`#1408`/`#1411`/`#1416`/`#1417`/`#1420`/`#1427`), and streaming HTTP
+response compression (`#1467`/`#1468`). These additions do not make the whole M1
+surface or the 140-item compatibility map complete.
+
 ## Core Surface
 
 The stable core surface should prioritize features that lower directly to a
@@ -15,7 +25,7 @@ route automaton:
 - terminal `return`,
 - terminal `return forward(upstream, load_balance: .roundRobin)`,
 - explicit `wait(...)` and `wait any { ... }`,
-- route `chain` before handler steps,
+- route `chain` `before` (and header-only `after`) handler steps,
 - bounded per-shard state.
 
 ## Async Boundaries
@@ -41,6 +51,14 @@ one-off outbound HTTP calls are required capabilities, but they should share the
 same explicit async discipline before they are treated as stable core syntax.
 They must produce verifier-visible operations, replay events, and fail-closed
 paths.
+
+S2.1a (`#1395`) and S2.1b (`#1396`) are merged: bounded sequential `httpCall`
+composition inside handler-local `var`/range loops (dynamic budget of 16
+semantic `httpCall` invocations per request, independent of the static combined
+HTTP/network limit of 16 and loop limit of 1024; the 17th call returns
+bounded-capacity JSON without submitting network work) and bounded two-arm HTTP
+callout races in `wait any`. Generalized multi-handle `submit`/parallel fanout,
+callback mixing, and non-blocking `fire` remain future, unimplemented forms.
 
 ## Optional And Fallback
 
@@ -92,13 +110,23 @@ route {
 }
 ```
 
-The implemented chain boundary is `before` handler. More precise sequencing
-belongs inside the handler body. `before` steps may fail closed with an explicit
-status. `after` is reserved for handler-adjacent observability or cleanup, but
-chains containing it are rejected until response-side lowering exists. Group
-chains and entry chains compose in source order.
+The implemented chain boundary is `before` handler (fail-closed gating) plus
+header-only `after` mutations (`set`/`add`/`remove` on direct and forwarded
+routes without `wait` or `for`). Full buffered response body/status `after`
+steps remain pending until a stream-owned `Response` exists. Group chains and
+entry chains compose in source order.
 
 See [chains.md](chains.md) for the current design direction.
+
+## AI-First Single Canonical Surface
+
+Rut optimizes for AI code generation rather than human shorthand:
+- One canonical syntax per capability; avoid duplicate sugar or alternate forms.
+- Keep the C++23 runtime minimal and orthogonal (freestanding, zero heap on hot
+  paths, verified under `safecpp` AST/UAF gates); express gateway policies in
+  `.rut` modules.
+- See [kong-plan.md](kong-plan.md) and [kong-mapping.md](kong-mapping.md) for
+  the converged roadmap and 140-item status ledger.
 
 ## Deferred Risks
 
