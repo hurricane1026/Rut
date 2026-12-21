@@ -4937,8 +4937,10 @@ route GET "/wait-id" {
     let previous = peek(req.remoteAddr)
     counters.set(req.remoteAddr, 17)
     let immediate = counters.get(req.remoteAddr).or(0)
+    let saved = (counters.get(req.remoteAddr).or(0), true)
     wait(1ms)
-    guard immediate == 17 else { return 401 }
+    guard immediate == 17 else { return 400 }
+    guard saved.0 == 17 else { return 401 }
     guard previous.or(5) == 5 else { return 402 }
     guard peek(req.remoteAddr).or(0) == 33 else { return 403 }
     wait(1ms)

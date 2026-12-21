@@ -4873,6 +4873,42 @@ route GET "/arm" {
     rir.destroy();
 }
 
+TEST(frontend, cache_get_in_tuple_is_snapshotted_before_wait) {
+    const auto source = R"rut(
+let b = Cache<IP, i64>(capacity: 64)
+route GET "/tuple" {
+    let saved = (b.get(req.remoteAddr).or(0), true)
+    wait(1ms)
+    if saved.0 > 0 { return 200 } else { return 204 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+
+    auto& fn = mir->functions[0];
+    MirLocal* saved = nullptr;
+    for (auto& local : fn.locals) {
+        if (local.name.eq(lit("saved"))) saved = &local;
+    }
+    REQUIRE(saved != nullptr);
+    REQUIRE_EQ(saved->init.kind, MirValueKind::Tuple);
+    REQUIRE_EQ(saved->init.args.len, 2u);
+    REQUIRE_EQ(saved->init.args[0]->kind, MirValueKind::Or);
+    REQUIRE(saved->init.args[0]->lhs != nullptr);
+    CHECK_EQ(saved->init.args[0]->lhs->kind, MirValueKind::CacheGet);
+
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, cache_wait_rejects_writes_after_suspension) {
     const char* invalid[] = {
         R"rut(let b = Cache<IP, i64>(capacity: 64)
