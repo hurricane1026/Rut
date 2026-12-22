@@ -194,7 +194,7 @@ using HexDigit = range_int<0, 16>;
                     *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
-                state = State::TrailerLine;
+                state = State::TrailerName;
                 if (!advance()) {
                     *consumed = pos.value();
                     return ChunkStatus::Error;
@@ -214,6 +214,20 @@ using HexDigit = range_int<0, 16>;
                 state = State::Complete;
                 *consumed = pos.value();
                 return ChunkStatus::Done;
+            }
+
+            case State::TrailerName: {
+                if (c == ':') {
+                    state = State::TrailerLine;
+                } else if (!is_http_tchar(c)) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
+                if (!advance()) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
+                break;
             }
 
             case State::TrailerLine: {

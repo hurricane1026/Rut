@@ -782,6 +782,9 @@ void DynamicTable::init(i64 settings_max) {
             continue;
         }
         if ((byte & 0x20u) != 0u && (byte & 0x40u) == 0u) {
+            // RFC 7541 §4.2: dynamic table size updates MUST occur only at the
+            // beginning of a header block, before any header field.
+            if (fields != 0) return false;
             i64 size = 0;
             if (!read_integer(slot, 5, &size) || size > range_int{dyn.hard_max}.value() ||
                 !dyn_set_max_size(dyn, size))

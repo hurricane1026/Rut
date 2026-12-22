@@ -1,3 +1,4 @@
+#include "rut/common/exact_path_view.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/uri_normalize.h"
 #include "rut/runtime/http_parser.h"
@@ -4534,6 +4535,30 @@ TEST(http_parser, request_header_raw_and_trimmed_spans_preserve_whitespace) {
     CHECK_EQ(req.headers[1].raw_value.len.value(), 0);
 }
 
+static ParseStatus parse_incremental_i64(const u8* raw,
+                                         i64 len,
+                                         ParsedRequest* req,
+                                         HttpParser* parser) {
+    parser->reset();
+    for (i64 i = 1; i <= len; i++) {
+        const ParseStatus s = parser->parse(raw, i, req);
+        if (s != ParseStatus::Incomplete) return s;
+    }
+    return ParseStatus::Incomplete;
+}
+
+static ParseStatus parse_response_incremental_i64(const u8* raw,
+                                                  i64 len,
+                                                  ParsedResponse* resp,
+                                                  HttpResponseParser* parser) {
+    parser->reset();
+    for (i64 i = 1; i <= len; i++) {
+        const ParseStatus s = parser->parse(raw, i, resp);
+        if (s != ParseStatus::Incomplete) return s;
+    }
+    return ParseStatus::Incomplete;
+}
+
 // ============================================================================
 // Adversarial Security Test Suite (#1503)
 // ============================================================================
@@ -4687,8 +4712,7 @@ TEST(parser_security, request_smuggling_and_framing_adversarial_corpus) {
         const i64 len = static_cast<i64>(strlen(raw));
         CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(raw), len, &req), ParseStatus::Error);
         // Incremental byte-by-byte parsing must also reject (never complete).
-        CHECK_EQ(parse_incremental(
-                     reinterpret_cast<const u8*>(raw), static_cast<u32>(len), &req, &parser),
+        CHECK_EQ(parse_incremental_i64(reinterpret_cast<const u8*>(raw), len, &req, &parser),
                  ParseStatus::Error);
     }
 
@@ -4728,7 +4752,7 @@ TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
 
     for (const char* raw : kValidCorpus) {
         const auto* bytes = reinterpret_cast<const u8*>(raw);
-        const u32 len = static_cast<u32>(strlen(raw));
+        const i64 len = static_cast<i64>(strlen(raw));
         HttpParser whole_parser;
         ParsedRequest whole_req;
         REQUIRE_EQ(whole_parser.parse(bytes, len, &whole_req), ParseStatus::Complete);
@@ -4736,7 +4760,7 @@ TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
         // Byte-by-byte incremental must match whole-buffer parse identically.
         HttpParser inc_parser;
         ParsedRequest inc_req;
-        REQUIRE_EQ(parse_incremental(bytes, len, &inc_req, &inc_parser), ParseStatus::Complete);
+        REQUIRE_EQ(parse_incremental_i64(bytes, len, &inc_req, &inc_parser), ParseStatus::Complete);
         CHECK_EQ(inc_parser.header_end, whole_parser.header_end);
         CHECK_EQ(inc_req.header_count, whole_req.header_count);
         CHECK(inc_req.path.eq(whole_req.path));
@@ -4746,7 +4770,7 @@ TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
         // Verify active SIMD scanners match scalar semantics across every sub-offset.
         simd::ScanExtent limit;
         REQUIRE(limit.try_set(len));
-        for (u32 off = 0; off < len; off++) {
+        for (i64 off = 0; off < len; off++) {
             simd::ScanExtent start;
             REQUIRE(start.try_set(off));
             i64 simd_canon = -1;
@@ -4840,6 +4864,276 @@ TEST(parser_security, uri_normalize_exhaustive_percent_never_decodes_crlf_or_con
         CHECK_FALSE(forward_target_valid(input));
         CHECK_FALSE(normalize_forward_target(input, out, sizeof(out), &out_len));
     }
+}
+
+TEST(parser_security, h1_response_adversarial_status_framing_and_streaming_splits) {
+    HttpResponseParser parser;
+    ParsedResponse resp;
+
+    // Malformed status lines, invalid status codes, conflicting/bad CL, obs-fold, bare LF.
+    const char* kBadResponses[] = {
+        "HTTP/1.1 099 TooLow\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 600 TooHigh\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 20a BadDigit\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 -20 Neg\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 2000 FourDigits\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200OK\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1  200 OK\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.2 200 OK\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n",
+        "http/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5abc\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-A: 1\nX-Smuggled: 2\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-A: 1\r\n folded: 2\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-A : 1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n: empty\r\n\r\n",
+    };
+    for (const char* raw : kBadResponses) {
+        const auto* bytes = reinterpret_cast<const u8*>(raw);
+        const i64 len = static_cast<i64>(strlen(raw));
+        CHECK_EQ(parser.parse(bytes, len, &resp), ParseStatus::Error);
+        CHECK_EQ(parse_response_incremental_i64(bytes, len, &resp, &parser), ParseStatus::Error);
+    }
+
+    // Valid edge-case responses: empty/omitted reason phrase, multi-token TE, sticky Connection:
+    // close, and long SIMD-crossing headers — verified whole-buffer AND byte-by-byte incremental.
+    const char* kValidResponses[] = {
+        "HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nConnection: close, "
+        "keep-alive\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\n"
+        "X-Long-Response-Header-Crossing-64-Byte-Simd-Alignment-Boundary-0123456789: "
+        "value-spanning-over-sixty-four-bytes-for-sse2-avx2-avx512-verification-"
+        "0123456789abcdef\r\n"
+        "X-Empty:\r\nX-Ws:   \t \r\n\r\n",
+    };
+    for (const char* raw : kValidResponses) {
+        const auto* bytes = reinterpret_cast<const u8*>(raw);
+        const i64 len = static_cast<i64>(strlen(raw));
+        HttpResponseParser whole_p;
+        ParsedResponse whole_r;
+        REQUIRE_EQ(whole_p.parse(bytes, len, &whole_r), ParseStatus::Complete);
+
+        HttpResponseParser inc_p;
+        ParsedResponse inc_r;
+        REQUIRE_EQ(parse_response_incremental_i64(bytes, len, &inc_r, &inc_p),
+                   ParseStatus::Complete);
+        CHECK_EQ(inc_p.header_end, whole_p.header_end);
+        CHECK_EQ(inc_r.status_code, whole_r.status_code);
+        CHECK_EQ(inc_r.header_count, whole_r.header_count);
+        CHECK_EQ(inc_r.keep_alive, whole_r.keep_alive);
+        CHECK_EQ(inc_r.chunked, whole_r.chunked);
+        CHECK(inc_r.reason.eq(whole_r.reason));
+    }
+    // Verify sticky close on "Connection: close, keep-alive".
+    {
+        const char* sticky =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nConnection: close, "
+            "keep-alive\r\n\r\n";
+        REQUIRE_EQ(
+            parser.parse(
+                reinterpret_cast<const u8*>(sticky), static_cast<i64>(strlen(sticky)), &resp),
+            ParseStatus::Complete);
+        CHECK(resp.chunked);
+        CHECK(resp.connection_close);
+        CHECK_FALSE(resp.keep_alive);
+    }
+}
+
+TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
+    HttpParser parser;
+    ParsedRequest req;
+
+    // 1. Method 256-byte matrix: any bogus method byte must reject.
+    for (i64 b = 0; b < 256; b++) {
+        if (b == 'G') continue;
+        std::string raw;
+        raw.push_back(static_cast<char>(b));
+        raw += "ET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        CHECK_EQ(parser.parse(
+                     reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req),
+                 ParseStatus::Error);
+    }
+    // Non-standard / malformed method tokens and OPTIONS/CONNECT target forms.
+    const char* kBadMethods[] = {
+        "UNKNOWN / HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GETS / HTTP/1.1\r\nHost: x\r\n\r\n",
+        "CONNECT\t host:443 HTTP/1.1\r\nHost: host:443\r\n\r\n",
+        "OPTIONS * HTTP/1.1 \r\nHost: x\r\n\r\n",
+    };
+    for (const char* bad : kBadMethods) {
+        CHECK_EQ(
+            parser.parse(reinterpret_cast<const u8*>(bad), static_cast<i64>(strlen(bad)), &req),
+            ParseStatus::Error);
+    }
+    // OPTIONS *?a=1 is non-origin-form: path_canon must remain {nullptr, 0}.
+    {
+        const char* opt = "OPTIONS *?a=1 HTTP/1.1\r\nHost: x\r\n\r\n";
+        REQUIRE_EQ(
+            parser.parse(reinterpret_cast<const u8*>(opt), static_cast<i64>(strlen(opt)), &req),
+            ParseStatus::Complete);
+        CHECK(req.path_canon.ptr == nullptr);
+        CHECK_EQ(req.path_canon.len.value(), 0);
+    }
+
+    // 2. Exact kMaxHeaders (64) vs kMaxHeaders + 1 (65) on request & response.
+    {
+        std::string req64 = "GET / HTTP/1.1\r\n";
+        for (i64 i = 0; i < static_cast<i64>(kMaxHeaders); i++) {
+            req64 += "X-H" + std::to_string(i) + ": v\r\n";
+        }
+        std::string req65 = req64 + "X-Overflow: v\r\n\r\n";
+        req64 += "\r\n";
+        REQUIRE_EQ(
+            parser.parse(
+                reinterpret_cast<const u8*>(req64.data()), static_cast<i64>(req64.size()), &req),
+            ParseStatus::Complete);
+        CHECK_EQ(static_cast<i64>(req.header_count), static_cast<i64>(kMaxHeaders));
+        CHECK_EQ(
+            parser.parse(
+                reinterpret_cast<const u8*>(req65.data()), static_cast<i64>(req65.size()), &req),
+            ParseStatus::Error);
+
+        // Response allows >kMaxHeaders while setting headers_truncated = true.
+        std::string resp65 = "HTTP/1.1 200 OK\r\n";
+        for (i64 i = 0; i < static_cast<i64>(kMaxHeaders) + 1; i++) {
+            resp65 += "X-R" + std::to_string(i) + ": v\r\n";
+        }
+        resp65 += "\r\n";
+        HttpResponseParser rp;
+        ParsedResponse pr;
+        REQUIRE_EQ(
+            rp.parse(
+                reinterpret_cast<const u8*>(resp65.data()), static_cast<i64>(resp65.size()), &pr),
+            ParseStatus::Complete);
+        CHECK(pr.headers_truncated);
+        CHECK_EQ(static_cast<i64>(pr.header_count), static_cast<i64>(kMaxHeaders));
+    }
+
+    // 3. Long URI / header name / header value crossing 64-byte AVX-512 lanes (63..129, 4096).
+    const i64 kLongOffsets[] = {63, 64, 65, 127, 128, 129, 4096};
+    for (const i64 off : kLongOffsets) {
+        // Valid long URI, header name, and header value.
+        std::string ok = "GET /";
+        ok.append(static_cast<size_t>(off), 'p');
+        ok += " HTTP/1.1\r\nX-";
+        ok.append(static_cast<size_t>(off), 'n');
+        ok += ": ";
+        ok.append(static_cast<size_t>(off), 'v');
+        ok += "\r\n\r\n";
+        CHECK_EQ(
+            parser.parse(reinterpret_cast<const u8*>(ok.data()), static_cast<i64>(ok.size()), &req),
+            ParseStatus::Complete);
+
+        // Plant NUL / LF / DEL right at offset `off` inside URI, name, and value.
+        for (const u8 evil : {u8{0x00}, u8{0x0a}, u8{0x1f}, u8{0x7f}}) {
+            std::string bad_uri = "GET /";
+            bad_uri.append(static_cast<size_t>(off), 'p');
+            bad_uri.push_back(static_cast<char>(evil));
+            bad_uri += "z HTTP/1.1\r\nHost: x\r\n\r\n";
+            CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(bad_uri.data()),
+                                  static_cast<i64>(bad_uri.size()),
+                                  &req),
+                     ParseStatus::Error);
+
+            std::string bad_val = "GET / HTTP/1.1\r\nX-V: ";
+            bad_val.append(static_cast<size_t>(off), 'v');
+            bad_val.push_back(static_cast<char>(evil));
+            bad_val += "z\r\n\r\n";
+            CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(bad_val.data()),
+                                  static_cast<i64>(bad_val.size()),
+                                  &req),
+                     ParseStatus::Error);
+        }
+    }
+}
+
+TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
+    // 1. Exact kMaxForwardTargetBytes (8192 accepted, 8193 rejected) & capacity/null guards.
+    std::string max_ok(static_cast<size_t>(kMaxForwardTargetBytes), 'a');
+    max_ok[0] = '/';
+    std::string too_long(static_cast<size_t>(kMaxForwardTargetBytes) + 1, 'a');
+    too_long[0] = '/';
+    char big_out[kMaxForwardTargetBytes + 2];
+    i64 out_len = 0;
+
+    CHECK(forward_target_valid({max_ok.data(), kMaxForwardTargetBytes}));
+    CHECK(normalize_forward_target(
+        {max_ok.data(), kMaxForwardTargetBytes}, big_out, kMaxForwardTargetBytes, &out_len));
+    CHECK_EQ(out_len, kMaxForwardTargetBytes);
+    CHECK_FALSE(normalize_forward_target(
+        {max_ok.data(), kMaxForwardTargetBytes}, big_out, kMaxForwardTargetBytes - 1, &out_len));
+    CHECK_FALSE(forward_target_valid({too_long.data(), kMaxForwardTargetBytes + 1}));
+    CHECK_FALSE(normalize_forward_target(
+        {too_long.data(), kMaxForwardTargetBytes + 1}, big_out, sizeof(big_out), &out_len));
+    CHECK_FALSE(normalize_forward_target(lit_str("/ok"), nullptr, 16, &out_len));
+    CHECK_FALSE(normalize_forward_target(lit_str("/ok"), big_out, 16, nullptr));
+
+    // Trailing dot-segment and query preservation invariants.
+    struct NormCase {
+        const char* in;
+        const char* expected;
+    };
+    const NormCase kNormCases[] = {
+        {"/a/..", "/"},
+        {"/a/b/..", "/a/"},
+        {"/a/b/.", "/a/b/"},
+        {"/a/%2e", "/a/"},
+        {"/a/%2e%2e", "/"},
+        {"/a/b/../c?x=../%2e%2e&y=1", "/a/c?x=../%2e%2e&y=1"},
+        {"/", "/"},
+    };
+    for (const auto& tc : kNormCases) {
+        const Str input{tc.in, static_cast<i64>(strlen(tc.in))};
+        REQUIRE(normalize_forward_target(input, big_out, sizeof(big_out), &out_len));
+        CHECK((Str{big_out, out_len}.eq({tc.expected, static_cast<i64>(strlen(tc.expected))})));
+    }
+
+    // 2. normalize_exact_path_slashes: 256-byte control/fragment matrix, bounds, and alias
+    // rejection.
+    char exact_out[128];
+    auto exact_len = kMaxExactPathViewLen;
+    exact_len = 0;
+    for (i64 b = 0; b < 256; b++) {
+        char raw[5] = {'/', 'a', static_cast<char>(b), 'b', '\0'};
+        const auto res =
+            normalize_exact_path_slashes({raw, 4}, exact_out, sizeof(exact_out), &exact_len);
+        const bool expect_ok = (b >= 0x20 && b != 0x7f && b != '#');
+        CHECK_EQ(res == ExactPathNormalizationResult::Success, expect_ok);
+    }
+    // Leading double-slash must fail closed.
+    CHECK_EQ(
+        normalize_exact_path_slashes(lit_str("//api"), exact_out, sizeof(exact_out), &exact_len),
+        ExactPathNormalizationResult::InvalidInput);
+    // Exact kMaxExactPathViewLen (62) vs 63 overflow.
+    std::string exact62(static_cast<size_t>(kMaxExactPathViewLen), 'x');
+    exact62[0] = '/';
+    std::string exact63(static_cast<size_t>(kMaxExactPathViewLen) + 1, 'x');
+    exact63[0] = '/';
+    CHECK_EQ(normalize_exact_path_slashes({exact62.data(), static_cast<i64>(exact62.size())},
+                                          exact_out,
+                                          sizeof(exact_out),
+                                          &exact_len),
+             ExactPathNormalizationResult::Success);
+    CHECK_EQ(exact_len, kMaxExactPathViewLen);
+    CHECK_EQ(normalize_exact_path_slashes({exact63.data(), static_cast<i64>(exact63.size())},
+                                          exact_out,
+                                          sizeof(exact_out),
+                                          &exact_len),
+             ExactPathNormalizationResult::OutputOverflow);
+    // Aliased input/output ranges must be rejected transactionally.
+    char alias_buf[16] = "/a//b";
+    CHECK_EQ(normalize_exact_path_slashes({alias_buf, 5}, alias_buf, sizeof(alias_buf), &exact_len),
+             ExactPathNormalizationResult::InvalidInput);
+    CHECK_EQ(normalize_exact_path_slashes(
+                 {alias_buf, 5}, alias_buf + 2, sizeof(alias_buf) - 2, &exact_len),
+             ExactPathNormalizationResult::InvalidInput);
 }
 
 int main(int argc, char** argv) {

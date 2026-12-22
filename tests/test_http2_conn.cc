@@ -5308,7 +5308,7 @@ TEST(h2_parser_security, h2_to_h1_synthesis_strict_round_trip_invariant) {
         HttpParser h1_parser;
         ParsedRequest h1_req;
         REQUIRE_EQ(h1_parser.parse(synth, synth_len, &h1_req), ParseStatus::Complete);
-        CHECK_EQ(h1_parser.header_end, static_cast<u32>(synth_len));
+        CHECK_EQ(static_cast<i64>(h1_parser.header_end), synth_len);
         CHECK(h1_req.method == h2_req.method);
         CHECK(h1_req.path.eq(h2_req.path));
         CHECK_EQ(h1_req.path_canon.ptr != nullptr, h2_req.path_canon.ptr != nullptr);
@@ -5355,4 +5355,279 @@ TEST(h2_parser_security, authority_and_host_smuggling_matrix) {
         {{":method", 7}, {"OPTIONS", 7}},
     };
     CHECK(h2_headers_to_request(path_before_method_options, 2, &req));
+}
+
+TEST(h2_parser_security, exhaustive_256_byte_matrix_h2_authority) {
+    ParsedRequest req;
+
+    // 256-byte matrix inside :authority ("ex<B>ample.com"): every control byte,
+    // space, '@', '/', '?', '#', '\\', '*', '[', ']', non-ASCII, and invalid ':'
+    // must be rejected by both h2_headers_to_request and h2_proxy_request_forwardable.
+    for (i64 b = 0; b < 256; b++) {
+        char auth_buf[12] = {
+            'e', 'x', static_cast<char>(b), 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {auth_buf, 12}},
+            {{":path", 5}, {"/", 1}},
+        };
+        const bool ok_parse = h2_headers_to_request(hs, 4, &req);
+        const bool ok_fwd = h2_proxy_request_forwardable(hs, 4);
+        CHECK_EQ(ok_parse, ok_fwd);
+
+        const bool allowed_reg_name =
+            (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == '-' || b == '.' || b == '_' || b == '~' || b == '!' || b == '$' || b == '&' ||
+            b == '\'' || b == '(' || b == ')' || b == '+' || b == ',' || b == ';' || b == '=';
+        CHECK_EQ(ok_parse, allowed_reg_name);
+    }
+
+    // 256-byte matrix at the start of :authority ("<B>example.com"): must never admit
+    // leading control, space, '@', '/', '[', '*', ':', or non-ASCII bytes.
+    for (i64 b = 0; b < 256; b++) {
+        char auth_buf[12] = {
+            static_cast<char>(b), 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {auth_buf, 12}},
+            {{":path", 5}, {"/", 1}},
+        };
+        const bool ok_parse = h2_headers_to_request(hs, 4, &req);
+        const bool ok_fwd = h2_proxy_request_forwardable(hs, 4);
+        CHECK_EQ(ok_parse, ok_fwd);
+
+        const bool allowed_reg_name =
+            (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == '-' || b == '.' || b == '_' || b == '~' || b == '!' || b == '$' || b == '&' ||
+            b == '\'' || b == '(' || b == ')' || b == '+' || b == ',' || b == ';' || b == '=';
+        CHECK_EQ(ok_parse, allowed_reg_name);
+    }
+}
+
+TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
+    // 1. PADDED HEADERS where pad_length >= payload length -> connection close (PROTOCOL_ERROR).
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 bad_pad[] = {5, 0x82};  // pad_len=5 >= remaining payload (1 byte)
+        u8 frame[64];
+        const i64 flen = put_frame(frame,
+                                   Http2FrameType::Headers,
+                                   http2_flag::kEndHeaders | http2_flag::kPadded,
+                                   1,
+                                   bad_pad,
+                                   sizeof(bad_pad));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, frame, static_cast<decltype(kClientPrefaceLen)>(flen));
+        u8 out[256];
+        i64 out_len = 0;
+        const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        CHECK_EQ(cap.headers_calls, 0u);
+    }
+
+    // 2. HEADERS with PRIORITY self-dependency (stream 1 depends on stream 1) -> rejected.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 self_dep[] = {0x00, 0x00, 0x00, 0x01, 16, 0x82, 0x84, 0x86};
+        u8 frame[64];
+        const i64 flen = put_frame(frame,
+                                   Http2FrameType::Headers,
+                                   http2_flag::kEndHeaders | http2_flag::kPriority,
+                                   1,
+                                   self_dep,
+                                   sizeof(self_dep));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, frame, static_cast<decltype(kClientPrefaceLen)>(flen));
+        u8 out[256];
+        i64 out_len = 0;
+        const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close || has_frame(out,
+                                     static_cast<decltype(kClientPrefaceLen)>(out_len),
+                                     Http2FrameType::RstStream,
+                                     0,
+                                     0));
+        CHECK_EQ(cap.headers_calls, 0u);
+    }
+
+    // 2b. Standalone PRIORITY frame: stream 0, wrong length, and self-dependency -> rejected.
+    {
+        const u8 prio_self[] = {0x80, 0x00, 0x00, 0x01, 16};  // E=1, dep=1 on stream 1
+        const u8 prio_zero_dep[] = {0x00, 0x00, 0x00, 0x00, 16};
+        const u8 prio_short[] = {0x00, 0x00, 0x00, 0x00};  // length 4 != 5
+        struct PrioCase {
+            decltype(kClientPrefaceLen) sid;
+            const u8* payload;
+            decltype(kClientPrefaceLen) len;
+        };
+        const PrioCase kPrioCases[] = {
+            {0, prio_zero_dep, sizeof(prio_zero_dep)},
+            {1, prio_short, sizeof(prio_short)},
+            {1, prio_self, sizeof(prio_self)},
+        };
+        for (const auto& tc : kPrioCases) {
+            Http2Conn c;
+            Capture cap;
+            setup(c, cap);
+            u8 frame[64];
+            const i64 flen =
+                put_frame(frame, Http2FrameType::Priority, 0, tc.sid, tc.payload, tc.len);
+            u8 wire[128];
+            const i64 wlen =
+                with_preface(wire, frame, static_cast<decltype(kClientPrefaceLen)>(flen));
+            u8 out[256];
+            i64 out_len = 0;
+            const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
+            CHECK(res.close);
+        }
+    }
+
+    // 3. HEADERS (without END_HEADERS) followed by non-CONTINUATION (PING) -> PROTOCOL_ERROR.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 frames[128];
+        i64 pos = 0;
+        const u8 frag[] = {0x82};
+        pos += put_frame(frames + pos, Http2FrameType::Headers, 0, 1, frag, sizeof(frag));
+        const u8 ping[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        pos += put_frame(frames + pos, Http2FrameType::Ping, 0, 0, ping, sizeof(ping));
+        u8 wire[256];
+        const i64 wlen = with_preface(wire, frames, static_cast<decltype(kClientPrefaceLen)>(pos));
+        u8 out[256];
+        i64 out_len = 0;
+        const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        CHECK_EQ(cap.headers_calls, 0u);
+    }
+
+    // 4. HEADERS + CONTINUATION smuggling an invalid :path (containing space) across frames.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 hblock[128];
+        i64 hlen = 0;
+        hlen += hpack::encode_header(hblock + hlen, lit_str(":method"), lit_str("GET"));
+        hlen += hpack::encode_header(hblock + hlen, lit_str(":scheme"), lit_str("https"));
+        hlen += hpack::encode_header(hblock + hlen, lit_str(":authority"), lit_str("example.com"));
+        hlen += hpack::encode_header(hblock + hlen, lit_str(":path"), lit_str("/a HTTP/1.1"));
+        const i64 split = hlen / 2;
+
+        u8 frames[256];
+        i64 pos = 0;
+        pos += put_frame(frames + pos,
+                         Http2FrameType::Headers,
+                         0,
+                         1,
+                         hblock,
+                         static_cast<decltype(kClientPrefaceLen)>(split));
+        pos += put_frame(frames + pos,
+                         Http2FrameType::Continuation,
+                         http2_flag::kEndHeaders,
+                         1,
+                         hblock + split,
+                         static_cast<decltype(kClientPrefaceLen)>(hlen - split));
+        u8 wire[384];
+        const i64 wlen = with_preface(wire, frames, static_cast<decltype(kClientPrefaceLen)>(pos));
+        u8 out[256];
+        i64 out_len = 0;
+        const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
+        CHECK_FALSE(res.close);
+        REQUIRE_EQ(cap.headers_calls, 1u);
+        REQUIRE_EQ(cap.nh, 4);
+        hpack::Header captured[4];
+        for (i64 i = 0; i < cap.nh; i++) {
+            captured[i] = {{cap.names[i], static_cast<i64>(cap.nlen[i])},
+                           {cap.vals[i], static_cast<i64>(cap.vlen[i])}};
+        }
+        // Decoded header block must be rejected by h2_headers_to_request (space in :path).
+        ParsedRequest parsed;
+        CHECK_FALSE(h2_headers_to_request(captured, cap.nh, &parsed));
+    }
+
+    // 5. HPACK adversarial decoding: VarInt overflow, bad Huffman EOS/padding,
+    // illegal Dynamic Table Size Update, out-of-range indices, and HPACK Bomb.
+    {
+        // VarInt overflow (>32-bit) and excessive continuation bytes.
+        i64 decoded_int = 0;
+        const u8 varint_overflow[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0x7f};
+        CHECK_EQ(
+            hpack::decode_u32_integer(varint_overflow, sizeof(varint_overflow), 7, &decoded_int),
+            0);
+        const u8 varint_long[] = {0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01};
+        CHECK_EQ(hpack::decode_u32_integer(varint_long, sizeof(varint_long), 7, &decoded_int), 0);
+
+        // Huffman: explicit 30-bit EOS symbol, >7-bit padding, and non-1 padding.
+        u8 huff_out[32];
+        const u8 huff_eos[] = {0xff, 0xff, 0xff, 0xfc};
+        CHECK_EQ(hpack::huffman_decode(huff_out, sizeof(huff_out), huff_eos, sizeof(huff_eos)), -1);
+        const u8 huff_pad8[] = {0xff};  // 8 bits of 1-padding (>7 bits)
+        CHECK_EQ(hpack::huffman_decode(huff_out, sizeof(huff_out), huff_pad8, sizeof(huff_pad8)),
+                 -1);
+        const u8 huff_bad_pad[] = {0x00};  // '0' (5 bits 00000) + 3 zero padding bits (must be 111)
+        CHECK_EQ(
+            hpack::huffman_decode(huff_out, sizeof(huff_out), huff_bad_pad, sizeof(huff_bad_pad)),
+            -1);
+
+        // Dynamic table size update exceeding negotiated limit (SETTINGS_HEADER_TABLE_SIZE=64).
+        hpack::DynamicTable dyn;
+        dyn.init(64);
+        u8 scratch[256];
+        hpack::Header hdrs[16];
+        i64 hcount = 0;
+        const u8 oversize_update[] = {0x3f, 0x22};  // size = 31 + 34 = 65 > 64
+        CHECK_FALSE(hpack::decode_header_block(dyn,
+                                               oversize_update,
+                                               sizeof(oversize_update),
+                                               scratch,
+                                               sizeof(scratch),
+                                               hdrs,
+                                               16,
+                                               &hcount));
+
+        // Dynamic table size update appearing AFTER a header field (RFC 7541 §4.2 violation).
+        dyn.init(4096);
+        const u8 late_update[] = {0x82, 0x20};  // :method: GET, then size update 0
+        CHECK_FALSE(hpack::decode_header_block(
+            dyn, late_update, sizeof(late_update), scratch, sizeof(scratch), hdrs, 16, &hcount));
+
+        // Out-of-range indices (index 0 and index 62 when dynamic table is empty).
+        const u8 idx0[] = {0x80};
+        CHECK_FALSE(hpack::decode_header_block(
+            dyn, idx0, sizeof(idx0), scratch, sizeof(scratch), hdrs, 16, &hcount));
+        const u8 idx_oob[] = {0xbe};  // 0x80 | 62
+        CHECK_FALSE(hpack::decode_header_block(
+            dyn, idx_oob, sizeof(idx_oob), scratch, sizeof(scratch), hdrs, 16, &hcount));
+
+        // HPACK Bomb: repeated indexed fields exceeding max_headers or scratch budget must fail
+        // closed.
+        u8 bomb[128];
+        for (i64 i = 0; i < 128; i++) bomb[i] = 0x82;  // 128x ":method: GET"
+        CHECK_FALSE(hpack::decode_header_block(
+            dyn, bomb, sizeof(bomb), scratch, sizeof(scratch), hdrs, 16, &hcount));
+    }
+
+    // 6. h2_synth_h1_request exact capacity boundary (exact fits, -1 fails closed to 0).
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/a", 2}},
+            {{"cookie", 6}, {"a=1", 3}},
+            {{"cookie", 6}, {"b=2", 3}},
+        };
+        u8 synth[256];
+        const i64 exact = h2_synth_h1_request(hs, 6, synth, sizeof(synth));
+        REQUIRE(exact > 0);
+        CHECK_EQ(h2_synth_h1_request(hs, 6, synth, exact), exact);
+        CHECK_EQ(h2_synth_h1_request(hs, 6, synth, exact - 1), 0);
+    }
 }

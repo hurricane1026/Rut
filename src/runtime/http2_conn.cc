@@ -1115,6 +1115,7 @@ struct FrameResult {
             }
             if (h.flags & http2_flag::kPriority) {
                 if (!(range_int(n) - range_int<5, 6>{}).to(&n)) return Http2Error::ProtocolError;
+                if ((read_u32(p) & 0x7fffffffu) == h.stream_id) return Http2Error::ProtocolError;
                 p += 5;
             }
             if (!(range_int(n) - range_int(pad)).to(&n)) return Http2Error::ProtocolError;
@@ -1404,8 +1405,15 @@ struct FrameResult {
             return Http2Error::ProtocolError;  // clients may not push
 
         case Http2FrameType::Priority:
+            // RFC 9113 §6.3 / §5.3.1: PRIORITY requires a non-zero stream ID,
+            // exact 5-byte payload, and cannot depend on itself.
+            if (h.stream_id == 0) return Http2Error::ProtocolError;
+            if (h.length != 5) return Http2Error::FrameSizeError;
+            if ((read_u32(payload) & 0x7fffffffu) == h.stream_id) return Http2Error::ProtocolError;
+            return Http2Error::NoError;
+
         default:
-            return Http2Error::NoError;  // PRIORITY and unknown types are ignored
+            return Http2Error::NoError;  // unknown frame types are ignored
     }
 }
 

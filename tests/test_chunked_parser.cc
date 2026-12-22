@@ -493,6 +493,35 @@ TEST(chunked_parser, negative_input_length_fails_without_mutating_parser_or_outp
 // Adversarial Chunked Parser Security Suite (#1503)
 // ============================================================================
 
+static ChunkStatus feed_all_i64(
+    ChunkedParser* p, const u8* input, i64 in_len, u8* body, i64* body_len, i64* total_consumed) {
+    *body_len = 0;
+    if (total_consumed) *total_consumed = 0;
+    i64 offset = 0;
+
+    while (offset < in_len) {
+        i64 consumed = 0;
+        i64 out_start = 0;
+        i64 out_len = 0;
+        const ChunkStatus s =
+            p->feed(input + offset, in_len - offset, &consumed, &out_start, &out_len);
+        if (s == ChunkStatus::Data) {
+            for (i64 i = 0; i < out_len; i++) body[*body_len + i] = input[offset + out_start + i];
+            *body_len += out_len;
+            offset += consumed;
+        } else if (s == ChunkStatus::NeedMore) {
+            offset += consumed;
+            break;
+        } else {
+            offset += consumed;
+            if (total_consumed) *total_consumed = offset;
+            return s;
+        }
+    }
+    if (total_consumed) *total_consumed = offset;
+    return ChunkStatus::NeedMore;
+}
+
 TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
     // 1. Extension bytes: HTAB, SP..0x7E, 0x80..0xFF allowed; bare LF, NUL,
     // other C0 controls, standalone CR (followed by non-LF), and DEL rejected.
@@ -515,12 +544,13 @@ TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
         ChunkedParser p;
         p.reset();
         u8 body[16];
-        u32 body_len = 0;
-        const ChunkStatus s = feed_all(&p, raw, sizeof(raw), body, &body_len);
+        i64 body_len = 0;
+        const ChunkStatus s =
+            feed_all_i64(&p, raw, static_cast<i64>(sizeof(raw)), body, &body_len, nullptr);
         const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
         if (expect_ok) {
             CHECK_EQ(s, ChunkStatus::Done);
-            CHECK_EQ(body_len, 1u);
+            CHECK_EQ(body_len, 1);
             CHECK_EQ(body[0], static_cast<u8>('x'));
         } else {
             CHECK_EQ(s, ChunkStatus::Error);
@@ -536,8 +566,9 @@ TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
         ChunkedParser p;
         p.reset();
         u8 body[16];
-        u32 body_len = 0;
-        const ChunkStatus s = feed_all(&p, raw, sizeof(raw), body, &body_len);
+        i64 body_len = 0;
+        const ChunkStatus s =
+            feed_all_i64(&p, raw, static_cast<i64>(sizeof(raw)), body, &body_len, nullptr);
         if (is_http_tchar(static_cast<u8>(b))) {
             CHECK_EQ(s, ChunkStatus::Done);
         } else {
@@ -545,7 +576,25 @@ TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
         }
     }
 
-    // 3. Trailer line body bytes: rejects bare LF, NUL, other C0 controls, and DEL.
+    // 3. Trailer field-name interior byte before ':': must be tchar or ':' only.
+    for (i64 b = 0; b < 256; b++) {
+        const u8 raw[] = {
+            '0', '\r', '\n', 'X', static_cast<u8>(b), 'T', ':', ' ', '1', '\r', '\n', '\r', '\n'};
+        ChunkedParser p;
+        p.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        const ChunkStatus s =
+            feed_all_i64(&p, raw, static_cast<i64>(sizeof(raw)), body, &body_len, nullptr);
+        const bool expect_ok = is_http_tchar(static_cast<u8>(b)) || b == ':';
+        if (expect_ok) {
+            CHECK_EQ(s, ChunkStatus::Done);
+        } else {
+            CHECK_EQ(s, ChunkStatus::Error);
+        }
+    }
+
+    // 4. Trailer line value bytes after ':': rejects bare LF, NUL, other C0 controls, and DEL.
     for (i64 b = 0; b < 256; b++) {
         const u8 raw[] = {'0',
                           '\r',
@@ -565,8 +614,9 @@ TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
         ChunkedParser p;
         p.reset();
         u8 body[16];
-        u32 body_len = 0;
-        const ChunkStatus s = feed_all(&p, raw, sizeof(raw), body, &body_len);
+        i64 body_len = 0;
+        const ChunkStatus s =
+            feed_all_i64(&p, raw, static_cast<i64>(sizeof(raw)), body, &body_len, nullptr);
         const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
         if (expect_ok) {
             CHECK_EQ(s, ChunkStatus::Done);
@@ -576,11 +626,101 @@ TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
     }
 }
 
-TEST(chunked_security, smuggling_and_overflow_vectors_whole_and_byte_by_byte) {
+TEST(chunked_security, exhaustive_256_byte_matrix_all_remaining_states) {
+    auto is_hex = [](i64 b) {
+        return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
+    };
+
+    // 1. State::Size first byte: only hex digits accepted.
+    for (i64 b = 0; b < 256; b++) {
+        const u8 raw[] = {static_cast<u8>(b), '\r', '\n'};
+        ChunkedParser p;
+        p.reset();
+        i64 consumed = 0, out_start = 0, out_len = 0;
+        const ChunkStatus s = p.feed(raw, 1, &consumed, &out_start, &out_len);
+        if (is_hex(b)) {
+            CHECK_EQ(s, ChunkStatus::NeedMore);
+        } else {
+            CHECK_EQ(s, ChunkStatus::Error);
+        }
+    }
+
+    // 2. State::Size after hex digit: only hex digits, ';', or '\r' accepted.
+    for (i64 b = 0; b < 256; b++) {
+        const u8 raw[] = {'0', static_cast<u8>(b)};
+        ChunkedParser p;
+        p.reset();
+        i64 consumed = 0, out_start = 0, out_len = 0;
+        const ChunkStatus s = p.feed(raw, 2, &consumed, &out_start, &out_len);
+        if (is_hex(b) || b == ';' || b == '\r') {
+            CHECK_EQ(s, ChunkStatus::NeedMore);
+        } else {
+            CHECK_EQ(s, ChunkStatus::Error);
+        }
+    }
+
+    // 3. State::SizeLF, DataCR, DataLF, TrailerLF, TrailerLineLF: exact single-byte transitions.
+    for (i64 b = 0; b < 256; b++) {
+        // SizeLF: only '\n'.
+        {
+            const u8 raw[] = {'0', '\r', static_cast<u8>(b)};
+            ChunkedParser p;
+            p.reset();
+            i64 consumed = 0, out_start = 0, out_len = 0;
+            const ChunkStatus s = p.feed(raw, 3, &consumed, &out_start, &out_len);
+            CHECK_EQ(s, b == '\n' ? ChunkStatus::NeedMore : ChunkStatus::Error);
+        }
+        // DataCR: only '\r'.
+        {
+            const u8 raw[] = {'1', '\r', '\n', 'x', static_cast<u8>(b)};
+            ChunkedParser p;
+            p.reset();
+            u8 body[8];
+            i64 body_len = 0;
+            const ChunkStatus s = feed_all_i64(&p, raw, 5, body, &body_len, nullptr);
+            CHECK_EQ(s, b == '\r' ? ChunkStatus::NeedMore : ChunkStatus::Error);
+        }
+        // DataLF: only '\n'.
+        {
+            const u8 raw[] = {'1', '\r', '\n', 'x', '\r', static_cast<u8>(b)};
+            ChunkedParser p;
+            p.reset();
+            u8 body[8];
+            i64 body_len = 0;
+            const ChunkStatus s = feed_all_i64(&p, raw, 6, body, &body_len, nullptr);
+            CHECK_EQ(s, b == '\n' ? ChunkStatus::NeedMore : ChunkStatus::Error);
+        }
+        // TrailerLF: only '\n'.
+        {
+            const u8 raw[] = {'0', '\r', '\n', '\r', static_cast<u8>(b)};
+            ChunkedParser p;
+            p.reset();
+            u8 body[8];
+            i64 body_len = 0;
+            const ChunkStatus s = feed_all_i64(&p, raw, 5, body, &body_len, nullptr);
+            CHECK_EQ(s, b == '\n' ? ChunkStatus::Done : ChunkStatus::Error);
+        }
+        // TrailerLineLF: only '\n'.
+        {
+            const u8 raw[] = {'0', '\r', '\n', 'X', ':', '1', '\r', static_cast<u8>(b)};
+            ChunkedParser p;
+            p.reset();
+            u8 body[8];
+            i64 body_len = 0;
+            const ChunkStatus s = feed_all_i64(&p, raw, 8, body, &body_len, nullptr);
+            CHECK_EQ(s, b == '\n' ? ChunkStatus::NeedMore : ChunkStatus::Error);
+        }
+    }
+}
+
+TEST(chunked_security, smuggling_overflow_trailer_colon_and_pipelined_precision) {
     const char* kBadChunks[] = {
         "5\nhello\n0\n\n",
         "5;ext=1\nSMUGGLED\r\nhello\r\n0\r\n\r\n",
         "0\r\n\n\r\n",
+        "0\r\nNotAHeader\r\n\r\n",
+        "0\r\nBad Name: 1\r\n\r\n",
+        "0\r\nName : 1\r\n\r\n",
         "0\r\nX-A: 1\nX-B: 2\r\n\r\n",
         "0\r\n folded: 1\r\n\r\n",
         "0\r\n: empty\r\n\r\n",
@@ -595,22 +735,22 @@ TEST(chunked_security, smuggling_and_overflow_vectors_whole_and_byte_by_byte) {
 
     for (const char* raw : kBadChunks) {
         const auto* bytes = reinterpret_cast<const u8*>(raw);
-        const u32 len = str_len(raw);
+        const i64 len = static_cast<i64>(str_len(raw));
 
         // Whole-buffer feed must reject.
         ChunkedParser whole;
         whole.reset();
         u8 body[64];
-        u32 body_len = 0;
-        CHECK_EQ(feed_all(&whole, bytes, len, body, &body_len), ChunkStatus::Error);
+        i64 body_len = 0;
+        CHECK_EQ(feed_all_i64(&whole, bytes, len, body, &body_len, nullptr), ChunkStatus::Error);
 
         // Byte-by-byte streaming feed must also reject.
         ChunkedParser inc;
         inc.reset();
         ChunkStatus final_status = ChunkStatus::NeedMore;
-        for (u32 i = 0; i < len; i++) {
+        for (i64 i = 0; i < len; i++) {
             i64 consumed = 0, out_start = 0, out_len = 0;
-            ChunkStatus s = inc.feed(bytes + i, 1, &consumed, &out_start, &out_len);
+            const ChunkStatus s = inc.feed(bytes + i, 1, &consumed, &out_start, &out_len);
             if (s == ChunkStatus::Error || s == ChunkStatus::Done) {
                 final_status = s;
                 break;
@@ -618,4 +758,48 @@ TEST(chunked_security, smuggling_and_overflow_vectors_whole_and_byte_by_byte) {
         }
         CHECK_EQ(final_status, ChunkStatus::Error);
     }
+
+    // Pipelined successor precision: multi-chunk + multi-trailer followed immediately
+    // by a second HTTP request must consume the EXACT chunked byte count and zero bytes
+    // of the pipelined successor, both whole-buffer and byte-by-byte.
+    const char* chunked_part = "5\r\nhello\r\n3\r\nbye\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n";
+    const char* pipelined =
+        "5\r\nhello\r\n3\r\nbye\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\nGET /next HTTP/1.1\r\n\r\n";
+    const i64 expected_consumed = static_cast<i64>(str_len(chunked_part));
+    const i64 total_len = static_cast<i64>(str_len(pipelined));
+    const auto* pipe_bytes = reinterpret_cast<const u8*>(pipelined);
+
+    ChunkedParser whole;
+    whole.reset();
+    u8 body[64];
+    i64 body_len = 0;
+    i64 consumed_total = 0;
+    REQUIRE_EQ(feed_all_i64(&whole, pipe_bytes, total_len, body, &body_len, &consumed_total),
+               ChunkStatus::Done);
+    CHECK_EQ(body_len, 8);
+    CHECK(mem_eq(body, "hellobye", 8));
+    CHECK_EQ(consumed_total, expected_consumed);
+    CHECK_EQ(pipelined[consumed_total], 'G');
+
+    // Byte-by-byte incremental must stop at the exact same offset.
+    ChunkedParser inc;
+    inc.reset();
+    i64 inc_body_len = 0;
+    i64 inc_offset = 0;
+    ChunkStatus inc_status = ChunkStatus::NeedMore;
+    while (inc_offset < total_len) {
+        i64 consumed = 0, out_start = 0, out_len = 0;
+        inc_status = inc.feed(pipe_bytes + inc_offset, 1, &consumed, &out_start, &out_len);
+        if (inc_status == ChunkStatus::Data) {
+            for (i64 i = 0; i < out_len; i++)
+                body[inc_body_len + i] = pipe_bytes[inc_offset + out_start + i];
+            inc_body_len += out_len;
+        }
+        inc_offset += consumed;
+        if (inc_status == ChunkStatus::Done || inc_status == ChunkStatus::Error) break;
+    }
+    CHECK_EQ(inc_status, ChunkStatus::Done);
+    CHECK_EQ(inc_body_len, 8);
+    CHECK(mem_eq(body, "hellobye", 8));
+    CHECK_EQ(inc_offset, expected_consumed);
 }
