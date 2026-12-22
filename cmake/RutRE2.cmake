@@ -10,8 +10,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_re2
-    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/eab5cf88b04205f0e48c907e7a11d448498f495c
-    URL_HASH SHA256=400b47711c4d605ba6cf7fa71bb9a40e71e5b2b4ff979ffc18214bc843287d0d)
+    URL https://codeload.github.com/rutlang-ai/re2/tar.gz/da60c2dc6f26d58754a193db0dc7e1db70b2cd13
+    URL_HASH SHA256=5b1dc8b5aa25059f959c29a49457eb61961e8b846e89b614d66334cdb230e9e9)
 FetchContent_GetProperties(rut_re2)
 if(NOT rut_re2_POPULATED)
     FetchContent_Populate(rut_re2)
@@ -91,7 +91,7 @@ target_compile_features(re2 PUBLIC cxx_std_23)
 target_include_directories(re2 PUBLIC "${rut_re2_SOURCE_DIR}")
 target_include_directories(re2 SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/libs/safecpp/include")
 target_compile_options(re2 PRIVATE -fno-exceptions -fno-rtti)
-target_compile_definitions(re2 PUBLIC RE2_USE_SAFECPP=1)
+target_compile_definitions(re2 PUBLIC RE2_USE_SAFECPP=1 CONTAINA_USE_SAFECPP=1)
 target_compile_definitions(re2 PRIVATE _GLIBCXX_NO_ASSERTIONS)
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # Containa's btree_map.hpp uses std::abort without including <cstdlib>.
