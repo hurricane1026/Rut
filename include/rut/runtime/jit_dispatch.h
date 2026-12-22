@@ -5,6 +5,7 @@
 #include "rut/jit/runtime_helpers.h"
 #include "rut/jit/yield_contract.h"
 #include "rut/runtime/io_event.h"
+#include "rut/runtime/metrics.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/timer_wheel.h"
 
@@ -182,6 +183,9 @@ template <typename Loop>
                                                            Loop* loop,
                                                            Http2WireStreamId stream = 0) {
     if (!fn || !conn || !loop) return {};
+    ShardMetrics* active_metrics = nullptr;
+    if constexpr (requires { loop->metrics; }) active_metrics = loop->metrics;
+    ScopedShardMetrics metrics_scope(active_metrics, conn_custom_metrics_current(loop, conn));
     if (auto* gateway = request_password_gateway(loop)) {
         if constexpr (requires {
                           loop->conn_handle_of(*conn);

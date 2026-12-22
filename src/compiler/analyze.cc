@@ -7505,6 +7505,133 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
+    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
+        expr.lhs->name.eq(lit_str("metric")) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("metric"))) {
+        const bool is_inc = expr.name.eq(lit_str("inc"));
+        const bool is_set = expr.name.eq(lit_str("set"));
+        const bool is_obs = expr.name.eq(lit_str("observe"));
+        constexpr auto detail = lit_str(
+            "metric.inc(name[, delta]) / metric.set(name, val) / metric.observe(name, "
+            "val) require a valid literal metric name and unwrapped integer value");
+        if (!route || (!is_inc && !is_set && !is_obs) ||
+            (is_inc ? (expr.args.len != 1 && expr.args.len != 2) : (expr.args.len != 2)) ||
+            !expr.args[0])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        auto name_val = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        if (!name_val) return core::make_unexpected(name_val.error());
+        if (name_val->kind != HirExprKind::StrLit || name_val->str_value.len.value() <= 0 ||
+            name_val->str_value.len.value() > 64)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+        const Str mname = name_val->str_value;
+        if (mname.eq(lit_str("logs_emitted_total")) || mname.eq(lit_str("logs_dropped_total")))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+        auto is_prom_char = [](char c, bool first) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' ||
+                   (!first && c >= '0' && c <= '9');
+        };
+        for (range_int<0, 65> i{}; i.value() < mname.len.value();) {
+            if (!is_prom_char(mname.ptr[i.index()], i.value() == 0))
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        const u8 metric_kind = is_inc ? u8{1} : (is_set ? u8{2} : u8{3});
+        const auto reg_res = mod.register_custom_metric(mname, metric_kind);
+        if (reg_res == HirModule::CustomMetricRegisterResult::KindConflict)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.args[0]->span,
+                                  lit_str("custom metric name used with conflicting metric kinds"));
+        if (reg_res == HirModule::CustomMetricRegisterResult::HistogramSuffixCollision)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.args[0]->span,
+                lit_str("custom metric name collides with histogram _sum/_count/_bucket"));
+        if (reg_res == HirModule::CustomMetricRegisterResult::TooMany)
+            return frontend_error(
+                FrontendError::TooManyItems,
+                expr.args[0]->span,
+                lit_str("program exceeds process-wide limit of 32 distinct custom metrics"));
+        HirExpr val_expr{};
+        if (expr.args.len == 2) {
+            if (!expr.args[1])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto v = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!v) return core::make_unexpected(v.error());
+            if ((v->type != HirTypeKind::I32 && v->type != HirTypeKind::I64 &&
+                 v->type != HirTypeKind::Int) ||
+                v->may_nil || v->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[1]->span, detail);
+            val_expr = v.value();
+        } else {
+            val_expr.kind = HirExprKind::IntLit;
+            val_expr.type = HirTypeKind::I64;
+            val_expr.int_value = 1;
+            val_expr.span = expr.span;
+        }
+        HirExpr out{};
+        out.kind = HirExprKind::JsonOp;
+        out.type = HirTypeKind::Bool;
+        out.may_nil = false;
+        out.int_value = u8(is_inc ? json::Op::MetricInc
+                                  : (is_set ? json::Op::MetricSet : json::Op::MetricObserve));
+        out.span = expr.span;
+        if (!route->exprs.push(name_val.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        if (!out.args.push(&route->exprs.back()))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        if (!route->exprs.push(val_expr))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        if (!out.args.push(&route->exprs.back()))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        return out;
+    }
+    if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
+        expr.lhs->name.eq(lit_str("log")) &&
+        !user_bound_ident_name(mod, locals, local_count, binding, lit_str("log"))) {
+        constexpr auto detail = lit_str(
+            "log.emit(level, message[, fieldsJson]) requires level in "
+            "\"debug\"|\"info\"|\"warn\"|\"error\", unwrapped str message, and optional "
+            "unwrapped Json");
+        if (!route || !expr.name.eq(lit_str("emit")) ||
+            (expr.args.len != 2 && expr.args.len != 3) || !expr.args[0] || !expr.args[1])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        auto lvl = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+        if (!lvl) return core::make_unexpected(lvl.error());
+        if (lvl->kind != HirExprKind::StrLit ||
+            (!lvl->str_value.eq(lit_str("debug")) && !lvl->str_value.eq(lit_str("info")) &&
+             !lvl->str_value.eq(lit_str("warn")) && !lvl->str_value.eq(lit_str("error"))))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+        auto msg = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+        if (!msg) return core::make_unexpected(msg.error());
+        if (msg->type != HirTypeKind::Str || msg->may_nil || msg->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[1]->span, detail);
+        HirExpr fields{};
+        if (expr.args.len == 3) {
+            if (!expr.args[2])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            auto f = analyze_expr(*expr.args[2], route, mod, locals, local_count, binding);
+            if (!f) return core::make_unexpected(f.error());
+            if (f->type != HirTypeKind::Json || f->may_nil || f->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[2]->span, detail);
+            fields = f.value();
+        } else {
+            fields.kind = HirExprKind::StrLit;
+            fields.type = HirTypeKind::Str;
+            fields.str_value = lit_str("");
+            fields.span = expr.span;
+        }
+        HirExpr out{};
+        out.kind = HirExprKind::JsonOp;
+        out.type = HirTypeKind::Bool;
+        out.may_nil = false;
+        out.int_value = u8(json::Op::LogEmit);
+        out.span = expr.span;
+        if (!route->exprs.push(lvl.value()) || !out.args.push(&route->exprs.back()) ||
+            !route->exprs.push(msg.value()) || !out.args.push(&route->exprs.back()) ||
+            !route->exprs.push(fields) || !out.args.push(&route->exprs.back()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        return out;
+    }
     // `bitwise`: any user binding named `time` wins.
     if (receiver_override == nullptr && expr.lhs->kind == AstExprKind::Ident &&
         expr.lhs->name.eq({"time", 4}) &&
@@ -9408,6 +9535,39 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     return false;
 }
 
+[[nodiscard]] static bool hir_has_observability_op(const HirExpr& value, i64 depth = 0) {
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    if (value.kind == HirExprKind::JsonOp &&
+        (value.int_value == range_int{u8(json::Op::MetricInc)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricSet)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricObserve)}.value() ||
+         value.int_value == range_int{u8(json::Op::LogEmit)}.value()))
+        return true;
+    if (value.kind == HirExprKind::BoundValue) return false;
+    if (value.lhs && hir_has_observability_op(*value.lhs, next_depth)) return true;
+    if (value.rhs && hir_has_observability_op(*value.rhs, next_depth)) return true;
+    for (range_int<0, HirExpr::kMaxArgs + 1> i{}; i.value() < range_int{value.args.len}.value();) {
+        range_int<0, HirExpr::kMaxArgs> idx;
+        if (!idx.try_set(i.value())) break;
+        if (value.args[idx.index()] &&
+            hir_has_observability_op(*value.args[idx.index()], next_depth))
+            return true;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    for (range_int<0, HirExpr::kMaxFieldInits + 1> i{};
+         i.value() < range_int{value.field_inits.len}.value();) {
+        range_int<0, HirExpr::kMaxFieldInits> idx;
+        if (!idx.try_set(i.value())) break;
+        if (value.field_inits[idx.index()].value &&
+            hir_has_observability_op(*value.field_inits[idx.index()].value, next_depth))
+            return true;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    return false;
+}
+
 [[nodiscard]] static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
                                                                 const HirRoute* route,
                                                                 Span span,
@@ -9418,15 +9578,20 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     // embedded guard and the lifted guard.
     const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
                                  hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
+    const bool lexical_observability = fn.lexical_body_index < fn.exprs.len &&
+                                       hir_has_observability_op(fn.exprs[fn.lexical_body_index]);
     const bool lexical_respond = fn.respond_guards.len == 0 &&
                                  fn.lexical_body_index < fn.exprs.len &&
                                  function_has_embedded_respond_guard(fn);
-    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked) return fn.body;
+    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_observability)
+        return fn.body;
     // The normalized value body can discard an unused binding initializer.
     // Inspect the retained lexical body when deciding whether this helper has
-    // resumable effects, so dead result values do not erase the operation.
-    const bool kLexical = force_lexical || lexical_checked || lexical_respond ||
-                          uses_lexical_values(route) || hir_has_resumable_call(fn.body) ||
+    // resumable or observability effects, so dead result values do not erase
+    // the operation.
+    const bool kLexical = force_lexical || lexical_checked || lexical_observability ||
+                          lexical_respond || uses_lexical_values(route) ||
+                          hir_has_resumable_call(fn.body) || hir_has_observability_op(fn.body) ||
                           (fn.respond_guards.len == 0 && hir_has_checked_arithmetic(fn.body)) ||
                           (fn.lexical_body_index < fn.exprs.len &&
                            (hir_has_resumable_call(fn.exprs[fn.lexical_body_index]) ||
@@ -23505,7 +23670,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
                                           init->kind == HirExprKind::TimerHandleCancel ||
                                           init->kind == HirExprKind::TimerHandleReschedule;
-                if (inner.kind == AstStmtKind::Expr && !timer_effect)
+                const bool obs_effect = hir_has_observability_op(init.value());
+                if (inner.kind == AstStmtKind::Expr && !timer_effect && !obs_effect)
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                 body->lexical_timer_locals |= timer_effect;
                 body->iteration_timer_locals |= timer_effect && route->timer_in_static_loop;
@@ -23515,7 +23681,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
                 auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
-                body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
+                body->lexical_checked_locals |=
+                    hir_has_checked_arithmetic(init.value()) || obs_effect;
                 local.type = init->type;
                 local.has_int_range = init->has_int_range;
                 local.int_range = init->int_range;
@@ -25455,6 +25622,32 @@ static FrontendResult<void> merge_imported_functions(
     for (u32 ii = 0; ii < imports.len; ii++) {
         const auto& imported = imports[ii];
         current_import = &imported;
+        for (range_int<0, HirModule::kMaxCustomMetrics + 1> mi{};
+             mi.value() < imported.module->custom_metric_count.value();) {
+            range_int<0, HirModule::kMaxCustomMetrics> idx;
+            if (!idx.try_set(mi.value())) break;
+            const auto& decl = idx.at(imported.module->custom_metrics);
+            mod->owned_strings.emplace_back(decl.name.ptr, decl.name.len.to_u64());
+            const auto& stored = mod->owned_strings.back();
+            const Str owned_name{stored.data(), decl.name.len};
+            const auto reg_res = mod->register_custom_metric(owned_name, decl.kind);
+            if (reg_res == HirModule::CustomMetricRegisterResult::KindConflict)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    imported.span,
+                    lit_str("custom metric name used with conflicting metric kinds"));
+            if (reg_res == HirModule::CustomMetricRegisterResult::HistogramSuffixCollision)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    imported.span,
+                    lit_str("custom metric name collides with histogram _sum/_count/_bucket"));
+            if (reg_res == HirModule::CustomMetricRegisterResult::TooMany)
+                return frontend_error(
+                    FrontendError::TooManyItems,
+                    imported.span,
+                    lit_str("program exceeds process-wide limit of 32 distinct custom metrics"));
+            if (!mi.try_set((mi + range_constant<1>()).value())) break;
+        }
         for (u32 fi = 0; fi < imported.module->functions.len; fi++) {
             const auto& fn = imported.module->functions[fi];
             // Calls in imported functions are already instantiated in HIR.
@@ -34249,6 +34442,30 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (guarded_response_mutations)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kGuardedResponseSuffix);
+                const bool observability_stmt =
+                    stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.lhs != nullptr &&
+                    stmt.expr.lhs->kind == AstExprKind::Ident &&
+                    ((stmt.expr.lhs->name.eq(lit_str("metric")) &&
+                      (stmt.expr.name.eq(lit_str("inc")) || stmt.expr.name.eq(lit_str("set")) ||
+                       stmt.expr.name.eq(lit_str("observe")))) ||
+                     (stmt.expr.lhs->name.eq(lit_str("log")) &&
+                      stmt.expr.name.eq(lit_str("emit"))));
+                if (observability_stmt) {
+                    auto value = analyze_expr(
+                        stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
+                    if (!value) return core::make_unexpected(value.error());
+                    HirLocal local{};
+                    local.span = stmt.span;
+                    local.name = Str{};
+                    local.is_runtime_synthetic = true;
+                    local.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    local.type = value->type;
+                    local.init = value.value();
+                    if (!route.locals.push(local))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    continue;
+                }
                 const bool req_mutation_syntax =
                     stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.lhs != nullptr &&
                     stmt.expr.lhs->kind == AstExprKind::Ident &&

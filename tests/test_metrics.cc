@@ -1,6 +1,7 @@
 // Per-shard metrics tests: counters, histograms, aggregation, callback integration.
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/prometheus.h"
+#include "rut/runtime/structured_log.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -726,6 +727,419 @@ TEST(grpc_metrics, aggregation_and_exposition) {
     CHECK(prom_contains(buf, kLength, "rut_grpc_duration_seconds_sum 5000.000125\n"));
     CHECK(prom_contains(buf, kLength, "rut_grpc_duration_seconds_count 2\n"));
     CHECK_EQ(format_prometheus(total, buf, 32), 0u);
+}
+
+TEST(custom_metrics, reserved_names_and_histogram_suffix_collisions) {
+    ShardMetrics s;
+    s.init();
+    s.attach_custom(0);
+
+    // Built-in rut_custom_logs_* names are reserved.
+    CHECK_FALSE(s.inc_custom_counter("logs_emitted_total", 18, 1));
+    CHECK_FALSE(s.inc_custom_counter("logs_dropped_total", 18, 1));
+    CHECK_FALSE(s.set_custom_gauge("logs_emitted_total", 18, 5));
+    CHECK_FALSE(s.observe_custom_histogram("logs_dropped_total", 18, 10));
+
+    // Order 1: histogram first, then _sum / _count / _bucket must fail.
+    CHECK(s.observe_custom_histogram("req_lat", 7, 100));
+    CHECK_FALSE(s.inc_custom_counter("req_lat_sum", 11, 1));
+    CHECK_FALSE(s.inc_custom_counter("req_lat_count", 13, 1));
+    CHECK_FALSE(s.inc_custom_counter("req_lat_bucket", 14, 1));
+    CHECK_FALSE(s.set_custom_gauge("req_lat_sum", 11, 1));
+    CHECK_FALSE(s.observe_custom_histogram("req_lat_bucket", 14, 1));
+
+    // Order 2: _sum / _count / _bucket first, then histogram must fail.
+    CHECK(s.inc_custom_counter("db_a_sum", 8, 1));
+    CHECK_FALSE(s.observe_custom_histogram("db_a", 4, 50));
+    CHECK(s.set_custom_gauge("db_b_count", 10, 2));
+    CHECK_FALSE(s.observe_custom_histogram("db_b", 4, 50));
+    CHECK(s.inc_custom_counter("db_c_bucket", 11, 3));
+    CHECK_FALSE(s.observe_custom_histogram("db_c", 4, 50));
+
+    // Non-histogram names with _sum/_count/_bucket do not collide with each other.
+    CHECK(s.inc_custom_counter("plain", 5, 1));
+    CHECK(s.inc_custom_counter("plain_sum", 9, 2));
+}
+
+TEST(custom_metrics, gauge_aggregation_saturates_both_overflow_and_underflow) {
+    ShardMetrics s0, s1;
+    s0.init();
+    s1.init();
+    s0.attach_custom(0);
+    s1.attach_custom(1);
+
+    CHECK(s0.set_custom_gauge("underflow_g", 11, INT64_MIN));
+    CHECK(s1.set_custom_gauge("underflow_g", 11, -1));
+    CHECK(s0.set_custom_gauge("overflow_g", 10, INT64_MAX));
+    CHECK(s1.set_custom_gauge("overflow_g", 10, 1));
+    CHECK(s0.set_custom_gauge("normal_g", 8, -10));
+    CHECK(s1.set_custom_gauge("normal_g", 8, 3));
+
+    ShardMetrics* const shards[] = {&s0, &s1};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 2, &agg_custom);
+
+    static char buf[16384];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "rut_custom_underflow_g -9223372036854775808\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_overflow_g 9223372036854775807\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_normal_g -7\n"));
+}
+
+TEST(custom_metrics, cross_shard_aggregation_preserves_32_series_and_exceeds_16kib) {
+    ShardMetrics s0, s1;
+    s0.init();
+    s1.init();
+    s0.attach_custom(0);
+    s1.attach_custom(1);
+
+    static constexpr char kDigits[] = "0123456789";
+    // Shard 0 observes 20 distinct histograms; Shard 1 observes 12 distinct histograms (total 32).
+    for (range_int<0, 21> idx{}; idx.value() < 20;) {
+        char name[] = "s0_hist_00_xx";
+        name[8] = kDigits[idx.divided_by<10>().index()];
+        name[9] = kDigits[bounded_remainder<10>(idx.to_u64()).index()];
+        CHECK(s0.observe_custom_histogram(name, 13, 1234));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+    }
+    for (range_int<0, 13> idx{}; idx.value() < 12;) {
+        char name[] = "s1_hist_00_xx";
+        name[8] = kDigits[idx.divided_by<10>().index()];
+        name[9] = kDigits[bounded_remainder<10>(idx.to_u64()).index()];
+        CHECK(s1.observe_custom_histogram(name, 13, 5678));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+    }
+    // Existing metric observed on shard 0 can also be observed on shard 1 and aggregated.
+    CHECK(s1.observe_custom_histogram("s0_hist_00_xx", 13, 2000));
+
+    ShardMetrics* const shards[] = {&s0, &s1};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 2, &agg_custom);
+
+    // 32 histograms exceed 16 KiB and must format cleanly into the 64 KiB exposition buffer.
+    static char buf[65536];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 16384);
+    CHECK(prom_contains(buf, len, "rut_custom_s0_hist_00_xx_count 2\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_s0_hist_19_xx_count 1\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_s1_hist_11_xx_count 1\n"));
+}
+
+TEST(custom_metrics, reload_resets_catalog_for_new_names_and_kinds) {
+    ShardMetrics s;
+    s.init();
+    s.attach_custom(0);
+
+    static constexpr char kDigits[] = "0123456789";
+    CHECK(s.inc_custom_counter("reused_name", 11, 9));
+    for (range_int<0, 32> idx{}; idx.value() < 31;) {
+        char name[] = "gen1_m_00";
+        name[7] = kDigits[idx.divided_by<10>().index()];
+        name[8] = kDigits[bounded_remainder<10>(idx.to_u64()).index()];
+        CHECK(s.inc_custom_counter(name, 9, 1));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+    }
+    // Table is full and "reused_name" is a counter.
+    CHECK_FALSE(s.inc_custom_counter("post_reload_counter", 19, 1));
+    CHECK_FALSE(s.set_custom_gauge("reused_name", 11, -17));
+
+    // Hot reload swaps to the alternate clean bank.
+    s.reset_custom_for_reload();
+    CHECK(s.set_custom_gauge("reused_name", 11, -17));
+    CHECK(s.inc_custom_counter("post_reload_counter", 19, 5));
+
+    ShardMetrics* const shards[] = {&s};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 1, &agg_custom);
+    static char buf[16384];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "# TYPE rut_custom_reused_name gauge\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_reused_name -17\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_post_reload_counter 5\n"));
+    CHECK_FALSE(prom_contains(buf, len, "rut_custom_gen1_m_00"));
+}
+
+TEST(custom_metrics, reload_skips_reader_pinned_bank_until_released) {
+    ShardMetrics s;
+    s.init();
+    s.attach_custom(0);
+    REQUIRE(s.custom != nullptr);
+    CHECK(s.inc_custom_counter("pinned_counter", 14, 7));
+
+    CustomMetricsTable* const bank0 = s.custom;
+    constexpr i64 kOne = 1;
+    __atomic_add_fetch(&bank0->active_readers, kOne, __ATOMIC_ACQ_REL);
+
+    // Multiple reloads while bank0 is pinned must never recycle or clear bank0.
+    for (range_int<0, 5> r{}; r.value() < 4;) {
+        s.reset_custom_for_reload();
+        CHECK(s.custom != bank0);
+        CHECK_EQ(bank0->slots[0].counter_val, 7u);
+        CHECK(s.inc_custom_counter("other_gen", 9, 1));
+        if (!r.try_set((r + range_constant<1>()).value())) break;
+    }
+
+    // Releasing the reader allows bank0 to be safely recycled on subsequent reloads.
+    __atomic_sub_fetch(&bank0->active_readers, kOne, __ATOMIC_RELEASE);
+    bool reused_bank0 = false;
+    for (range_int<0, 6> r{}; r.value() < 5;) {
+        s.reset_custom_for_reload();
+        if (s.custom == bank0) {
+            reused_bank0 = true;
+            CHECK_EQ(bank0->slots[0].counter_val, 0u);
+            break;
+        }
+        if (!r.try_set((r + range_constant<1>()).value())) break;
+    }
+    CHECK(reused_bank0);
+}
+
+TEST_F(MetricsLoopF, retired_generation_disables_custom_metric_registration) {
+    REQUIRE(self.wire_proxy());
+    self.m.attach_custom(0);
+
+    auto cfg1 = rut::make_mapped<RouteConfig>();
+    auto cfg2 = rut::make_mapped<RouteConfig>();
+    PinnedConfigSlot active_slot{};
+    active_slot.set_borrowed(cfg1.get());
+    self.loop.config_ptr = &active_slot;
+    self.c->request_config.set_borrowed(cfg1.get());
+
+    // Matching generation: custom metrics enabled.
+    CHECK(conn_custom_metrics_current(&self.loop, self.c));
+
+    // Hot reload swaps active config and resets custom metrics bank.
+    active_slot.set_borrowed(cfg2.get());
+    self.m.reset_custom_for_reload();
+
+    // Suspended connection pinned to cfg1 is retired: allow_custom is false.
+    CHECK_FALSE(conn_custom_metrics_current(&self.loop, self.c));
+    {
+        ScopedShardMetrics retired_scope(&self.m, conn_custom_metrics_current(&self.loop, self.c));
+        CHECK_EQ(current_thread_shard_metrics(), &self.m);
+        CHECK_FALSE(current_thread_custom_metrics_enabled());
+    }
+    CHECK(current_thread_custom_metrics_enabled());
+    CHECK(current_thread_shard_metrics() == nullptr);
+
+    // New generation registers "same" as a gauge cleanly without conflict.
+    self.c->request_config.set_borrowed(cfg2.get());
+    CHECK(conn_custom_metrics_current(&self.loop, self.c));
+    CHECK(self.m.set_custom_gauge("same", 4, 2));
+}
+
+TEST(custom_metrics, stderr_write_mutex_serializes_concurrent_writers) {
+    struct Shared {
+        i64 counter = 0;
+        [[nodiscard]] static void* entry(void* arg) {
+            auto* self = reinterpret_cast<Shared*>(arg);
+            for (range_int<0, 2001> i{}; i.value() < 2000;) {
+                platform::ScopedStderrLock lock(true);
+                self->counter = saturating_add_i64(self->counter, 1);
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            return nullptr;
+        }
+    } shared{};
+
+    pthread_t t1{};
+    pthread_t t2{};
+    REQUIRE_EQ(pthread_create(&t1, nullptr, &Shared::entry, &shared), 0);
+    REQUIRE_EQ(pthread_create(&t2, nullptr, &Shared::entry, &shared), 0);
+    REQUIRE_EQ(pthread_join(t1, nullptr), 0);
+    REQUIRE_EQ(pthread_join(t2, nullptr), 0);
+    CHECK_EQ(shared.counter, 4000);
+}
+
+TEST(custom_metrics, structured_log_queue_drops_without_blocking_on_stalled_pipe) {
+    int fds[2]{-1, -1};
+    REQUIRE_EQ(::pipe(fds), 0);
+
+    static StructuredLogQueue queue;
+    queue.out_fd = fds[1];
+
+    char payload[StructuredLogQueue::kMaxRecordBytes];
+    __builtin_memset(payload, 'a', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\n';
+
+    // Fill the pipe buffer + 64-slot queue without reading; enqueue() must drop
+    // (return false) immediately rather than blocking the caller thread.
+    bool saw_drop = false;
+    for (range_int<0, 513> i{}; i.value() < 512;) {
+        if (!queue.enqueue(payload, sizeof(payload))) {
+            saw_drop = true;
+            break;
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK(saw_drop);
+
+    // Close read end? Better: drain read end in a helper loop after signaling stop,
+    // or close read end? Closing fds[0] causes EPIPE (SIGPIPE) unless ignored;
+    // drain from a reader thread so stop() flushes cleanly without SIGPIPE.
+    struct PipeDrainer {
+        int fd;
+        i64 total_bytes = 0;
+        [[nodiscard]] static void* entry(void* arg) {
+            auto* self = reinterpret_cast<PipeDrainer*>(arg);
+            char scratch[4096];
+            for (;;) {
+                const ssize_t n = ::read(self->fd, scratch, sizeof(scratch));
+                if (n <= 0) break;
+                range_int<0, 4097> step;
+                if (step.try_set(n))
+                    self->total_bytes = saturating_add_i64(self->total_bytes, step.value());
+            }
+            return nullptr;
+        }
+    } drainer{fds[0], 0};
+
+    pthread_t reader{};
+    REQUIRE_EQ(pthread_create(&reader, nullptr, &PipeDrainer::entry, &drainer), 0);
+    queue.stop();
+    ::close(fds[1]);
+    REQUIRE_EQ(pthread_join(reader, nullptr), 0);
+    ::close(fds[0]);
+    CHECK_GT(drainer.total_bytes, 0);
+}
+
+TEST(custom_metrics, structured_log_queue_stop_returns_promptly_on_stalled_pipe) {
+    int fds[2]{-1, -1};
+    REQUIRE_EQ(::pipe(fds), 0);
+
+    // Fill the blocking pipe to capacity while keeping fds[0] open and unread.
+    char filler[512];
+    __builtin_memset(filler, 'z', sizeof(filler));
+    for (range_int<0, 4097> i{}; i.value() < 4096;) {
+        pollfd pfd{fds[1], POLLOUT, 0};
+        range_int<0, 0x10000> revents;
+        if (::poll(&pfd, 1, 0) <= 0 || !revents.try_set(pfd.revents) ||
+            (revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u)
+            break;
+        if (::write(fds[1], filler, sizeof(filler)) <= 0) break;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+
+    static StructuredLogQueue stalled_queue;
+    stalled_queue.out_fd = fds[1];
+    char payload[StructuredLogQueue::kMaxRecordBytes];
+    __builtin_memset(payload, 'b', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\n';
+
+    REQUIRE(stalled_queue.enqueue(payload, sizeof(payload)));
+    REQUIRE(stalled_queue.enqueue(payload, sizeof(payload)));
+
+    timespec t0{};
+    timespec t1{};
+    REQUIRE_EQ(clock_gettime(CLOCK_MONOTONIC, &t0), 0);
+    stalled_queue.stop();
+    REQUIRE_EQ(clock_gettime(CLOCK_MONOTONIC, &t1), 0);
+
+    ::close(fds[1]);
+    ::close(fds[0]);
+
+    range_int<0, 1'000'000'000'000LL> s0;
+    range_int<0, 1'000'000'000'000LL> s1;
+    range_int<0, 1'000'000'000> ns0;
+    range_int<0, 1'000'000'000> ns1;
+    REQUIRE(s0.try_set(t0.tv_sec) && s1.try_set(t1.tv_sec) && ns0.try_set(t0.tv_nsec) &&
+            ns1.try_set(t1.tv_nsec));
+    const auto ms0 = s0.scaled_by<1000>() + ns0.divided_by<1'000'000>();
+    const auto ms1 = s1.scaled_by<1000>() + ns1.divided_by<1'000'000>();
+    CHECK_LT((ms1 - ms0).value(), 1000);
+}
+
+TEST(custom_metrics, structured_log_queue_per_shard_spsc_rings_are_independent) {
+    int fds[2]{-1, -1};
+    REQUIRE_EQ(::pipe(fds), 0);
+
+    // Fill the blocking pipe so the background worker stalls on writes.
+    char filler[512];
+    __builtin_memset(filler, 'p', sizeof(filler));
+    for (range_int<0, 4097> i{}; i.value() < 4096;) {
+        pollfd pfd{fds[1], POLLOUT, 0};
+        range_int<0, 0x10000> revents;
+        if (::poll(&pfd, 1, 0) <= 0 || !revents.try_set(pfd.revents) ||
+            (revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u)
+            break;
+        if (::write(fds[1], filler, sizeof(filler)) <= 0) break;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+
+    static StructuredLogQueue multi_shard_queue;
+    multi_shard_queue.out_fd = fds[1];
+    char payload[StructuredLogQueue::kMaxRecordBytes];
+    __builtin_memset(payload, 'm', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\n';
+
+    // Fill shard 0's ring until it drops.
+    bool shard0_dropped = false;
+    for (range_int<0, 65> i{}; i.value() < 64;) {
+        if (!multi_shard_queue.enqueue(payload, sizeof(payload), 0)) {
+            shard0_dropped = true;
+            break;
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK(shard0_dropped);
+
+    // Shard 1 has its own independent SPSC ring and still accepts enqueues.
+    CHECK(multi_shard_queue.enqueue(payload, sizeof(payload), 1));
+    CHECK(multi_shard_queue.enqueue(payload, sizeof(payload), 1));
+
+    multi_shard_queue.stop();
+    ::close(fds[1]);
+    ::close(fds[0]);
+}
+
+TEST_F(MetricsLoopF, ws_open_and_close_callbacks_bind_shard_metrics) {
+    REQUIRE(self.wire_proxy());
+    self.m.attach_custom(0);
+
+    auto open_cb = [](void*, WsOpcode, const u8*, u64, bool) -> WsFrameAction {
+        auto* m = current_thread_shard_metrics();
+        if (!m || !m->inc_custom_counter("ws_open_total", 13, 1)) return WsFrameAction::Close;
+        return WsFrameAction::Forward;
+    };
+    auto close_cb = [](void*, WsOpcode, const u8*, u64, bool) -> WsFrameAction {
+        auto* m = current_thread_shard_metrics();
+        if (!m || !m->inc_custom_counter("ws_close_total", 14, 1)) return WsFrameAction::Close;
+        return WsFrameAction::Forward;
+    };
+
+    self.c->recv_buf.reset();
+    self.c->upstream_recv_buf.reset();
+    self.c->is_ws_terminate = true;
+    self.c->ws_session_started = false;
+    self.c->ws_open_handler = open_cb;
+    self.c->ws_close_handler = close_cb;
+
+    // Trigger on_ws_101_sent -> invokes ws_open_handler with ScopedShardMetrics
+    // and keeps the connection live until explicit close_conn().
+    REQUIRE_EQ(self.c->send_buf.write(
+                   reinterpret_cast<const u8*>("HTTP/1.1 101 Switching Protocols\r\n\r\n"), 36),
+               36u);
+    on_ws_101_sent<decltype(self.loop)>(
+        &self.loop, *self.c, make_ev(self.cid, IoEventType::Send, 36));
+    CHECK(current_thread_shard_metrics() == nullptr);
+    REQUIRE_GE(self.c->fd, 0);
+    REQUIRE_EQ(self.loop.free_top, 63u);
+
+    // Trigger close_conn -> invokes ws_close_handler with ScopedShardMetrics.
+    self.loop.close_conn(*self.c);
+    CHECK(current_thread_shard_metrics() == nullptr);
+    CHECK_EQ(self.loop.free_top, 64u);
+
+    ShardMetrics* const shards[] = {&self.m};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 1, &agg_custom);
+    static char buf[16384];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "rut_custom_ws_open_total 1\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_ws_close_total 1\n"));
 }
 
 int main(int argc, char** argv) {

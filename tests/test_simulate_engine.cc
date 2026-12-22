@@ -2431,6 +2431,30 @@ TEST(simulate_engine, format_summary_supports_u64_counters) {
     CHECK_EQ(holder.after, 'R');
 }
 
+TEST(simulate_engine, observability_routes_are_classified_unsupported) {
+    const char* src =
+        "route GET \"/metric\" { let ok = metric.inc(\"hits\") guard ok else { return 500 } return "
+        "200 }\n"
+        "route GET \"/log\" { let ok = log.emit(\"info\", \"hi\") guard ok else { return 500 } "
+        "return 200 }\n";
+    FrontendRirModule rir{};
+    REQUIRE(compile_to_rir(src, rir));
+
+    Engine engine;
+    REQUIRE(engine.init(rir.module, nullptr, 0));
+
+    const auto m_res =
+        simulate_one(engine, make_entry("GET /metric HTTP/1.1\r\nHost: x\r\n\r\n", 200));
+    CHECK_EQ(m_res.verdict, Verdict::Unsupported);
+
+    const auto l_res =
+        simulate_one(engine, make_entry("GET /log HTTP/1.1\r\nHost: x\r\n\r\n", 200));
+    CHECK_EQ(l_res.verdict, Verdict::Unsupported);
+
+    engine.shutdown();
+    rir.destroy();
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

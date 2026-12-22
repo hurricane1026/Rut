@@ -41,6 +41,7 @@
 #include "rut/runtime/jwt_hs256.h"
 #include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/mapped_array.h"
+#include "rut/runtime/metrics.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/oauth_introspection.h"
 #include "rut/runtime/parse_integer.h"
@@ -55,6 +56,7 @@
 #include "rut/runtime/signed_request.h"
 #include "rut/runtime/string_ops.h"
 #include "rut/runtime/string_split.h"
+#include "rut/runtime/structured_log.h"
 #include "rut/runtime/timer_control.h"
 #include "rut/runtime/uuid.h"
 #include "rut/runtime/webhook.h"
@@ -64,11 +66,10 @@
 
 #include <openssl/crypto.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/random.h>
-#else
-#include <unistd.h>
 #endif
 #include <hs.h>
 #include <hs_common.h>
@@ -351,6 +352,83 @@ extern "C" void rut_helper_req_set_backend_index(void* conn, i64 index) {
     } else {
         spec.hash_status = 503;
     }
+}
+
+[[nodiscard]] static i64 timespec_to_unix_us(const timespec& ts) {
+    range_int<0, INT64_MAX / 1'000'000> bounded_sec;
+    range_int<0, 1'000'000'000> bounded_nsec;
+    if (!bounded_sec.try_set(ts.tv_sec) || !bounded_nsec.try_set(ts.tv_nsec)) return 0;
+    const auto sec_us = bounded_sec.scaled_by<1'000'000>();
+    const auto nsec_us = bounded_nsec.divided_by<1000>();
+    range_int<0, __int128_t{INT64_MAX} + 1> total_us;
+    if (!total_us.try_set((sec_us + nsec_us).value())) return 0;
+    return total_us.value();
+}
+
+extern "C" [[nodiscard]] u8 rut_helper_metric_op(
+    void* /*conn*/, u8 op, const char* name, i64 name_len, i64 value) {
+    if (!name || name_len <= 0 || !current_thread_custom_metrics_enabled()) return 0;
+    auto* metrics = current_thread_shard_metrics();
+    if (!metrics) return 0;
+    if (op == 0) return metrics->inc_custom_counter(name, name_len, value) ? 1 : 0;
+    if (op == 1) return metrics->set_custom_gauge(name, name_len, value) ? 1 : 0;
+    if (op == 2) return metrics->observe_custom_histogram(name, name_len, value) ? 1 : 0;
+    return 0;
+}
+
+extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* /*conn*/,
+                                                const char* level,
+                                                i64 level_len,
+                                                const char* msg,
+                                                i64 msg_len,
+                                                const char* fields,
+                                                i64 fields_len) {
+    auto* metrics = current_thread_shard_metrics();
+    if (!level || level_len <= 0 || level_len > 16 || msg_len < 0 || msg_len > 2048 ||
+        (msg_len > 0 && !msg) || fields_len < 0 || fields_len > 2048 ||
+        (fields_len > 0 && !fields)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    char line[4096];
+    json::Writer w{line, range_constant<sizeof(line) - 1>().value()};
+    timespec ts{};
+    const i64 unix_us = clock_gettime(CLOCK_REALTIME, &ts) == 0 ? timespec_to_unix_us(ts) : 0;
+    char ts_buf[kFormatIntegerBufferSize];
+    w.text(lit_str("{\"ts\":"));
+    w.text(format_integer(unix_us, ts_buf));
+    w.text(lit_str(",\"level\":"));
+    if (!json::quote({level, level_len}, w)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    w.text(lit_str(",\"msg\":"));
+    if (!json::quote({msg ? msg : "", msg_len}, w)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    if (fields_len > 0) {
+        thread_local json::Document fields_doc;
+        if (!fields_doc.parse({fields, fields_len})) {
+            if (metrics) metrics->on_custom_log(false);
+            return 0;
+        }
+        w.text(lit_str(",\"fields\":"));
+        if (!fields_doc.write(0, w)) {
+            if (metrics) metrics->on_custom_log(false);
+            return 0;
+        }
+    }
+    w.text(lit_str("}\n"));
+    range_int<1, sizeof(line)> write_len;
+    if (!w.ok || !write_len.try_set(w.len)) {
+        if (metrics) metrics->on_custom_log(false);
+        return 0;
+    }
+    const i64 shard_id = metrics ? metrics->custom_shard_id : -1;
+    const bool ok = default_structured_log_queue().enqueue(line, write_len.value(), shard_id);
+    if (metrics) metrics->on_custom_log(ok);
+    return ok ? 1 : 0;
 }
 
 void rut_helper_req_path(const u8* req_data,

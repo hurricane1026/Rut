@@ -317,6 +317,15 @@ void rut_helper_req_tls_client_cert_sha256(void* conn,
 void rut_helper_req_tls_field(
     void* conn, rut::i64 field_id, rut::u8* out_has, const char** out_ptr, rut::i64* out_len);
 void rut_helper_req_set_backend_index(void* conn, rut::i64 index);
+[[nodiscard]] rut::u8 rut_helper_metric_op(
+    void* conn, rut::u8 op, const char* name, rut::i64 name_len, rut::i64 value);
+[[nodiscard]] rut::u8 rut_helper_log_emit(void* conn,
+                                          const char* level,
+                                          rut::i64 level_len,
+                                          const char* msg,
+                                          rut::i64 msg_len,
+                                          const char* fields,
+                                          rut::i64 fields_len);
 
 // Extract the declared request body bytes, bounded by Content-Length.
 // Returns an empty string if headers are incomplete, Content-Length is absent,

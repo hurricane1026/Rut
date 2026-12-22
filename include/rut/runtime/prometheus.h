@@ -39,6 +39,36 @@ struct Writer {
     void str(const char* s) {
         while (*s != '\0') ch(*s++);
     }
+    void strn(const char* s, i64 n) {
+        if (!s || n <= 0) return;
+        CustomMetricsTable::NameCursor limit;
+        if (!limit.try_set(n)) {
+            ok = false;
+            return;
+        }
+        CustomMetricsTable::NameCursor idx{};
+        while (idx.value() < limit.value()) {
+            ch(s[idx.index()]);
+            if (!idx.try_set((idx + range_constant<1>()).value())) break;
+        }
+    }
+    void i64v(i64 v) {
+        char tmp[kFormatIntegerBufferSize];
+        const Str digits = format_integer(v, tmp);
+        range_int<1, kFormatIntegerBufferSize + 1> length;
+        if (!length.try_set(digits.len.value()))
+            RUT_TRAP("prometheus i64 formatter length escaped its range");
+        range_int<0, kFormatIntegerBufferSize> index;
+        while (index.value() < length.value()) {
+            ch(digits.ptr[index.index()]);
+            const auto next = index + range_constant<1>();
+            if (next.value() == length.value()) break;
+            if (!index.try_set(next.value())) {
+                ok = false;
+                return;
+            }
+        }
+    }
     void u64v(u64 v) {
         char tmp[20];
         const Str digits = format_unsigned_integer(v, tmp);
@@ -259,6 +289,70 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
                 "Connection slots in use.",
                 "gauge",
                 m.memory_connections_used);
+    emit_scalar(w,
+                "rut_custom_logs_emitted_total",
+                "Structured log records emitted via log.emit.",
+                "counter",
+                m.custom_logs_emitted);
+    emit_scalar(w,
+                "rut_custom_logs_dropped_total",
+                "Structured log records dropped via log.emit.",
+                "counter",
+                m.custom_logs_dropped);
+    if (m.custom) {
+        CustomMetricsTable::SlotCount cm{};
+        while (cm.value() < m.custom->count.value()) {
+            CustomMetricsTable::SlotIndex slot_idx;
+            if (!slot_idx.try_set(cm.value())) break;
+            const auto& slot = slot_idx.at(m.custom->slots);
+            const i64 name_len = range_int{slot.name_len}.value();
+            if (slot.kind == CustomMetricsTable::Kind::Counter) {
+                w.str("# TYPE rut_custom_");
+                w.strn(slot.name, name_len);
+                w.str(" counter\nrut_custom_");
+                w.strn(slot.name, name_len);
+                w.ch(' ');
+                w.u64v(slot.counter_val);
+                w.ch('\n');
+            } else if (slot.kind == CustomMetricsTable::Kind::Gauge) {
+                w.str("# TYPE rut_custom_");
+                w.strn(slot.name, name_len);
+                w.str(" gauge\nrut_custom_");
+                w.strn(slot.name, name_len);
+                w.ch(' ');
+                w.i64v(slot.gauge_val);
+                w.ch('\n');
+            } else if (slot.kind == CustomMetricsTable::Kind::Histogram) {
+                w.str("# TYPE rut_custom_");
+                w.strn(slot.name, name_len);
+                w.str(" histogram\n");
+                u64 cum = 0;
+                checked_index_range<LatencyHistogram::kBucketCount> buckets;
+                if (decltype(buckets)::try_make(LatencyHistogram::kBucketCount, &buckets)) {
+                    for (const auto b : buckets) {
+                        TelemetryCounter<u64>::increment(&cum, b.at(slot.hist.buckets));
+                        w.str("rut_custom_");
+                        w.strn(slot.name, name_len);
+                        w.str("_bucket{le=\"");
+                        w.str(b.at(kPromLatencyLe));
+                        w.str("\"} ");
+                        w.u64v(cum);
+                        w.ch('\n');
+                    }
+                }
+                w.str("rut_custom_");
+                w.strn(slot.name, name_len);
+                w.str("_sum ");
+                w.seconds_from_us(slot.hist.sum_us);
+                w.str("\nrut_custom_");
+                w.strn(slot.name, name_len);
+                w.str("_count ");
+                w.u64v(slot.hist.count);
+                w.ch('\n');
+            }
+            if (!cm.try_set((cm + range_constant<1>()).value())) break;
+        }
+    }
 
     decltype(cap) written = 0;
     return w.ok && w.len.to(&written) ? written : 0;

@@ -185,6 +185,7 @@ struct Shard {
 
         // Init and wire per-shard metrics.
         shard_metrics.init();
+        shard_metrics.attach_custom(id);
         loop->metrics = &shard_metrics;
 
         // Init per-shard control block and epoch.
@@ -530,7 +531,9 @@ struct Shard {
             // endpoints) would survive into the new config and be handed out for a
             // now-different (upstream_id, backend_idx). drain() is a no-op on an
             // empty pool, so an apply-before-spawn is harmless.
+            const bool config_changed = active_config.config_ptr() != cfg;
             active_config.set_borrowed(cfg);
+            if (config_changed) shard_metrics.reset_custom_for_reload();
             if (upstream) upstream->drain();
             return true;
         }

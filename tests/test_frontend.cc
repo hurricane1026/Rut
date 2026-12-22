@@ -58948,3 +58948,170 @@ TEST(frontend, http_fanout_single_wait_validates_declared_type) {
         rir.destroy();
     }
 }
+
+TEST(frontend, custom_metric_catalog_rejects_overflow_kind_conflict_and_suffix_collision) {
+    // 1. Conflicting metric kind for the same name across routes.
+    {
+        const char* src =
+            "route GET \"/a\" { metric.inc(\"shared_x\") return 204 }\n"
+            "route GET \"/b\" { metric.set(\"shared_x\", 1) return 204 }\n";
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+    // 2. Histogram suffix collisions in both orders.
+    const char* collision_cases[] = {
+        "route GET \"/a\" { metric.observe(\"lat\", 10) return 204 }\n"
+        "route GET \"/b\" { metric.inc(\"lat_count\") return 204 }\n",
+        "route GET \"/a\" { metric.inc(\"lat_bucket\") return 204 }\n"
+        "route GET \"/b\" { metric.observe(\"lat\", 10) return 204 }\n",
+    };
+    for (const char* src : collision_cases) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+    // 3. 33 distinct custom metric names across routes exceeds process-wide 32 limit.
+    {
+        std::string src;
+        for (range_int<0, 34> i{}; i.value() < 33;) {
+            const std::string idx_str = std::to_string(i.value());
+            src += "route GET \"/m" + idx_str + "\" { metric.inc(\"m_" + idx_str +
+                   "\") return 204 }\n";
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        auto tokens = lex(lit(src.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+}
+
+TEST(frontend, custom_metric_scalar_helper_preserves_observability_effect) {
+    const char* src = R"rut(
+func label() -> str {
+    let ok = metric.inc("helper_hits")
+    "done"
+}
+route GET "/x" {
+    let s = label()
+    return 200
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    bool found_metric_inc = false;
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> fi{};
+         fi.value() < range_int{rir.module.func_count}.value();) {
+        const auto& fn = rir.module.functions[fi.index()];
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> bi{};
+             bi.value() < range_int{fn.block_count}.value();) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> ii{};
+                 ii.value() < range_int{blk.inst_count}.value();) {
+                const auto& inst = blk.insts[ii.index()];
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == range_int{u8(json::Op::MetricInc)}.value()) {
+                    found_metric_inc = true;
+                }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        if (!fi.try_set((fi + range_constant<1>()).value())) break;
+    }
+    CHECK(found_metric_inc);
+    rir.destroy();
+}
+
+TEST(frontend, custom_metric_imported_helper_merges_into_module_catalog) {
+    const std::string dir = "/tmp/rut_import_custom_metric_frontend";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream out(dir + "/helper.rut", std::ios::binary);
+        out << "func bump() -> bool { metric.inc(\"same_metric\") }\n";
+    }
+    const char* src = R"rut(
+import "helper.rut"
+route GET "/x" {
+    let ok = bump()
+    metric.set("same_metric", 2)
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+    REQUIRE_FALSE(hir.has_value());
+}
+
+TEST(frontend, custom_metric_guard_fail_body_preserves_unused_observability_initializers) {
+    const char* src = R"rut(
+route GET "/x" {
+    guard req.header("x-auth") != nil else {
+        let ok = metric.inc("missing_auth_total")
+        let logged = log.emit("warn", "denied")
+        return 403
+    }
+    return 200
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    bool found_metric_inc = false;
+    bool found_log_emit = false;
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> fi{};
+         fi.value() < range_int{rir.module.func_count}.value();) {
+        const auto& fn = rir.module.functions[fi.index()];
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> bi{};
+             bi.value() < range_int{fn.block_count}.value();) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> ii{};
+                 ii.value() < range_int{blk.inst_count}.value();) {
+                const auto& inst = blk.insts[ii.index()];
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == range_int{u8(json::Op::MetricInc)}.value()) {
+                    found_metric_inc = true;
+                }
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == range_int{u8(json::Op::LogEmit)}.value()) {
+                    found_log_emit = true;
+                }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        if (!fi.try_set((fi + range_constant<1>()).value())) break;
+    }
+    CHECK(found_metric_inc);
+    CHECK(found_log_emit);
+    rir.destroy();
+}

@@ -712,7 +712,11 @@ struct HirExpr {
          value.int_value == range_int{u8(json::Op::RsaOaepEncrypt)}.value() ||
          value.int_value == range_int{u8(json::Op::RsaOaepDecrypt)}.value() ||
          value.int_value == range_int{u8(json::Op::JweEncrypt)}.value() ||
-         value.int_value == range_int{u8(json::Op::JweDecrypt)}.value()))
+         value.int_value == range_int{u8(json::Op::JweDecrypt)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricInc)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricSet)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricObserve)}.value() ||
+         value.int_value == range_int{u8(json::Op::LogEmit)}.value()))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
@@ -2123,6 +2127,66 @@ struct HirModule {
     bool has_package_decl = false;
     Span package_span{};
     Str package_name{};
+    struct CustomMetricDecl {
+        Str name{};
+        u8 kind = 0;  // 1=counter, 2=gauge, 3=histogram
+    };
+    static constexpr i64 kMaxCustomMetrics = 32;
+    mutable CustomMetricDecl custom_metrics[kMaxCustomMetrics]{};
+    mutable range_int<0, kMaxCustomMetrics + 1> custom_metric_count{};
+
+    enum class CustomMetricRegisterResult : u8 {
+        Ok,
+        KindConflict,
+        HistogramSuffixCollision,
+        TooMany,
+    };
+
+    [[nodiscard]] CustomMetricRegisterResult register_custom_metric(Str name, u8 kind) const {
+        auto matches_suffix = [](Str base, Str cand, Str suffix) -> bool {
+            range_int<0, 65> base_len;
+            range_int<0, 65> suffix_len;
+            if (!base_len.try_set(base.len.value()) || !suffix_len.try_set(suffix.len.value()) ||
+                cand.len.value() != (base_len + suffix_len).value())
+                return false;
+            return __builtin_memcmp(cand.ptr, base.ptr, base_len.to_u64()) == 0 &&
+                   __builtin_memcmp(cand.ptr + base_len.index(), suffix.ptr, suffix_len.to_u64()) ==
+                       0;
+        };
+        auto has_hist_collision = [&](Str a, u8 ak, Str b, u8 bk) -> bool {
+            if (ak == 3 &&
+                (matches_suffix(a, b, lit_str("_sum")) || matches_suffix(a, b, lit_str("_count")) ||
+                 matches_suffix(a, b, lit_str("_bucket"))))
+                return true;
+            if (bk == 3 &&
+                (matches_suffix(b, a, lit_str("_sum")) || matches_suffix(b, a, lit_str("_count")) ||
+                 matches_suffix(b, a, lit_str("_bucket"))))
+                return true;
+            return false;
+        };
+        for (range_int<0, kMaxCustomMetrics + 1> i{}; i.value() < custom_metric_count.value();) {
+            range_int<0, kMaxCustomMetrics> idx;
+            if (!idx.try_set(i.value())) break;
+            const auto& existing = idx.at(custom_metrics);
+            if (existing.name.eq(name)) {
+                return existing.kind == kind ? CustomMetricRegisterResult::Ok
+                                             : CustomMetricRegisterResult::KindConflict;
+            }
+            if (has_hist_collision(existing.name, existing.kind, name, kind))
+                return CustomMetricRegisterResult::HistogramSuffixCollision;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        if (custom_metric_count.value() >= kMaxCustomMetrics)
+            return CustomMetricRegisterResult::TooMany;
+        range_int<0, kMaxCustomMetrics> new_idx;
+        range_int<0, kMaxCustomMetrics + 1> next_count;
+        if (!new_idx.try_set(custom_metric_count.value()) ||
+            !next_count.try_set((custom_metric_count + range_constant<1>()).value()))
+            return CustomMetricRegisterResult::TooMany;
+        new_idx.at(custom_metrics) = {name, kind};
+        custom_metric_count = next_count;
+        return CustomMetricRegisterResult::Ok;
+    }
 
     HirModule() = default;
     HirModule(const HirModule& other)

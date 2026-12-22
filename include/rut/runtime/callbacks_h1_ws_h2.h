@@ -113,6 +113,8 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
         c.resp_status = 101;
         h1ws_h2_complete_http(loop, c, *x);
         if (x->ws()) {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &x->ws()->callback));
             ws_h2_sent(*x, false);
             if (!ws_h2_open(*x)) x->failure = 13;
         }
@@ -276,9 +278,11 @@ void h1ws_h2_received(void* lp, Connection& c, IoEvent ev) {
         if (!x || x->handle != exchange_handle) return;
         c.consume_request_receive_buffer(length.value());
     } else if (g.websocket_http1_eof && !c.recv_buf.len()) {
-        if (x->ws())
+        if (x->ws()) {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &x->ws()->callback));
             ws_h2_eof(*x, true, h2);
-        else
+        } else
             x->request_end = true;
         if (Connection* up = grpc_resolve_conn(loop, x->upstream)) grpc_drive_upstream(loop, *up);
     }

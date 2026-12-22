@@ -4384,36 +4384,109 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         if (loop->all_shard_metrics != nullptr &&
             conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
             conn.req_path_canon.eq(Str{"metrics", 7})) {
-            // Fixed 8 KiB exposition buffer. The current metric set (counters +
-            // gauges + the 11-bucket latency histogram + _sum/_count) renders in
-            // a few hundred bytes, so this has ample headroom. format_prometheus
-            // is fail-closed: if the output would NOT fit it returns 0 (never a
-            // truncated/invalid body) and we respond 500 instead of emitting
-            // malformed Prometheus text. If the metric set ever outgrows 8 KiB,
-            // bump this buffer — the 500 is the signal, not silent truncation.
-            char mbuf[8192];
+            // Worst-case exposition: built-in metrics (~5 KiB) + 32 custom
+            // 64-byte histograms (~50 KiB) < 64 KiB. Allocate from the
+            // connection's SliceArena bulk pool so large scrapes avoid stack
+            // bloat and can stream past the 16 KiB send_buf via local_body_*.
+            constexpr i64 kMetricsArenaCap = 65536;
+            constexpr i64 kMetricsFallbackCap = 16384;
+            char fallback_buf[kMetricsFallbackCap];
+            char* mbuf = nullptr;
+            i64 mbuf_cap = 0;
+            bool arena_backed = false;
+            if (SlicePool* metrics_pool = conn.json_arena.backend.pool; metrics_pool != nullptr) {
+                conn.json_arena.destroy();
+                if (conn.json_arena.init(metrics_pool)) {
+                    if (auto* bulk =
+                            reinterpret_cast<char*>(conn.json_arena.alloc_bulk(kMetricsArenaCap))) {
+                        mbuf = bulk;
+                        mbuf_cap = kMetricsArenaCap;
+                        arena_backed = true;
+                    }
+                }
+            }
+            if (mbuf == nullptr) {
+                conn.json_arena.destroy();
+                mbuf = fallback_buf;
+                mbuf_cap = kMetricsFallbackCap;
+            }
+            CustomMetricsTable agg_custom;
             const ShardMetrics kAgg =
-                aggregate_metrics(loop->all_shard_metrics, loop->shard_metrics_count);
-            range_int<0, range_constant<sizeof(mbuf)>().value() + 1> prometheus_len;
-            const auto kLen = prometheus_len.try_set(format_prometheus(kAgg, mbuf, sizeof(mbuf)))
-                                  ? prometheus_len.to<unsigned>()
-                                  : 0u;
-            if (kLen > 0) {
+                aggregate_metrics(loop->all_shard_metrics, loop->shard_metrics_count, &agg_custom);
+            range_int<0, kMetricsArenaCap + 1> prometheus_len;
+            const bool formatted =
+                prometheus_len.try_set(format_prometheus(kAgg, mbuf, mbuf_cap)) &&
+                prometheus_len.value() > 0;
+            bool sent_ok = false;
+            if (formatted) {
                 conn.keep_alive = ordinary_local_response_may_persist(
                     loop, conn, /*terminal_baseline=*/conn.keep_alive);
-                format_response_with_body(conn,
-                                          200,
-                                          mbuf,
-                                          kLen,
-                                          conn.keep_alive,
-                                          false,
-                                          ordinary_local_response_version(conn));
-            } else {
+                const auto body_len = prometheus_len.to<unsigned>();
+                const HttpVersion resp_ver = ordinary_local_response_version(conn);
+                if (arena_backed) {
+                    if (format_response_with_body_and_headers(
+                            conn,
+                            200,
+                            mbuf,
+                            body_len,
+                            nullptr,
+                            0,
+                            conn.keep_alive,
+                            /*body_is_fallback_reason_phrase=*/false,
+                            /*suppress_default_content_type=*/false,
+                            /*headers_only=*/true,
+                            /*fallback_headers_only=*/false,
+                            resp_ver)) {
+                        const auto writable = range_int{conn.send_buf.write_avail()};
+                        const auto prefix = prometheus_len.min(writable);
+                        const auto* body_bytes = reinterpret_cast<const u8*>(mbuf);
+                        conn.send_buf.append_up_to_capacity(body_bytes, prefix.value());
+                        const auto remaining = (prometheus_len - prefix).max(range_constant<0>());
+                        if (remaining.value() > 0) {
+                            range_int<0, __int128_t{UINT32_MAX} + 1> total_len;
+                            if (total_len.try_set(
+                                    (range_int{conn.send_buf.len()} + remaining).value())) {
+                                conn.local_response_size =
+                                    total_len.template to<decltype(conn.local_response_size)>();
+                            }
+                            conn.local_body_cursor = View::Borrowed::from(
+                                body_bytes + prefix.index(), remaining.value());
+                            conn.local_body_remaining =
+                                remaining.template to<decltype(conn.local_body_remaining)>();
+                            conn.local_body_base =
+                                View::Borrowed::from(body_bytes, prometheus_len.value());
+                            conn.local_body_file_fd = -1;
+                        } else {
+                            release_completed_jit_json(conn);
+                        }
+                        sent_ok = true;
+                    }
+                } else if (conn.json_arena.backend.pool == nullptr) {
+                    format_response_with_body(
+                        conn, 200, mbuf, body_len, conn.keep_alive, false, resp_ver);
+                    sent_ok = true;
+                } else if (format_response_with_body_and_headers(conn,
+                                                                 200,
+                                                                 mbuf,
+                                                                 body_len,
+                                                                 nullptr,
+                                                                 0,
+                                                                 conn.keep_alive,
+                                                                 false,
+                                                                 false,
+                                                                 false,
+                                                                 false,
+                                                                 resp_ver)) {
+                    sent_ok = true;
+                }
+            }
+            if (!sent_ok) {
+                release_completed_jit_json(conn);
                 format_static_response(
                     conn, 500, /*keep_alive=*/false, false, ordinary_local_response_version(conn));
                 conn.keep_alive = false;
             }
-            conn.resp_status = kLen > 0 ? 200 : 500;
+            conn.resp_status = sent_ok ? 200 : 500;
             conn.transition_to_sending(&on_response_sent<Loop>);
             if (!loop->submit_send(conn, conn.send_buf.data(), conn.send_buf.len()))
                 close_conn_if_live(loop, conn);
@@ -13854,14 +13927,19 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = conn.ws_inspect_direction(true,
-                                                             conn.recv_buf.data(),
-                                                             conn.recv_buf.len(),
-                                                             conn.ws_buffer_capacity(),
-                                                             message_cap.value(),
-                                                             &conn,
-                                                             &consumed,
-                                                             &produced);
+        WsInspectStatus st = WsInspectStatus::Ok;
+        {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &conn));
+            st = conn.ws_inspect_direction(true,
+                                           conn.recv_buf.data(),
+                                           conn.recv_buf.len(),
+                                           conn.ws_buffer_capacity(),
+                                           message_cap.value(),
+                                           &conn,
+                                           &consumed,
+                                           &produced);
+        }
         if (conn.ws_c2u.received_close && !conn.ws_record_peer_close(true, conn.ws_c2u))
             return false;
         if (st == WsInspectStatus::Error) return false;  // caller closes
@@ -13945,14 +14023,19 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = conn.ws_inspect_direction(false,
-                                                             conn.upstream_recv_buf.data(),
-                                                             conn.upstream_recv_buf.len(),
-                                                             conn.ws_buffer_capacity(),
-                                                             message_cap.value(),
-                                                             &conn,
-                                                             &consumed,
-                                                             &produced);
+        WsInspectStatus st = WsInspectStatus::Ok;
+        {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &conn));
+            st = conn.ws_inspect_direction(false,
+                                           conn.upstream_recv_buf.data(),
+                                           conn.upstream_recv_buf.len(),
+                                           conn.ws_buffer_capacity(),
+                                           message_cap.value(),
+                                           &conn,
+                                           &consumed,
+                                           &produced);
+        }
         if (conn.ws_u2c.received_close && !conn.ws_record_peer_close(false, conn.ws_u2c))
             return false;
         if (st == WsInspectStatus::Error) return false;
@@ -14383,9 +14466,12 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
     conn.upstream_recv_paused_for_send = false;
     if (conn.is_ws_terminate && !conn.ws_session_started) {
         conn.ws_session_started = true;
-        const WsFrameAction kAction =
-            conn.ws_open_handler ? conn.ws_open_handler(&conn, WsOpcode::Text, nullptr, 0, true)
-                                 : WsFrameAction::Drop;
+        WsFrameAction kAction = WsFrameAction::Drop;
+        if (conn.ws_open_handler) {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &conn));
+            kAction = conn.ws_open_handler(&conn, WsOpcode::Text, nullptr, 0, true);
+        }
         if (kAction == WsFrameAction::Close || kAction == WsFrameAction::CloseDynamic) {
             const WsHandlerOutput& output = conn.ws_handler_output;
             const u16 kCode =
