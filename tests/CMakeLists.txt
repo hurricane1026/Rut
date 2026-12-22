@@ -962,7 +962,26 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_flight_ledger_compile_fail.cmake)
     # The compiler runs once per ownership probe. Linux adds io_uring cases.
     set_tests_properties(test_flight_ledger_compile_fail PROPERTIES LABELS "unit" RUN_SERIAL TRUE TIMEOUT 120)
+
+    add_test(NAME test_http_lifecycle_compile_fail
+        COMMAND ${CMAKE_COMMAND}
+            -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+            -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+            -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
+            -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_http_lifecycle_compile_fail.cmake)
+    set_tests_properties(test_http_lifecycle_compile_fail PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()
+
+add_executable(test_keep_alive_permit test_keep_alive_permit.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
+target_include_directories(test_keep_alive_permit PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/libs/safecpp/include
+    ${PROJECT_SOURCE_DIR}/testing
+)
+target_link_libraries(test_keep_alive_permit PRIVATE rut_runtime)
+add_test(NAME test_keep_alive_permit COMMAND test_keep_alive_permit)
+set_tests_properties(test_keep_alive_permit PROPERTIES LABELS "unit" TIMEOUT 30)
 
 add_executable(test_expected test_expected.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
 target_include_directories(test_expected PRIVATE

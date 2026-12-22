@@ -2893,7 +2893,7 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     // Keep serving frames on this connection.
-    conn.transition_to_reading_header(&on_h2_data<Loop>);
+    conn.transition_to_reading_h2(&on_h2_data<Loop>);
     // A just-resumed stream may have left coalesced frames buffered (process()
     // stops consuming once a stream parks). Drain them now rather than blocking
     // on a socket read the client may never make — they were already received.
@@ -3095,7 +3095,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
             loop->close_conn(conn);
             return;
         }
-        conn.transition_to_reading_header(&on_h2_data<Loop>);
+        conn.transition_to_reading_h2(&on_h2_data<Loop>);
         loop->submit_recv(conn);
         return;
     }
@@ -3132,7 +3132,7 @@ void enter_h2(Loop* loop, Connection& conn, IoEvent ev) {
         h2->init();
         h2->our_settings.enable_connect_protocol = RUT_ENABLE_WEBSOCKET ? 1 : 0;
     }
-    conn.transition_to_reading_header(&on_h2_data<Loop>);
+    conn.transition_to_reading_h2(&on_h2_data<Loop>);
     on_h2_data<Loop>(static_cast<void*>(loop), conn, ev);
 }
 
@@ -3341,7 +3341,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             } else {
                 conn.pending_handler_fn = nullptr;
                 h2_clear_async(*h2);
-                conn.transition_to_reading_header(&on_h2_data<Loop>);
+                conn.transition_to_reading_h2(&on_h2_data<Loop>);
                 if (conn.recv_buf.len() > 0) {
                     range_int<0, __int128_t{INT32_MAX} + 1> recv_len;
                     if (!recv_len.try_set(conn.recv_buf.len())) {
@@ -3375,7 +3375,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                 } else {
                     conn.pending_handler_fn = nullptr;
                     h2_clear_async(*h2);
-                    conn.transition_to_reading_header(&on_h2_data<Loop>);
+                    conn.transition_to_reading_h2(&on_h2_data<Loop>);
                     if (conn.recv_buf.len() > 0) {
                         range_int<0, __int128_t{INT32_MAX} + 1> recv_len;
                         if (!recv_len.try_set(conn.recv_buf.len())) {
@@ -3454,7 +3454,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                           true)) {
                     retain_json = true;
                     conn.pending_handler_fn = nullptr;
-                    conn.transition_to_reading_header(&on_h2_data<Loop>);
+                    conn.transition_to_reading_h2(&on_h2_data<Loop>);
                     if (conn.recv_buf.len() > 0) {
                         range_int<0, __int128_t{INT32_MAX} + 1> recv_len;
                         if (!recv_len.try_set(conn.recv_buf.len())) {

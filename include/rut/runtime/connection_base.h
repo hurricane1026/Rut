@@ -29,6 +29,7 @@
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/io_timespec.h"
+#include "rut/runtime/keep_alive_permit.h"
 #include "rut/runtime/listener_context.h"
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/response_body_chain.h"
@@ -411,7 +412,32 @@ struct RUT_POOLED_OBJECT ConnectionBase {
 
     void clear_slots() { set_slots(nullptr, nullptr, nullptr, nullptr); }
 
-    void transition_to_reading_header(Callback recv) {
+    // Continue reading an incomplete HTTP/1.1 request header on a fresh or
+    // ReadingHeader connection. Cannot be used to reuse a connection after a
+    // response or body — use transition_to_reading_next_http1_header() with a
+    // KeepAlivePermit instead.
+    void continue_reading_header(Callback recv) {
+        if (state != ConnState::ReadingHeader && state != ConnState::Idle)
+            RUT_TRAP("continue_reading_header called outside ReadingHeader");
+        state = ConnState::ReadingHeader;
+        set_slots(recv, nullptr, nullptr, nullptr);
+    }
+
+    // Enter or re-arm HTTP/2 frame reading on an established Http2 connection.
+    void transition_to_reading_h2(Callback recv) {
+        if (protocol != ConnProtocol::Http2 && h2.empty())
+            RUT_TRAP("transition_to_reading_h2 called on non-HTTP/2 connection");
+        state = ConnState::ReadingHeader;
+        set_slots(recv, nullptr, nullptr, nullptr);
+    }
+
+    // Sole HTTP/1.1 keep-alive reuse sink: consumes an unforgeable linear
+    // KeepAlivePermit proving the predecessor request body is complete/drained
+    // before transitioning back to ReadingHeader for the successor request.
+    void transition_to_reading_next_http1_header(RUT_CONSUME_PARAM KeepAlivePermit&& permit,
+                                                 Callback recv) {
+        const i64 proven_id = permit.consume();
+        if (proven_id != range_int{id}.value()) RUT_TRAP("KeepAlivePermit connection id mismatch");
         state = ConnState::ReadingHeader;
         set_slots(recv, nullptr, nullptr, nullptr);
     }
