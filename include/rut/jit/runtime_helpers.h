@@ -168,6 +168,17 @@ using JitHttpRaceScalar = rut::i32;  // RUT_32BIT: ABI HttpRaceResult i32 field.
                                                   rut::u8* has,
                                                   const char** out,
                                                   rut::i64* length);
+[[nodiscard]] rut::u64 rut_helper_http_fanout(rut::ConnectionBase* conn,
+                                              rut::i64 count,
+                                              const char* const* policies,
+                                              const rut::i64* policy_lens,
+                                              const char* const* requests,
+                                              const rut::i64* request_lens,
+                                              const rut::JitHttpCallTimeoutMs* timeouts,
+                                              rut::HttpCallFrameHeader* call_frame,
+                                              rut::u8* out_has,
+                                              const char** out_ptrs,
+                                              rut::i64* out_lens);
 
 // ── Request Access ─────────────────────────────────────────────────
 [[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);

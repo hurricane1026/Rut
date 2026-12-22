@@ -1136,6 +1136,19 @@ struct Parser {
             expr.span = Span{start.start, case_name.value()->end, start.line, start.col};
             return expr;
         }
+        if (take(TokenType::KwSubmit) ||
+            (cur().type == TokenType::Ident && cur().text.eq(lit_str("submit")) &&
+             peek().type == TokenType::Ident && peek().text.eq(lit_str("httpCall")))) {
+            if (prev().type != TokenType::KwSubmit) advance();
+            auto op = parse_expr();
+            if (!op) return core::make_unexpected(op.error());
+            auto op_ptr = alloc_expr(op.value());
+            if (!op_ptr) return core::make_unexpected(op_ptr.error());
+            expr.kind = AstExprKind::Submit;
+            expr.lhs = op_ptr.value();
+            expr.span = Span{start.start, op.value().span.end, start.line, start.col};
+            return expr;
+        }
         if (take(TokenType::KwWait)) {
             auto lparen = expect(TokenType::LParen);
             if (!lparen) return core::make_unexpected(lparen.error());
@@ -1155,9 +1168,22 @@ struct Parser {
                 if (!op) return core::make_unexpected(op.error());
                 auto op_ptr = alloc_expr(op.value());
                 if (!op_ptr) return core::make_unexpected(op_ptr.error());
+                if (take(TokenType::Comma)) {
+                    if (!expr.args.push(op_ptr.value()))
+                        return frontend_error(FrontendError::TooManyItems, op.value().span);
+                    do {
+                        auto next = parse_expr();
+                        if (!next) return core::make_unexpected(next.error());
+                        auto next_ptr = alloc_expr(next.value());
+                        if (!next_ptr) return core::make_unexpected(next_ptr.error());
+                        if (!expr.args.push(next_ptr.value()))
+                            return frontend_error(FrontendError::TooManyItems, next.value().span);
+                    } while (take(TokenType::Comma));
+                } else {
+                    expr.lhs = op_ptr.value();
+                }
                 auto rparen = expect(TokenType::RParen);
                 if (!rparen) return core::make_unexpected(rparen.error());
-                expr.lhs = op_ptr.value();
                 expr.wait_event_kind = WaitEventKind::Any;
                 expr.span = Span{start.start, rparen.value()->end, start.line, start.col};
                 return expr;

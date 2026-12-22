@@ -174,6 +174,12 @@ HttpCallReply http_call_for_request(void* connection,
                                                         i64 timeout_ms,
                                                         u8 timer_arm,
                                                         i64 timer_ms);
+[[nodiscard]] HttpFanoutReply http_fanout_for_request(ConnectionBase* connection,
+                                                      HttpCallFrameHeader& frame,
+                                                      u8 count,
+                                                      const HttpsEndpoint* endpoints,
+                                                      const Str* requests,
+                                                      const i64* timeouts_ms);
 
 NetReply net_call_for_request(void* connection,
                               NetOp operation,

@@ -1177,6 +1177,26 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.type = MirTypeKind::ByteSize;
         return v;
     }
+    if (expr.kind == HirExprKind::HttpCallFanout) {
+        v.kind = MirValueKind::HttpCallFanout;
+        v.int_value = expr.int_value;
+        v.type = MirTypeKind::Unknown;
+        v.tuple_len = expr.tuple_len;
+        return v;
+    }
+    if (expr.kind == HirExprKind::HttpCallFanoutSlot) {
+        if (!expr.lhs) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto base = mir_value(*expr.lhs, module, fn, ctx);
+        if (!base) return core::make_unexpected(base.error());
+        if (!fn->values.push(base.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::HttpCallFanoutSlot;
+        v.lhs = &fn->values.back();
+        v.int_value = expr.int_value;
+        v.type = MirTypeKind::Str;
+        v.may_nil = true;
+        return v;
+    }
     if (expr.kind == HirExprKind::JsonOp || expr.kind == HirExprKind::HashDigest) {
         v.kind =
             expr.kind == HirExprKind::HashDigest ? MirValueKind::HashDigest : MirValueKind::JsonOp;
@@ -2209,6 +2229,39 @@ struct BlockPlan {
             local.init = init.value();
             if (!fn.locals.push(local))
                 return frontend_error(FrontendError::TooManyItems, local.span);
+        }
+        for (i64 fi = 0; fi < range_int{source_route.http_fanouts.len}.value(); ++fi) {
+            const auto& src = source_route.http_fanouts[fi];
+            MirFunction::HttpFanoutSpec dst{};
+            dst.arm_count = src.arm_count;
+            if (dst.arm_count < 2 || dst.arm_count > MirFunction::HttpFanoutSpec::kMaxArms)
+                return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+            for (u8 a = 0; a < dst.arm_count; ++a) {
+                if (src.policy_expr_index[a] < 0 ||
+                    src.policy_expr_index[a] >= range_int{source_route.exprs.len}.value() ||
+                    src.request_expr_index[a] < 0 ||
+                    src.request_expr_index[a] >= range_int{source_route.exprs.len}.value() ||
+                    src.timeout_expr_index[a] < 0 ||
+                    src.timeout_expr_index[a] >= range_int{source_route.exprs.len}.value())
+                    return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+                auto pv = mir_value(source_route.exprs[src.policy_expr_index[a]], module, &fn);
+                if (!pv) return core::make_unexpected(pv.error());
+                if (!fn.values.push(pv.value()))
+                    return frontend_error(FrontendError::OutOfMemory, fn.span);
+                dst.policy_val[a] = fn.values.last_index();
+                auto rv = mir_value(source_route.exprs[src.request_expr_index[a]], module, &fn);
+                if (!rv) return core::make_unexpected(rv.error());
+                if (!fn.values.push(rv.value()))
+                    return frontend_error(FrontendError::OutOfMemory, fn.span);
+                dst.request_val[a] = fn.values.last_index();
+                auto tv = mir_value(source_route.exprs[src.timeout_expr_index[a]], module, &fn);
+                if (!tv) return core::make_unexpected(tv.error());
+                if (!fn.values.push(tv.value()))
+                    return frontend_error(FrontendError::OutOfMemory, fn.span);
+                dst.timeout_val[a] = fn.values.last_index();
+            }
+            if (!fn.http_fanouts.push(dst))
+                return frontend_error(FrontendError::TooManyItems, fn.span);
         }
 
         auto set_term_from_hir = [&](MirTerminator* out,

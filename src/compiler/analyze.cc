@@ -15212,6 +15212,12 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     if (expr.kind == AstExprKind::Wait) {
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     }
+    if (expr.kind == AstExprKind::Submit) {
+        return frontend_error(
+            FrontendError::UnsupportedSyntax,
+            expr.span,
+            lit_str("submit httpCall(...) must be bound directly in a route let statement"));
+    }
     if (expr.kind == AstExprKind::Placeholder)
         return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
     if (expr.kind == AstExprKind::BoolLit) {
@@ -33500,18 +33506,38 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         bool response_runtime_mutation_blocked = false;
         bool guarded_response_mutations = false;
         u32 last_explicit_guard = 0;
+        FixedVec<Str, HirRoute::kMaxSubmittedHttpCalls> submitted_names{};
         for (const auto position : statements) {
             const AstStatement& s = *position.at(route_decl.statements.data);
-            if (s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
-                (s.kind == AstStmtKind::Let && s.expr.kind == AstExprKind::Wait)) {
+            if (s.kind == AstStmtKind::Let && s.tuple_let_count == 0 &&
+                s.expr.kind == AstExprKind::Submit) {
+                [[maybe_unused]] const bool ok = submitted_names.push(s.name);
+            }
+        }
+        auto stmt_is_http_handle_wait = [&](const AstStatement& s) -> bool {
+            if (s.kind != AstStmtKind::Let || s.expr.kind != AstExprKind::Wait) return false;
+            if (s.tuple_let_count != 0 && s.expr.args.len >= 2) return true;
+            if (s.tuple_let_count == 0 && s.expr.args.len == 0 && s.expr.lhs != nullptr &&
+                s.expr.lhs->kind == AstExprKind::Ident) {
+                for (i64 si = 0; si < range_int{submitted_names.len}.value(); ++si)
+                    if (submitted_names[si].eq(s.expr.lhs->name)) return true;
+            }
+            return false;
+        };
+        for (const auto position : statements) {
+            const AstStatement& s = *position.at(route_decl.statements.data);
+            if ((s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
+                 (s.kind == AstStmtKind::Let && s.expr.kind == AstExprKind::Wait)) &&
+                !stmt_is_http_handle_wait(s)) {
                 route.cache_ops_blocked = true;
                 route.time_ops_blocked = true;
             }
             if (s.kind == AstStmtKind::Guard)
                 last_explicit_guard = position.to<decltype(last_explicit_guard)>();
-            if (s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
-                s.kind == AstStmtKind::For ||
-                (s.kind == AstStmtKind::Let && s.expr.kind == AstExprKind::Wait))
+            if ((s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
+                 s.kind == AstStmtKind::For ||
+                 (s.kind == AstStmtKind::Let && s.expr.kind == AstExprKind::Wait)) &&
+                !stmt_is_http_handle_wait(s))
                 response_runtime_mutation_blocked = true;
         }
         constexpr auto kGuardedResponseSuffix = lit_str(
@@ -33956,7 +33982,183 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 has_post_wait_local = true;
             }
             if (stmt.kind == AstStmtKind::Let) {
+                if (stmt.expr.kind == AstExprKind::Submit) {
+                    constexpr Str kSubmitDetail = lit_str(
+                        "submit requires an immutable route let binding of httpCall(policy, "
+                        "request, timeoutMs)");
+                    if (stmt.tuple_let_count != 0 || stmt.is_mutable || stmt.has_type ||
+                        route.is_timer || route.is_ws_callback || stmt.expr.lhs == nullptr ||
+                        stmt.expr.lhs->kind != AstExprKind::Call ||
+                        !stmt.expr.lhs->name.eq(lit_str("httpCall")))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax, stmt.span, kSubmitDetail);
+                    for (i64 li = 0; li < range_int{route.locals.len}.value(); ++li) {
+                        if (route.locals[li].name.len.value() != 0 &&
+                            route.locals[li].name.eq(stmt.name))
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
+                    }
+                    for (i64 si = 0; si < range_int{route.submitted_http_calls.len}.value(); ++si) {
+                        if (route.submitted_http_calls[si].name.eq(stmt.name))
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
+                    }
+                    auto call = analyze_expr(
+                        *stmt.expr.lhs, &route, mod, route.locals.data, route.locals.len, nullptr);
+                    if (!call) return core::make_unexpected(call.error());
+                    if (call->kind != HirExprKind::JsonOp ||
+                        call->int_value != range_int{u8(json::Op::HttpCall)}.value() ||
+                        call->args.len != 3 || !call->args[0] || !call->args[1] || !call->args[2])
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax, stmt.expr.span, kSubmitDetail);
+                    const auto p_idx = route.exprs.index_of(call->args[0]);
+                    const auto r_idx = route.exprs.index_of(call->args[1]);
+                    const auto t_idx = route.exprs.index_of(call->args[2]);
+                    if (p_idx == 0xffffffffu || r_idx == 0xffffffffu || t_idx == 0xffffffffu)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax, stmt.expr.span, kSubmitDetail);
+                    HirRoute::SubmittedHttpCall entry{};
+                    entry.span = stmt.span;
+                    entry.name = stmt.name;
+                    entry.policy_expr_index = p_idx;
+                    entry.request_expr_index = r_idx;
+                    entry.timeout_expr_index = t_idx;
+                    entry.consumed = false;
+                    if (!route.submitted_http_calls.push(entry))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    continue;
+                }
                 if (stmt.tuple_let_count != 0) {
+                    if (stmt.expr.kind == AstExprKind::Wait && stmt.expr.args.len >= 2) {
+                        if (stmt.has_type)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax,
+                                stmt.span,
+                                lit_str("tuple destructuring does not take a type annotation"));
+                        if (stmt.expr.args.len > HirRoute::HttpFanoutSpec::kMaxArms)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax,
+                                stmt.expr.span,
+                                lit_str("wait(...) supports at most 4 parallel httpCall handles"));
+                        if (stmt.tuple_let_count != stmt.expr.args.len)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax,
+                                stmt.span,
+                                lit_str("wait(...) handle count must match destructured bindings"));
+                        HirRoute::HttpFanoutSpec spec{};
+                        range_int<2, HirRoute::HttpFanoutSpec::kMaxArms + 1> arm_count;
+                        if (!arm_count.try_set(stmt.expr.args.len))
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax,
+                                stmt.expr.span,
+                                lit_str("wait(...) supports at most 4 parallel httpCall handles"));
+                        spec.arm_count = arm_count.to<decltype(spec.arm_count)>();
+                        i64 chosen_indices[HirRoute::HttpFanoutSpec::kMaxArms]{};
+                        for (i64 ai = 0; ai < range_int{stmt.expr.args.len}.value(); ++ai) {
+                            const auto* arg = stmt.expr.args[ai];
+                            if (!arg || arg->kind != AstExprKind::Ident)
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax,
+                                    arg ? arg->span : stmt.expr.span,
+                                    lit_str("wait(...) expects submitted httpCall handle names"));
+                            i64 found = -1;
+                            for (i64 si = 0; si < range_int{route.submitted_http_calls.len}.value();
+                                 ++si) {
+                                if (route.submitted_http_calls[si].name.eq(arg->name)) {
+                                    found = si;
+                                    break;
+                                }
+                            }
+                            if (found < 0)
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax,
+                                    arg->span,
+                                    lit_str("wait(...) expects submitted httpCall handle names"));
+                            if (route.submitted_http_calls[found].consumed)
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax,
+                                    arg->span,
+                                    lit_str("submitted httpCall handle was already awaited"));
+                            for (i64 prev = 0; prev < ai; ++prev) {
+                                if (chosen_indices[prev] == found)
+                                    return frontend_error(
+                                        FrontendError::UnsupportedSyntax,
+                                        arg->span,
+                                        lit_str("duplicate httpCall handle in wait(...)"));
+                            }
+                            chosen_indices[ai] = found;
+                            const auto& entry = route.submitted_http_calls[found];
+                            spec.policy_expr_index[ai] = entry.policy_expr_index;
+                            spec.request_expr_index[ai] = entry.request_expr_index;
+                            spec.timeout_expr_index[ai] = entry.timeout_expr_index;
+                        }
+                        for (i64 ni = 0; ni < range_int{stmt.tuple_let_count}.value(); ++ni) {
+                            const Str name = stmt.tuple_let_names[ni];
+                            if (name.len.value() == 0)
+                                return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+                            for (i64 li = 0; li < range_int{route.locals.len}.value(); ++li) {
+                                if (route.locals[li].name.len.value() != 0 &&
+                                    route.locals[li].name.eq(name))
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          stmt.span);
+                            }
+                            for (i64 si = 0; si < range_int{route.submitted_http_calls.len}.value();
+                                 ++si) {
+                                if (route.submitted_http_calls[si].name.eq(name))
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          stmt.span);
+                            }
+                            for (i64 nj = 0; nj < ni; ++nj) {
+                                if (stmt.tuple_let_names[nj].eq(name))
+                                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                                          stmt.span);
+                            }
+                        }
+                        for (i64 ai = 0; ai < range_int{stmt.expr.args.len}.value(); ++ai)
+                            route.submitted_http_calls[chosen_indices[ai]].consumed = true;
+                        const i64 fanout_index = route.http_fanouts.len;
+                        if (!route.http_fanouts.push(spec))
+                            return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        HirLocal carrier{};
+                        carrier.span = stmt.span;
+                        carrier.is_runtime_synthetic = true;
+                        carrier.ref_index =
+                            next_local_ref_index(&route, route.locals.data, route.locals.len);
+                        carrier.type = HirTypeKind::Unknown;
+                        carrier.tuple_len = spec.arm_count;
+                        carrier.init.kind = HirExprKind::HttpCallFanout;
+                        carrier.init.type = HirTypeKind::Unknown;
+                        carrier.init.tuple_len = spec.arm_count;
+                        carrier.init.int_value = fanout_index;
+                        carrier.init.span = stmt.expr.span;
+                        if (!route.locals.push(carrier))
+                            return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        for (i64 ni = 0; ni < range_int{stmt.tuple_let_count}.value(); ++ni) {
+                            HirExpr ref{};
+                            ref.kind = HirExprKind::LocalRef;
+                            ref.type = HirTypeKind::Unknown;
+                            ref.local_index = carrier.ref_index;
+                            ref.span = stmt.span;
+                            if (!route.exprs.push(ref))
+                                return frontend_error(FrontendError::OutOfMemory, stmt.span);
+                            HirLocal elem{};
+                            elem.span = stmt.span;
+                            elem.name = stmt.tuple_let_names[ni];
+                            elem.ref_index =
+                                next_local_ref_index(&route, route.locals.data, route.locals.len);
+                            elem.type = HirTypeKind::Json;
+                            elem.may_nil = true;
+                            elem.init.kind = HirExprKind::HttpCallFanoutSlot;
+                            elem.init.type = HirTypeKind::Json;
+                            elem.init.may_nil = true;
+                            elem.init.lhs = &route.exprs.back();
+                            elem.init.int_value = ni;
+                            elem.init.span = stmt.span;
+                            if (!route.locals.push(elem))
+                                return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        }
+                        continue;
+                    }
                     // `let (a, b) = pair`: one hidden carrier local keeps the
                     // initializer single-evaluation, then one slot local per
                     // name reads that carrier.
@@ -34154,6 +34356,64 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     return false;
                 };
 
+                if (stmt.expr.kind == AstExprKind::Wait && stmt.expr.args.len >= 2)
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        stmt.expr.span,
+                        lit_str("multi-handle wait(...) requires tuple destructuring: "
+                                "let (r1, r2) = wait(h1, h2)"));
+                if (stmt.expr.kind == AstExprKind::Wait && stmt.expr.args.len == 0 &&
+                    stmt.expr.lhs != nullptr && stmt.expr.lhs->kind == AstExprKind::Ident) {
+                    i64 found = -1;
+                    for (i64 hi = 0; hi < range_int{route.submitted_http_calls.len}.value(); ++hi) {
+                        if (route.submitted_http_calls[hi].name.eq(stmt.expr.lhs->name)) {
+                            found = hi;
+                            break;
+                        }
+                    }
+                    if (found >= 0) {
+                        if (route.submitted_http_calls[found].consumed)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax,
+                                stmt.expr.lhs->span,
+                                lit_str("submitted httpCall handle was already awaited"));
+                        for (i64 li = 0; li < range_int{route.locals.len}.value(); ++li) {
+                            if (route.locals[li].name.len.value() != 0 &&
+                                route.locals[li].name.eq(stmt.name))
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
+                        }
+                        for (i64 hi = 0; hi < range_int{route.submitted_http_calls.len}.value();
+                             ++hi) {
+                            if (route.submitted_http_calls[hi].name.eq(stmt.name))
+                                return frontend_error(
+                                    FrontendError::UnsupportedSyntax, stmt.span, stmt.name);
+                        }
+                        const auto& entry = route.submitted_http_calls[found];
+                        HirLocal local{};
+                        local.span = stmt.span;
+                        local.name = stmt.name;
+                        local.ref_index =
+                            next_local_ref_index(&route, route.locals.data, route.locals.len);
+                        local.type = HirTypeKind::Json;
+                        local.may_nil = true;
+                        local.init.kind = HirExprKind::JsonOp;
+                        local.init.type = HirTypeKind::Json;
+                        local.init.may_nil = true;
+                        local.init.int_value = u8(json::Op::HttpCall);
+                        local.init.span = stmt.expr.span;
+                        if (!local.init.args.push(&route.exprs[entry.policy_expr_index]) ||
+                            !local.init.args.push(&route.exprs[entry.request_expr_index]) ||
+                            !local.init.args.push(&route.exprs[entry.timeout_expr_index]))
+                            return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        auto typed = apply_declared_type_to_expr(&local.init, mod, stmt, route);
+                        if (!typed) return core::make_unexpected(typed.error());
+                        route.submitted_http_calls[found].consumed = true;
+                        if (!route.locals.push(local))
+                            return frontend_error(FrontendError::TooManyItems, stmt.span);
+                        continue;
+                    }
+                }
                 HirLocal local{};
                 local.span = stmt.span;
                 local.name = stmt.name;
@@ -34531,6 +34791,14 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             break;
         }
 
+        for (i64 hi = 0; hi < range_int{route.submitted_http_calls.len}.value(); ++hi) {
+            if (!route.submitted_http_calls[hi].consumed)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    route.submitted_http_calls[hi].span,
+                    lit_str("submitted httpCall handle must be awaited with wait(...)"));
+        }
+
         bool has_chain_after_response_effects = false;
         for (u32 ci = 0; ci < route_decl.chains.len; ci++) {
             const auto& chain_use = route_decl.chains[ci];
@@ -34605,7 +34873,6 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     }
                 }
             }
-
             // Request-policy rewriting changes recv_buf before response-header
             // mutation pointers are snapshotted.  Keep this unsupported at the
             // source boundary; the runtime has a matching fail-closed guard for

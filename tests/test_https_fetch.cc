@@ -1545,6 +1545,51 @@ TEST(https_fetch, callout_worker_batch_poll_race_orders_timeout) {
     worker.stop();
 }
 
+TEST(https_fetch, callout_worker_batch_poll_all_preserves_queued_sibling_on_arm0_timeout) {
+    TlsOrigin first;
+    TlsOrigin second;
+    const Str response =
+        lit_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+    first.responses[0] = response;
+    second.responses[0] = response;
+    first.count = second.count = 1;
+    REQUIRE(first.init());
+    REQUIRE(second.init());
+    HttpCallWorker worker;
+    REQUIRE(worker.start().has_value());
+    using ConnectionId = HttpCallWorker::ConnectionId;
+    using TimeoutMs = HttpCallWorker::TimeoutMs;
+    const auto reservation = worker.reserve_batch(ConnectionId::constant<6>(), 61, 601);
+    REQUIRE(reservation.valid());
+    const HttpsEndpoint endpoints[2] = {first.endpoint(), second.endpoint()};
+    const Str requests[2] = {lit_str(R"({"method":"GET"})"), lit_str(R"({"method":"GET"})")};
+    const TimeoutMs timeouts[2] = {TimeoutMs::constant<1>(), TimeoutMs::constant<3000>()};
+    const u64 started = jwt_monotonic_ms();
+    REQUIRE(worker.publish_batch(reservation, endpoints, requests, started, timeouts));
+    u8 timed_out_mask = 0;
+    HttpCallReply replies[HttpCallWorker::kMaxBatchArms]{};
+    i64 retry_ms = 0;
+    CHECK(worker.poll_all(reservation, started + 1, &timed_out_mask, replies, &retry_ms) ==
+          HttpCallWorker::BatchPoll::Pending);
+    CHECK_EQ(timed_out_mask, 1);
+    auto poll = HttpCallWorker::BatchPoll::Pending;
+    for (i64 attempt = 0; attempt < 5000 && poll == HttpCallWorker::BatchPoll::Pending; ++attempt) {
+        poll = worker.poll_all(reservation, started + 2, &timed_out_mask, replies, &retry_ms);
+        if (poll == HttpCallWorker::BatchPoll::Pending) usleep(1000);
+    }
+    CHECK(poll == HttpCallWorker::BatchPoll::Ready);
+    CHECK_EQ(replies[0].status, -2);
+    CHECK_EQ(replies[1].status, 0);
+    CHECK_EQ(__atomic_load_n(&second.served, __ATOMIC_ACQUIRE), 1);
+    bool retired = false;
+    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+        retired = worker.retire_batch(reservation);
+        if (!retired) usleep(1000);
+    }
+    CHECK(retired);
+    worker.stop();
+}
+
 TEST(net_client, fixed_endpoint_policy_rejects_unknown_duplicate_and_unsafe_tls_fields) {
     NetEndpoint endpoint;
     CHECK(net_endpoint(lit_str(R"({"address":"127.0.0.1","port":6379})"), false, endpoint));

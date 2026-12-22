@@ -616,6 +616,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::YieldHttpRace:
             buf.put_cstr("yield.http_race");
             break;
+        case Opcode::HttpFanout:
+            buf.put_cstr("http.fanout");
+            break;
     }
 }
 
@@ -1374,6 +1377,16 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 buf.put_cstr(", state ");
                 buf.put_i64(0);
             }
+            break;
+        }
+        case Opcode::HttpFanout: {
+            for (i64 i = 0; i < range_int{inst.operand_count}.value(); i++) {
+                buf.put_cstr(i == 0 ? " " : ", ");
+                decltype(inst.operand_count) operand_idx = 0;
+                if (range_int{i}.to(&operand_idx)) print_value_ref(buf, inst.operand(operand_idx));
+            }
+            buf.put_cstr(", arms ");
+            buf.put_i64(inst.imm.i32_val);
             break;
         }
 

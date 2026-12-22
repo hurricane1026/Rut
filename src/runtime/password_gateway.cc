@@ -458,6 +458,84 @@ HttpCallReply http_call_for_request(void* connection,
     out.reply.status = -1;
     return out;
 }
+[[nodiscard]] HttpFanoutReply http_fanout_for_request(ConnectionBase* connection,
+                                                      HttpCallFrameHeader& frame,
+                                                      u8 count,
+                                                      const HttpsEndpoint* endpoints,
+                                                      const Str* requests,
+                                                      const i64* timeouts_ms) {
+    HttpFanoutReply out{};
+    out.count = count;
+    auto fill_error = [&](decltype(HttpCallReply::status) status) {
+        for (u8 a = 0; a < count && a < HttpCallWorker::kMaxBatchArms; ++a)
+            out.replies[a].status = status;
+    };
+    if (count < 2 || count > HttpCallWorker::kMaxBatchArms || !endpoints || !requests ||
+        !timeouts_ms) {
+        fill_error(-4);
+        return out;
+    }
+    const auto generation = auth_request_generation(connection);
+    if (!generation) {
+        fill_error(-1);
+        return out;
+    }
+    const auto& conn = *connection;
+    HttpCallWorker::ConnectionId connection_id;
+    HttpCallWorker::TimeoutMs timeouts[HttpCallWorker::kMaxBatchArms]{};
+    if (!connection_id.try_set(conn.id)) {
+        fill_error(-4);
+        return out;
+    }
+    for (u8 a = 0; a < count; ++a) {
+        if (!timeouts[a].try_set(timeouts_ms[a])) {
+            fill_error(-4);
+            return out;
+        }
+    }
+    const u64 now_ms = jwt_monotonic_ms();
+    if (!frame.race_active()) {
+        auto& next_epoch = current_scope->gateway->next_race_epoch;
+        const auto epoch = next_epoch == 0 ? u64{1} : next_epoch;
+        next_epoch = wrap_seq<GenerationSeqTag>(epoch).next().raw();
+        auto reservation = current_scope->gateway->http_calls.reserve_batch(
+            connection_id, generation, epoch, count);
+        if (!reservation.valid()) {
+            fill_error(-3);
+            return out;
+        }
+        if (!current_scope->gateway->http_calls.publish_batch(
+                reservation, endpoints, requests, now_ms, timeouts)) {
+            fill_error(-4);
+            return out;
+        }
+        frame.race_epoch = epoch;
+        frame.race_started_ms = now_ms;
+        frame.set_batch_active(count, reservation.slots);
+    }
+    HttpCallWorker::BatchReservation reservation{};
+    reservation.owner = &current_scope->gateway->http_calls;
+    reservation.connection_id = connection_id;
+    reservation.generation = generation;
+    reservation.race_epoch = frame.race_epoch;
+    reservation.count = count;
+    for (u8 a = 0; a < count; ++a) reservation.slots[a] = frame.race_slot(a);
+    u8 timed_out_mask = frame.race_timed_out_mask();
+    i64 retry_ms = 10;
+    const auto poll = current_scope->gateway->http_calls.poll_all(
+        reservation, now_ms, &timed_out_mask, out.replies, &retry_ms);
+    if (poll == HttpCallWorker::BatchPoll::Pending) {
+        frame.set_race_timed_out_mask(timed_out_mask);
+        out.pending = true;
+        out.retry_ms = retry_ms == 0 ? 1 : retry_ms;
+        current_scope->pending = true;
+        return out;
+    }
+    frame.clear_race();
+    if (poll == HttpCallWorker::BatchPoll::Ready) return out;
+    fill_error(-1);
+    return out;
+}
 [[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
                                                         HttpCallFrameHeader& frame,
                                                         const HttpsEndpoint& endpoint,

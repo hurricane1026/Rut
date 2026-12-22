@@ -228,6 +228,7 @@ enum class AstExprKind : u8 {
     And,
     Or,
     Pipe,
+    Submit,
     Wait,
     // Exact bytes, currently accepted only by message.forward(b"...").
     // Decoded into AstFile's shared bounded byte-literal storage.

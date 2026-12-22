@@ -13,12 +13,16 @@ inline bool is_net_call(const Instruction& inst) {
              inst.imm.i32_val <= range_int{std::to_underlying(json::Op::NetClose)}.value()) ||
             inst.imm.i32_val == range_int{std::to_underlying(json::Op::NetRelease)}.value());
 }
+[[nodiscard]] inline bool is_http_fanout(const Instruction& inst) {
+    return inst.op == Opcode::HttpFanout;
+}
 inline bool is_http_call(const Instruction& inst) {
-    return inst.op == Opcode::JsonOp &&
-           (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
-            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtIssueRs256Async) ||
-            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async) ||
-            is_net_call(inst));
+    return is_http_fanout(inst) ||
+           (inst.op == Opcode::JsonOp &&
+            (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
+             inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtIssueRs256Async) ||
+             inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async) ||
+             is_net_call(inst)));
 }
 [[nodiscard]] inline bool is_http_race(const Instruction& inst) {
     return inst.op == Opcode::YieldHttpRace;
@@ -110,6 +114,54 @@ inline bool http_call_profile_valid(const Function& fn) {
             if (!is_http_call(inst)) continue;
             if (is_net_call(inst)) {
                 if ((++calls).value() > 16 || !net_call_profile_valid(fn, inst)) return false;
+                continue;
+            }
+            if (is_http_fanout(inst)) {
+                range_int<2, HttpCallWorker::kMaxBatchArms + 1> arms;
+                if (!arms.try_set(inst.imm.i32_val)) return false;
+                const auto next_calls = calls.value() + arms.value();
+                if (next_calls > 16 || !calls.try_set(next_calls)) return false;
+                if (range_int{inst.operand_count}.value() != arms.scaled_by<3>().value() ||
+                    inst.result == kNoValue || inst.result.id >= fn.value_count)
+                    return false;
+                const auto* result = fn.values[inst.result.id].type;
+                if (!result || result->kind != TypeKind::Struct || !result->struct_def ||
+                    range_int{result->struct_def->field_count}.value() != arms.value())
+                    return false;
+                for (i64 k = 0; k < arms.value(); ++k) {
+                    const auto* fty = result->struct_def->fields()[k].type;
+                    if (!fty || fty->kind != TypeKind::Optional || !fty->inner || fty->struct_def ||
+                        fty->inner->kind != TypeKind::Str || fty->inner->inner ||
+                        fty->inner->struct_def)
+                        return false;
+                    const Instruction* arm_args[3]{};
+                    for (i64 a = 0; a < 3; ++a) {
+                        range_int<0, HttpCallWorker::kMaxBatchArms> arm_idx;
+                        range_int<0, 3> arg_idx;
+                        if (!arm_idx.try_set(k) || !arg_idx.try_set(a)) return false;
+                        const auto operand_index = arm_idx.scaled_by<3>() + arg_idx;
+                        const auto id =
+                            inst.operand(operand_index.to<decltype(inst.operand_count)>());
+                        if (id == kNoValue || id.id >= fn.value_count) return false;
+                        const auto& value = fn.values[id.id];
+                        if (!value.type ||
+                            value.type->kind != (a == 2 ? TypeKind::I32 : TypeKind::Str) ||
+                            value.type->inner || value.type->struct_def)
+                            return false;
+                        if (value.def_block.id >= fn.block_count ||
+                            !fn.blocks[value.def_block.id].insts ||
+                            value.def_inst >= fn.blocks[value.def_block.id].inst_count)
+                            return false;
+                        arm_args[a] = &fn.blocks[value.def_block.id].insts[value.def_inst];
+                        if (arm_args[a]->result != id) return false;
+                    }
+                    if (arm_args[0]->op != Opcode::ConstStr ||
+                        arm_args[2]->op != Opcode::ConstI32 || arm_args[2]->imm.i32_val < 1 ||
+                        arm_args[2]->imm.i32_val > 60000)
+                        return false;
+                    HttpsEndpoint endpoint;
+                    if (!http_call_policy(arm_args[0]->imm.str_val, endpoint)) return false;
+                }
                 continue;
             }
             if ((++calls).value() > 16 || inst.operand_count != 3 || inst.extra_operands ||
