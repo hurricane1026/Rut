@@ -1771,7 +1771,16 @@ return redirect({
     status: 301, reason: "Moved Permanently", server: "nginx/1.29.7",
     content_type: "text/html", target_path: "/api/", body: b"<p>moved</p>"
 })
-let resp = forward(users, load_balance: .roundRobin, buffered: true)      // buffered Response, then return resp
+// Buffered forward returns JSON? ({ "ok": true, "status": Int, "headers": { lower: [values] }, "body": String });
+// returns nil on transport error, timeout, or invalid response. Does not accept load_balance.
+// Limited to a single enabled literal-IPv4 HTTP/1.1 upstream (no DNS, HTTP/2, or multi-backend/failover lists).
+let upOpt = forward(users, buffered: true)                  // optional timeoutMs: <ms>
+guard let up = upOpt else { return 502 }
+guard let statusNode = json.get(up, "/status") else { return 502 }
+let status = json.int(statusNode).or(502)
+guard let bodyNode = json.get(up, "/body") else { return 500 }
+let body = json.string(bodyNode).or("")
+return response(status, body: body)
 return forward(users, load_balance: .roundRobin, streaming: true)         // ⏳ explicit flag; current transparent forward(users, load_balance: .roundRobin) streams
 
 // Static files / pipes

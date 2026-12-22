@@ -6374,3 +6374,92 @@ TEST(grpc_proxy, received_bytes_limit_at_full_window_does_not_hold_headers) {
     loop.force_close_all();
     loop.shutdown();
 }
+
+TEST(grpc_proxy, held_admission_upload_does_not_block_pooled_request) {
+    struct LocalLoop : EpollEventLoop {
+        bool submit_connect(Connection&, const void*, size_t) { return true; }
+        bool submit_send(Connection&, const u8*, i64) { return true; }
+    } loop;
+    REQUIRE(loop.init(0, -1).has_value());
+    auto cfg = rut::make_mapped<RouteConfig>();
+    REQUIRE(cfg->add_upstream("grpc", 0x7f000001, 9001).has_value());
+    cfg->upstreams[0].http2 = true;
+    REQUIRE(cfg->add_proxy("/Echo", 'P', 0));
+    cfg->routes[0].request_body_limit = 64;
+    cfg->routes[0].request_body_limit_received_bytes = true;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(cfg.get());
+    loop.config_ptr = &active;
+
+    Connection* down1 = loop.alloc_conn();
+    Connection* down2 = loop.alloc_conn();
+    REQUIRE(down1 != nullptr);
+    REQUIRE(down2 != nullptr);
+    REQUIRE(loop.alloc_h2(*down1));
+    REQUIRE(loop.alloc_h2(*down2));
+    Http2Conn* h2_1 = loop.resolve_h2(*down1);
+    Http2Conn* h2_2 = loop.resolve_h2(*down2);
+    REQUIRE(h2_1 != nullptr);
+    REQUIRE(h2_2 != nullptr);
+    h2_1->init_client();
+    h2_2->init_client();
+    down1->request_config.set_borrowed(cfg.get());
+    down2->request_config.set_borrowed(cfg.get());
+
+    const hpack::Header hs[] = {{{":method", 7}, {"POST", 4}},
+                                {{":scheme", 7}, {"http", 4}},
+                                {{":path", 5}, {"/Echo", 5}},
+                                {{":authority", 10}, {"localhost", 9}},
+                                {{"content-type", 12}, {"application/grpc", 16}}};
+    u8 dispatch_buf[1024]{};
+    H2Dispatch<LocalLoop> d1{&loop, down1, dispatch_buf, sizeof(dispatch_buf), 0, false};
+    H2Dispatch<LocalLoop> d2{&loop, down2, dispatch_buf, sizeof(dispatch_buf), 0, false};
+
+    auto* s1 = h2_1->open_stream(1);
+    REQUIRE(s1 != nullptr);
+    h2_dispatch_request(d1, 1, hs, 5, false);
+    auto* held = grpc_find(loop.pool, *h2_1, 1);
+    REQUIRE(held != nullptr);
+    CHECK_EQ(held->upstream_stream, 0u);
+    CHECK_FALSE(held->request_headers_sent);
+
+    Connection* up = loop.resolve_conn(held->upstream);
+    REQUIRE(up != nullptr);
+    Http2Conn* up_h2 = loop.resolve_h2(*up);
+    REQUIRE(up_h2 != nullptr);
+    up_h2->grpc.connecting = false;
+    up_h2->grpc.preface_sent = true;
+    up_h2->peer_settings_seen = true;
+    up_h2->conn_send_window = 65535;
+
+    // A second completed request sharing the same pooled upstream connection
+    // must allocate upstream stream 1 and send its headers immediately without
+    // being blocked by the paused held upload.
+    auto* s2 = h2_2->open_stream(1);
+    REQUIRE(s2 != nullptr);
+    h2_dispatch_request(d2, 1, hs, 5, true);
+    auto* fast = grpc_find(loop.pool, *h2_2, 1);
+    REQUIRE(fast != nullptr);
+    CHECK_EQ(fast->upstream_stream, 1u);
+    CHECK(fast->request_headers_sent);
+    CHECK_FALSE(held->request_headers_sent);
+    CHECK_EQ(held->upstream_stream, 0u);
+
+    for (range_int<0, 8> step; up->send_buf.len() > 0 && step.value() < 8;) {
+        range_int<0, INT32_MAX> send_len;
+        REQUIRE(send_len.try_set(up->send_buf.len()));
+        grpc_on_upstream_sent<LocalLoop>(
+            &loop, *up, {up->id, send_len.to<IoEvent::Result>(), 0, 0, IoEventType::Send, 0});
+        if (!step.try_set((step + range_constant<1>()).value())) break;
+    }
+
+    // Finishing the held upload allocates the next monotonic stream ID (3) and sends.
+    s1->recv_unconsumed = 2;
+    h2_1->conn_recv_window -= 2;
+    grpc_request_data(&loop, *down1, *held, reinterpret_cast<const u8*>("ok"), 2, true);
+    CHECK_EQ(held->upstream_stream, 3u);
+    CHECK(held->request_headers_sent);
+    CHECK_FALSE(held->body_limit_exceeded);
+
+    loop.force_close_all();
+    loop.shutdown();
+}

@@ -262,6 +262,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     bool async_request_forwardable;
     bool async_request_has_content_length;
     i64 async_request_content_length;
+    i64 async_request_body_limit;
     u32 async_timer_ms;
     jit::HandlerFn async_fn;
     u16 async_state;

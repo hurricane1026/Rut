@@ -55222,6 +55222,40 @@ TEST(frontend, forward_buffered_rejects_http2_upstream) {
     CHECK(!hir);
 }
 
+TEST(frontend, forward_buffered_rejects_multi_backend_and_zero_weight_upstream) {
+    const char* multi_src =
+        "upstream pool {\n"
+        "    backends: [\"127.0.0.1:9001\": 0, \"127.0.0.1:9002\": 1]\n"
+        "}\n"
+        "route GET \"/\" {\n"
+        "    let upOpt = forward(pool, buffered: true)\n"
+        "    guard let up = upOpt else { return 502 }\n"
+        "    return 200\n"
+        "}\n";
+    auto multi_tokens = lex(lit(multi_src));
+    REQUIRE(multi_tokens);
+    auto multi_ast = parse_file_heap(multi_tokens.value());
+    REQUIRE(multi_ast);
+    auto multi_hir = analyze_file_heap(multi_ast.value());
+    CHECK(!multi_hir);
+
+    const char* zero_src =
+        "upstream disabled {\n"
+        "    backends: [\"127.0.0.1:9001\": 0]\n"
+        "}\n"
+        "route GET \"/\" {\n"
+        "    let upOpt = forward(disabled, buffered: true)\n"
+        "    guard let up = upOpt else { return 502 }\n"
+        "    return 200\n"
+        "}\n";
+    auto zero_tokens = lex(lit(zero_src));
+    REQUIRE(zero_tokens);
+    auto zero_ast = parse_file_heap(zero_tokens.value());
+    REQUIRE(zero_ast);
+    auto zero_hir = analyze_file_heap(zero_ast.value());
+    CHECK(!zero_hir);
+}
+
 TEST(frontend, upstream_connect_timeout_bounds_and_prebound) {
     for (const char* value : {"1s", "1000ms", "1m", "63s"}) {
         char source[160];

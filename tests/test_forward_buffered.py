@@ -282,9 +282,22 @@ route GET "/repeat-hdr" {{
     return response(status, body: body)
 }}
 
+type WideStatus = Int<0...18446744073709551616>
+
 route GET "/status-i32" {{
     guard let code = parseInt(req.query("status").or("")) else {{ return 400 }}
     return response(code)
+}}
+
+route GET "/status-i128" {{
+    let q = req.query("big").or("")
+    if q == "1" {{
+        let code: WideStatus = 18446744073709551616
+        return response(code)
+    }} else {{
+        let code: WideStatus = 201
+        return response(code)
+    }}
 }}
 ''')
             with log.open('wb') as stream:
@@ -377,6 +390,13 @@ route GET "/status-i32" {{
                     r = conn.getresponse()
                     r.read()
                     assert r.status == expected, (raw_status, r.status, expected)
+
+                # 7e. Wide Int (i128) dynamic response status compiles and validates [100, 599]
+                for flag, expected in [('1', 502), ('0', 201)]:
+                    conn.request('GET', f'/status-i128?big={flag}')
+                    r = conn.getresponse()
+                    r.read()
+                    assert r.status == expected, (flag, r.status, expected)
             finally:
                 conn.close()
 

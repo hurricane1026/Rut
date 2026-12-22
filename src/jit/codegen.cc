@@ -5742,17 +5742,25 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 status = c.get_value(inst.operands[0]);
                 LLVMTypeRef st_ty = LLVMTypeOf(status);
                 if (!c.ws_body_mode) {
-                    if (st_ty != c.i64_ty)
-                        status = LLVMBuildZExt(c.builder, status, c.i64_ty, "code.ext");
+                    const auto width = range_int{LLVMGetIntTypeWidth(st_ty)}.value();
+                    LLVMValueRef cmp_val = status;
+                    LLVMTypeRef cmp_ty = st_ty;
+                    if (width < 64) {
+                        cmp_ty = c.i64_ty;
+                        cmp_val = LLVMBuildZExt(c.builder, status, c.i64_ty, "code.ext");
+                    }
                     LLVMValueRef lo_ok = LLVMBuildICmp(
-                        c.builder, LLVMIntSGE, status, LLVMConstInt(c.i64_ty, 100, 0), "st.lo");
+                        c.builder, LLVMIntSGE, cmp_val, LLVMConstInt(cmp_ty, 100, 0), "st.lo");
                     LLVMValueRef hi_ok = LLVMBuildICmp(
-                        c.builder, LLVMIntSLE, status, LLVMConstInt(c.i64_ty, 599, 0), "st.hi");
+                        c.builder, LLVMIntSLE, cmp_val, LLVMConstInt(cmp_ty, 599, 0), "st.hi");
                     LLVMValueRef valid = LLVMBuildAnd(c.builder, lo_ok, hi_ok, "st.valid");
-                    LLVMValueRef trunc = LLVMBuildTrunc(c.builder, status, c.i32_ty, "code.trunc");
+                    LLVMValueRef narrowed =
+                        range_int{LLVMGetIntTypeWidth(cmp_ty)}.value() > 32
+                            ? LLVMBuildTrunc(c.builder, cmp_val, c.i32_ty, "code.trunc")
+                            : cmp_val;
                     status = LLVMBuildSelect(
-                        c.builder, valid, trunc, LLVMConstInt(c.i32_ty, 502, 0), "code.safe");
-                } else if (st_ty == c.i64_ty) {
+                        c.builder, valid, narrowed, LLVMConstInt(c.i32_ty, 502, 0), "code.safe");
+                } else if (range_int{LLVMGetIntTypeWidth(st_ty)}.value() > 32) {
                     status = LLVMBuildTrunc(c.builder, status, c.i32_ty, "code.trunc");
                 } else if (st_ty != c.i32_ty) {
                     status = LLVMBuildZExt(c.builder, status, c.i32_ty, "code.ext");

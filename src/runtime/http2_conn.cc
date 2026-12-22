@@ -112,6 +112,7 @@ void Http2Conn::init() {
     async_request_forwardable = false;
     async_request_has_content_length = false;
     async_request_content_length = 0;
+    async_request_body_limit = 0;
     async_timer_ms = 0;
     async_fn = nullptr;
     async_state = 0;

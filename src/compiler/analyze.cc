@@ -18063,6 +18063,14 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 FrontendError::UnsupportedSyntax,
                 expr.span,
                 lit_str("forward(upstream, buffered: true) does not support HTTP/2 upstreams"));
+        if (found->extra_count != 0 || found->weight_count > 1 || found->failover_mask != 0 ||
+            found->minimum_healthy_weight_percent != 0 ||
+            (found->weight_count != 0 && found->backend_weights[0] == 0))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str(
+                    "forward(upstream, buffered: true) requires a single enabled IPv4 backend"));
         if (found->dns_host.len.value() != 0)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
