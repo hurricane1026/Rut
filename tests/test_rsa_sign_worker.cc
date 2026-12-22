@@ -654,3 +654,280 @@ TEST(jwt_sign_gateway, polls_within_short_and_remaining_deadlines) {
     CHECK_EQ(gateway.last_retry_ms(), 0);
     gateway.stop();
 }
+
+namespace {
+[[nodiscard]] bool read_bio_all(BIO* bio, char* out, i64 cap, i64* len) {
+    if (!bio || !out || !len || cap <= 0) return false;
+    BUF_MEM* mem = nullptr;
+    BIO_get_mem_ptr(bio, &mem);
+    if (!mem || !mem->data) return false;
+    range_int<1, 16385> size;
+    if (!size.try_set(mem->length) || size.value() > cap) return false;
+    __builtin_memcpy(out, mem->data, size.to_u64());
+    *len = size.value();
+    return true;
+}
+
+[[nodiscard]] RsaCryptoStatus run_rsa_crypto(RsaCryptoWorker& worker,
+                                             PasswordGateway::ConnectionId conn_id,
+                                             u64 gen,
+                                             RsaCryptoOp op,
+                                             Str pem,
+                                             Str input,
+                                             u8* output,
+                                             i64 output_cap,
+                                             i64* output_len) {
+    i64 retry_ms = 0;
+    auto status = worker.call(
+        true, conn_id, gen, op, pem, input, 1000, output, output_cap, output_len, &retry_ms);
+    if (status == RsaCryptoStatus::Pending && retry_ms != 1) return RsaCryptoStatus::Invalid;
+    using Polls = range_int<0, 5000>;
+    Polls poll;
+    for (;;) {
+        if (status != RsaCryptoStatus::Pending) return status;
+        const timespec pause{0, 1000000};
+        nanosleep(&pause, nullptr);
+        status = worker.call(false,
+                             conn_id,
+                             gen,
+                             op,
+                             {},
+                             {},
+                             1001 + poll.value(),
+                             output,
+                             output_cap,
+                             output_len,
+                             &retry_ms);
+        if (!poll.try_set((poll + range_constant<1>()).value())) break;
+    }
+    return status;
+}
+}  // namespace
+
+TEST(rsa_crypto_worker, roundtrip_limits_cancel_and_encrypted_pem_rejection) {
+    Fixture fixture;
+    REQUIRE(fixture.ready);
+    FILE* key_file = fopen(fixture.path, "r");
+    EVP_PKEY* priv_key =
+        key_file ? PEM_read_PrivateKey(key_file, nullptr, nullptr, nullptr) : nullptr;
+    if (key_file) fclose(key_file);
+    REQUIRE(priv_key != nullptr);
+
+    FILE* cert_file = fopen(RUT_TESTDATA_DIR "/localhost_cert.pem", "r");
+    X509* cert = cert_file ? PEM_read_X509(cert_file, nullptr, nullptr, nullptr) : nullptr;
+    if (cert_file) fclose(cert_file);
+    EVP_PKEY* pub_key = cert ? X509_get_pubkey(cert) : nullptr;
+    X509_free(cert);
+    REQUIRE(pub_key != nullptr);
+
+    char priv_pem[16384]{};
+    i64 priv_pem_len = 0;
+    char pub_pem[16384]{};
+    i64 pub_pem_len = 0;
+    char enc_priv_pem[16384]{};
+    i64 enc_priv_pem_len = 0;
+    BIO* priv_bio = BIO_new(BIO_s_mem());
+    BIO* pub_bio = BIO_new(BIO_s_mem());
+    BIO* enc_bio = BIO_new(BIO_s_mem());
+    REQUIRE(priv_bio && pub_bio && enc_bio);
+    REQUIRE(PEM_write_bio_PrivateKey(priv_bio, priv_key, nullptr, nullptr, 0, nullptr, nullptr) ==
+            1);
+    REQUIRE(PEM_write_bio_PUBKEY(pub_bio, pub_key) == 1);
+    REQUIRE(PEM_write_bio_PrivateKey(
+                enc_bio,
+                priv_key,
+                EVP_aes_256_cbc(),
+                const_cast<unsigned char*>(reinterpret_cast<const unsigned char*>("secret-pass")),
+                11,
+                nullptr,
+                nullptr) == 1);
+    REQUIRE(read_bio_all(priv_bio, priv_pem, sizeof(priv_pem), &priv_pem_len));
+    REQUIRE(read_bio_all(pub_bio, pub_pem, sizeof(pub_pem), &pub_pem_len));
+    REQUIRE(read_bio_all(enc_bio, enc_priv_pem, sizeof(enc_priv_pem), &enc_priv_pem_len));
+    BIO_free(priv_bio);
+    BIO_free(pub_bio);
+    BIO_free(enc_bio);
+    EVP_PKEY_free(priv_key);
+    EVP_PKEY_free(pub_key);
+
+    // Generate a weak 1024-bit RSA key via OpenSSL C API (no system CLI).
+    BIGNUM* exp = BN_new();
+    RSA* rsa_weak = RSA_new();
+    REQUIRE(exp && rsa_weak && BN_set_word(exp, RSA_F4) == 1 &&
+            RSA_generate_key_ex(rsa_weak, 1024, exp, nullptr) == 1);
+    EVP_PKEY* weak_key = EVP_PKEY_new();
+    REQUIRE(weak_key && EVP_PKEY_assign_RSA(weak_key, rsa_weak) == 1);
+    BN_free(exp);
+    char weak_pub_pem[16384]{};
+    i64 weak_pub_len = 0;
+    BIO* weak_bio = BIO_new(BIO_s_mem());
+    REQUIRE(weak_bio && PEM_write_bio_PUBKEY(weak_bio, weak_key) == 1);
+    REQUIRE(read_bio_all(weak_bio, weak_pub_pem, sizeof(weak_pub_pem), &weak_pub_len));
+    BIO_free(weak_bio);
+    EVP_PKEY_free(weak_key);
+
+    PasswordGateway gateway;
+    REQUIRE(gateway.start());
+    auto& worker = gateway.rsa_crypto;
+
+    static u8 buf_a[RsaCryptoWorker::kMaxOutputBytes]{};
+    static u8 buf_b[RsaCryptoWorker::kMaxOutputBytes]{};
+    i64 out_a = 0;
+    i64 out_b = 0;
+
+    // 1. RSA-OAEP-256 non-empty and empty round-trip.
+    const Str pt_samples[2] = {lit_str("worker-oaep-cek-0123456789abcdef"), lit_str("")};
+    range_int<0, 2> pi;
+    for (;;) {
+        const Str sample = pi.at(pt_samples);
+        REQUIRE(run_rsa_crypto(worker,
+                               1,
+                               1 + pi.value(),
+                               RsaCryptoOp::OaepEncrypt,
+                               {pub_pem, pub_pem_len},
+                               sample,
+                               buf_a,
+                               RsaCryptoWorker::kMaxOaepOutputBytes,
+                               &out_a) == RsaCryptoStatus::Succeeded);
+        CHECK_EQ(out_a, 256);
+        REQUIRE(run_rsa_crypto(worker,
+                               1,
+                               10 + pi.value(),
+                               RsaCryptoOp::OaepDecrypt,
+                               {priv_pem, priv_pem_len},
+                               {reinterpret_cast<const char*>(buf_a), out_a},
+                               buf_b,
+                               RsaCryptoWorker::kMaxOaepOutputBytes,
+                               &out_b) == RsaCryptoStatus::Succeeded);
+        CHECK_EQ(out_b, sample.len.value());
+        if (sample.len.value() > 0) {
+            range_int<1, 1024> cmp_len;
+            REQUIRE(cmp_len.try_set(sample.len.value()));
+            CHECK_EQ(__builtin_memcmp(buf_b, sample.ptr, cmp_len.to_u64()), 0);
+        }
+        if (!pi.try_set((pi + range_constant<1>()).value())) break;
+    }
+
+    // 2. Encrypted private key PEM fails closed without prompting stdin.
+    REQUIRE(run_rsa_crypto(worker,
+                           1,
+                           20,
+                           RsaCryptoOp::OaepDecrypt,
+                           {enc_priv_pem, enc_priv_pem_len},
+                           {reinterpret_cast<const char*>(buf_a), out_a},
+                           buf_b,
+                           RsaCryptoWorker::kMaxOaepOutputBytes,
+                           &out_b) == RsaCryptoStatus::Failed);
+    CHECK_EQ(out_b, 0);
+
+    // 3. Weak 1024-bit RSA key rejected for OAEP and JWE.
+    REQUIRE(run_rsa_crypto(worker,
+                           1,
+                           21,
+                           RsaCryptoOp::OaepEncrypt,
+                           {weak_pub_pem, weak_pub_len},
+                           lit_str("weak"),
+                           buf_a,
+                           RsaCryptoWorker::kMaxOaepOutputBytes,
+                           &out_a) == RsaCryptoStatus::Failed);
+    REQUIRE(run_rsa_crypto(worker,
+                           1,
+                           22,
+                           RsaCryptoOp::JweEncrypt,
+                           {weak_pub_pem, weak_pub_len},
+                           lit_str("weak"),
+                           buf_a,
+                           RsaCryptoWorker::kMaxOutputBytes,
+                           &out_a) == RsaCryptoStatus::Failed);
+
+    // 4. JWE A256GCM round-trip (non-empty + empty).
+    range_int<0, 2> ji;
+    for (;;) {
+        const Str sample = ji.at(pt_samples);
+        REQUIRE(run_rsa_crypto(worker,
+                               2,
+                               1 + ji.value(),
+                               RsaCryptoOp::JweEncrypt,
+                               {pub_pem, pub_pem_len},
+                               sample,
+                               buf_a,
+                               RsaCryptoWorker::kMaxOutputBytes,
+                               &out_a) == RsaCryptoStatus::Succeeded);
+        REQUIRE(out_a > 0);
+        REQUIRE(run_rsa_crypto(worker,
+                               2,
+                               10 + ji.value(),
+                               RsaCryptoOp::JweDecrypt,
+                               {priv_pem, priv_pem_len},
+                               {reinterpret_cast<const char*>(buf_a), out_a},
+                               buf_b,
+                               RsaCryptoWorker::kMaxJwePlaintextBytes,
+                               &out_b) == RsaCryptoStatus::Succeeded);
+        CHECK_EQ(out_b, sample.len.value());
+        if (sample.len.value() > 0) {
+            range_int<1, 1024> cmp_len;
+            REQUIRE(cmp_len.try_set(sample.len.value()));
+            CHECK_EQ(__builtin_memcmp(buf_b, sample.ptr, cmp_len.to_u64()), 0);
+        }
+        if (!ji.try_set((ji + range_constant<1>()).value())) break;
+    }
+
+    // 5. Bounded capacity exhaustion and cancel by (connection_id, generation) + connection_id.
+    range_int<0, RsaCryptoWorker::kCapacity> si;
+    i64 retry_ms = 0;
+    for (;;) {
+        const auto st = worker.call(true,
+                                    10 + si.to<PasswordGateway::ConnectionId>(),
+                                    100 + si.value(),
+                                    RsaCryptoOp::JweEncrypt,
+                                    {pub_pem, pub_pem_len},
+                                    lit_str("fill"),
+                                    2000,
+                                    buf_a,
+                                    RsaCryptoWorker::kMaxOutputBytes,
+                                    &out_a,
+                                    &retry_ms);
+        REQUIRE(st == RsaCryptoStatus::Pending);
+        if (!si.try_set((si + range_constant<1>()).value())) break;
+    }
+    CHECK(worker.call(true,
+                      99,
+                      999,
+                      RsaCryptoOp::JweEncrypt,
+                      {pub_pem, pub_pem_len},
+                      lit_str("overflow"),
+                      2000,
+                      buf_a,
+                      RsaCryptoWorker::kMaxOutputBytes,
+                      &out_a,
+                      &retry_ms) == RsaCryptoStatus::Failed);
+    gateway.cancel_request(10, 100);
+    range_int<1, RsaCryptoWorker::kCapacity> ci;
+    for (;;) {
+        gateway.cancel(10 + ci.to<PasswordGateway::ConnectionId>());
+        if (!ci.try_set((ci + range_constant<1>()).value())) break;
+    }
+    // Wait briefly for canceled running slots to drain, then confirm reuse.
+    RsaCryptoStatus recovered = RsaCryptoStatus::Failed;
+    range_int<0, 5000> ri;
+    for (;;) {
+        recovered = worker.call(true,
+                                50,
+                                500,
+                                RsaCryptoOp::OaepEncrypt,
+                                {pub_pem, pub_pem_len},
+                                lit_str("ok"),
+                                3000,
+                                buf_a,
+                                RsaCryptoWorker::kMaxOaepOutputBytes,
+                                &out_a,
+                                &retry_ms);
+        if (recovered == RsaCryptoStatus::Pending) break;
+        const timespec pause{0, 1000000};
+        nanosleep(&pause, nullptr);
+        if (!ri.try_set((ri + range_constant<1>()).value())) break;
+    }
+    REQUIRE(recovered == RsaCryptoStatus::Pending);
+    gateway.cancel_request(50, 500);
+    gateway.stop();
+}

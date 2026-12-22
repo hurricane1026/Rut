@@ -4584,6 +4584,15 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (kJsonOp == json::Op::RsaOaepEncrypt || kJsonOp == json::Op::RsaOaepDecrypt ||
                 kJsonOp == json::Op::JweEncrypt || kJsonOp == json::Op::JweDecrypt) {
+                if (!c.advance_call_state()) break;
+                auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
+                auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "rsa.poll");
+                auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "rsa.pending");
+                auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "rsa.ready");
+                const auto state = c.call_state.to_u64();
+                LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
+                LLVMBuildBr(c.builder, poll);
+                LLVMPositionBuilderAtEnd(c.builder, poll);
                 auto pem = c.get_value(inst.operand(0));
                 auto data = c.get_value(inst.operand(1));
                 auto has = LLVMBuildAlloca(c.builder, c.i8_ty, "rsa.has");
@@ -4597,8 +4606,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                         c.i64_ty,
                                         c.ptr_ty,
                                         c.ptr_ty,
+                                        c.ptr_ty,
                                         c.ptr_ty};
-                auto type = LLVMFunctionType(c.void_ty, params, 9, 0);
+                auto type = LLVMFunctionType(c.i64_ty, params, 10, 0);
                 const char* helper_name =
                     kJsonOp == json::Op::RsaOaepEncrypt
                         ? "rut_helper_rsa_oaep_encrypt"
@@ -4614,10 +4624,34 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                        LLVMBuildExtractValue(c.builder, pem, 1, "rsa.pem.len"),
                                        LLVMBuildExtractValue(c.builder, data, 0, "rsa.data.ptr"),
                                        LLVMBuildExtractValue(c.builder, data, 1, "rsa.data.len"),
+                                       c.call_frame,
                                        has,
                                        out,
                                        length};
-                LLVMBuildCall2(c.builder, type, helper, args, 9, "");
+                auto reply = LLVMBuildCall2(c.builder, type, helper, args, 10, "rsa.reply");
+                auto status = LLVMBuildTrunc(c.builder, reply, c.i32_ty, "rsa.status");
+                auto waiting = LLVMBuildICmp(c.builder,
+                                             LLVMIntEQ,
+                                             status,
+                                             LLVMConstInt(c.i32_ty, 0x80000000u, 0),
+                                             "rsa.waiting");
+                LLVMBuildCondBr(c.builder, waiting, pending, ready);
+                LLVMPositionBuilderAtEnd(c.builder, pending);
+                auto pc =
+                    LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "rsa.pc");
+                const u64 state_u64 = state;
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
+                auto ms =
+                    LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "rsa.retry");
+                auto packed =
+                    LLVMBuildOr(c.builder,
+                                LLVMBuildShl(c.builder, ms, LLVMConstInt(c.i64_ty, 8, 0), "rsa.ms"),
+                                c.make_result_yield(0, std::to_underlying(YieldKind::Timer), 0),
+                                "rsa.yield");
+                c.emit_parse_unprime();
+                c.emit_time_unlatch();
+                LLVMBuildRet(c.builder, packed);
+                LLVMPositionBuilderAtEnd(c.builder, ready);
                 auto result = LLVMGetUndef(c.opt_str_ty);
                 result =
                     LLVMBuildInsertValue(c.builder,
@@ -7080,14 +7114,17 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                             result->inner->inner != nullptr || result->struct_def != nullptr ||
                             result->inner->struct_def != nullptr)
                             return {nullptr, nullptr, false};
-                        for (u32 oi = 0; oi < 2; ++oi) {
-                            const rir::ValueId kId = inst.operand(oi);
+                        range_int<0, 2> oi;
+                        for (;;) {
+                            const rir::ValueId kId =
+                                inst.operand(oi.to<decltype(inst.operand_count)>());
                             if (kId == rir::kNoValue || kId.id >= fn.value_count)
                                 return {nullptr, nullptr, false};
                             const rir::Type* type = fn.values[kId.id].type;
                             if (type == nullptr || type->kind != rir::TypeKind::Str ||
                                 type->inner != nullptr || type->struct_def != nullptr)
                                 return {nullptr, nullptr, false};
+                            if (!oi.try_set((oi + range_constant<1>()).value())) break;
                         }
                     }
                     if (kJsonOp == json::Op::AesGcmEncrypt || kJsonOp == json::Op::AesGcmDecrypt) {

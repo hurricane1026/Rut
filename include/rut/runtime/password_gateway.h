@@ -8,6 +8,7 @@
 #include "rut/runtime/jwt_sign_gateway.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/password_request.h"
+#include "rut/runtime/rsa_crypto_worker.h"
 
 namespace rut {
 struct ConnectionBase;
@@ -49,6 +50,7 @@ public:
     HttpCallWorker http_calls;
     HttpFireWorker http_fire;
     NetClientWorker net_clients;
+    RsaCryptoWorker rsa_crypto;
     u64 next_race_epoch = 1;
     void stop();
     [[nodiscard]] PasswordGatewayReply verify(u32 connection,
@@ -185,6 +187,15 @@ HttpCallReply http_call_for_request(void* connection,
                                          const HttpsEndpoint& endpoint,
                                          Str request,
                                          HttpFireWorker::TimeoutMs timeout_ms);
+[[nodiscard]] RsaCryptoStatus rsa_crypto_for_request(ConnectionBase* connection,
+                                                     bool first_call,
+                                                     RsaCryptoOp op,
+                                                     Str pem,
+                                                     Str input,
+                                                     u8* output,
+                                                     i64 output_cap,
+                                                     i64* output_len,
+                                                     i64* retry_ms);
 
 NetReply net_call_for_request(void* connection,
                               NetOp operation,

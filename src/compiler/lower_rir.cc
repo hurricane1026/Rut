@@ -5748,7 +5748,11 @@ template <typename Predicate>
                ((node.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
                  node.int_value == range_int{u8(json::Op::ForwardBuffered)}.value() ||
                  node.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
-                 node.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
+                 node.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value() ||
+                 node.int_value == range_int{u8(json::Op::RsaOaepEncrypt)}.value() ||
+                 node.int_value == range_int{u8(json::Op::RsaOaepDecrypt)}.value() ||
+                 node.int_value == range_int{u8(json::Op::JweEncrypt)}.value() ||
+                 node.int_value == range_int{u8(json::Op::JweDecrypt)}.value()) ||
                 (node.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
                  node.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
                 node.int_value == range_int{u8(json::Op::NetRelease)}.value());

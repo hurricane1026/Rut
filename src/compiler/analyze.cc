@@ -9355,7 +9355,11 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
         ((value.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
           value.int_value == range_int{u8(json::Op::ForwardBuffered)}.value() ||
           value.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
-          value.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
+          value.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value() ||
+          value.int_value == range_int{u8(json::Op::RsaOaepEncrypt)}.value() ||
+          value.int_value == range_int{u8(json::Op::RsaOaepDecrypt)}.value() ||
+          value.int_value == range_int{u8(json::Op::JweEncrypt)}.value() ||
+          value.int_value == range_int{u8(json::Op::JweDecrypt)}.value()) ||
          (value.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
           value.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
          value.int_value == range_int{u8(json::Op::NetRelease)}.value()))
@@ -17913,8 +17917,38 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         constexpr auto detail = lit_str(
             "rsaOaepEncrypt/rsaOaepDecrypt/jweEncrypt/jweDecrypt expects (pem, data) as unwrapped "
             "Bytes|str");
-        if (!route || pipe_lhs || first_arg_override || expr.args.len != 2)
+        if (!route || route->is_timer || pipe_lhs || first_arg_override || expr.args.len != 2)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr values[2]{};
+        HirGuardCount guard_begin[2]{};
+        HirGuardCount guard_end[2]{};
+        range_int<0, 2> i;
+        for (;;) {
+            if (!expr.args[i.index()])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            i.at(guard_begin) = checked_guard_count(route->guards.len);
+            auto v = analyze_expr(
+                *expr.args[i.index()], route, mod, locals, checked_local_count, binding);
+            if (!v) return core::make_unexpected(v.error());
+            i.at(guard_end) = checked_guard_count(route->guards.len);
+            if ((v->type != HirTypeKind::Bytes && v->type != HirTypeKind::Str) || v->may_nil ||
+                v->may_error)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, expr.args[i.index()]->span, detail);
+            i.at(values) = v.value();
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        range_int<0, 2> wrap_i;
+        for (;;) {
+            if (wrap_i.at(guard_end) != wrap_i.at(guard_begin).value()) {
+                auto wrapped = embed_operand_guards(
+                    wrap_i.at(values), *route, mod, wrap_i.at(guard_begin), wrap_i.at(guard_end));
+                if (!wrapped) return core::make_unexpected(wrapped.error());
+                wrap_i.at(values) = wrapped.value();
+            }
+            if (!wrap_i.try_set((wrap_i + range_constant<1>()).value())) break;
+        }
+        rollback_guard_prefix(*route, range_constant<0>().at(guard_begin));
         HirExpr out{};
         out.kind = HirExprKind::JsonOp;
         out.type = expr.name.eq(lit_str("jweEncrypt")) ? HirTypeKind::Str : HirTypeKind::Bytes;
@@ -17924,18 +17958,13 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                            : expr.name.eq(lit_str("jweEncrypt"))     ? json::Op::JweEncrypt
                                                                      : json::Op::JweDecrypt);
         out.span = expr.span;
-        for (u32 i = 0; i < 2; ++i) {
-            if (!expr.args[i])
-                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-            auto v = analyze_expr(*expr.args[i], route, mod, locals, checked_local_count, binding);
-            if (!v) return core::make_unexpected(v.error());
-            if ((v->type != HirTypeKind::Bytes && v->type != HirTypeKind::Str) || v->may_nil ||
-                v->may_error)
-                return frontend_error(FrontendError::UnsupportedSyntax, expr.args[i]->span, detail);
-            if (!route->exprs.push(v.value()))
+        range_int<0, 2> push_i;
+        for (;;) {
+            if (!route->exprs.push(push_i.at(values)))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             if (!out.args.push(&route->exprs.back()))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
+            if (!push_i.try_set((push_i + range_constant<1>()).value())) break;
         }
         return out;
     }

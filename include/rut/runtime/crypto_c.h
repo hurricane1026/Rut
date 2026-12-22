@@ -252,7 +252,29 @@ rut_crypto_rsa_oaep_decrypt_v1(const uint8_t* priv_pem,
 
 /* Bounded JWE Compact Serialization (RFC 7516, alg=RSA-OAEP-256, enc=A256GCM).
  * Plaintext bounded to 32768 bytes; compact token bounded to 49152 bytes.
+ * Scratch-taking variants require caller-owned scratch of at least 32784 bytes
+ * (32768 ciphertext + 16 tag) and avoid large stack allocations on worker threads.
  * Returns 1 on success, 0 on any validation, alg-confusion, or tag failure. */
+RUT_CRYPTO_NODISCARD rut_crypto_flag_v1
+rut_crypto_jwe_encrypt_with_scratch_v1(const uint8_t* pub_pem,
+                                       rut_crypto_size_v1 pub_pem_len,
+                                       const uint8_t* plaintext,
+                                       rut_crypto_size_v1 plaintext_len,
+                                       uint8_t* scratch,
+                                       rut_crypto_size_v1 scratch_cap,
+                                       uint8_t* output,
+                                       rut_crypto_size_v1 output_cap,
+                                       rut_crypto_size_v1* output_len);
+RUT_CRYPTO_NODISCARD rut_crypto_flag_v1
+rut_crypto_jwe_decrypt_with_scratch_v1(const uint8_t* priv_pem,
+                                       rut_crypto_size_v1 priv_pem_len,
+                                       const uint8_t* token,
+                                       rut_crypto_size_v1 token_len,
+                                       uint8_t* scratch,
+                                       rut_crypto_size_v1 scratch_cap,
+                                       uint8_t* output,
+                                       rut_crypto_size_v1 output_cap,
+                                       rut_crypto_size_v1* output_len);
 RUT_CRYPTO_NODISCARD rut_crypto_flag_v1 rut_crypto_jwe_encrypt_v1(const uint8_t* pub_pem,
                                                                   rut_crypto_size_v1 pub_pem_len,
                                                                   const uint8_t* plaintext,

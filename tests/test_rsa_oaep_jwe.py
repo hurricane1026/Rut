@@ -228,8 +228,8 @@ route POST "/jwe/dec" {
                 assert post('/oaep/enc', PUB_1024, b'weak')[0] == 422
                 assert post('/oaep/enc', PUB_2048, b'x' * 200)[0] == 422  # exceeds 2048-bit OAEP-SHA256 max (190B)
 
-                # 3. JWE Compact Serialization round-trip (non-empty + empty)
-                for pt in (b'{"sub":"alice","scope":"admin"}', b''):
+                # 3. JWE Compact Serialization round-trip (non-empty + empty + >8 KiB payload)
+                for pt in (b'{"sub":"alice","scope":"admin"}', b'', b'L' * 9000):
                     st, tok = post('/jwe/enc', PUB_2048, pt)
                     assert st == 200, (st, tok)
                     parts = tok.decode('ascii').split('.')
@@ -246,12 +246,13 @@ route POST "/jwe/dec" {
 
                 # 4a. Wrong private key
                 assert post('/jwe/dec', PRIV_OTHER, tok)[0] == 403
-                # 4b. Algorithm confusion header (alg=dir / alg=RSA1_5 / crit)
+                # 4b. Algorithm confusion header (alg=dir / alg=RSA1_5 / crit / trailing comma)
                 for bad_hdr in (
                     b'{"alg":"dir","enc":"A256GCM"}',
                     b'{"alg":"RSA1_5","enc":"A256GCM"}',
                     b'{"alg":"RSA-OAEP-256","enc":"A128GCM"}',
                     b'{"alg":"RSA-OAEP-256","enc":"A256GCM","crit":"exp"}',
+                    b'{"alg":"RSA-OAEP-256","enc":"A256GCM",}',
                     b'{"alg":"RSA-OAEP-256","enc":"A256GCM","kid":"1"}',  # AAD mismatch!
                 ):
                     forged = '.'.join([b64u(bad_hdr)] + parts[1:]).encode('ascii')

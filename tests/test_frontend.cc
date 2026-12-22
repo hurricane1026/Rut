@@ -58686,6 +58686,178 @@ route POST "/guarded-open" {
                           json::Op::AesGcmDecrypt);
 }
 
+TEST(frontend, rsa_oaep_jwe_conditional_branch_avoids_eager_materialization) {
+    const auto assert_branch_guards_rsa = [&](const char* src, json::Op expected_op) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using OpCount = range_int<0, 1024>;
+        const auto block_count = range_int{fn.block_count};
+        OpCount op_count;
+        i64 op_block = -1;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto& block = fn.blocks[block_idx.index()];
+            const auto inst_count = range_int{block.inst_count};
+            for (Count ii; ii < inst_count.value();) {
+                Index inst_idx;
+                REQUIRE(inst_idx.try_set(ii.value()));
+                const auto& inst = block.insts[inst_idx.index()];
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == decltype(inst.imm.i32_val)(expected_op)) {
+                    REQUIRE(op_count.try_set((op_count + range_constant<1>()).value()));
+                    op_block = block_idx.value();
+                }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        REQUIRE_EQ(op_count.value(), 1);
+        CHECK_NE(op_block, 0);
+        bool guarded_by_br = false;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto* term = fn.blocks[block_idx.index()].terminator();
+            if (term && term->op == rir::Opcode::Br) {
+                const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+                const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+                if (then_bb != else_bb && (then_bb == op_block || else_bb == op_block))
+                    guarded_by_br = true;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        CHECK(guarded_by_br);
+        rir.destroy();
+    };
+
+    assert_branch_guards_rsa(R"rut(
+func maybeOaepEnc(_ enabled: bool, _ pem: str, _ data: str) -> Bytes {
+    if enabled { rsaOaepEncrypt(pem, data) } else { nil }
+}
+route POST "/helper-cond-oaep-enc" {
+    let enabled = req.header("X-Run").or("") == "1"
+    let sealed = maybeOaepEnc(enabled, req.header("X-Pem").or(""), req.body)
+    guard let out = sealed else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                             json::Op::RsaOaepEncrypt);
+
+    assert_branch_guards_rsa(R"rut(
+func maybeOaepDec(_ skip: bool, _ pem: str, _ data: str) -> Bytes {
+    if skip { nil } else { rsaOaepDecrypt(pem, data) }
+}
+route POST "/helper-cond-oaep-dec" {
+    let skip = req.header("X-Skip").or("") == "1"
+    let opened = maybeOaepDec(skip, req.header("X-Pem").or(""), req.body)
+    guard let out = opened else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                             json::Op::RsaOaepDecrypt);
+
+    assert_branch_guards_rsa(R"rut(
+func maybeJweEnc(_ enabled: bool, _ pem: str, _ data: str) -> str {
+    if enabled { jweEncrypt(pem, data) } else { nil }
+}
+route POST "/helper-cond-jwe-enc" {
+    let enabled = req.header("X-Run").or("") == "1"
+    let sealed = maybeJweEnc(enabled, req.header("X-Pem").or(""), req.body)
+    guard let out = sealed else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                             json::Op::JweEncrypt);
+
+    assert_branch_guards_rsa(R"rut(
+func maybeJweDec(_ skip: bool, _ pem: str, _ data: str) -> Bytes {
+    if skip { nil } else { jweDecrypt(pem, data) }
+}
+route POST "/helper-cond-jwe-dec" {
+    let skip = req.header("X-Skip").or("") == "1"
+    let opened = maybeJweDec(skip, req.header("X-Pem").or(""), req.body)
+    guard let out = opened else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                             json::Op::JweDecrypt);
+}
+
+TEST(frontend, rsa_oaep_jwe_preserves_operand_respond_guard_order) {
+    const auto assert_operand_guards = [&](const char* src, json::Op expected_op) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir.value().routes.len, 1u);
+        const auto& route = hir.value().routes[0];
+        CHECK_EQ(route.guards.len, 1u);
+        REQUIRE_GE(route.locals.len, 1u);
+        const auto& op = route.locals[0].init;
+        REQUIRE(op.kind == HirExprKind::JsonOp);
+        REQUIRE_EQ(op.int_value, range_int{u8(expected_op)}.value());
+        REQUIRE_EQ(op.args.len, 2u);
+        const i64 expected_statuses[2] = {411, 412};
+        range_int<0, 2> oi;
+        for (;;) {
+            REQUIRE(op.args[oi.index()] != nullptr);
+            REQUIRE(op.args[oi.index()]->kind == HirExprKind::RespondGuardThen);
+            CHECK_EQ(op.args[oi.index()]->respond_status_code, oi.at(expected_statuses));
+            if (!oi.try_set((oi + range_constant<1>()).value())) break;
+        }
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    };
+
+    const char* kCases[] = {"rsaOaepEncrypt", "rsaOaepDecrypt", "jweEncrypt", "jweDecrypt"};
+    const json::Op kOps[] = {json::Op::RsaOaepEncrypt,
+                             json::Op::RsaOaepDecrypt,
+                             json::Op::JweEncrypt,
+                             json::Op::JweDecrypt};
+    range_int<0, 4> ci;
+    for (;;) {
+        std::string src = R"rut(
+func checkedPem(_ s: str) -> str {
+    guard s != "bad-pem" else { respond 411 }
+    s
+}
+func checkedData(_ s: str) -> str {
+    guard s != "bad-data" else { respond 412 }
+    s
+}
+route POST "/guarded-rsa" {
+    let result = )rut";
+        src += ci.at(kCases);
+        src += R"rut((checkedPem(req.header("X-Pem").or("")), checkedData(req.body))
+    guard let out = result else { return 400 }
+    return response(200, body: out)
+}
+)rut";
+        assert_operand_guards(src.c_str(), ci.at(kOps));
+        if (!ci.try_set((ci + range_constant<1>()).value())) break;
+    }
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"
