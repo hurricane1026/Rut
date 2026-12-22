@@ -150,6 +150,18 @@ private:
             const ssize_t n = ::write(fd, buf + off.index(), chunk.to_u64());
             if (n < 0) {
                 if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) != 0) {
+                        StopWaitCount next_waits;
+                        if (!next_waits.try_set((*stop_waits + range_constant<1>()).value()) ||
+                            next_waits.value() >= kMaxStopWaitSlices) {
+                            *stop_waits = range_constant<kMaxStopWaitSlices>();
+                            return false;
+                        }
+                        *stop_waits = next_waits;
+                    }
+                    continue;
+                }
                 return false;
             }
             if (n == 0) return false;

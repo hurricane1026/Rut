@@ -9535,6 +9535,39 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     return false;
 }
 
+[[nodiscard]] static bool hir_has_observability_op(const HirExpr& value, i64 depth = 0) {
+    range_int<0, 129> admitted_depth;
+    if (!admitted_depth.try_set(depth)) return true;
+    const i64 next_depth = (admitted_depth + range_constant<1>()).value();
+    if (value.kind == HirExprKind::JsonOp &&
+        (value.int_value == range_int{u8(json::Op::MetricInc)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricSet)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricObserve)}.value() ||
+         value.int_value == range_int{u8(json::Op::LogEmit)}.value()))
+        return true;
+    if (value.kind == HirExprKind::BoundValue) return false;
+    if (value.lhs && hir_has_observability_op(*value.lhs, next_depth)) return true;
+    if (value.rhs && hir_has_observability_op(*value.rhs, next_depth)) return true;
+    for (range_int<0, HirExpr::kMaxArgs + 1> i{}; i.value() < range_int{value.args.len}.value();) {
+        range_int<0, HirExpr::kMaxArgs> idx;
+        if (!idx.try_set(i.value())) break;
+        if (value.args[idx.index()] &&
+            hir_has_observability_op(*value.args[idx.index()], next_depth))
+            return true;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    for (range_int<0, HirExpr::kMaxFieldInits + 1> i{};
+         i.value() < range_int{value.field_inits.len}.value();) {
+        range_int<0, HirExpr::kMaxFieldInits> idx;
+        if (!idx.try_set(i.value())) break;
+        if (value.field_inits[idx.index()].value &&
+            hir_has_observability_op(*value.field_inits[idx.index()].value, next_depth))
+            return true;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    return false;
+}
+
 [[nodiscard]] static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
                                                                 const HirRoute* route,
                                                                 Span span,
@@ -9545,15 +9578,20 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     // embedded guard and the lifted guard.
     const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
                                  hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
+    const bool lexical_observability = fn.lexical_body_index < fn.exprs.len &&
+                                       hir_has_observability_op(fn.exprs[fn.lexical_body_index]);
     const bool lexical_respond = fn.respond_guards.len == 0 &&
                                  fn.lexical_body_index < fn.exprs.len &&
                                  function_has_embedded_respond_guard(fn);
-    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked) return fn.body;
+    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_observability)
+        return fn.body;
     // The normalized value body can discard an unused binding initializer.
     // Inspect the retained lexical body when deciding whether this helper has
-    // resumable effects, so dead result values do not erase the operation.
-    const bool kLexical = force_lexical || lexical_checked || lexical_respond ||
-                          uses_lexical_values(route) || hir_has_resumable_call(fn.body) ||
+    // resumable or observability effects, so dead result values do not erase
+    // the operation.
+    const bool kLexical = force_lexical || lexical_checked || lexical_observability ||
+                          lexical_respond || uses_lexical_values(route) ||
+                          hir_has_resumable_call(fn.body) || hir_has_observability_op(fn.body) ||
                           (fn.respond_guards.len == 0 && hir_has_checked_arithmetic(fn.body)) ||
                           (fn.lexical_body_index < fn.exprs.len &&
                            (hir_has_resumable_call(fn.exprs[fn.lexical_body_index]) ||
@@ -25582,6 +25620,32 @@ static FrontendResult<void> merge_imported_functions(
     for (u32 ii = 0; ii < imports.len; ii++) {
         const auto& imported = imports[ii];
         current_import = &imported;
+        for (range_int<0, HirModule::kMaxCustomMetrics + 1> mi{};
+             mi.value() < imported.module->custom_metric_count.value();) {
+            range_int<0, HirModule::kMaxCustomMetrics> idx;
+            if (!idx.try_set(mi.value())) break;
+            const auto& decl = idx.at(imported.module->custom_metrics);
+            mod->owned_strings.emplace_back(decl.name.ptr, decl.name.len.to_u64());
+            const auto& stored = mod->owned_strings.back();
+            const Str owned_name{stored.data(), decl.name.len};
+            const auto reg_res = mod->register_custom_metric(owned_name, decl.kind);
+            if (reg_res == HirModule::CustomMetricRegisterResult::KindConflict)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    imported.span,
+                    lit_str("custom metric name used with conflicting metric kinds"));
+            if (reg_res == HirModule::CustomMetricRegisterResult::HistogramSuffixCollision)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    imported.span,
+                    lit_str("custom metric name collides with histogram _sum/_count/_bucket"));
+            if (reg_res == HirModule::CustomMetricRegisterResult::TooMany)
+                return frontend_error(
+                    FrontendError::TooManyItems,
+                    imported.span,
+                    lit_str("program exceeds process-wide limit of 32 distinct custom metrics"));
+            if (!mi.try_set((mi + range_constant<1>()).value())) break;
+        }
         for (u32 fi = 0; fi < imported.module->functions.len; fi++) {
             const auto& fn = imported.module->functions[fi];
             // Calls in imported functions are already instantiated in HIR.
