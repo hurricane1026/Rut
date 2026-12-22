@@ -310,7 +310,7 @@ extern "C" void rut_helper_req_tls_client_cert_sha256(void* conn,
 }
 
 extern "C" void rut_helper_req_tls_field(
-    void* conn, u32 field_id, u8* out_has, const char** out_ptr, i64* out_len) {
+    void* conn, i64 field_id, u8* out_has, const char** out_ptr, i64* out_len) {
     *out_has = 0;
     *out_ptr = nullptr;
     *out_len = 0;
@@ -2137,7 +2137,7 @@ void rut_helper_req_set_hash(void* conn,
 
 u32 rut_helper_req_set_load_balance(void* conn, u32 encoded) {
     if (!conn) {
-        const u32 p = encoded & 255u;
+        const auto p = bounded_remainder<256>(encoded).to<u8>();
         return (p == std::to_underlying(LoadBalancePolicy::ConsistentHash) ||
                 p == std::to_underlying(LoadBalancePolicy::ExplicitBackend))
                    ? 503

@@ -530,11 +530,15 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     }
     if (spec.policy == LoadBalancePolicy::ExplicitBackend) {
         if (spec.hash_status != 1 || spec.backend_index >= count) return count;
-        const u32 idx = spec.backend_index;
-        if (cfg->upstreams[uid].weights[idx] == 0 || (excluded_backends & (1u << idx)) != 0 ||
-            !backend_initially_ready(target, uid, idx))
+        if (strict && !upstream_capacity_available(target, uid, now)) return count;
+        detail::BackendSlot slot;
+        if (!slot.try_set(spec.backend_index)) return count;
+        const auto i = slot.to<decltype(count)>();
+        if (cfg->upstreams[uid].weights[slot.index()] == 0 ||
+            (excluded_backends & detail::backend_bit(slot)) != 0 ||
+            !backend_initially_ready(target, uid, i) || backend_ejected(uid, i, now))
             return count;
-        return idx;
+        return i;
     }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {

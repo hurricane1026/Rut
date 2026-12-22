@@ -132,6 +132,9 @@ public:
                     spec, addresses, weights, snapshot.count, address_count.at(kMask))))
                 return false;
             selected = chosen.to<decltype(selected)>();
+        } else if (spec.policy == LoadBalancePolicy::ExplicitBackend) {
+            if (spec.backend_index >= snapshot.count) return false;
+            selected = spec.backend_index;
         } else if (snapshot.count > 1) {
             auto& cursor = live_dns_cursor
                 [(range_int{spec.site} - range_constant<1>()).max(range_constant<0>()).index()];

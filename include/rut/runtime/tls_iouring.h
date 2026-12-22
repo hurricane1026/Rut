@@ -582,11 +582,11 @@ void tls_process(Self* loop, Connection& c) {
         tls_capture_server_name(c.tls_engine.ssl, c.tls_server_name, c.tls_server_name_length);
         tls_capture_verified_client_identity(c.tls_engine.ssl,
                                              c.tls_client_subject,
-                                             c.tls_client_subject_len,
+                                             &c.tls_client_subject_len,
                                              c.tls_client_issuer,
-                                             c.tls_client_issuer_len,
+                                             &c.tls_client_issuer_len,
                                              c.tls_client_san,
-                                             c.tls_client_san_len);
+                                             &c.tls_client_san_len);
         c.tls_handshake_complete = true;
         if (c.h1_tls_transport) {
             h1_tls_ready(loop, c);

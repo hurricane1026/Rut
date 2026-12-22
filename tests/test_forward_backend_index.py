@@ -58,6 +58,18 @@ route GET "/dyn" {{
 route GET "/fixed" {{
     return forward(pool, backend: 1)
 }}
+
+route GET "/dyn-int" {{
+    guard let parsed = parseInt(req.header("X-Big").or("")) else {{ return 400 }}
+    let idx: int = int(parsed)
+    return forward(pool, backend: idx)
+}}
+
+route GET "/dyn-int-huge" {{
+    guard let parsed = parseInt(req.header("X-Big").or("")) else {{ return 400 }}
+    let idx: int = int(parsed) + 18446744073709551616
+    return forward(pool, backend: idx)
+}}
 ''')
             with log.open('wb') as stream:
                 process = subprocess.Popen(
@@ -99,6 +111,22 @@ route GET "/fixed" {{
                     r = conn.getresponse()
                     r.read()
                     assert r.status == 503, (bad, r.status)
+
+                # Nonconstant 128-bit Int backend: expression selects valid indices
+                # and fails closed on negative and >= 2^64 values (not blindly truncated).
+                for idx in (0, 1, 2):
+                    conn.request('GET', '/dyn-int', headers={'X-Big': str(idx)})
+                    r = conn.getresponse()
+                    data = r.read()
+                    assert (r.status, data) == (200, f'backend-{idx}'.encode()), (idx, r.status, data)
+                conn.request('GET', '/dyn-int', headers={'X-Big': '-1'})
+                r = conn.getresponse()
+                r.read()
+                assert r.status == 503, r.status
+                conn.request('GET', '/dyn-int-huge', headers={'X-Big': '0'})
+                r = conn.getresponse()
+                r.read()
+                assert r.status == 503, r.status
             finally:
                 conn.close()
 

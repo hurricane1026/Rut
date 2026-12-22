@@ -22,11 +22,11 @@ struct EpollTlsHooks {
     void (*capture_server_name)(SSL* ssl, char out[254], u16& length) = nullptr;
     void (*capture_client_identity)(SSL* ssl,
                                     char subject[256],
-                                    u16& subject_len,
+                                    u16* subject_len,
                                     char issuer[256],
-                                    u16& issuer_len,
+                                    u16* issuer_len,
                                     char san[512],
-                                    u16& san_len) = nullptr;
+                                    u16* san_len) = nullptr;
 };
 
 }  // namespace rut

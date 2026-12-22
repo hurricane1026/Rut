@@ -1472,11 +1472,11 @@ void EpollBackend::cancel_accept() {
                                 get_tls_hooks()->capture_client_identity(
                                     ssl,
                                     conn.tls_client_subject,
-                                    conn.tls_client_subject_len,
+                                    &conn.tls_client_subject_len,
                                     conn.tls_client_issuer,
-                                    conn.tls_client_issuer_len,
+                                    &conn.tls_client_issuer_len,
                                     conn.tls_client_san,
-                                    conn.tls_client_san_len);
+                                    &conn.tls_client_san_len);
                             conn.tls_handshake_complete = true;
                             if (conn.h1_tls_transport) {
                                 emit_output_event([&](IoEvent& ev) {
