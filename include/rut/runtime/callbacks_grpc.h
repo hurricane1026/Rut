@@ -1353,7 +1353,7 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                 // Stream creation is ordered even when DATA is round-robin.
                 if (x->upstream_stream != next_header) continue;
                 if (x->request_body_limit != 0 && !x->request_end &&
-                    x->request_body_limit <= range_constant<GrpcExchange::kWindow>().value())
+                    x->request_body_limit < range_constant<GrpcExchange::kWindow>().value())
                     continue;
                 if (!h.peer_settings_seen || (h.peer_settings.has_max_concurrent_streams &&
                                               opened >= h.peer_settings.max_concurrent_streams))
@@ -2227,7 +2227,7 @@ void grpc_request_data(
     // 65,535-byte window. Stream credit stays withheld until forwarding or
     // retirement so each upload remains strictly bounded by sizeof(x.upload).
     if (!x.ws() && !x.request_headers_sent && x.request_body_limit != 0 &&
-        x.request_body_limit <= range_constant<GrpcExchange::kWindow>().value() && len &&
+        x.request_body_limit < range_constant<GrpcExchange::kWindow>().value() && len &&
         !down_h2->grpc.websocket_http1 && !down_h2->grpc.websocket_http1_downstream) {
         i64 next_credited = x.upload_conn_credited;
         if (!try_add_to(&next_credited, len) ||

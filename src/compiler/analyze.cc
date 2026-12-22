@@ -18058,6 +18058,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!found)
             return frontend_error(
                 FrontendError::UnknownUpstream, expr.args[0]->span, expr.args[0]->name);
+        if (found->http2)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("forward(upstream, buffered: true) does not support HTTP/2 upstreams"));
         if (found->dns_host.len.value() != 0)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,

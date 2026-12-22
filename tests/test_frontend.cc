@@ -55204,6 +55204,24 @@ TEST(frontend, forward_buffered_rejects_dns_upstream) {
     CHECK(!hir);
 }
 
+TEST(frontend, forward_buffered_rejects_http2_upstream) {
+    const char* src =
+        "upstream grpc {\n"
+        "    host: \"127.0.0.1\", port: 9090, protocol: .http2\n"
+        "}\n"
+        "route GET \"/\" {\n"
+        "    let upOpt = forward(grpc, buffered: true)\n"
+        "    guard let up = upOpt else { return 502 }\n"
+        "    return 200\n"
+        "}\n";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    CHECK(!hir);
+}
+
 TEST(frontend, upstream_connect_timeout_bounds_and_prebound) {
     for (const char* value : {"1s", "1000ms", "1m", "63s"}) {
         char source[160];

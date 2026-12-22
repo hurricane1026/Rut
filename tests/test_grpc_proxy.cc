@@ -6317,3 +6317,60 @@ TEST(grpc_proxy, concurrent_received_bytes_uploads_replenish_conn_credit_without
     loop.force_close_all();
     loop.shutdown();
 }
+
+TEST(grpc_proxy, received_bytes_limit_at_full_window_does_not_hold_headers) {
+    struct LocalLoop : EpollEventLoop {
+        bool submit_connect(Connection&, const void*, size_t) { return true; }
+        bool submit_send(Connection&, const u8*, i64) { return true; }
+    } loop;
+    REQUIRE(loop.init(0, -1).has_value());
+    auto cfg = rut::make_mapped<RouteConfig>();
+    REQUIRE(cfg->add_upstream("grpc", 0x7f000001, 9001).has_value());
+    cfg->upstreams[0].http2 = true;
+    REQUIRE(cfg->add_proxy("/Echo", 'P', 0));
+    cfg->routes[0].request_body_limit = GrpcExchange::kWindow;
+    cfg->routes[0].request_body_limit_received_bytes = true;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(cfg.get());
+    loop.config_ptr = &active;
+
+    Connection* down = loop.alloc_conn();
+    REQUIRE(down != nullptr);
+    REQUIRE(loop.alloc_h2(*down));
+    Http2Conn* down_h2 = loop.resolve_h2(*down);
+    REQUIRE(down_h2 != nullptr);
+    down_h2->init_client();
+    down->request_config.set_borrowed(cfg.get());
+
+    const hpack::Header hs[] = {{{":method", 7}, {"POST", 4}},
+                                {{":scheme", 7}, {"http", 4}},
+                                {{":path", 5}, {"/Echo", 5}},
+                                {{":authority", 10}, {"localhost", 9}},
+                                {{"content-type", 12}, {"application/grpc", 16}}};
+    u8 dispatch_buf[1024]{};
+    H2Dispatch<LocalLoop> dispatch{&loop, down, dispatch_buf, sizeof(dispatch_buf), 0, false};
+
+    auto* s1 = down_h2->open_stream(1);
+    REQUIRE(s1 != nullptr);
+    h2_dispatch_request(dispatch, 1, hs, 5, false);
+    auto* rpc = grpc_find(loop.pool, *down_h2, 1);
+    REQUIRE(rpc != nullptr);
+    Connection* up = loop.resolve_conn(rpc->upstream);
+    REQUIRE(up != nullptr);
+    Http2Conn* up_h2 = loop.resolve_h2(*up);
+    REQUIRE(up_h2 != nullptr);
+    up_h2->grpc.connecting = false;
+    up_h2->grpc.preface_sent = true;
+    up_h2->peer_settings_seen = true;
+    up_h2->conn_send_window = 65535;
+    if (auto* us1 = up_h2->find_stream(rpc->upstream_stream)) us1->send_window = 65535;
+
+    u8 byte = 'x';
+    s1->recv_unconsumed = 1;
+    down_h2->conn_recv_window -= 1;
+    grpc_request_data(&loop, *down, *rpc, &byte, 1, false);
+    CHECK(rpc->request_headers_sent);
+    CHECK_EQ(rpc->upload_conn_credited, 0);
+
+    loop.force_close_all();
+    loop.shutdown();
+}
