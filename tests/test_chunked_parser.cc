@@ -1,3 +1,4 @@
+#include "rut/common/http_header_validation.h"
 #include "rut/runtime/chunked_parser.h"
 #include "test.h"
 
@@ -486,4 +487,135 @@ TEST(chunked_parser, negative_input_length_fails_without_mutating_parser_or_outp
     CHECK_EQ(p.state, ChunkedParser::State::Size);
     CHECK_EQ(p.chunk_remaining, 0);
     CHECK_FALSE(p.has_digits);
+}
+
+// ============================================================================
+// Adversarial Chunked Parser Security Suite (#1503)
+// ============================================================================
+
+TEST(chunked_security, exhaustive_256_byte_matrix_extension_and_trailer) {
+    // 1. Extension bytes: HTAB, SP..0x7E, 0x80..0xFF allowed; bare LF, NUL,
+    // other C0 controls, standalone CR (followed by non-LF), and DEL rejected.
+    for (i64 b = 0; b < 256; b++) {
+        const u8 raw[] = {'1',
+                          ';',
+                          'a',
+                          static_cast<u8>(b),
+                          'b',
+                          '\r',
+                          '\n',
+                          'x',
+                          '\r',
+                          '\n',
+                          '0',
+                          '\r',
+                          '\n',
+                          '\r',
+                          '\n'};
+        ChunkedParser p;
+        p.reset();
+        u8 body[16];
+        u32 body_len = 0;
+        const ChunkStatus s = feed_all(&p, raw, sizeof(raw), body, &body_len);
+        const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        if (expect_ok) {
+            CHECK_EQ(s, ChunkStatus::Done);
+            CHECK_EQ(body_len, 1u);
+            CHECK_EQ(body[0], static_cast<u8>('x'));
+        } else {
+            CHECK_EQ(s, ChunkStatus::Error);
+        }
+    }
+
+    // 2. Trailer line first byte: must be a valid HTTP tchar (rejects bare LF,
+    // NUL, obs-fold SP/HTAB, ':', controls, DEL, high bytes).
+    for (i64 b = 0; b < 256; b++) {
+        if (b == '\r') continue;  // '\r' terminates empty trailer section.
+        const u8 raw[] = {
+            '0', '\r', '\n', static_cast<u8>(b), 'x', ':', ' ', '1', '\r', '\n', '\r', '\n'};
+        ChunkedParser p;
+        p.reset();
+        u8 body[16];
+        u32 body_len = 0;
+        const ChunkStatus s = feed_all(&p, raw, sizeof(raw), body, &body_len);
+        if (is_http_tchar(static_cast<u8>(b))) {
+            CHECK_EQ(s, ChunkStatus::Done);
+        } else {
+            CHECK_EQ(s, ChunkStatus::Error);
+        }
+    }
+
+    // 3. Trailer line body bytes: rejects bare LF, NUL, other C0 controls, and DEL.
+    for (i64 b = 0; b < 256; b++) {
+        const u8 raw[] = {'0',
+                          '\r',
+                          '\n',
+                          'X',
+                          '-',
+                          'T',
+                          ':',
+                          ' ',
+                          'a',
+                          static_cast<u8>(b),
+                          'b',
+                          '\r',
+                          '\n',
+                          '\r',
+                          '\n'};
+        ChunkedParser p;
+        p.reset();
+        u8 body[16];
+        u32 body_len = 0;
+        const ChunkStatus s = feed_all(&p, raw, sizeof(raw), body, &body_len);
+        const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        if (expect_ok) {
+            CHECK_EQ(s, ChunkStatus::Done);
+        } else {
+            CHECK_EQ(s, ChunkStatus::Error);
+        }
+    }
+}
+
+TEST(chunked_security, smuggling_and_overflow_vectors_whole_and_byte_by_byte) {
+    const char* kBadChunks[] = {
+        "5\nhello\n0\n\n",
+        "5;ext=1\nSMUGGLED\r\nhello\r\n0\r\n\r\n",
+        "0\r\n\n\r\n",
+        "0\r\nX-A: 1\nX-B: 2\r\n\r\n",
+        "0\r\n folded: 1\r\n\r\n",
+        "0\r\n: empty\r\n\r\n",
+        " 5\r\nhello\r\n0\r\n\r\n",
+        "+5\r\nhello\r\n0\r\n\r\n",
+        "-5\r\nhello\r\n0\r\n\r\n",
+        "5 \r\nhello\r\n0\r\n\r\n",
+        "8000000000000000\r\n",
+        "10000000000000000\r\n",
+        "ffffffffffffffff\r\n",
+    };
+
+    for (const char* raw : kBadChunks) {
+        const auto* bytes = reinterpret_cast<const u8*>(raw);
+        const u32 len = str_len(raw);
+
+        // Whole-buffer feed must reject.
+        ChunkedParser whole;
+        whole.reset();
+        u8 body[64];
+        u32 body_len = 0;
+        CHECK_EQ(feed_all(&whole, bytes, len, body, &body_len), ChunkStatus::Error);
+
+        // Byte-by-byte streaming feed must also reject.
+        ChunkedParser inc;
+        inc.reset();
+        ChunkStatus final_status = ChunkStatus::NeedMore;
+        for (u32 i = 0; i < len; i++) {
+            i64 consumed = 0, out_start = 0, out_len = 0;
+            ChunkStatus s = inc.feed(bytes + i, 1, &consumed, &out_start, &out_len);
+            if (s == ChunkStatus::Error || s == ChunkStatus::Done) {
+                final_status = s;
+                break;
+            }
+        }
+        CHECK_EQ(final_status, ChunkStatus::Error);
+    }
 }

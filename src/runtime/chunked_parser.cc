@@ -1,11 +1,16 @@
 #include "rut/runtime/chunked_parser.h"
 
+#include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 
 namespace rut {
 namespace {
 
 using HexDigit = range_int<0, 16>;
+
+[[nodiscard]] bool is_valid_chunk_line_byte(u8 c) {
+    return c == '\t' || (c >= 0x20 && c != 0x7f);
+}
 
 [[nodiscard]] bool hex_digit(u8 c, HexDigit* out) {
     range_int<0, 10> digit;
@@ -104,6 +109,9 @@ using HexDigit = range_int<0, 16>;
             case State::Extension: {
                 if (c == '\r') {
                     state = State::SizeLF;
+                } else if (!is_valid_chunk_line_byte(c)) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
                 }
                 if (!advance()) {
                     *consumed = pos.value();
@@ -180,7 +188,12 @@ using HexDigit = range_int<0, 16>;
                     }
                     break;
                 }
-                // Non-\r: start of a trailer header line.
+                // Trailer lines are HTTP field lines and must start with a tchar
+                // (rejects bare LF, NUL, control bytes, obs-fold, and empty names).
+                if (!is_http_tchar(c)) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 state = State::TrailerLine;
                 if (!advance()) {
                     *consumed = pos.value();
@@ -206,6 +219,9 @@ using HexDigit = range_int<0, 16>;
             case State::TrailerLine: {
                 if (c == '\r') {
                     state = State::TrailerLineLF;
+                } else if (!is_valid_chunk_line_byte(c)) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
                 }
                 if (!advance()) {
                     *consumed = pos.value();

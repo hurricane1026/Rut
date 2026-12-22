@@ -1565,6 +1565,46 @@ TEST(jit, helpers_sanity) {
     CHECK(__builtin_memcmp(out_ptr, "payload", 7) == 0);
 }
 
+TEST(jit_helper_security, req_path_fails_closed_on_malformed_requests) {
+    const char* kMalformed[] = {
+        "",
+        "GARBAGE_NO_SPACES",
+        "GET /public HTTP/1.1 /admin HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /a\nb HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /a HTTP/1.1\nHost: x\r\n\r\n",
+        "GET /incomplete HTTP/1.1\r\nHost: x\r\n",
+    };
+    for (const char* bad : kMalformed) {
+        const char* out_ptr = "sentinel";
+        u32 out_len = 999;
+        rut_helper_req_path(
+            reinterpret_cast<const u8*>(bad), static_cast<u32>(strlen(bad)), &out_ptr, &out_len);
+        CHECK_EQ(out_len, 0u);
+        CHECK(out_ptr != nullptr);
+
+        out_ptr = "sentinel";
+        out_len = 999;
+        rut_helper_req_path_only(
+            reinterpret_cast<const u8*>(bad), static_cast<u32>(strlen(bad)), &out_ptr, &out_len);
+        CHECK_EQ(out_len, 0u);
+    }
+
+    // Embedded NUL inside request target must fail closed (never extract bytes).
+    const u8 nul_req[] = {'G', 'E', 'T', ' ', '/', 'a', '\0', 'b',  ' ',  'H',
+                          'T', 'T', 'P', '/', '1', '.', '1',  '\r', '\n', 'H',
+                          'o', 's', 't', ':', ' ', 'x', '\r', '\n', '\r', '\n'};
+    const char* out_ptr = "sentinel";
+    u32 out_len = 999;
+    rut_helper_req_path(nul_req, sizeof(nul_req), &out_ptr, &out_len);
+    CHECK_EQ(out_len, 0u);
+
+    // Null input buffer must fail closed without dereferencing.
+    out_ptr = "sentinel";
+    out_len = 999;
+    rut_helper_req_path(nullptr, 10, &out_ptr, &out_len);
+    CHECK_EQ(out_len, 0u);
+}
+
 TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
     using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, i64, void*, u8, u8);
     auto connection = rut::make_mapped<ConnectionBase>();

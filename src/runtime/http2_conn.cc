@@ -2,10 +2,13 @@
 
 #include "rut/common/buffer.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
+#include "rut/common/route_host.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/parse_integer.h"
+#include "rut/runtime/route_canon.h"
 #include "rut/runtime/slice_pool.h"
 #include <utility>
 
@@ -555,25 +558,62 @@ template <size_t N>
     return HttpMethod::Unknown;
 }
 
-// Canonicalize a request path the way the HTTP/1 parser does: strip one leading
-// '/' and any trailing '/' run, exclude query (?) and fragment (#).
+// Canonicalize an origin-form request path identically to the HTTP/1 parser:
+// strip all leading '/' and trailing '/' runs, exclude query (?) and fragment
+// (#). Non-origin-form targets (such as OPTIONS "*") produce {nullptr, 0} so
+// RouteConfig::match_canonical treats H1 and H2 identically.
 [[nodiscard]] Str h2_canon_path(Str path) {
     RequestInputSlots bytes;
-    if (!path.ptr || !RequestInputSlots::try_make(path.len.value(), &bytes)) return {};
+    if (!path.ptr || path.len == 0 || path.ptr[0] != '/' ||
+        !RequestInputSlots::try_make(path.len.value(), &bytes))
+        return {};
     StrLength stop;
     for (const auto offset : bytes) {
         const char byte = path.ptr[offset.index()];
         if (byte == '?' || byte == '#') break;
         stop = offset + range_constant<1>();
     }
-    range_int<0, 2> start;
-    if (stop != 0 && path.ptr[0] == '/') start = range_constant<1>();
-    while (stop > start.value()) {
-        const auto previous = stop.max(range_constant<1>()) - range_constant<1>();
-        if (path.ptr[previous.index()] != '/') break;
-        stop = previous;
+    return finalize_path_canonical(path.ptr, stop.value());
+}
+
+[[nodiscard]] bool h2_path_bytes_ok(Str path) {
+    RequestInputSlots bytes;
+    if (!path.ptr || path.len == 0 || !RequestInputSlots::try_make(path.len.value(), &bytes))
+        return false;
+    const char* const end = path.ptr + bytes.size().index();
+    for (const char* byte = path.ptr; byte != end; byte += range_constant<1>().index()) {
+        const u8 ch = byte_value(*byte);
+        // Match HTTP/1 kUriTable: visible ASCII only (0x21..0x7E). Rejects SP,
+        // HTAB, NUL, CR, LF, all other C0 controls, DEL, and high bytes so H2
+        // targets cannot corrupt synthesized HTTP/1 request lines.
+        if (ch < 0x21 || ch > 0x7e) return false;
     }
-    return {path.ptr + start.index(), (stop - start).max(range_constant<0>())};
+    return true;
+}
+
+[[nodiscard]] bool h2_scheme_ok(Str scheme) {
+    RequestInputSlots bytes;
+    if (!scheme.ptr || scheme.len == 0 || scheme.len.value() > 32 ||
+        !RequestInputSlots::try_make(scheme.len.value(), &bytes))
+        return false;
+    const u8 first = byte_value(scheme.ptr[0]);
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) return false;
+    const char* const end = scheme.ptr + bytes.size().index();
+    for (const char* byte = scheme.ptr + range_constant<1>().index(); byte != end;
+         byte += range_constant<1>().index()) {
+        const u8 ch = byte_value(*byte);
+        const bool alpha = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+        const bool digit = ch >= '0' && ch <= '9';
+        if (!alpha && !digit && ch != '+' && ch != '-' && ch != '.') return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool h2_authority_ok(Str authority) {
+    if (authority.len.value() == 0) return true;
+    char normalized[254];
+    u16 normalized_len = 0;
+    return route_host_from_authority(authority, normalized, &normalized_len);
 }
 
 [[nodiscard]] bool h2_value_to_i64(Str v, i64* out) {
@@ -581,18 +621,23 @@ template <size_t N>
     return !v.empty() && v.ptr[0] >= '0' && v.ptr[0] <= '9' && parse_integer<true>(v, out);
 }
 
-// A field value must not contain NUL, CR, or LF (RFC 7540 §10.3). These would
-// let a crafted h2 header inject extra headers / split the request once it is
-// serialized back into HTTP/1 syntax to prime the handler's parse cache.
+// RFC 9110 §5.5 / RFC 9113 §8.2.1 field-value validation, matching HTTP/1's
+// kHeaderValueTable plus HTTP/2's prohibition on leading/trailing SP/HTAB.
+// Rejects NUL, CR, LF, all other C0 controls (except internal HTAB), and DEL
+// so crafted H2 headers cannot inject or desynchronize synthesized H1 requests.
 [[nodiscard]] bool h2_value_ok(Str v) {
     RequestInputSlots bytes;
     if (!RequestInputSlots::try_make(v.len.value(), &bytes)) return false;
     if (bytes.size() == 0) return true;
     if (!v.ptr) return false;
+    const u8 first = byte_value(v.ptr[0]);
+    const u8 last =
+        byte_value(v.ptr[(bytes.size().max(range_constant<1>()) - range_constant<1>()).index()]);
+    if (first == ' ' || first == '\t' || last == ' ' || last == '\t') return false;
     const char* const end = v.ptr + bytes.size().index();
     for (const char* byte = v.ptr; byte != end; byte += range_constant<1>().index()) {
-        const char kCh = *byte;
-        if (kCh == '\0' || kCh == '\r' || kCh == '\n') return false;
+        const u8 ch = byte_value(*byte);
+        if ((ch < 0x20 && ch != '\t') || ch == 0x7f) return false;
     }
     return true;
 }
@@ -671,6 +716,7 @@ template <size_t N>
     Str scheme{};
     Str authority{};
     bool have_content_length = false;
+    bool have_regular_host = false;
     bool seen_regular = false;
     // Publish the safety witness independently of semantic header order. Even
     // when a later validation error makes the block malformed, exact routing
@@ -706,12 +752,13 @@ template <size_t N>
                 have_method = true;
             } else if (h2_str_eq(kName, ":path")) {
                 if (have_path) return false;
-                if (kValue.len.value() == 0) return false;
+                if (!h2_path_bytes_ok(kValue)) return false;
                 req->path = kValue;
                 req->path_canon = h2_canon_path(kValue);
                 have_path = true;
             } else if (h2_str_eq(kName, ":authority")) {
                 if (have_authority) return false;
+                if (!h2_authority_ok(kValue)) return false;
                 if (kValue.len.value() != 0) {
                     if (!append(lit_str("host"), kValue)) return false;
                     have_nonempty_authority = true;
@@ -727,7 +774,7 @@ template <size_t N>
                 // (incl. response pseudo-headers like :status) is malformed.
                 return false;
             } else {
-                if (have_scheme) return false;
+                if (have_scheme || !h2_scheme_ok(kValue)) return false;
                 have_scheme = true;
                 scheme = kValue;
             }
@@ -739,12 +786,19 @@ template <size_t N>
         if (!h2_name_ok(kName) || !h2_value_ok(kValue)) return false;
         if (h2_is_connection_header(kName)) return false;
         if (h2_str_eq(kName, "te") && !h2_str_eq(kValue, "trailers")) return false;
-        // A non-empty :authority is the canonical Host value for HTTP/2.
-        // Ignore a redundant regular Host field, matching the synthesized
-        // HTTP/1 request path and avoiding a false duplicate-host rejection.
-        if (!(have_nonempty_authority && h2_str_eq(kName, "host"))) {
-            if (!append(kName, kValue)) return false;
+        // RFC 9113 §8.3.1: when both :authority and Host are present, they must
+        // agree (ASCII case-insensitively) and Host must not be duplicated.
+        // Drop a single matching regular Host so it neither consumes header
+        // capacity nor synthesizes duplicate Host lines in HTTP/1.
+        if (h2_str_eq(kName, "host") && have_nonempty_authority) {
+            if (have_regular_host ||
+                !http_header_name_eq_ci(
+                    kValue.ptr, kValue.len.value(), authority.ptr, authority.len.value()))
+                return false;
+            have_regular_host = true;
+            continue;
         }
+        if (!append(kName, kValue)) return false;
         if (h2_str_eq(kName, "content-length")) {
             i64 cl = 0;
             if (have_content_length || !h2_value_to_i64(kValue, &cl)) return false;
@@ -772,7 +826,11 @@ template <size_t N>
                 return false;
         }
     }
-    return have_method && have_path;
+    if (!have_method || !have_path) return false;
+    const bool valid_target_form = req->path.ptr[0] == '/' || (req->method == HttpMethod::OPTIONS &&
+                                                               req->path.eq(Str{"*", 1}));
+    if (!valid_target_form) return false;
+    return true;
 }
 
 namespace {

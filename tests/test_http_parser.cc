@@ -1,3 +1,5 @@
+#include "rut/common/http_header_validation.h"
+#include "rut/common/uri_normalize.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/request_body_override.h"
 #include "rut/runtime/simd/simd.h"
@@ -4530,6 +4532,314 @@ TEST(http_parser, request_header_raw_and_trimmed_spans_preserve_whitespace) {
     CHECK(req.headers[1].name.eq(lit_str("Empty")));
     CHECK_EQ(req.headers[1].value.len.value(), 0);
     CHECK_EQ(req.headers[1].raw_value.len.value(), 0);
+}
+
+// ============================================================================
+// Adversarial Security Test Suite (#1503)
+// ============================================================================
+
+TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
+    HttpParser parser;
+    ParsedRequest req;
+
+    // Test at both short (scalar tail) and SIMD-lane-crossing offsets (15/16/17/31/32/33).
+    const i64 kPrefixLens[] = {1, 15, 16, 17, 31, 32, 33};
+    for (const i64 prefix_len : kPrefixLens) {
+        // 1. Request target bytes: visible ASCII (0x21..0x7E) only.
+        for (i64 b = 0; b < 256; b++) {
+            std::string raw = "GET /";
+            raw.append(static_cast<size_t>(prefix_len), 'a');
+            raw.push_back(static_cast<char>(b));
+            raw += "b HTTP/1.1\r\nHost: x\r\n\r\n";
+            const ParseStatus s = parser.parse(
+                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req);
+            const bool expect_ok = (b >= 0x21 && b <= 0x7e);
+            if (expect_ok) {
+                CHECK_EQ(s, ParseStatus::Complete);
+            } else {
+                CHECK_EQ(s, ParseStatus::Error);
+            }
+        }
+
+        // 2. Header name bytes: RFC 9110 tchar only.
+        for (i64 b = 0; b < 256; b++) {
+            std::string raw = "GET / HTTP/1.1\r\nX-";
+            raw.append(static_cast<size_t>(prefix_len), 'a');
+            raw.push_back(static_cast<char>(b));
+            raw += "z: val\r\n\r\n";
+            const ParseStatus s = parser.parse(
+                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req);
+            const bool expect_ok = is_http_tchar(static_cast<u8>(b)) || b == ':';
+            // Note: b == ':' splits header name earlier and puts "z: val" in value,
+            // which is valid HTTP header syntax; every non-tchar non-':' byte must fail.
+            if (expect_ok) {
+                CHECK_EQ(s, ParseStatus::Complete);
+            } else {
+                CHECK_EQ(s, ParseStatus::Error);
+            }
+        }
+
+        // 3. Header value bytes: HTAB, SP..0x7E, and obs-text (0x80..0xFF).
+        // Rejects NUL, CR, LF, all other C0 controls, and DEL (0x7F).
+        for (i64 b = 0; b < 256; b++) {
+            std::string raw = "GET / HTTP/1.1\r\nX-Val: ";
+            raw.append(static_cast<size_t>(prefix_len), 'v');
+            raw.push_back(static_cast<char>(b));
+            raw += "end\r\n\r\n";
+            const ParseStatus s = parser.parse(
+                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req);
+            const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+            if (expect_ok) {
+                CHECK_EQ(s, ParseStatus::Complete);
+            } else {
+                CHECK_EQ(s, ParseStatus::Error);
+            }
+        }
+    }
+}
+
+TEST(parser_security, exhaustive_256_byte_matrix_h1_response_reason_and_headers) {
+    HttpResponseParser parser;
+    ParsedResponse resp;
+
+    // 1. Response status-line reason phrase: RFC 9112 §4 forbids NUL, bare LF,
+    // other C0 controls (except HTAB), and DEL.
+    for (i64 b = 0; b < 256; b++) {
+        std::string raw = "HTTP/1.1 200 O";
+        raw.push_back(static_cast<char>(b));
+        raw += "K\r\nContent-Length: 0\r\n\r\n";
+        const ParseStatus s = parser.parse(
+            reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &resp);
+        const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        if (expect_ok) {
+            CHECK_EQ(s, ParseStatus::Complete);
+        } else {
+            CHECK_EQ(s, ParseStatus::Error);
+        }
+    }
+
+    // Explicitly verify bare LF header injection inside status line is rejected.
+    const char* injected_status =
+        "HTTP/1.1 200 OK\nSet-Cookie: admin=1\r\nContent-Length: 0\r\n\r\n";
+    CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(injected_status),
+                          static_cast<i64>(strlen(injected_status)),
+                          &resp),
+             ParseStatus::Error);
+
+    // 2. Response header value bytes across SIMD boundary.
+    for (const i64 prefix_len : {1, 16, 33}) {
+        for (i64 b = 0; b < 256; b++) {
+            std::string raw = "HTTP/1.1 200 OK\r\nX-Resp: ";
+            raw.append(static_cast<size_t>(prefix_len), 'r');
+            raw.push_back(static_cast<char>(b));
+            raw += "z\r\n\r\n";
+            const ParseStatus s = parser.parse(
+                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &resp);
+            const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+            if (expect_ok) {
+                CHECK_EQ(s, ParseStatus::Complete);
+            } else {
+                CHECK_EQ(s, ParseStatus::Error);
+            }
+        }
+    }
+}
+
+TEST(parser_security, request_smuggling_and_framing_adversarial_corpus) {
+    HttpParser parser;
+    ParsedRequest req;
+
+    // Must be rejected outright by HttpParser::parse.
+    const char* kRejectVectors[] = {
+        // CL + TE smuggling (both orders, case variations).
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\ntransfer-encoding: CHUNKED\r\ncontent-length: 0\r\n\r\n",
+        // Conflicting / malformed Content-Length values.
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: -1\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +5\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0x5\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5, 5\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5 5\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5abc\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: \r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999999999999999\r\n\r\n",
+        // Line-ending & obs-fold & colon-whitespace smuggling.
+        "GET / HTTP/1.1\nHost: a\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\nX-Smuggled: 1\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost : a\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost\t: a\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\r\n folded: value\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\r\n\tfolded: value\r\n\r\n",
+        "GET / HTTP/1.1\r\n: empty-name\r\n\r\n",
+        // Request-line framing / version smuggling.
+        "GET  / HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET /  HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET / HTTP/1.2\r\nHost: a\r\n\r\n",
+        "GET / HTTP/2.0\r\nHost: a\r\n\r\n",
+        "GET / http/1.1\r\nHost: a\r\n\r\n",
+        "get / HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET /a b HTTP/1.1\r\nHost: a\r\n\r\n",
+    };
+
+    for (const char* raw : kRejectVectors) {
+        const i64 len = static_cast<i64>(strlen(raw));
+        CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(raw), len, &req), ParseStatus::Error);
+        // Incremental byte-by-byte parsing must also reject (never complete).
+        CHECK_EQ(parse_incremental(
+                     reinterpret_cast<const u8*>(raw), static_cast<u32>(len), &req, &parser),
+                 ParseStatus::Error);
+    }
+
+    // Obfuscated Transfer-Encoding variants must NEVER classify as FinalChunked.
+    const char* kUnsupportedTeVectors[] = {
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, identity\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, chunked\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: xchunked\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked;q=1\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: \r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: , chunked\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked,\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: "
+        "chunked\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: "
+        "chunked\r\n\r\n",
+    };
+    for (const char* raw : kUnsupportedTeVectors) {
+        const i64 len = static_cast<i64>(strlen(raw));
+        REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(raw), len, &req),
+                   ParseStatus::Complete);
+        CHECK(req.transfer_encoding == RequestTransferEncoding::Unsupported);
+    }
+}
+
+TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
+    // Corpus spanning 16/32/64-byte SIMD boundaries for URI, header names, and values.
+    const char* kValidCorpus[] = {
+        "GET /a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p?k=1&v=2 HTTP/1.1\r\n"
+        "Host: long-example-hostname-crossing-simd-lanes.example.com\r\n"
+        "X-Very-Long-Header-Name-Crossing-32-Byte-Lane: "
+        "value-that-crosses-multiple-16-and-32-byte-simd-blocks-0123456789\r\n"
+        "Content-Length: 0\r\n\r\n",
+        "OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        "GET ///multi///slash///path///?a=1#frag HTTP/1.1\r\nHost: a\r\n\r\n",
+    };
+
+    for (const char* raw : kValidCorpus) {
+        const auto* bytes = reinterpret_cast<const u8*>(raw);
+        const u32 len = static_cast<u32>(strlen(raw));
+        HttpParser whole_parser;
+        ParsedRequest whole_req;
+        REQUIRE_EQ(whole_parser.parse(bytes, len, &whole_req), ParseStatus::Complete);
+
+        // Byte-by-byte incremental must match whole-buffer parse identically.
+        HttpParser inc_parser;
+        ParsedRequest inc_req;
+        REQUIRE_EQ(parse_incremental(bytes, len, &inc_req, &inc_parser), ParseStatus::Complete);
+        CHECK_EQ(inc_parser.header_end, whole_parser.header_end);
+        CHECK_EQ(inc_req.header_count, whole_req.header_count);
+        CHECK(inc_req.path.eq(whole_req.path));
+        CHECK_EQ(inc_req.path_canon.ptr != nullptr, whole_req.path_canon.ptr != nullptr);
+        if (whole_req.path_canon.ptr) CHECK(inc_req.path_canon.eq(whole_req.path_canon));
+
+        // Verify active SIMD scanners match scalar semantics across every sub-offset.
+        simd::ScanExtent limit;
+        REQUIRE(limit.try_set(len));
+        for (u32 off = 0; off < len; off++) {
+            simd::ScanExtent start;
+            REQUIRE(start.try_set(off));
+            i64 simd_canon = -1;
+            const i64 simd_uri = simd::scan_uri(bytes, start, limit, &simd_canon);
+            // Reference scalar scan_uri
+            i64 ref_canon = len;
+            i64 ref_uri = len;
+            for (i64 p = off; p < len; p++) {
+                const u8 ch = bytes[p];
+                if (ch == ' ') {
+                    if (ref_canon == len) ref_canon = p;
+                    ref_uri = p;
+                    break;
+                }
+                if (ch < 0x21 || ch > 0x7e) {
+                    ref_uri = -1;
+                    break;
+                }
+                if ((ch == '?' || ch == '#') && ref_canon == len) ref_canon = p;
+            }
+            CHECK_EQ(simd_uri, ref_uri);
+            if (ref_uri >= 0) CHECK_EQ(simd_canon, ref_canon);
+
+            const i64 simd_val = simd::scan_header_value(bytes, start, limit);
+            i64 ref_val = len;
+            for (i64 p = off; p < len; p++) {
+                const u8 ch = bytes[p];
+                if (ch == '\r') {
+                    ref_val = p;
+                    break;
+                }
+                if ((ch < 0x20 && ch != '\t') || ch == 0x7f) {
+                    ref_val = -1;
+                    break;
+                }
+            }
+            CHECK_EQ(simd_val, ref_val);
+        }
+    }
+}
+
+TEST(parser_security, uri_normalize_exhaustive_percent_never_decodes_crlf_or_controls) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    char out[256];
+    i64 out_len = 0;
+
+    // Every %00..%FF byte encoded in a path must never produce raw control/space/DEL bytes.
+    for (i64 b = 0; b < 256; b++) {
+        char raw[8] = {'/', 'a', '/', '%', kHex[(b >> 4) & 0xf], kHex[b & 0xf], 'z', '\0'};
+        const Str input{raw, 7};
+        REQUIRE(forward_target_valid(input));
+        REQUIRE(normalize_forward_target(input, out, sizeof(out), &out_len));
+        REQUIRE(out_len > 0);
+        CHECK_EQ(out[0], '/');
+        for (i64 i = 0; i < out_len; i++) {
+            const u8 ch = byte_value(out[i]);
+            // Unlike NGINX $uri, Rut's normalizer must NEVER decode %0d/%0a/%00 into raw CRLF/NUL.
+            CHECK(ch >= 0x21 && ch <= 0x7e);
+        }
+    }
+
+    // %0d%0a must stay percent-encoded (uppercased), never become raw CRLF.
+    REQUIRE(
+        normalize_forward_target(lit_str("/x%0d%0aSet-Cookie:%20a=1"), out, sizeof(out), &out_len));
+    CHECK((Str{out, out_len}.eq(lit_str("/x%0D%0ASet-Cookie:%20a=1"))));
+
+    // Dot-segments and encoded dot-segments resolve safely and never escape root.
+    REQUIRE(normalize_forward_target(lit_str("/public/%2e%2e/admin"), out, sizeof(out), &out_len));
+    CHECK((Str{out, out_len}.eq(lit_str("/admin"))));
+    REQUIRE(normalize_forward_target(lit_str("/../../../etc/passwd"), out, sizeof(out), &out_len));
+    CHECK((Str{out, out_len}.eq(lit_str("/etc/passwd"))));
+    REQUIRE(normalize_forward_target(lit_str("///a////./b/../c//"), out, sizeof(out), &out_len));
+    CHECK((Str{out, out_len}.eq(lit_str("/a/c/"))));
+
+    // Malformed percent encodings, fragments, spaces, controls, and non-origin-form must fail.
+    const char* kBadTargets[] = {
+        "",
+        "relative/path",
+        "http://evil.com/a",
+        "/a%2",
+        "/a%",
+        "/a%zz",
+        "/a%2g",
+        "/a#frag",
+        "/a b",
+        "/a\tb",
+        "/a\r\nb",
+    };
+    for (const char* bad : kBadTargets) {
+        const Str input{bad, static_cast<i64>(strlen(bad))};
+        CHECK_FALSE(forward_target_valid(input));
+        CHECK_FALSE(normalize_forward_target(input, out, sizeof(out), &out_len));
+    }
 }
 
 int main(int argc, char** argv) {

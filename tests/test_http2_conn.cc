@@ -1560,17 +1560,26 @@ TEST(h2_request, basic_get_maps_method_path_authority) {
     CHECK(req_has_header(req, "accept", "*/*"));
 }
 
-TEST(h2_request, authority_overrides_redundant_host_field) {
-    hpack::Header hs[] = {{{":method", 7}, {"GET", 3}},
-                          {{":scheme", 7}, {"https", 5}},
-                          {{":authority", 10}, {"example.com", 11}},
-                          {{":path", 5}, {"/", 1}},
-                          {{"host", 4}, {"legacy.example", 14}}};
+TEST(h2_request, matching_authority_and_host_deduplicates_and_mismatch_fails) {
+    // RFC 9113 §8.3.1: a single matching regular Host (ASCII case-insensitive)
+    // is accepted and deduplicated into :authority; mismatched Host must fail.
+    hpack::Header matching[] = {{{":method", 7}, {"GET", 3}},
+                                {{":scheme", 7}, {"https", 5}},
+                                {{":authority", 10}, {"example.com", 11}},
+                                {{":path", 5}, {"/", 1}},
+                                {{"host", 4}, {"EXAMPLE.COM", 11}}};
     ParsedRequest req;
-    REQUIRE(h2_headers_to_request(hs, 5, &req));
+    REQUIRE(h2_headers_to_request(matching, 5, &req));
     REQUIRE_EQ(req.header_count, 1u);
     CHECK(req.headers[0].name.eq(Str{"host", 4}));
     CHECK(req.headers[0].value.eq(Str{"example.com", 11}));
+
+    hpack::Header mismatched[] = {{{":method", 7}, {"GET", 3}},
+                                  {{":scheme", 7}, {"https", 5}},
+                                  {{":authority", 10}, {"example.com", 11}},
+                                  {{":path", 5}, {"/", 1}},
+                                  {{"host", 4}, {"legacy.example", 14}}};
+    CHECK_FALSE(h2_headers_to_request(mismatched, 5, &req));
 }
 
 TEST(h2_request, authority_drives_host_scoped_route_selection) {
@@ -1580,12 +1589,17 @@ TEST(h2_request, authority_drives_host_scoped_route_selection) {
         "/scope", 'G', handler, false, ForwardPreflightMode::None, 0, Str{"authority.test", 14}));
     REQUIRE(config.add_static("/scope", 'G', 204));
 
+    // Conflicting regular Host alongside :authority must be rejected.
     hpack::Header hs[] = {{{":method", 7}, {"GET", 3}},
                           {{":scheme", 7}, {"https", 5}},
                           {{":authority", 10}, {"authority.test", 14}},
                           {{":path", 5}, {"/scope", 6}},
                           {{"host", 4}, {"other.test", 10}}};
     ParsedRequest req;
+    CHECK_FALSE(h2_headers_to_request(hs, 5, &req));
+
+    // Matching Host (case-insensitive) succeeds and selects the :authority scope.
+    hs[4].value = {"AUTHORITY.TEST", 14};
     REQUIRE(h2_headers_to_request(hs, 5, &req));
     Connection conn;
     conn.reset();
@@ -1598,18 +1612,6 @@ TEST(h2_request, authority_drives_host_scoped_route_selection) {
                                                      0,
                                                      conn.routing_host());
     CHECK(match == &config.routes[0]);
-
-    hs[4].value = {"authority.test", 14};
-    REQUIRE(h2_headers_to_request(hs, 5, &req));
-    REQUIRE(conn.capture_routing_host(req));
-    CHECK(conn.routing_host().eq(Str{"authority.test", 14}));
-    match = config.match_canonical(req.path_canon,
-                                   route_method_key_from_legacy_char('G'),
-                                   nullptr,
-                                   nullptr,
-                                   0,
-                                   conn.routing_host());
-    CHECK(match == &config.routes[0]);
 }
 
 TEST(h2_request, ignored_host_does_not_consume_request_header_capacity) {
@@ -1620,7 +1622,7 @@ TEST(h2_request, ignored_host_does_not_consume_request_header_capacity) {
     hs[n++] = {{":authority", 10}, {"authority.test", 14}};
     hs[n++] = {{":path", 5}, {"/", 1}};
     for (u32 i = 0; i < kMaxHeaders - 1; i++) hs[n++] = {{"x", 1}, {"v", 1}};
-    hs[n++] = {{"host", 4}, {"other.test", 10}};
+    hs[n++] = {{"host", 4}, {"authority.test", 14}};
     ParsedRequest req;
     REQUIRE(h2_headers_to_request(hs, n, &req));
     CHECK_EQ(req.header_count, kMaxHeaders);
@@ -1715,15 +1717,14 @@ TEST(h2_request, canon_strips_query_and_trailing_slash) {
     struct PathCase {
         Str raw;
         Str canonical;
-        bool strip_leading_slash;
+        i64 leading_slashes;
         bool fragment;
     };
     const PathCase paths[] = {
-        {lit_str("/api/users/?id=1"), lit_str("api/users"), true, false},
-        {lit_str("//api///?id=1#late"), lit_str("/api"), true, true},
-        {lit_str("/api///#first?query"), lit_str("api"), true, true},
-        {lit_str("////?id=1"), lit_str(""), true, false},
-        {lit_str("?query"), lit_str(""), false, false},
+        {lit_str("/api/users/?id=1"), lit_str("api/users"), 1, false},
+        {lit_str("//api///?id=1#late"), lit_str("api"), 2, true},
+        {lit_str("/api///#first?query"), lit_str("api"), 1, true},
+        {lit_str("////?id=1"), lit_str(""), 4, false},
     };
     for (const auto& path : paths) {
         const hpack::Header hs[] = {{lit_str(":method"), lit_str("GET")},
@@ -1731,9 +1732,14 @@ TEST(h2_request, canon_strips_query_and_trailing_slash) {
         ParsedRequest req;
         REQUIRE(h2_headers_to_request(hs, 2, &req));
         CHECK(req.path_canon.eq(path.canonical));
-        CHECK(req.path_canon.ptr == path.raw.ptr + (path.strip_leading_slash ? 1 : 0));
+        CHECK(req.path_canon.ptr == path.raw.ptr + path.leading_slashes);
         CHECK_EQ(req.target_has_fragment, path.fragment);
     }
+    // Non-origin-form ":path: ?query" must be rejected for GET (matches H1).
+    const hpack::Header bad[] = {{lit_str(":method"), lit_str("GET")},
+                                 {lit_str(":path"), lit_str("?query")}};
+    ParsedRequest req;
+    CHECK_FALSE(h2_headers_to_request(bad, 2, &req));
 }
 
 TEST(h2_request, fragment_witness_precedes_semantic_rejection) {
@@ -1955,14 +1961,27 @@ TEST(h2_proxy_forwardable, rejects_ambiguous_host_without_authority) {
     CHECK_FALSE(h2_proxy_request_forwardable(dup_host, 5));
     // A single host field (no authority) is unambiguous.
     CHECK(h2_proxy_request_forwardable(dup_host, 4));
-    // With :authority, regular host fields are dropped by synth → not ambiguous.
-    hpack::Header auth_plus_host[] = {{{":method", 7}, {"GET", 3}},
-                                      {{":scheme", 7}, {"http", 4}},
-                                      {{":path", 5}, {"/", 1}},
-                                      {{":authority", 10}, {"x", 1}},
-                                      {{"host", 4}, {"a", 1}},
-                                      {{"host", 4}, {"b", 1}}};
-    CHECK(h2_proxy_request_forwardable(auth_plus_host, 6));
+    // With :authority, conflicting or duplicate regular host fields must fail.
+    hpack::Header auth_plus_dup_host[] = {{{":method", 7}, {"GET", 3}},
+                                          {{":scheme", 7}, {"http", 4}},
+                                          {{":path", 5}, {"/", 1}},
+                                          {{":authority", 10}, {"x", 1}},
+                                          {{"host", 4}, {"x", 1}},
+                                          {{"host", 4}, {"x", 1}}};
+    CHECK_FALSE(h2_proxy_request_forwardable(auth_plus_dup_host, 6));
+    hpack::Header auth_plus_mismatch[] = {{{":method", 7}, {"GET", 3}},
+                                          {{":scheme", 7}, {"http", 4}},
+                                          {{":path", 5}, {"/", 1}},
+                                          {{":authority", 10}, {"x", 1}},
+                                          {{"host", 4}, {"y", 1}}};
+    CHECK_FALSE(h2_proxy_request_forwardable(auth_plus_mismatch, 5));
+    // A single matching host alongside :authority is valid.
+    hpack::Header auth_plus_match[] = {{{":method", 7}, {"GET", 3}},
+                                       {{":scheme", 7}, {"http", 4}},
+                                       {{":path", 5}, {"/", 1}},
+                                       {{":authority", 10}, {"example.com", 11}},
+                                       {{"host", 4}, {"EXAMPLE.COM", 11}}};
+    CHECK(h2_proxy_request_forwardable(auth_plus_match, 5));
 }
 
 // Write a raw frame (header + payload) into out; return bytes written.
@@ -5051,4 +5070,289 @@ TEST(grpc_contract, invalid_output_consumption_preserves_buffer) {
     CHECK_EQ(exchange.upload[1], 0x22u);
     CHECK_EQ(exchange.upload[2], 0x33u);
     CHECK_EQ(exchange.upload[3], 0x44u);
+}
+
+// ============================================================================
+// Adversarial H2 & Cross-Protocol Parser Security Suite (#1503)
+// ============================================================================
+
+TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) {
+    ParsedRequest req;
+
+    // 1. :path bytes — must match H1 kUriTable (visible ASCII 0x21..0x7E only).
+    for (i64 b = 0; b < 256; b++) {
+        char path_buf[4] = {'/', 'a', static_cast<char>(b), 'b'};
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {path_buf, 4}},
+        };
+        const bool ok = h2_headers_to_request(hs, 4, &req);
+        const bool expect_ok = (b >= 0x21 && b <= 0x7e);
+        CHECK_EQ(ok, expect_ok);
+    }
+
+    // 2. Regular header value bytes — HTAB, SP..0x7E, obs-text (0x80..0xFF).
+    // Rejects NUL, CR, LF, all other C0 controls, and DEL (0x7F).
+    for (i64 b = 0; b < 256; b++) {
+        char val_buf[3] = {'a', static_cast<char>(b), 'b'};
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":path", 5}, {"/", 1}},
+            {{"x-val", 5}, {val_buf, 3}},
+        };
+        const bool ok = h2_headers_to_request(hs, 3, &req);
+        const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        CHECK_EQ(ok, expect_ok);
+    }
+
+    // Leading/trailing SP or HTAB in H2 field values must be rejected (RFC 9113 §8.2.1).
+    const char* kBadEdgeWs[] = {" v", "\tv", "v ", "v\t", " ", "\t"};
+    for (const char* bad : kBadEdgeWs) {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":path", 5}, {"/", 1}},
+            {{"x-ws", 4}, {bad, static_cast<i64>(strlen(bad))}},
+        };
+        CHECK_FALSE(h2_headers_to_request(hs, 3, &req));
+    }
+
+    // 3. Regular header name bytes — lowercase RFC token chars only.
+    for (i64 b = 0; b < 256; b++) {
+        char name_buf[4] = {'x', '-', static_cast<char>(b), 'a'};
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":path", 5}, {"/", 1}},
+            {{name_buf, 4}, {"ok", 2}},
+        };
+        const bool ok = h2_headers_to_request(hs, 3, &req);
+        const bool is_lower_tchar = is_http_tchar(static_cast<u8>(b)) && !(b >= 'A' && b <= 'Z');
+        CHECK_EQ(ok, is_lower_tchar);
+    }
+
+    // 4. :scheme bytes — RFC 3986 ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+    for (i64 b = 0; b < 256; b++) {
+        char scheme_buf[3] = {'h', static_cast<char>(b), 'p'};
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {scheme_buf, 3}},
+            {{":path", 5}, {"/", 1}},
+        };
+        const bool ok = h2_headers_to_request(hs, 3, &req);
+        const bool expect_ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                               (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.';
+        CHECK_EQ(ok, expect_ok);
+    }
+    // Empty or non-alpha-start :scheme must fail.
+    const char* kBadSchemes[] = {"", "1http", "+http", "-http", ".http"};
+    for (const char* bad : kBadSchemes) {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {bad, static_cast<i64>(strlen(bad))}},
+            {{":path", 5}, {"/", 1}},
+        };
+        CHECK_FALSE(h2_headers_to_request(hs, 3, &req));
+    }
+
+    // 5. :authority syntax — rejects spaces, userinfo '@', '/', '?', '#', '\\', CTL, bad port.
+    const char* kBadAuthorities[] = {
+        "user@example.com",
+        "example.com/admin",
+        "example.com?q=1",
+        "example.com#frag",
+        "example.com\\evil",
+        "example.com evil.com",
+        "example.com:99999",
+        "example.com:",
+        "example.com:abc",
+        "*.example.com",
+        "[::1",
+        "example.com\t",
+    };
+    for (const char* bad : kBadAuthorities) {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {bad, static_cast<i64>(strlen(bad))}},
+            {{":path", 5}, {"/", 1}},
+        };
+        CHECK_FALSE(h2_headers_to_request(hs, 4, &req));
+        CHECK_FALSE(h2_proxy_request_forwardable(hs, 4));
+    }
+}
+
+TEST(h2_parser_security, target_form_and_h1_h2_canonicalization_equivalence) {
+    ParsedRequest h2_req;
+
+    // Non-origin-form targets for GET/POST must be rejected (no raw "api" or absolute-form).
+    const char* kBadPaths[] = {"", "api", "http://evil.com/api", "*", "/a HTTP/1.1"};
+    for (const char* bad : kBadPaths) {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {bad, static_cast<i64>(strlen(bad))}},
+        };
+        CHECK_FALSE(h2_headers_to_request(hs, 4, &h2_req));
+    }
+
+    // OPTIONS * is valid in both H1 and H2, with identical null path_canon.
+    {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"OPTIONS", 7}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"*", 1}},
+        };
+        REQUIRE(h2_headers_to_request(hs, 4, &h2_req));
+        CHECK(h2_req.path.eq(Str{"*", 1}));
+        CHECK(h2_req.path_canon.ptr == nullptr);
+        CHECK_EQ(h2_req.path_canon.len.value(), 0);
+
+        HttpParser h1_parser;
+        ParsedRequest h1_req;
+        const char* raw = "OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        REQUIRE_EQ(h1_parser.parse(
+                       reinterpret_cast<const u8*>(raw), static_cast<i64>(strlen(raw)), &h1_req),
+                   ParseStatus::Complete);
+        CHECK(h1_req.path.eq(h2_req.path));
+        CHECK(h1_req.path_canon.ptr == nullptr);
+    }
+
+    // H1 and H2 must produce identical path_canon and RouteConfig matches on all paths,
+    // including leading multi-slashes ("//api", "///api///").
+    RouteConfig config;
+    REQUIRE(config.add_static("/api", 'G', 200));
+    REQUIRE(config.add_static("/api/v1", 'G', 201));
+
+    const char* kPaths[] = {
+        "/",
+        "//",
+        "///",
+        "/api",
+        "//api",
+        "///api///",
+        "/api/v1/",
+        "//api/v1?x=1",
+        "/api//v1",
+        "/a/../b",
+        "/%2e%2e/admin",
+    };
+    for (const char* path : kPaths) {
+        const i64 path_len = static_cast<i64>(strlen(path));
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {path, path_len}},
+        };
+        REQUIRE(h2_headers_to_request(hs, 4, &h2_req));
+
+        char raw_h1[256];
+        const int n =
+            snprintf(raw_h1, sizeof(raw_h1), "GET %s HTTP/1.1\r\nHost: example.com\r\n\r\n", path);
+        REQUIRE(n > 0);
+        HttpParser h1_parser;
+        ParsedRequest h1_req;
+        REQUIRE_EQ(h1_parser.parse(reinterpret_cast<const u8*>(raw_h1), n, &h1_req),
+                   ParseStatus::Complete);
+
+        CHECK(h1_req.path.eq(h2_req.path));
+        CHECK_EQ(h1_req.path_canon.ptr != nullptr, h2_req.path_canon.ptr != nullptr);
+        CHECK(h1_req.path_canon.eq(h2_req.path_canon));
+        const RouteEntry* h1_route = config.match_canonical(h1_req.path_canon, kRouteMethodGet);
+        const RouteEntry* h2_route = config.match_canonical(h2_req.path_canon, kRouteMethodGet);
+        CHECK_EQ(h1_route, h2_route);
+    }
+}
+
+TEST(h2_parser_security, h2_to_h1_synthesis_strict_round_trip_invariant) {
+    struct Case {
+        hpack::Header headers[8];
+        i64 count;
+    };
+    const Case kCases[] = {
+        {{{{":method", 7}, {"GET", 3}},
+          {{":scheme", 7}, {"https", 5}},
+          {{":authority", 10}, {"example.com:8443", 16}},
+          {{":path", 5}, {"//api/v1?a=1&b=2", 16}},
+          {{"host", 4}, {"EXAMPLE.COM:8443", 16}},
+          {{"cookie", 6}, {"a=1", 3}},
+          {{"cookie", 6}, {"b=2", 3}},
+          {{"te", 2}, {"trailers", 8}}},
+         8},
+        {{{{":method", 7}, {"POST", 4}},
+          {{":scheme", 7}, {"http", 4}},
+          {{":authority", 10}, {"[::1]:8080", 10}},
+          {{":path", 5}, {"/submit", 7}},
+          {{"content-length", 14}, {"42", 2}},
+          {{"x-trace", 7}, {"abc\t123", 7}}},
+         6},
+        {{{{":method", 7}, {"OPTIONS", 7}},
+          {{":scheme", 7}, {"https", 5}},
+          {{":authority", 10}, {"api.example.com", 15}},
+          {{":path", 5}, {"*", 1}}},
+         4},
+    };
+
+    for (const auto& tc : kCases) {
+        ParsedRequest h2_req;
+        REQUIRE(h2_headers_to_request(tc.headers, tc.count, &h2_req));
+        REQUIRE(h2_proxy_request_forwardable(tc.headers, tc.count));
+
+        u8 synth[2048];
+        const i64 synth_len = h2_synth_h1_request(tc.headers, tc.count, synth, sizeof(synth));
+        REQUIRE(synth_len > 0);
+
+        HttpParser h1_parser;
+        ParsedRequest h1_req;
+        REQUIRE_EQ(h1_parser.parse(synth, synth_len, &h1_req), ParseStatus::Complete);
+        CHECK_EQ(h1_parser.header_end, static_cast<u32>(synth_len));
+        CHECK(h1_req.method == h2_req.method);
+        CHECK(h1_req.path.eq(h2_req.path));
+        CHECK_EQ(h1_req.path_canon.ptr != nullptr, h2_req.path_canon.ptr != nullptr);
+        if (h2_req.path_canon.ptr) CHECK(h1_req.path_canon.eq(h2_req.path_canon));
+        CHECK_EQ(h1_req.has_content_length, h2_req.has_content_length);
+        CHECK_EQ(h1_req.content_length, h2_req.content_length);
+    }
+}
+
+TEST(h2_parser_security, authority_and_host_smuggling_matrix) {
+    ParsedRequest req;
+    // Port mismatch between :authority and host must be rejected.
+    hpack::Header port_mismatch[] = {
+        {{":method", 7}, {"GET", 3}},
+        {{":scheme", 7}, {"https", 5}},
+        {{":authority", 10}, {"example.com:8080", 16}},
+        {{":path", 5}, {"/", 1}},
+        {{"host", 4}, {"example.com:9090", 16}},
+    };
+    CHECK_FALSE(h2_headers_to_request(port_mismatch, 5, &req));
+    CHECK_FALSE(h2_proxy_request_forwardable(port_mismatch, 5));
+
+    // Duplicate regular host alongside :authority must be rejected even if values match.
+    hpack::Header dup_matching_host[] = {
+        {{":method", 7}, {"GET", 3}},
+        {{":scheme", 7}, {"https", 5}},
+        {{":authority", 10}, {"example.com", 11}},
+        {{":path", 5}, {"/", 1}},
+        {{"host", 4}, {"example.com", 11}},
+        {{"host", 4}, {"example.com", 11}},
+    };
+    CHECK_FALSE(h2_headers_to_request(dup_matching_host, 6, &req));
+    CHECK_FALSE(h2_proxy_request_forwardable(dup_matching_host, 6));
+
+    // :path appearing before :method must still validate target form properly.
+    hpack::Header path_before_method_bad[] = {
+        {{":path", 5}, {"*", 1}},
+        {{":method", 7}, {"GET", 3}},
+    };
+    CHECK_FALSE(h2_headers_to_request(path_before_method_bad, 2, &req));
+
+    hpack::Header path_before_method_options[] = {
+        {{":path", 5}, {"*", 1}},
+        {{":method", 7}, {"OPTIONS", 7}},
+    };
+    CHECK(h2_headers_to_request(path_before_method_options, 2, &req));
 }
