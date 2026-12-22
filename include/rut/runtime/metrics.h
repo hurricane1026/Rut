@@ -9,6 +9,8 @@
 #include "rut/runtime/rate_limit.h"
 #include <utility>
 
+#include <sched.h>
+
 namespace rut {
 
 // Latency histogram — log-scale buckets for request/upstream duration.
@@ -97,6 +99,9 @@ struct CustomMetricsTable {
     };
     Slot slots[kMaxCustomMetrics]{};
     SlotCount count{};
+    // Active cross-shard scrape readers pinning this bank (RCU-style grace
+    // period). Never cleared by init(); a bank is only recycled when 0.
+    mutable i64 active_readers = 0;
 
     [[nodiscard]] static bool is_reserved_name(const char* name, i64 len) {
         if (!name) return false;
@@ -221,7 +226,8 @@ struct CustomMetricsTable {
 };
 
 struct CustomMetricsBank {
-    CustomMetricsTable banks[2]{};
+    static constexpr i64 kBankCount = 4;
+    CustomMetricsTable banks[kBankCount]{};
 };
 
 [[nodiscard]] inline CustomMetricsBank* shard_custom_metrics_bank(i64 shard_id) {
@@ -347,19 +353,29 @@ struct ShardMetrics {
         __atomic_store_n(&custom, &bank->banks[0], __ATOMIC_RELEASE);
     }
 
-    // Swap to the alternate custom-metrics bank on configuration hot-reload so
-    // the new config starts with a clean 32-slot catalog without racing against
-    // concurrent /metrics scrapes reading the previous bank.
+    // Swap to an inactive custom-metrics bank with zero active scrape readers
+    // on configuration hot-reload so concurrent /metrics scrapes on another
+    // shard never observe a recycled or partially reinitialized table.
     void reset_custom_for_reload() {
         auto* bank = shard_custom_metrics_bank(custom_shard_id);
         if (!bank) return;
-        const u8 next_idx = custom_bank_index == 0 ? u8{1} : u8{0};
-        range_int<0, 2> slot;
-        if (!slot.try_set(next_idx)) return;
-        auto* next_table = &slot.at(bank->banks);
-        next_table->init();
-        custom_bank_index = next_idx;
-        __atomic_store_n(&custom, next_table, __ATOMIC_RELEASE);
+        for (;;) {
+            for (range_int<0, CustomMetricsBank::kBankCount> offset{};
+                 offset.value() < CustomMetricsBank::kBankCount - 1;) {
+                const auto slot = bounded_remainder<CustomMetricsBank::kBankCount>(
+                    (range_int{custom_bank_index} + offset + range_constant<1>()).to_u64());
+                auto* next_table = &slot.at(bank->banks);
+                if (__atomic_load_n(&next_table->active_readers, __ATOMIC_ACQUIRE) == 0) {
+                    next_table->init();
+                    custom_bank_index = slot.to<u8>();
+                    __atomic_store_n(&custom, next_table, __ATOMIC_RELEASE);
+                    return;
+                }
+                if (!offset.try_set((offset + range_constant<1>()).value())) break;
+            }
+            if (::sched_yield() != 0) {
+            }
+        }
     }
 
     [[nodiscard]] bool inc_custom_counter(const char* name, i64 len, i64 delta) {
@@ -544,7 +560,20 @@ struct ShardMetrics {
 
         TelemetryCounter<u64>::increment(&agg.custom_logs_emitted, s.custom_logs_emitted);
         TelemetryCounter<u64>::increment(&agg.custom_logs_dropped, s.custom_logs_dropped);
-        const auto* src_custom = __atomic_load_n(&s.custom, __ATOMIC_ACQUIRE);
+        CustomMetricsTable* src_custom = nullptr;
+        constexpr i64 kReaderOne = 1;
+        if (custom_out) {
+            for (;;) {
+                auto* tbl = __atomic_load_n(&s.custom, __ATOMIC_ACQUIRE);
+                if (!tbl) break;
+                __atomic_add_fetch(&tbl->active_readers, kReaderOne, __ATOMIC_ACQ_REL);
+                if (__atomic_load_n(&s.custom, __ATOMIC_ACQUIRE) == tbl) {
+                    src_custom = tbl;
+                    break;
+                }
+                __atomic_sub_fetch(&tbl->active_readers, kReaderOne, __ATOMIC_RELEASE);
+            }
+        }
         if (custom_out && src_custom) {
             checked_index_range<CustomMetricsTable::kMaxCustomMetrics> custom_slots;
             if (decltype(custom_slots)::try_make(CustomMetricsTable::kMaxCustomMetrics,
@@ -577,6 +606,8 @@ struct ShardMetrics {
                 }
             }
         }
+        if (src_custom)
+            __atomic_sub_fetch(&src_custom->active_readers, kReaderOne, __ATOMIC_RELEASE);
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return agg;

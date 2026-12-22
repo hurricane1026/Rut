@@ -861,6 +861,64 @@ TEST(custom_metrics, reload_resets_catalog_for_new_names_and_kinds) {
     CHECK_FALSE(prom_contains(buf, len, "rut_custom_gen1_m_00"));
 }
 
+TEST(custom_metrics, reload_skips_reader_pinned_bank_until_released) {
+    ShardMetrics s;
+    s.init();
+    s.attach_custom(0);
+    REQUIRE(s.custom != nullptr);
+    CHECK(s.inc_custom_counter("pinned_counter", 14, 7));
+
+    CustomMetricsTable* const bank0 = s.custom;
+    constexpr i64 kOne = 1;
+    __atomic_add_fetch(&bank0->active_readers, kOne, __ATOMIC_ACQ_REL);
+
+    // Multiple reloads while bank0 is pinned must never recycle or clear bank0.
+    for (range_int<0, 5> r{}; r.value() < 4;) {
+        s.reset_custom_for_reload();
+        CHECK(s.custom != bank0);
+        CHECK_EQ(bank0->slots[0].counter_val, 7u);
+        CHECK(s.inc_custom_counter("other_gen", 9, 1));
+        if (!r.try_set((r + range_constant<1>()).value())) break;
+    }
+
+    // Releasing the reader allows bank0 to be safely recycled on subsequent reloads.
+    __atomic_sub_fetch(&bank0->active_readers, kOne, __ATOMIC_RELEASE);
+    bool reused_bank0 = false;
+    for (range_int<0, 6> r{}; r.value() < 5;) {
+        s.reset_custom_for_reload();
+        if (s.custom == bank0) {
+            reused_bank0 = true;
+            CHECK_EQ(bank0->slots[0].counter_val, 0u);
+            break;
+        }
+        if (!r.try_set((r + range_constant<1>()).value())) break;
+    }
+    CHECK(reused_bank0);
+}
+
+TEST(custom_metrics, stderr_write_mutex_serializes_concurrent_writers) {
+    struct Shared {
+        i64 counter = 0;
+        [[nodiscard]] static void* entry(void* arg) {
+            auto* self = reinterpret_cast<Shared*>(arg);
+            for (range_int<0, 2001> i{}; i.value() < 2000;) {
+                platform::ScopedStderrLock lock(true);
+                self->counter = saturating_add_i64(self->counter, 1);
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            return nullptr;
+        }
+    } shared{};
+
+    pthread_t t1{};
+    pthread_t t2{};
+    REQUIRE_EQ(pthread_create(&t1, nullptr, &Shared::entry, &shared), 0);
+    REQUIRE_EQ(pthread_create(&t2, nullptr, &Shared::entry, &shared), 0);
+    REQUIRE_EQ(pthread_join(t1, nullptr), 0);
+    REQUIRE_EQ(pthread_join(t2, nullptr), 0);
+    CHECK_EQ(shared.counter, 4000);
+}
+
 TEST(custom_metrics, structured_log_queue_drops_without_blocking_on_stalled_pipe) {
     int fds[2]{-1, -1};
     REQUIRE_EQ(::pipe(fds), 0);

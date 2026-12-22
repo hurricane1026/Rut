@@ -2,6 +2,7 @@
 
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "rut/platform/write.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -117,6 +118,10 @@ private:
                                                   const char* buf,
                                                   RecordLen len,
                                                   StopWaitCount* stop_waits) {
+        // Serialize multi-chunk structured records with platform::write_diagnostic()
+        // when writing to shared STDERR_FILENO so diagnostics cannot interleave
+        // inside a >512-byte JSON line.
+        platform::ScopedStderrLock stderr_lock(fd == STDERR_FILENO);
         RecordLen off{};
         while (off.value() < len.value()) {
             pollfd pfd{fd, POLLOUT, 0};
