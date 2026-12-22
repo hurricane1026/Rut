@@ -43,6 +43,8 @@ struct GrpcExchange {
     u64 deadline_us;
     u64 request_bytes;
     i64 expected_request_bytes;
+    i64 request_body_limit;
+    bool body_limit_exceeded;
     bool has_request_length;
     bool request_end;
     bool request_headers_sent;
@@ -90,6 +92,8 @@ struct GrpcExchange {
         ws_offers_len = 0;
         deadline_us = request_bytes = 0;
         expected_request_bytes = 0;
+        request_body_limit = 0;
+        body_limit_exceeded = false;
         has_request_length = request_end = request_headers_sent = request_end_sent = false;
         response_end = response_headers_sent = response_end_sent = false;
         failure = 0;

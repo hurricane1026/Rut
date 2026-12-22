@@ -1331,6 +1331,9 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             if (!x->request_headers_sent) {
                 // Stream creation is ordered even when DATA is round-robin.
                 if (x->upstream_stream != next_header) continue;
+                if (x->request_body_limit != 0 && !x->request_end &&
+                    x->request_body_limit <= range_constant<GrpcExchange::kWindow>().value())
+                    continue;
                 if (!h.peer_settings_seen || (h.peer_settings.has_max_concurrent_streams &&
                                               opened >= h.peer_settings.max_concurrent_streams))
                     continue;
@@ -1648,7 +1651,8 @@ template <typename Loop>
                                    const hpack::Header* hs,
                                    i64 nh,
                                    const ParsedRequest& req,
-                                   bool end) {
+                                   bool end,
+                                   i64 request_body_limit = 0) {
     if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
     if (!down_h2) return false;
@@ -1902,6 +1906,7 @@ template <typename Loop>
     x->deadline_us = deadline;
     x->has_request_length = req.has_content_length;
     x->expected_request_bytes = req.content_length;
+    x->request_body_limit = kWebsocket ? 0 : request_body_limit;
     x->request_end = end;
     x->upstream_id = uid;
     if (target.max_inflight) {
@@ -1980,7 +1985,8 @@ template <typename Loop>
                               const hpack::Header* hs,
                               i64 nh,
                               const ParsedRequest& req,
-                              bool end) {
+                              bool end,
+                              i64 request_body_limit) {
     if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     if constexpr (requires {
                       loop->grpc_upstreams;
@@ -1989,7 +1995,7 @@ template <typename Loop>
                       loop->disarm_yield_timer(down);
                       loop->arm_throttle_timer(down, u64{1});
                   })
-        return grpc_start_impl(loop, down, sid, cfg, uid, hs, nh, req, end);
+        return grpc_start_impl(loop, down, sid, cfg, uid, hs, nh, req, end, request_body_limit);
     else
         return false;
 }
@@ -2030,6 +2036,15 @@ template <typename Loop>
             i64 n = 0;
             bool done = false;
             auto write_error = [&] [[nodiscard]] {
+                if (x->body_limit_exceeded) {
+                    if (x->response_headers_sent)
+                        return cap >= 13
+                                   ? write_rst_stream(out, x->downstream_stream, Http2Error::Cancel)
+                                         .value()
+                                   : 0;
+                    const hpack::Header kHeader{{":status", 7}, {"413", 3}};
+                    return http2_write_headers(out, cap, x->downstream_stream, &kHeader, 1, true);
+                }
                 return x->websocket ? h2_websocket_error(out,
                                                          cap,
                                                          x->downstream_stream,
@@ -2159,6 +2174,18 @@ void grpc_request_data(
         if (!kCounted && !x.failure) x.failure = 13;
         if (!down_h2->consume_data(x.downstream_stream, len) && !x.failure) x.failure = 13;
         return;
+    }
+    if (x.request_body_limit != 0) {
+        range_int<0, kI64ExclusiveEnd> body_limit;
+        if (!body_limit.try_set(x.request_body_limit) || !kCounted ||
+            x.request_bytes > body_limit.to_u64()) {
+            grpc_discard_receive_data(*down_h2, x.downstream_stream, len);
+            x.body_limit_exceeded = true;
+            x.failure = 13;
+            x.log_entry.status = 413;
+            grpc_detach_upstream_exchange(loop, *up_h2, x);
+            return;
+        }
     }
     const auto kBuffered = previous + length;
     if (!kCounted || kBuffered.value() > kCapacity ||

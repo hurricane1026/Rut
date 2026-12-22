@@ -266,6 +266,10 @@ void resume_connect_retries(Loop* loop, u32 slots);
 // from the downstream recv dispatch; defined in callbacks_impl.h.
 template <typename Loop>
 void respond_request_body_overflow(Loop* loop, Connection& conn);
+template <typename Loop>
+void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev);
+template <typename Loop>
+void respond_chunked_limit_status(Loop* loop, Connection& conn, u16 status);
 
 template <typename Loop>
 bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn);

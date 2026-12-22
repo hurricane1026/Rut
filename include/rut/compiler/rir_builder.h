@@ -2226,10 +2226,10 @@ struct Builder {
     // Runtime-value form: status code is read from a SSA value (e.g. result
     // of a decorator call) instead of a compile-time literal. Codegen reads
     // the value via inst.operands[0] (see codegen.cc RetStatus handling).
-    VoidResult emit_ret_status(ValueId code,
-                               SourceLoc loc = {},
-                               u16 body_idx = 0,
-                               u16 headers_idx = 0) {
+    [[nodiscard]] VoidResult emit_ret_status(ValueId code,
+                                             SourceLoc loc = {},
+                                             u16 body_idx = 0,
+                                             u16 headers_idx = 0) {
         if (!valid_val(code)) return err(RirError::InvalidState);
         auto r = TRY(emit(Opcode::RetStatus, nullptr, loc));
         r.inst->operands[0] = code;

@@ -55091,6 +55091,90 @@ TEST(frontend, request_body_limit_decorator_bounds_and_lowering) {
     CHECK_FALSE(analyze_file_heap(ast.value()));
 }
 
+TEST(frontend, dynamic_response_status_resolves_in_lexical_scope) {
+    const char* src =
+        "route GET \"/\" {\n"
+        "    let code = 200\n"
+        "    let flag = req.header(\"X-Flag\").or(\"\")\n"
+        "    match flag {\n"
+        "        \"1\" => {\n"
+        "            let code = \"bad\"\n"
+        "            return response(code, body: \"shadowed\")\n"
+        "        }\n"
+        "        _ => { return response(code, body: \"ok\") }\n"
+        "    }\n"
+        "}\n";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    // Inner `code` shadows outer integer `code` with a Str; resolving in the supplied
+    // lexical scope must reject the Str instead of accidentally using route->locals.
+    CHECK_FALSE(analyze_file_heap(ast.value()));
+
+    const char* valid_src =
+        "route GET \"/\" {\n"
+        "    let flag = req.header(\"X-Flag\").or(\"\")\n"
+        "    match flag {\n"
+        "        \"1\" => {\n"
+        "            let code = 201\n"
+        "            return response(code, body: \"scoped\")\n"
+        "        }\n"
+        "        _ => { return response(200, body: \"ok\") }\n"
+        "    }\n"
+        "}\n";
+    auto valid_tokens = lex(lit(valid_src));
+    REQUIRE(valid_tokens);
+    auto valid_ast = parse_file_heap(valid_tokens.value());
+    REQUIRE(valid_ast);
+    auto valid_hir = analyze_file_heap(valid_ast.value());
+    REQUIRE(valid_hir);
+    auto valid_mir = build_mir_heap(valid_hir.value());
+    REQUIRE(valid_mir);
+    FrontendRirModule rir{};
+    CHECK(lower_to_rir(valid_mir.value(), rir));
+    rir.destroy();
+}
+
+TEST(frontend, forward_buffered_preserves_mtls_client_cert_and_key) {
+    const char* src =
+        "upstream mtls {\n"
+        "    host: \"127.0.0.1\", port: 8443,\n"
+        "    tls: { ca: \"ca.pem\", server_name: \"localhost\", cert: \"c.pem\", key: \"k.pem\" }\n"
+        "}\n"
+        "route GET \"/\" {\n"
+        "    let upOpt = forward(mtls, buffered: true)\n"
+        "    guard let up = upOpt else { return 502 }\n"
+        "    return 200\n"
+        "}\n";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    bool found_policy = false;
+    for (i64 bi = 0; bi < range_int{rir.module.functions[0].block_count}.value(); ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi];
+        for (i64 ii = 0; ii < range_int{block.inst_count}.value(); ++ii) {
+            const auto& inst = block.insts[ii];
+            if (inst.op == rir::Opcode::ConstStr && inst.imm.str_val.ptr != nullptr) {
+                const std::string text(inst.imm.str_val.ptr, inst.imm.str_val.len.to_u64());
+                if (rut::test::str_contains(text.c_str(), "\"certFile\":\"c.pem\"") &&
+                    rut::test::str_contains(text.c_str(), "\"keyFile\":\"k.pem\"")) {
+                    found_policy = true;
+                }
+            }
+        }
+    }
+    CHECK(found_policy);
+    rir.destroy();
+}
+
 TEST(frontend, upstream_connect_timeout_bounds_and_prebound) {
     for (const char* value : {"1s", "1000ms", "1m", "63s"}) {
         char source[160];

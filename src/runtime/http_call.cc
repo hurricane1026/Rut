@@ -145,6 +145,14 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             bit = 4;
             value = endpoint.tls.ca;
             cap = sizeof(endpoint.tls.ca);
+        } else if (name.eq(lit_str("certFile"))) {
+            bit = 64;
+            value = endpoint.tls.cert;
+            cap = sizeof(endpoint.tls.cert);
+        } else if (name.eq(lit_str("keyFile"))) {
+            bit = 128;
+            value = endpoint.tls.key;
+            cap = sizeof(endpoint.tls.key);
         } else if (name.eq(lit_str("path"))) {
             bit = 8;
             value = endpoint.path;
@@ -174,7 +182,9 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
         value[length] = 0;
         seen |= bit;
     }
-    const u32 required = endpoint.tls.enabled ? 15u : (1u | 8u | 16u);
+    if (((seen & 64u) != 0) != ((seen & 128u) != 0)) return false;
+    if (!endpoint.tls.enabled && (seen & (64u | 128u)) != 0) return false;
+    const u64 required = endpoint.tls.enabled ? 15u : (1u | 8u | 16u);
     return (seen & required) == required && endpoint.valid();
 }
 

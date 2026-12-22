@@ -243,7 +243,8 @@ template <typename Loop>
                               const hpack::Header*,
                               i64,
                               const ParsedRequest&,
-                              bool);
+                              bool,
+                              i64 = 0);
 template <typename Loop>
 [[nodiscard]] bool grpc_start_synth(
     H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
@@ -2558,7 +2559,10 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                                 headers,
                                 nheaders,
                                 req,
-                                end_stream))
+                                end_stream,
+                                (!kWebsocket && route->request_body_limit_received_bytes)
+                                    ? range_int{route->request_body_limit}.value()
+                                    : range_constant<0>().value()))
                     h2_emit_status(d, stream_id, h2_forward_failure_status(*h2_ptr, stream_id));
                 return;
             }

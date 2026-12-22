@@ -224,6 +224,7 @@ struct RouteEntry {
     u32 throttle_down_bps = 0;
     NativeRouteSize request_body_limit = 0;
     bool request_body_limit_received_bytes = false;
+    bool chunked_limit_discard_body = false;  // uses alignment padding before http_cache_ttl
     u32 http_cache_ttl = 0;
     RouteCompressConfig compress{};
     // WebSocket TERMINATE mode (Proxy or guarded JIT routes). When `ws_terminate` is set, a 101

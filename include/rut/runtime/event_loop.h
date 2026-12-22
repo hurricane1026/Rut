@@ -817,6 +817,11 @@ public:
                 // io_uring: a request-body CQE overflowed recv_buf, so its uncopied
                 // tail is gone. Answer 413 (and let that response drain) instead of
                 // a silent close.
+                if (ev.result == -ENOBUFS && !ev.provided_ring_empty &&
+                    conn.on_recv == &on_chunked_limit_body_recvd<Derived>) {
+                    respond_chunked_limit_status(&self(), conn, 503);
+                    return;
+                }
                 const bool final_body_send_inflight =
                     final_request_body_send_inflight<Derived>(conn);
                 if (ev.result == -ENOBUFS && !ev.provided_ring_empty &&

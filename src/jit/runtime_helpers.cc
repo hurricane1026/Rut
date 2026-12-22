@@ -789,37 +789,40 @@ extern "C" [[nodiscard]] u64 rut_helper_forward_buffered(ConnectionBase* connect
                 if (target.ptr && path_len.try_set(target.len.value())) {
                     __builtin_memcpy(endpoint.path, target.ptr, path_len.to_u64());
                     endpoint.path[path_len.index()] = 0;
-                    const char* verb = nullptr;
+                    Str verb{};
                     switch (parsed.method) {
                         case HttpMethod::GET:
-                            verb = "GET";
+                            verb = lit_str("GET");
                             break;
                         case HttpMethod::POST:
-                            verb = "POST";
+                            verb = lit_str("POST");
                             break;
                         case HttpMethod::PUT:
-                            verb = "PUT";
+                            verb = lit_str("PUT");
                             break;
                         case HttpMethod::PATCH:
-                            verb = "PATCH";
+                            verb = lit_str("PATCH");
                             break;
                         case HttpMethod::DELETE:
-                            verb = "DELETE";
+                            verb = lit_str("DELETE");
                             break;
                         case HttpMethod::OPTIONS:
-                            verb = "OPTIONS";
+                            verb = lit_str("OPTIONS");
                             break;
                         default:
                             break;
                     }
-                    if (verb && endpoint.valid()) {
+                    if (verb.len.value() != 0 && endpoint.valid() &&
+                        !connection->req_body_override_failed &&
+                        !connection->req_header_override_overflow) {
                         char req_json[8192];
                         json::Writer w{req_json, sizeof(req_json)};
                         w.text(lit_str("{\"method\":\""));
-                        w.text(Str{verb, static_cast<i64>(__builtin_strlen(verb))});
+                        w.text(verb);
                         w.text(lit_str("\",\"headers\":{"));
                         constexpr Str kSkip[] = {lit_str("Host"),
                                                  lit_str("Connection"),
+                                                 lit_str("Keep-Alive"),
                                                  lit_str("Content-Length"),
                                                  lit_str("Transfer-Encoding"),
                                                  lit_str("Upgrade"),
@@ -827,55 +830,205 @@ extern "C" [[nodiscard]] u64 rut_helper_forward_buffered(ConnectionBase* connect
                                                  lit_str("Trailer"),
                                                  lit_str("Proxy-Connection"),
                                                  lit_str("Accept-Encoding")};
-                        Str emitted_names[16]{};
-                        u32 emitted_count = 0;
-                        bool first_hdr = true;
-                        for (u32 hi = 0; hi < parsed.header_count && emitted_count < 16; ++hi) {
-                            const Str hname = parsed.headers[hi].name;
-                            const Str hval = parsed.headers[hi].value;
+                        auto header_name_eq = [](Str a, Str b) {
+                            return a.len.value() == b.len.value() &&
+                                   http_header_name_eq_ci(
+                                       a.ptr, a.len.value(), b.ptr, b.len.value());
+                        };
+                        struct BufferedHeader {
+                            Str name;
+                            Str value;
+                        };
+                        constexpr i64 kMaxBufferedHeaders =
+                            range_constant<kMaxHeaders>().value() +
+                            range_constant<ConnectionBase::kMaxReqHeaderOverrides>().value();
+                        BufferedHeader effective[kMaxBufferedHeaders]{};
+                        range_int<0, kMaxBufferedHeaders + 1> effective_count;
+                        range_int<0, kMaxHeaders + 1> parsed_hdr_count;
+                        bool headers_ok = parsed_hdr_count.try_set(parsed.header_count);
+                        for (range_int<0, kMaxHeaders> hi{};
+                             headers_ok && hi.value() < parsed_hdr_count.value();) {
+                            const Str hname = hi.at(parsed.headers).name;
+                            const Str hval = hi.at(parsed.headers).value;
                             bool skip = false;
                             for (auto f : kSkip) {
-                                if (hname.len.value() == f.len.value() &&
-                                    http_header_name_eq_ci(
-                                        hname.ptr, hname.len.value(), f.ptr, f.len.value())) {
+                                if (header_name_eq(hname, f)) {
                                     skip = true;
                                     break;
                                 }
                             }
-                            if (skip) continue;
-                            for (u32 ei = 0; ei < emitted_count; ++ei) {
-                                if (hname.len.value() == emitted_names[ei].len.value() &&
-                                    http_header_name_eq_ci(hname.ptr,
-                                                           hname.len.value(),
-                                                           emitted_names[ei].ptr,
-                                                           emitted_names[ei].len.value())) {
+                            if (!skip) {
+                                range_int<0, kMaxBufferedHeaders> dst;
+                                if (!dst.try_set(effective_count.value()) ||
+                                    !effective_count.try_set(
+                                        (effective_count + range_constant<1>()).value())) {
+                                    headers_ok = false;
+                                    break;
+                                }
+                                dst.at(effective) = {hname, hval};
+                            }
+                            if (!hi.try_set((hi + range_constant<1>()).value())) break;
+                        }
+                        range_int<0, ConnectionBase::kMaxReqHeaderOverrides + 1> override_count;
+                        if (headers_ok &&
+                            !override_count.try_set(connection->req_header_override_count))
+                            headers_ok = false;
+                        for (range_int<0, ConnectionBase::kMaxReqHeaderOverrides> slot{};
+                             headers_ok && slot.value() < override_count.value();) {
+                            const auto& field = slot.at(connection->req_header_overrides);
+                            const Str name = field.name;
+                            const Str val = field.value;
+                            const auto mask = ModularBits{u16{1}}.shift_left(slot).bits();
+                            const bool append = (connection->req_header_append_mask & mask) != 0;
+                            const bool remove = (connection->req_header_remove_mask & mask) != 0;
+                            if ((remove && (append || val.len.value() != 0)) || !name.ptr ||
+                                name.len.value() <= 0 || (val.len.value() != 0 && !val.ptr) ||
+                                validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
+                                    HttpHeaderValidation::Ok) {
+                                headers_ok = false;
+                                break;
+                            }
+                            if (remove) {
+                                range_int<0, kMaxBufferedHeaders + 1> write_idx;
+                                for (range_int<0, kMaxBufferedHeaders> ri{};
+                                     ri.value() < effective_count.value();) {
+                                    const auto entry = ri.at(effective);
+                                    if (!header_name_eq(entry.name, name)) {
+                                        range_int<0, kMaxBufferedHeaders> wi;
+                                        if (!wi.try_set(write_idx.value()) ||
+                                            !write_idx.try_set(
+                                                (write_idx + range_constant<1>()).value())) {
+                                            headers_ok = false;
+                                            break;
+                                        }
+                                        wi.at(effective) = entry;
+                                    }
+                                    if (!ri.try_set((ri + range_constant<1>()).value())) break;
+                                }
+                                effective_count = write_idx;
+                            } else if (append) {
+                                for (range_int<0, kMaxBufferedHeaders> ri{};
+                                     ri.value() < effective_count.value();) {
+                                    if (header_name_eq(ri.at(effective).name, name)) {
+                                        headers_ok = false;
+                                        break;
+                                    }
+                                    if (!ri.try_set((ri + range_constant<1>()).value())) break;
+                                }
+                                if (!headers_ok) break;
+                                range_int<0, kMaxBufferedHeaders> dst;
+                                if (!dst.try_set(effective_count.value()) ||
+                                    !effective_count.try_set(
+                                        (effective_count + range_constant<1>()).value())) {
+                                    headers_ok = false;
+                                    break;
+                                }
+                                dst.at(effective) = {name, val};
+                            } else {
+                                bool replaced = false;
+                                range_int<0, kMaxBufferedHeaders + 1> write_idx;
+                                for (range_int<0, kMaxBufferedHeaders> ri{};
+                                     ri.value() < effective_count.value();) {
+                                    auto entry = ri.at(effective);
+                                    if (header_name_eq(entry.name, name)) {
+                                        if (!replaced) {
+                                            replaced = true;
+                                            entry = {name, val};
+                                        } else {
+                                            if (!ri.try_set((ri + range_constant<1>()).value()))
+                                                break;
+                                            continue;
+                                        }
+                                    }
+                                    range_int<0, kMaxBufferedHeaders> wi;
+                                    if (!wi.try_set(write_idx.value()) ||
+                                        !write_idx.try_set(
+                                            (write_idx + range_constant<1>()).value())) {
+                                        headers_ok = false;
+                                        break;
+                                    }
+                                    wi.at(effective) = entry;
+                                    if (!ri.try_set((ri + range_constant<1>()).value())) break;
+                                }
+                                effective_count = write_idx;
+                                if (!headers_ok) break;
+                                if (!replaced) {
+                                    range_int<0, kMaxBufferedHeaders> dst;
+                                    if (!dst.try_set(effective_count.value()) ||
+                                        !effective_count.try_set(
+                                            (effective_count + range_constant<1>()).value())) {
+                                        headers_ok = false;
+                                        break;
+                                    }
+                                    dst.at(effective) = {name, val};
+                                }
+                            }
+                            if (!slot.try_set((slot + range_constant<1>()).value())) break;
+                        }
+                        Str emitted_names[16]{};
+                        range_int<0, 17> emitted_count;
+                        bool first_hdr = true;
+                        for (range_int<0, kMaxBufferedHeaders> ei{};
+                             headers_ok && ei.value() < effective_count.value();) {
+                            const Str hname = ei.at(effective).name;
+                            const Str hval = ei.at(effective).value;
+                            bool skip = false;
+                            for (range_int<0, 16> si{}; si.value() < emitted_count.value();) {
+                                if (header_name_eq(hname, si.at(emitted_names))) {
                                     skip = true;
                                     break;
                                 }
+                                if (!si.try_set((si + range_constant<1>()).value())) break;
                             }
-                            if (skip) continue;
-                            if (!first_hdr) w.put(',');
-                            first_hdr = false;
-                            if (!json::quote(hname, w)) {
-                                w.ok = false;
-                                break;
+                            if (!skip) {
+                                range_int<0, 16> out_slot;
+                                if (!out_slot.try_set(emitted_count.value()) ||
+                                    !emitted_count.try_set(
+                                        (emitted_count + range_constant<1>()).value())) {
+                                    w.ok = false;
+                                    break;
+                                }
+                                if (!first_hdr) w.put(',');
+                                first_hdr = false;
+                                if (!json::quote(hname, w)) {
+                                    w.ok = false;
+                                    break;
+                                }
+                                w.put(':');
+                                if (!json::quote(hval, w)) {
+                                    w.ok = false;
+                                    break;
+                                }
+                                out_slot.at(emitted_names) = hname;
                             }
-                            w.put(':');
-                            if (!json::quote(hval, w)) {
-                                w.ok = false;
-                                break;
-                            }
-                            emitted_names[emitted_count++] = hname;
+                            if (!ei.try_set((ei + range_constant<1>()).value())) break;
                         }
                         w.text(lit_str("},\"body\":"));
                         Str body{};
+                        bool body_ok = true;
                         if (connection->req_body_overridden) {
                             body = connection->req_body_override;
-                        } else if (parser.header_end <= raw_request_len) {
-                            body = {raw_request + parser.header_end,
-                                    raw_request_len - parser.header_end};
+                        } else if (parsed.chunked) {
+                            body_ok = false;
+                        } else if (parsed.has_content_length) {
+                            range_int<1, kI64ExclusiveEnd> req_len;
+                            range_int<0, kI64ExclusiveEnd> cl;
+                            if (!req_len.try_set(raw_request_len) ||
+                                range_int{parser.header_end}.value() > req_len.value() ||
+                                !cl.try_set(parsed.content_length)) {
+                                body_ok = false;
+                            } else {
+                                const auto available = req_len - range_int{parser.header_end};
+                                if (cl.value() > available.value()) {
+                                    body_ok = false;
+                                } else if (cl.value() > 0) {
+                                    body = {raw_request + range_int{parser.header_end}.index(),
+                                            cl.value()};
+                                }
+                            }
                         }
-                        (void)json::quote(body, w);
+                        if (!headers_ok || !body_ok) w.ok = false;
+                        if (w.ok && !json::quote(body, w)) w.ok = false;
                         w.put('}');
                         if (w.ok) {
                             reply = http_call_for_request(

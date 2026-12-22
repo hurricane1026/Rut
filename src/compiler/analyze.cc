@@ -18049,7 +18049,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             expr.args[0]->kind != AstExprKind::Ident || expr.args[1]->kind != AstExprKind::IntLit)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         const HirUpstream* found = nullptr;
-        for (u32 ui = 0; ui < mod.upstreams.len; ++ui) {
+        for (i64 ui = 0; ui < range_int{mod.upstreams.len}.value(); ++ui) {
             if (mod.upstreams[ui].name.eq(expr.args[0]->name)) {
                 found = &mod.upstreams[ui];
                 break;
@@ -18060,25 +18060,47 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 FrontendError::UnknownUpstream, expr.args[0]->span, expr.args[0]->name);
         if (!found->has_address || found->port == 0)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
-        char policy_buf[1024];
-        const u32 ip = found->ip;
-        const u32 a = (ip >> 24u) & 0xffu;
-        const u32 b = (ip >> 16u) & 0xffu;
-        const u32 c = (ip >> 8u) & 0xffu;
-        const u32 d = ip & 0xffu;
+        char policy_buf[2048];
+        const auto ip = unsigned_bits(found->ip);
+        const auto a = bounded_remainder<256>(ip >> 24u).to<u8>();
+        const auto b = bounded_remainder<256>(ip >> 16u).to<u8>();
+        const auto c = bounded_remainder<256>(ip >> 8u).to<u8>();
+        const auto d = bounded_remainder<256>(ip).to<u8>();
+        const auto port = range_int{found->port}.to<u16>();
         int n = 0;
         if (found->tls.enabled) {
-            n = snprintf(policy_buf,
-                         sizeof(policy_buf),
-                         "{\"address\":\"%u.%u.%u.%u\",\"port\":%u,\"serverName\":\"%s\","
-                         "\"caFile\":\"%s\",\"path\":\"/\"}",
-                         a,
-                         b,
-                         c,
-                         d,
-                         range_int{found->port}.to<u32>(),
-                         found->tls.server_name,
-                         found->tls.ca);
+            const bool has_cert = found->tls.cert[0] != '\0';
+            const bool has_key = found->tls.key[0] != '\0';
+            if (has_cert != has_key)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            if (has_cert) {
+                n = snprintf(policy_buf,
+                             sizeof(policy_buf),
+                             "{\"address\":\"%u.%u.%u.%u\",\"port\":%u,\"serverName\":\"%s\","
+                             "\"caFile\":\"%s\",\"certFile\":\"%s\",\"keyFile\":\"%s\","
+                             "\"path\":\"/\"}",
+                             a,
+                             b,
+                             c,
+                             d,
+                             port,
+                             found->tls.server_name,
+                             found->tls.ca,
+                             found->tls.cert,
+                             found->tls.key);
+            } else {
+                n = snprintf(policy_buf,
+                             sizeof(policy_buf),
+                             "{\"address\":\"%u.%u.%u.%u\",\"port\":%u,\"serverName\":\"%s\","
+                             "\"caFile\":\"%s\",\"path\":\"/\"}",
+                             a,
+                             b,
+                             c,
+                             d,
+                             port,
+                             found->tls.server_name,
+                             found->tls.ca);
+            }
         } else {
             n = snprintf(policy_buf,
                          sizeof(policy_buf),
@@ -18087,11 +18109,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                          b,
                          c,
                          d,
-                         range_int{found->port}.to<u32>());
+                         port);
         }
-        if (n <= 0 || n >= static_cast<int>(sizeof(policy_buf)))
-            return frontend_error(FrontendError::TooManyItems, expr.span);
-        auto owned_policy = intern_owned_response_body({policy_buf, n});
+        range_int<1, sizeof(policy_buf)> policy_len;
+        if (!policy_len.try_set(n)) return frontend_error(FrontendError::TooManyItems, expr.span);
+        auto owned_policy = intern_owned_response_body({policy_buf, policy_len.value()});
         if (!owned_policy) return core::make_unexpected(owned_policy.error());
         HttpsEndpoint endpoint;
         if (!http_call_policy(owned_policy.value(), endpoint))
@@ -21207,9 +21229,15 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
         term.kind = HirTerminatorKind::ReturnStatus;
         if (stmt.status_code == 0 && stmt.name.len.value() != 0) {
             const HirLocal* status_local = nullptr;
-            const HirLocal* search_locals = route ? route->locals.data : locals;
-            const u32 search_count = route ? route->locals.len : local_count;
-            for (auto i = range_int{search_count}; i.try_decrement();) {
+            const HirLocal* search_locals =
+                locals != nullptr ? locals : (route ? route->locals.data : nullptr);
+            range_int<0, HirRoute::kMaxLocals + 1> search_count;
+            if (!search_count.try_set(locals != nullptr
+                                          ? range_int{local_count}.value()
+                                          : (route ? range_int{route->locals.len}.value()
+                                                   : range_constant<0>().value())))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            for (auto i = search_count; i.try_decrement();) {
                 range_int<0, HirRoute::kMaxLocals> slot;
                 if (!slot.try_set(i.value()))
                     return frontend_error(FrontendError::TooManyItems, stmt.span);

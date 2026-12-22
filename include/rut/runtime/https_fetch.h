@@ -118,8 +118,8 @@ private:
     static bool handshake(HttpsFetch& self);
     static bool write(HttpsFetch& self);
     static bool read(HttpsFetch& self);
-    static bool write_plain(HttpsFetch& self);
-    static bool read_plain(HttpsFetch& self);
+    [[nodiscard]] static bool write_plain(HttpsFetch& self);
+    [[nodiscard]] static bool read_plain(HttpsFetch& self);
 };
 
 // Strong quoted ASCII entity-tag; bounded for owned JWKS validator storage.

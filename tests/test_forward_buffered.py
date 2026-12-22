@@ -3,9 +3,11 @@
 import argparse
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import re
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -17,13 +19,21 @@ from test_cli_access_log_host import known_io_uring_environment_failure
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', required=True)
+    parser.add_argument('--testdata', required=True)
     parser.add_argument('--backend', choices=('epoll', 'io_uring'), required=True)
     args = parser.parse_args()
+
+    lock = threading.Lock()
+    seen_requests = []
+    mtls_peer_certs = []
 
     class Origin(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
         def do_GET(self):
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            with lock:
+                seen_requests.append((self.path, hdrs, b''))
             if self.path == '/ok':
                 payload = b'{"secret":"token123","public":"hello"}'
                 self.send_response(201)
@@ -32,6 +42,14 @@ def main():
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+            elif self.path == '/auth-check':
+                user = hdrs.get('x-consumer-id', '')
+                has_auth = 'authorization' in hdrs
+                out = f'{user}:auth={1 if has_auth else 0}'.encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
             elif self.path == '/fail500':
                 payload = b'internal stack trace'
                 self.send_response(500)
@@ -52,6 +70,9 @@ def main():
         def do_POST(self):
             n = int(self.headers.get('Content-Length', '0'))
             body = self.rfile.read(n)
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            with lock:
+                seen_requests.append((self.path, hdrs, body))
             hdr = self.headers.get('X-Client', '')
             out = (hdr + ':' + body.decode()).encode()
             self.send_response(202)
@@ -62,15 +83,71 @@ def main():
         def log_message(self, *unused):
             pass
 
+    class MtlsOrigin(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_GET(self):
+            cert = self.connection.getpeercert()
+            with lock:
+                mtls_peer_certs.append(cert)
+            payload = b'mtls-ok'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *unused):
+            pass
+
+    class Authorizer(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Length', '0')
+            self.send_header('Connection', 'close')
+            self.send_header('X-Consumer-ID', 'alice')
+            self.end_headers()
+
+        def log_message(self, *unused):
+            pass
+
+    cert_path = str(Path(args.testdata) / 'localhost_cert.pem')
+    key_path = str(Path(args.testdata) / 'localhost_key.pem')
+
     origin = ThreadingHTTPServer(('127.0.0.1', 0), Origin)
-    thread = threading.Thread(target=origin.serve_forever, daemon=True)
-    thread.start()
+    mtls_origin = ThreadingHTTPServer(('127.0.0.1', 0), MtlsOrigin)
+    mtls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    mtls_ctx.load_cert_chain(cert_path, key_path)
+    mtls_ctx.load_verify_locations(cert_path)
+    mtls_ctx.verify_mode = ssl.CERT_REQUIRED
+    mtls_origin.socket = mtls_ctx.wrap_socket(mtls_origin.socket, server_side=True)
+
+    authorizer = ThreadingHTTPServer(('127.0.0.1', 0), Authorizer)
+    auth_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    auth_ctx.load_cert_chain(cert_path, key_path)
+    authorizer.socket = auth_ctx.wrap_socket(authorizer.socket, server_side=True)
+
+    threads = [threading.Thread(target=s.serve_forever, daemon=True)
+               for s in (origin, mtls_origin, authorizer)]
+    for t in threads:
+        t.start()
 
     # Reserve a closed port for unreachable upstream test
     closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     closed.bind(('127.0.0.1', 0))
     dead_port = closed.getsockname()[1]
     closed.close()
+
+    auth_policy = {
+        'address': '127.0.0.1',
+        'port': authorizer.server_port,
+        'serverName': 'localhost',
+        'caFile': cert_path,
+        'path': '/authorize',
+        'identityHeader': 'X-Consumer-ID',
+    }
+    auth_policy_lit = json.dumps(json.dumps(auth_policy))
 
     process = None
     try:
@@ -79,6 +156,11 @@ def main():
             source, log = root / 'app.rut', root / 'server.log'
             source.write_text(f'''
 upstream backend {{ host: "127.0.0.1", port: {origin.server_port} }}
+upstream mtls_backend {{
+    host: "127.0.0.1",
+    port: {mtls_origin.server_port},
+    tls: {{ ca: "{cert_path}", server_name: "localhost", cert: "{cert_path}", key: "{key_path}" }}
+}}
 upstream dead {{ host: "127.0.0.1", port: {dead_port} }}
 
 route GET "/ok" {{
@@ -94,6 +176,38 @@ route GET "/ok" {{
     guard let pubNode = json.get(doc, "/public") else {{ return 500 }}
     let pub = json.string(pubNode).or("")
     return response(status, body: pub, headers: {{ "X-Transformed": "1" }})
+}}
+
+route GET "/pipe" {{
+    let upOpt = forward(backend, buffered: true)
+    guard let up = upOpt else {{ return 502 }}
+    guard let statusNode = json.get(up, "/status") else {{ return 502 }}
+    let status = json.int(statusNode).or(502)
+    guard let bodyNode = json.get(up, "/body") else {{ return 500 }}
+    guard let body = json.string(bodyNode) else {{ return 500 }}
+    return response(status, body: body)
+}}
+
+route GET "/auth-check" {{
+    let authResult = forwardAuthHeader("Authorization", {auth_policy_lit}, 400)
+    guard authResult == 1 else {{ return 401 }}
+    let upOpt = forward(backend, buffered: true)
+    guard let up = upOpt else {{ return 502 }}
+    guard let statusNode = json.get(up, "/status") else {{ return 502 }}
+    let status = json.int(statusNode).or(502)
+    guard let bodyNode = json.get(up, "/body") else {{ return 500 }}
+    guard let body = json.string(bodyNode) else {{ return 500 }}
+    return response(status, body: body)
+}}
+
+route GET "/mtls" {{
+    let upOpt = forward(mtls_backend, buffered: true)
+    guard let up = upOpt else {{ return 502 }}
+    guard let statusNode = json.get(up, "/status") else {{ return 502 }}
+    let status = json.int(statusNode).or(502)
+    guard let bodyNode = json.get(up, "/body") else {{ return 500 }}
+    guard let body = json.string(bodyNode) else {{ return 500 }}
+    return response(status, body: body)
 }}
 
 route POST "/echo" {{
@@ -189,17 +303,65 @@ route GET "/dead" {{
                 r = conn.getresponse()
                 r.read()
                 assert r.status == 502, r.status
+
+                # 6. forwardAuthHeader overrides applied & Authorization stripped before buffered forward
+                conn.request('GET', '/auth-check', headers={
+                    'Authorization': 'Bearer secret-token',
+                    'X-Consumer-ID': 'mallory',
+                })
+                r = conn.getresponse()
+                data = r.read()
+                assert r.status == 200, (r.status, data)
+                assert data == b'alice:auth=0', data
+
+                # 7. mTLS upstream preserves client cert and key in buffered forward policy
+                conn.request('GET', '/mtls')
+                r = conn.getresponse()
+                data = r.read()
+                assert r.status == 200, (r.status, data)
+                assert data == b'mtls-ok', data
+                with lock:
+                    assert len(mtls_peer_certs) == 1 and mtls_peer_certs[0], mtls_peer_certs
             finally:
                 conn.close()
+
+            # 8. Pipelined HTTP/1 GET followed by successor in the same packet must NOT leak
+            # successor bytes as the first request's forwarded body.
+            with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
+                raw.sendall(
+                    b'GET /pipe HTTP/1.1\r\nHost: test\r\n\r\n'
+                    b'GET /pipe HTTP/1.1\r\nHost: test\r\nX-Secret: leak\r\n'
+                    b'Connection: close\r\n\r\n'
+                )
+                buf = bytearray()
+                while True:
+                    chunk = raw.recv(4096)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                text = buf.decode(errors='replace')
+                assert text.count('HTTP/1.1 404 ') == 2, text
+            with lock:
+                pipe_reqs = [entry for entry in seen_requests if entry[0] == '/pipe']
+                assert len(pipe_reqs) == 2, pipe_reqs
+                for path, hdrs, body in pipe_reqs:
+                    assert hdrs.get('content-length', '0') == '0', (path, hdrs, body)
+                    assert body == b'', (path, hdrs, body)
+                auth_reqs = [entry for entry in seen_requests if entry[0] == '/auth-check']
+                assert len(auth_reqs) == 1, auth_reqs
+                assert auth_reqs[0][1].get('x-consumer-id') == 'alice', auth_reqs[0]
+                assert 'authorization' not in auth_reqs[0][1], auth_reqs[0]
 
             print(f'PASS: {args.backend} forward(buffered: true) & dynamic response(status, body: ...)')
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
             process.wait(timeout=10)
-        origin.shutdown()
-        origin.server_close()
-        thread.join(timeout=2)
+        for s in (origin, mtls_origin, authorizer):
+            s.shutdown()
+            s.server_close()
+        for t in threads:
+            t.join(timeout=2)
     return 0
 
 

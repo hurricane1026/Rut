@@ -515,7 +515,7 @@ bool HttpsFetch::write(HttpsFetch& self) {
     RequestLength sent;
     if (end.value() < 0 || end.value() > length.value() || !sent.try_set(end.value()))
         return self.fail();
-    self.sent_ = sent.to<u32>();
+    self.sent_ = sent.to<decltype(self.sent_)>();
     if (self.sent_ == self.request_len_) self.step_ = read;
     return true;
 }
@@ -529,7 +529,7 @@ bool HttpsFetch::read(HttpsFetch& self) {
         using ReadLength = range_int<1, sizeof(bytes) + 1>;
         ReadLength length;
         if (!length.try_set(kResult)) return self.fail();
-        result = self.response_.append({bytes, length.to<u32>()});
+        result = self.response_.append({bytes, length.to<i64>()});
     } else {
         const int kError = SSL_get_error(self.ssl_.get(), kResult);
         if (kError == SSL_ERROR_WANT_READ || kError == SSL_ERROR_WANT_WRITE) return false;
@@ -544,7 +544,7 @@ bool HttpsFetch::read(HttpsFetch& self) {
     }
     return true;
 }
-bool HttpsFetch::write_plain(HttpsFetch& self) {
+[[nodiscard]] bool HttpsFetch::write_plain(HttpsFetch& self) {
     using RequestLength = range_int<0, sizeof(self.request_) + 1>;
     RequestLength length;
     if (!length.try_set(self.request_len_)) return self.fail();
@@ -563,11 +563,11 @@ bool HttpsFetch::write_plain(HttpsFetch& self) {
     RequestLength sent;
     if (end.value() < 0 || end.value() > length.value() || !sent.try_set(end.value()))
         return self.fail();
-    self.sent_ = sent.to<u32>();
+    self.sent_ = sent.to<decltype(self.sent_)>();
     if (self.sent_ == self.request_len_) self.step_ = read_plain;
     return true;
 }
-bool HttpsFetch::read_plain(HttpsFetch& self) {
+[[nodiscard]] bool HttpsFetch::read_plain(HttpsFetch& self) {
     char bytes[4096];
     const ssize_t kResult = ::recv(self.fd_, bytes, sizeof(bytes), 0);
     BoundedJsonResponse::Result result;
@@ -575,7 +575,7 @@ bool HttpsFetch::read_plain(HttpsFetch& self) {
         using ReadLength = range_int<1, sizeof(bytes) + 1>;
         ReadLength length;
         if (!length.try_set(kResult)) return self.fail();
-        result = self.response_.append({bytes, length.to<u32>()});
+        result = self.response_.append({bytes, length.to<i64>()});
     } else if (kResult == 0) {
         result = self.response_.finish();
     } else {

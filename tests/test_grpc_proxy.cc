@@ -6067,3 +6067,96 @@ TEST(grpc_proxy, stale_conn_handles_fail_closed_across_slot_reuse) {
     CHECK_EQ(loop.downstream_sends, 0u);
     CHECK_EQ(loop.pool.bulk_free_top, loop.pool.bulk_max_count);
 }
+
+TEST(grpc_proxy, received_bytes_limit_enforced_and_held_before_forwarding) {
+    struct LocalLoop : EpollEventLoop {
+        bool submit_connect(Connection&, const void*, size_t) { return true; }
+        bool submit_send(Connection&, const u8*, i64) { return true; }
+    } loop;
+    REQUIRE(loop.init(0, -1).has_value());
+    auto cfg = rut::make_mapped<RouteConfig>();
+    REQUIRE(cfg->add_upstream("grpc", 0x7f000001, 9001).has_value());
+    cfg->upstreams[0].http2 = true;
+    REQUIRE(cfg->add_proxy("/Echo", 'P', 0));
+    cfg->routes[0].request_body_limit = 4;
+    cfg->routes[0].request_body_limit_received_bytes = true;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(cfg.get());
+    loop.config_ptr = &active;
+
+    Connection* down = loop.alloc_conn();
+    REQUIRE(down != nullptr);
+    REQUIRE(loop.alloc_h2(*down));
+    Http2Conn* down_h2 = loop.resolve_h2(*down);
+    REQUIRE(down_h2 != nullptr);
+    down_h2->init_client();
+    down->request_config.set_borrowed(cfg.get());
+
+    const hpack::Header hs[] = {{{":method", 7}, {"POST", 4}},
+                                {{":scheme", 7}, {"http", 4}},
+                                {{":path", 5}, {"/Echo", 5}},
+                                {{":authority", 10}, {"localhost", 9}},
+                                {{"content-type", 12}, {"application/grpc", 16}}};
+    u8 dispatch_buf[1024]{};
+    H2Dispatch<LocalLoop> dispatch{&loop, down, dispatch_buf, sizeof(dispatch_buf), 0, false};
+
+    // 1. In-limit open stream (2 + 2 = 4 bytes): held before END_STREAM, then sent.
+    REQUIRE(down_h2->open_stream(1) != nullptr);
+    h2_dispatch_request(dispatch, 1, hs, 5, false);
+    auto* ok_rpc = grpc_find(loop.pool, *down_h2, 1);
+    REQUIRE(ok_rpc != nullptr);
+    CHECK_EQ(ok_rpc->request_body_limit, 4u);
+    Connection* up = loop.resolve_conn(ok_rpc->upstream);
+    REQUIRE(up != nullptr);
+    Http2Conn* up_h2 = loop.resolve_h2(*up);
+    REQUIRE(up_h2 != nullptr);
+    up_h2->grpc.connecting = false;
+    up_h2->grpc.preface_sent = true;
+    up_h2->peer_settings_seen = true;
+    up_h2->conn_send_window = 65535;
+    auto* up_stream = up_h2->find_stream(ok_rpc->upstream_stream);
+    if (up_stream) up_stream->send_window = 65535;
+    grpc_request_data(&loop, *down, *ok_rpc, reinterpret_cast<const u8*>("ab"), 2, false);
+    CHECK_FALSE(ok_rpc->request_headers_sent);
+    grpc_request_data(&loop, *down, *ok_rpc, reinterpret_cast<const u8*>("cd"), 2, true);
+    CHECK(ok_rpc->request_headers_sent);
+    CHECK_FALSE(ok_rpc->body_limit_exceeded);
+
+    // 2. Over-limit open stream (2 + 3 = 5 bytes > 4): rejected with HTTP 413 and never forwarded.
+    REQUIRE(down_h2->open_stream(3) != nullptr);
+    h2_dispatch_request(dispatch, 3, hs, 5, false);
+    auto* over_rpc = grpc_find(loop.pool, *down_h2, 3);
+    REQUIRE(over_rpc != nullptr);
+    grpc_request_data(&loop, *down, *over_rpc, reinterpret_cast<const u8*>("ab"), 2, false);
+    CHECK_FALSE(over_rpc->request_headers_sent);
+    grpc_request_data(&loop, *down, *over_rpc, reinterpret_cast<const u8*>("cde"), 3, false);
+    CHECK(over_rpc->body_limit_exceeded);
+    CHECK_FALSE(over_rpc->request_headers_sent);
+
+    u8 out[1024]{};
+    const i64 written = grpc_pump_downstream(&loop, *down, out, sizeof(out));
+    REQUIRE(written > kFrameHeaderSize);
+    Http2FrameHeader response_frame{};
+    REQUIRE(parse_frame_header(out, written, &response_frame) == ParseStatus::Complete);
+    CHECK_EQ(out[3], 1u);           // HEADERS frame
+    CHECK((out[4] & 0x01u) != 0u);  // END_STREAM
+    CHECK_EQ(response_frame.stream_id, 3u);
+    hpack::DynamicTable response_dyn;
+    response_dyn.init(4096);
+    hpack::Header decoded_headers[8]{};
+    u8 scratch[128]{};
+    i64 decoded_count = 0;
+    REQUIRE(hpack::decode_header_block(response_dyn,
+                                       out + kFrameHeaderSize,
+                                       response_frame.length.value(),
+                                       scratch,
+                                       sizeof(scratch),
+                                       decoded_headers,
+                                       8,
+                                       &decoded_count));
+    REQUIRE(decoded_count >= 1);
+    CHECK(decoded_headers[0].name.eq({":status", 7}));
+    CHECK(decoded_headers[0].value.eq({"413", 3}));
+
+    loop.force_close_all();
+    loop.shutdown();
+}

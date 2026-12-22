@@ -1137,8 +1137,8 @@ struct Parser {
             return expr;
         }
         if (cur().type == TokenType::KwForward && peek().type == TokenType::LParen) {
-            (void)advance();  // consume `forward`
-            (void)advance();  // consume `(`
+            advance();  // consume `forward`
+            advance();  // consume `(`
             auto up_tok = expect(TokenType::Ident);
             if (!up_tok) return core::make_unexpected(up_tok.error());
             bool seen_buffered = false;

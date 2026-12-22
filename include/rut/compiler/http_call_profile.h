@@ -122,8 +122,9 @@ inline bool function_uses_http_call(const Function& fn) {
 }
 inline bool http_call_profile_valid(const Function& fn) {
     if (!function_uses_http_call(fn)) return true;
-    if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 ||
-        function_uses_password(fn) || !fn.values || fn.value_count > 1048576)
+    const bool has_password = function_uses_password(fn);
+    if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 || !fn.values ||
+        fn.value_count > 1048576)
         return false;
     range_int<0, 18> calls;
     for (u32 b = 0; b < fn.block_count; ++b) {
@@ -138,6 +139,10 @@ inline bool http_call_profile_valid(const Function& fn) {
                 inst.op == Opcode::ResumeEventResult || inst.op == Opcode::WsMessageField)
                 return false;
             if (!is_http_call(inst)) continue;
+            if (has_password &&
+                !(inst.op == Opcode::JsonOp &&
+                  inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered)))
+                return false;
             if (is_net_call(inst)) {
                 if ((++calls).value() > 16 || !net_call_profile_valid(fn, inst)) return false;
                 continue;
