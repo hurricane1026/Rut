@@ -112,6 +112,7 @@ void Http2Conn::init() {
     async_request_forwardable = false;
     async_request_has_content_length = false;
     async_request_content_length = 0;
+    async_request_body_limit = 0;
     async_timer_ms = 0;
     async_fn = nullptr;
     async_state = 0;
@@ -228,7 +229,9 @@ void Http2Conn::init_client() {
     return s;
 }
 
-[[nodiscard]] bool Http2Conn::consume_data(Http2WireStreamId stream_id, i64 len) {
+[[nodiscard]] bool Http2Conn::consume_data_split(Http2WireStreamId stream_id,
+                                                 i64 stream_len,
+                                                 i64 conn_len) {
     // A completed stream can still own delivered bytes awaiting downstream I/O.
     StreamSlots slots;
     if (!StreamSlots::try_make(nstreams, &slots)) return false;
@@ -238,19 +241,26 @@ void Http2Conn::init_client() {
         if (stream.id == stream_id) s = &stream;
     }
     if (!s || !s->manual_window) return false;
-    range_int<0, __int128_t{UINT32_MAX} + 1> consumed;
-    if (!consumed.try_set(len)) return false;
+    range_int<0, __int128_t{UINT32_MAX} + 1> stream_consumed;
+    range_int<0, __int128_t{UINT32_MAX} + 1> conn_consumed;
+    if (!stream_consumed.try_set(stream_len) || !conn_consumed.try_set(conn_len)) return false;
+    const auto unconsumed_before = range_int(s->recv_unconsumed);
+    if (conn_consumed.value() > unconsumed_before.value()) return false;
     u32 unconsumed;
     u32 stream_credit;
     u32 conn_credit;
-    if (!(range_int(s->recv_unconsumed) - consumed).to(&unconsumed) ||
-        !(range_int(s->recv_credit) + consumed).to(&stream_credit) ||
-        !(range_int(conn_recv_credit) + consumed).to(&conn_credit))
+    if (!(unconsumed_before - stream_consumed).to(&unconsumed) ||
+        !(range_int(s->recv_credit) + stream_consumed).to(&stream_credit) ||
+        !(range_int(conn_recv_credit) + conn_consumed).to(&conn_credit))
         return false;
     s->recv_unconsumed = unconsumed;
     s->recv_credit = stream_credit;
     conn_recv_credit = conn_credit;
     return true;
+}
+
+[[nodiscard]] bool Http2Conn::consume_data(Http2WireStreamId stream_id, i64 len) {
+    return consume_data_split(stream_id, len, len);
 }
 
 // --- Response serialization ---

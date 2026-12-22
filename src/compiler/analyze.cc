@@ -9353,6 +9353,7 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     const i64 next_depth = (admitted_depth + range_constant<1>()).value();
     if (value.kind == HirExprKind::JsonOp &&
         ((value.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
+          value.int_value == range_int{u8(json::Op::ForwardBuffered)}.value() ||
           value.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
           value.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
          (value.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
@@ -18041,6 +18042,125 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             expr.span,
                             route);
     }
+    if (expr.name.eq(lit_str("__forward_buffered"))) {
+        constexpr auto detail =
+            lit_str("forward(upstream, buffered: true) requires a declared upstream with address");
+        if (!route || route->is_timer || expr.args.len != 2 || !expr.args[0] || !expr.args[1] ||
+            expr.args[0]->kind != AstExprKind::Ident || expr.args[1]->kind != AstExprKind::IntLit)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        const HirUpstream* found = nullptr;
+        for (i64 ui = 0; ui < range_int{mod.upstreams.len}.value(); ++ui) {
+            if (mod.upstreams[ui].name.eq(expr.args[0]->name)) {
+                found = &mod.upstreams[ui];
+                break;
+            }
+        }
+        if (!found)
+            return frontend_error(
+                FrontendError::UnknownUpstream, expr.args[0]->span, expr.args[0]->name);
+        if (found->http2)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("forward(upstream, buffered: true) does not support HTTP/2 upstreams"));
+        if (found->extra_count != 0 || found->weight_count > 1 || found->failover_mask != 0 ||
+            found->minimum_healthy_weight_percent != 0 ||
+            (found->weight_count != 0 && found->backend_weights[0] == 0))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str(
+                    "forward(upstream, buffered: true) requires a single enabled IPv4 backend"));
+        if (found->dns_host.len.value() != 0)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("forward(upstream, buffered: true) requires a literal IPv4 address"));
+        if (!found->has_address || found->port == 0)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        char policy_buf[2048];
+        const auto ip = unsigned_bits(found->ip);
+        const auto a = bounded_remainder<256>(ip >> 24u).to<u8>();
+        const auto b = bounded_remainder<256>(ip >> 16u).to<u8>();
+        const auto c = bounded_remainder<256>(ip >> 8u).to<u8>();
+        const auto d = bounded_remainder<256>(ip).to<u8>();
+        const auto port = range_int{found->port}.to<u16>();
+        int n = 0;
+        if (found->tls.enabled) {
+            const bool has_cert = found->tls.cert[0] != '\0';
+            const bool has_key = found->tls.key[0] != '\0';
+            if (has_cert != has_key)
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            if (has_cert) {
+                n = snprintf(policy_buf,
+                             sizeof(policy_buf),
+                             "{\"address\":\"%u.%u.%u.%u\",\"port\":%u,\"serverName\":\"%s\","
+                             "\"caFile\":\"%s\",\"certFile\":\"%s\",\"keyFile\":\"%s\","
+                             "\"path\":\"/\"}",
+                             a,
+                             b,
+                             c,
+                             d,
+                             port,
+                             found->tls.server_name,
+                             found->tls.ca,
+                             found->tls.cert,
+                             found->tls.key);
+            } else {
+                n = snprintf(policy_buf,
+                             sizeof(policy_buf),
+                             "{\"address\":\"%u.%u.%u.%u\",\"port\":%u,\"serverName\":\"%s\","
+                             "\"caFile\":\"%s\",\"path\":\"/\"}",
+                             a,
+                             b,
+                             c,
+                             d,
+                             port,
+                             found->tls.server_name,
+                             found->tls.ca);
+            }
+        } else {
+            n = snprintf(policy_buf,
+                         sizeof(policy_buf),
+                         "{\"address\":\"%u.%u.%u.%u\",\"port\":%u,\"tls\":false,\"path\":\"/\"}",
+                         a,
+                         b,
+                         c,
+                         d,
+                         port);
+        }
+        range_int<1, sizeof(policy_buf)> policy_len;
+        if (!policy_len.try_set(n)) return frontend_error(FrontendError::TooManyItems, expr.span);
+        auto owned_policy = intern_owned_response_body({policy_buf, policy_len.value()});
+        if (!owned_policy) return core::make_unexpected(owned_policy.error());
+        HttpsEndpoint endpoint;
+        if (!http_call_policy(owned_policy.value(), endpoint))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr policy_expr{};
+        policy_expr.kind = HirExprKind::StrLit;
+        policy_expr.type = HirTypeKind::Str;
+        policy_expr.str_value = owned_policy.value();
+        policy_expr.span = expr.span;
+        HirExpr empty_req{};
+        empty_req.kind = HirExprKind::StrLit;
+        empty_req.type = HirTypeKind::Str;
+        empty_req.str_value = lit_str("");
+        empty_req.span = expr.span;
+        HirExpr timeout_expr{};
+        timeout_expr.kind = HirExprKind::IntLit;
+        timeout_expr.type = HirTypeKind::I32;
+        timeout_expr.int_value = expr.args[1]->int_value;
+        timeout_expr.span = expr.args[1]->span;
+        route->uses_http_values = true;
+        return make_json_op(json::Op::ForwardBuffered,
+                            HirTypeKind::Json,
+                            true,
+                            &policy_expr,
+                            &empty_req,
+                            &timeout_expr,
+                            expr.span,
+                            route);
+    }
     if (expr.name.eq(lit_str("httpCall")) &&
         !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail = lit_str(
@@ -21124,14 +21244,46 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                 stmt.span,
                 lit_str("returning a Response local is currently supported only as the direct "
                         "route terminator"));
-        if (stmt.status_code < 100 || stmt.status_code > 599)
-            return frontend_error(FrontendError::InvalidStatusCode, stmt.span);
         term.kind = HirTerminatorKind::ReturnStatus;
-        // Validated to the HTTP status range above; fits in HirTerminator::status_code.
-        term.status_code = range_int{stmt.status_code}
-                               .max(range_constant<100>())
-                               .min(range_constant<599>())
-                               .to<int>();
+        if (stmt.status_code == 0 && stmt.name.len.value() != 0) {
+            const HirLocal* status_local = nullptr;
+            const HirLocal* search_locals =
+                locals != nullptr ? locals : (route ? route->locals.data : nullptr);
+            range_int<0, HirRoute::kMaxLocals + 1> search_count;
+            if (!search_count.try_set(locals != nullptr
+                                          ? range_int{local_count}.value()
+                                          : (route ? range_int{route->locals.len}.value()
+                                                   : range_constant<0>().value())))
+                return frontend_error(FrontendError::TooManyItems, stmt.span);
+            for (auto i = search_count; i.try_decrement();) {
+                range_int<0, HirRoute::kMaxLocals> slot;
+                if (!slot.try_set(i.value()))
+                    return frontend_error(FrontendError::TooManyItems, stmt.span);
+                if (search_locals[slot.index()].name.eq(stmt.name)) {
+                    status_local = &search_locals[slot.index()];
+                    break;
+                }
+            }
+            if (status_local == nullptr || status_local->may_nil || status_local->may_error ||
+                (status_local->type != HirTypeKind::I32 && status_local->type != HirTypeKind::I64 &&
+                 status_local->type != HirTypeKind::Int))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    stmt.span,
+                    lit_str("response status must be a literal in 100...599 or unwrapped integer "
+                            "local"));
+            term.source_kind = HirTerminatorSourceKind::LocalRef;
+            term.local_ref_index = status_local->ref_index;
+            term.status_code = 200;
+        } else {
+            if (stmt.status_code < 100 || stmt.status_code > 599)
+                return frontend_error(FrontendError::InvalidStatusCode, stmt.span);
+            // Validated to the HTTP status range above; fits in HirTerminator::status_code.
+            term.status_code = range_int{stmt.status_code}
+                                   .max(range_constant<100>())
+                                   .min(range_constant<599>())
+                                   .to<int>();
+        }
         // Carry the body literal if present. Empty body is preserved
         // distinct from "no body" via has_response_body semantics:
         // analyze stores an explicit zero-length non-null Str when the
@@ -35765,6 +35917,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, ast_deco.span, ast_deco.name);
                 route.request_body_limit = ast_deco.request_body_limit;
+                route.request_body_limit_received_bytes =
+                    ast_deco.request_body_limit_received_bytes;
                 continue;
             }
             if (ast_deco.name.eq({"throttle", 8})) {

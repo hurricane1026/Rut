@@ -1136,6 +1136,71 @@ struct Parser {
             expr.span = Span{start.start, case_name.value()->end, start.line, start.col};
             return expr;
         }
+        if (cur().type == TokenType::KwForward && peek().type == TokenType::LParen) {
+            advance();  // consume `forward`
+            advance();  // consume `(`
+            auto up_tok = expect(TokenType::Ident);
+            if (!up_tok) return core::make_unexpected(up_tok.error());
+            bool seen_buffered = false;
+            i64 timeout_ms = 5000;
+            bool seen_timeout = false;
+            while (take(TokenType::Comma)) {
+                auto kw = expect(TokenType::Ident);
+                if (!kw) return core::make_unexpected(kw.error());
+                if (!expect(TokenType::Colon))
+                    return frontend_error(
+                        FrontendError::UnexpectedToken, span_from(*kw.value()), kw.value()->text);
+                if (kw.value()->text.eq(lit_str("buffered"))) {
+                    if (seen_buffered || !take(TokenType::KwTrue))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            span_from(*kw.value()),
+                            lit_str("forward expression requires buffered: true"));
+                    seen_buffered = true;
+                } else if (kw.value()->text.eq(lit_str("timeoutMs"))) {
+                    if (seen_timeout)
+                        return frontend_error(FrontendError::UnexpectedToken,
+                                              span_from(*kw.value()),
+                                              kw.value()->text);
+                    auto num = expect(TokenType::IntLit);
+                    if (!num) return core::make_unexpected(num.error());
+                    auto parsed = parse_integer_literal<60000>(*num.value());
+                    if (!parsed || parsed.value().value() < 1)
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              span_from(*num.value()),
+                                              lit_str("timeoutMs must be in 1...60000"));
+                    timeout_ms = parsed.value().value();
+                    seen_timeout = true;
+                } else {
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, span_from(*kw.value()), kw.value()->text);
+                }
+            }
+            auto rparen = expect(TokenType::RParen);
+            if (!rparen) return core::make_unexpected(rparen.error());
+            if (!seen_buffered)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      Span{start.start, rparen.value()->end, start.line, start.col},
+                                      lit_str("forward expression requires buffered: true"));
+            AstExpr up_arg{};
+            up_arg.kind = AstExprKind::Ident;
+            up_arg.name = up_tok.value()->text;
+            up_arg.span = span_from(*up_tok.value());
+            auto up_ptr = alloc_expr(up_arg);
+            if (!up_ptr) return core::make_unexpected(up_ptr.error());
+            AstExpr to_arg{};
+            to_arg.kind = AstExprKind::IntLit;
+            to_arg.int_value = timeout_ms;
+            to_arg.span = span_from(*rparen.value());
+            auto to_ptr = alloc_expr(to_arg);
+            if (!to_ptr) return core::make_unexpected(to_ptr.error());
+            expr.kind = AstExprKind::Call;
+            expr.name = lit_str("__forward_buffered");
+            if (!expr.args.push(up_ptr.value()) || !expr.args.push(to_ptr.value()))
+                return frontend_error(FrontendError::TooManyItems, span_from(start));
+            expr.span = Span{start.start, rparen.value()->end, start.line, start.col};
+            return expr;
+        }
         if (take(TokenType::KwFire) ||
             (cur().type == TokenType::Ident && cur().text.eq(lit_str("fire")) &&
              peek().type == TokenType::Ident && peek().text.eq(lit_str("httpCall")))) {
@@ -3654,14 +3719,21 @@ struct Parser {
                 advance();  // consume `response`
                 auto lparen = expect(TokenType::LParen);
                 if (!lparen) return core::make_unexpected(lparen.error());
-                auto status = expect(TokenType::IntLit);
-                if (!status) return core::make_unexpected(status.error());
-                auto parsed = parse_status_i32(*status.value());
-                if (!parsed) return core::make_unexpected(parsed.error());
-                if (!range_int(parsed.value()).to(&stmt.status_code))
-                    return frontend_error(FrontendError::InvalidStatusCode,
-                                          span_from(*status.value()),
-                                          status.value()->text);
+                if (cur().type == TokenType::Ident) {
+                    stmt.name = cur().text;
+                    stmt.status_code = 0;
+                    stmt.returns_response_local = false;
+                    advance();
+                } else {
+                    auto status = expect(TokenType::IntLit);
+                    if (!status) return core::make_unexpected(status.error());
+                    auto parsed = parse_status_i32(*status.value());
+                    if (!parsed) return core::make_unexpected(parsed.error());
+                    if (!range_int(parsed.value()).to(&stmt.status_code))
+                        return frontend_error(FrontendError::InvalidStatusCode,
+                                              span_from(*status.value()),
+                                              status.value()->text);
+                }
                 // Optional kwargs: `body: "<StringLit>"` and/or
                 // `headers: { "K": "V", ... }`. Any order, each at
                 // most once. An explicit empty dict (`headers: {}`) is
@@ -6641,12 +6713,30 @@ struct Parser {
             range_int<1, 0x40000000LL + 1> mult;
             const auto kAmount = parsed.value();
             if (!mult.try_set(byte_size_multiplier(kUnit).value()) || kAmount == 0 ||
-                kAmount.value() > UINT32_MAX / mult.value() || !expect(TokenType::RParen))
+                kAmount.value() > UINT32_MAX / mult.value())
+                return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
+            bool received_bytes = false;
+            if (take(TokenType::Comma)) {
+                auto mode_label = expect(TokenType::Ident);
+                if (!mode_label || !mode_label.value()->text.eq(lit_str("mode")) ||
+                    !expect(TokenType::Colon) || !expect(TokenType::Dot))
+                    return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
+                auto mode_val = expect(TokenType::Ident);
+                if (!mode_val) return core::make_unexpected(mode_val.error());
+                if (mode_val.value()->text.eq(lit_str("receivedBytes"))) {
+                    received_bytes = true;
+                } else if (!mode_val.value()->text.eq(lit_str("contentLength"))) {
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, span_from(*mode_val.value()), deco.name);
+                }
+            }
+            if (!expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             range_int<0, __int128_t{UINT32_MAX} + 1> bytes;
             if (!bytes.try_set((kAmount * mult).value()))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             deco.request_body_limit = bytes.to<u32>();
+            deco.request_body_limit_received_bytes = received_bytes;
             return deco;
         }
 

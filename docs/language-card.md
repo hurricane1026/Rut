@@ -1091,15 +1091,19 @@ HTTP/2 or gRPC upstream forwarding or explicit `connect()`. Pooled-connection
 replay retains its existing rules; if its fresh reconnect fails, subsequent
 backend selection uses this budget.
 
-A route may declare `@requestBodyLimit(max: 4kb)` to enforce a positive
-ByteSize limit before executing its handler or contacting an upstream. A validated
-Content-Length above the limit receives 413. HTTP/1 Transfer-Encoding receives
-411 and rejected HTTP/1 connections close. HTTP/2 requests with an open stream and
-no Content-Length receive 411; an END_STREAM request without a length is empty.
-HTTP/2 rejection is stream-local. Omission leaves the route unlimited. Values
-must fit 1 through 4294967295 bytes. Native artifact version 28 records the
-combined connect-attempt and route metadata layout; older artifacts (including
-version 27) must be rebuilt.
+A route may declare `@requestBodyLimit(max: 4kb)` (default `mode: .contentLength`)
+to enforce a positive ByteSize limit before executing its handler or contacting an
+upstream. A validated Content-Length above the limit receives 413. With the default
+`mode: .contentLength`, HTTP/1 Transfer-Encoding and HTTP/2 open streams without
+Content-Length receive 411 (rejected HTTP/1 connections close). With
+`@requestBodyLimit(max: 4kb, mode: .receivedBytes)`, HTTP/1 chunked bodies and
+HTTP/2 DATA frames without Content-Length are metered by actual decoded/received
+bytes before forwarding or handler execution, returning 413 immediately once
+exceeded while still fast-failing declared Content-Length > max with 413. An
+END_STREAM request without a length is empty. HTTP/2 rejection is stream-local.
+Omission leaves the route unlimited. Values must fit 1 through 4294967295 bytes.
+Native artifact version 28 records the combined connect-attempt and route metadata
+layout; older artifacts (including version 27) must be rebuilt.
 
 ## Passive HTTP upstream health checks
 
@@ -1767,7 +1771,16 @@ return redirect({
     status: 301, reason: "Moved Permanently", server: "nginx/1.29.7",
     content_type: "text/html", target_path: "/api/", body: b"<p>moved</p>"
 })
-let resp = forward(users, load_balance: .roundRobin, buffered: true)      // buffered Response, then return resp
+// Buffered forward returns JSON? ({ "ok": true, "status": Int, "headers": { lower: [values] }, "body": String });
+// returns nil on transport error, timeout, or invalid response. Does not accept load_balance.
+// Limited to a single enabled literal-IPv4 HTTP/1.1 upstream (no DNS, HTTP/2, or multi-backend/failover lists).
+let upOpt = forward(users, buffered: true)                  // optional timeoutMs: <ms>
+guard let up = upOpt else { return 502 }
+guard let statusNode = json.get(up, "/status") else { return 502 }
+let status = json.int(statusNode).or(502)
+guard let bodyNode = json.get(up, "/body") else { return 500 }
+let body = json.string(bodyNode).or("")
+return response(status, body: body)
 return forward(users, load_balance: .roundRobin, streaming: true)         // ⏳ explicit flag; current transparent forward(users, load_balance: .roundRobin) streams
 
 // Static files / pipes

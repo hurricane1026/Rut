@@ -112,8 +112,36 @@ inline bool rir_function_needs_req_body(const rir::Function& fn) {
         const auto& block = fn.blocks[bi];
         if (block.insts == nullptr) continue;
         for (u32 ii = 0; ii < block.inst_count; ii++) {
-            if (block.insts[ii].op == rir::Opcode::ReqBody) return true;
+            const auto& inst = block.insts[ii];
+            if (inst.op == rir::Opcode::ReqBody) return true;
+            if (inst.op == rir::Opcode::JsonOp &&
+                inst.imm.i32_val ==
+                    range_int{std::to_underlying(json::Op::ForwardBuffered)}.value())
+                return true;
         }
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool rir_function_may_forward(const rir::Function& fn) {
+    if (fn.blocks == nullptr) return fn.block_count != 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> block_count;
+    if (!block_count.try_set(fn.block_count)) return true;
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> bi{}; bi.value() < block_count.value();) {
+        const auto& block = fn.blocks[bi.index()];
+        if (block.insts == nullptr) {
+            if (block.inst_count != 0) return true;
+        } else {
+            range_int<0, __int128_t{UINT32_MAX} + 1> inst_count;
+            if (!inst_count.try_set(block.inst_count)) return true;
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> ii{}; ii.value() < inst_count.value();) {
+                const auto op = block.insts[ii.index()].op;
+                if (op == rir::Opcode::RetForward || op == rir::Opcode::RetForwardBundle)
+                    return true;
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+        }
+        if (!bi.try_set((bi + range_constant<1>()).value())) break;
     }
     return false;
 }
@@ -387,6 +415,10 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
                 }
             }
             route.request_body_limit = fn.request_body_limit;
+            route.request_body_limit_received_bytes = fn.request_body_limit_received_bytes;
+            route.chunked_limit_discard_body =
+                fn.request_body_limit != 0 && fn.request_body_limit_received_bytes &&
+                !rir_function_needs_req_body(fn) && !rir_function_may_forward(fn);
             if (!target.set_route_http_cache(route_index, fn.http_cache_ttl)) return false;
             if (!target.set_route_compress(route_index, fn.compress)) return false;
             if (fn.throttle_down_bps > 0 &&

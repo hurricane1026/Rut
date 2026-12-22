@@ -177,6 +177,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     i64 pending_body_start;
     i64 pending_synth_len;
     i64 pending_body_len;
+    i64 pending_body_limit;  // 0 = none; >0 enforces actual DATA bytes limit (413)
     i64 pending_content_length;
     bool pending_has_content_length;
     bool pending_buffer_body;
@@ -261,6 +262,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     bool async_request_forwardable;
     bool async_request_has_content_length;
     i64 async_request_content_length;
+    i64 async_request_body_limit;
     u32 async_timer_ms;
     jit::HandlerFn async_fn;
     u16 async_state;
@@ -314,6 +316,10 @@ struct RUT_POOLED_OBJECT Http2Conn {
     [[nodiscard]] Http2Stream* open_stream(Http2WireStreamId id);
     // Return previously delivered DATA credit. False on double-consume/overflow.
     [[nodiscard]] bool consume_data(Http2WireStreamId stream_id, i64 len);
+    // Return stream and connection receive credit independently (for bounded admission).
+    [[nodiscard]] bool consume_data_split(Http2WireStreamId stream_id,
+                                          i64 stream_len,
+                                          i64 conn_len);
 
     [[nodiscard]] const RouteEntry* resolve_pending_route() const {
         const RouteConfig* cfg = pending_route_config.config_ptr();

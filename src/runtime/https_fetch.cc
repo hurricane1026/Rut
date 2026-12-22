@@ -55,7 +55,7 @@ bool retry_ssl(SSL* ssl, int result) {
 
 bool HttpsEndpoint::valid() const {
     sockaddr_storage parsed{};
-    if (!port || !tls.enabled || !valid_upstream_tls(tls) || !terminated(address) ||
+    if (!port || (tls.enabled && !valid_upstream_tls(tls)) || !terminated(address) ||
         !platform::ip_socket_address(address, port, parsed) ||
         (!allow_ipv6 && parsed.ss_family == AF_INET6) || path[0] != '/')
         return false;
@@ -70,18 +70,21 @@ bool HttpsEndpoint::valid() const {
 void BoundedJsonResponse::reset(bool authorization) {
     authorization_ = authorization;
     callout_ = false;
+    head_request_ = false;
     conditional_jwks_ = false;
     retry_after_jwks_ = false;
     dns_ = false;
     status_ = 0;
     wire_len_ = body_len_ = offset_ = expected_ = 0;
     headers_ = chunked_ = sized_ = false;
+    interim_count_ = 0;
     chunks_.reset();
     result_ = Result::More;
 }
-void BoundedJsonResponse::reset_callout() {
+void BoundedJsonResponse::reset_callout(bool head_request) {
     reset(true);
     callout_ = true;
+    head_request_ = head_request;
 }
 void BoundedJsonResponse::reset_jwks(bool conditional, bool retry_after) {
     reset();
@@ -124,7 +127,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
 
 BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     const auto body_limit = range_int{dns_ ? kJwksDnsMessageLimit : kMaxBody};
-    if (!headers_) {
+    while (!headers_) {
         HttpResponseParser parser{};
         ParsedResponse response{};
         response.reset();
@@ -132,6 +135,33 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
         if (kStatus == ParseStatus::Error) return Result::Error;
         if (kStatus == ParseStatus::Incomplete)
             return wire_len_ >= 8192 ? Result::Error : Result::More;
+        if (callout_ && response.status_code >= 100 && response.status_code <= 199 &&
+            response.status_code != 101) {
+            range_int<0, kMaxInterimResponses> count;
+            range_int<1, 8193> header_len;
+            range_int<0, __int128_t{kMaxWire} + 1> wire_total;
+            if (parser.header_end > 8192 || response.headers_truncated ||
+                response.has_content_length || !count.try_set(interim_count_) ||
+                !header_len.try_set(parser.header_end) || !wire_total.try_set(wire_len_) ||
+                header_len.value() > wire_total.value())
+                return Result::Error;
+            range_int<0, __int128_t{kMaxHeaders} + 1> hdr_count;
+            if (!hdr_count.try_set(response.header_count)) return Result::Error;
+            for (range_int<0, kMaxHeaders> i; i.value() < hdr_count.value();) {
+                if (equal_ci(i.at(response.headers).name, lit_str("Transfer-Encoding")))
+                    return Result::Error;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            range_int<0, __int128_t{kMaxWire} + 1> tail;
+            if (!tail.try_set((wire_total - header_len).value())) return Result::Error;
+            if (tail.value() > 0) {
+                constexpr auto last_byte = range_constant<__int128_t{kMaxWire} - 1>();
+                __builtin_memmove(wire_, wire_ + header_len.min(last_byte).index(), tail.to_u64());
+            }
+            wire_len_ = tail.to<decltype(wire_len_)>();
+            interim_count_ = (count + range_constant<1>()).to<u8>();
+            continue;
+        }
         const bool kNotModified = conditional_jwks_ && response.status_code == 304;
         const bool kThrottled =
             retry_after_jwks_ && (response.status_code == 429 || response.status_code == 503);
@@ -142,7 +172,8 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
              response.status_code != 401 && response.status_code != 403) ||
             response.headers_truncated || response.content_length_count > 1 ||
             (response.content_length > body_limit.value() &&
-             !((callout_ || conditional_jwks_) && response.status_code == 304)))
+             !((callout_ || conditional_jwks_) && response.status_code == 304) &&
+             !(callout_ && head_request_)))
             return Result::Error;
         range_int<0, 3> transfer_count, type_count, encoding_count;
         for (u32 i = 0; i < response.header_count; ++i) {
@@ -183,9 +214,13 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
         headers_ = true;
         chunked_ = transfer_count != 0;
         sized_ = response.has_content_length;
-        if ((callout_ && (status_ == 204 || status_ == 205 || status_ == 304)) ||
+        if ((callout_ && (head_request_ || status_ == 204 || status_ == 205 || status_ == 304)) ||
             (conditional_jwks_ && status_ == 304)) {
-            if (chunked_ || (status_ != 304 && response.content_length != 0)) return Result::Error;
+            if (head_request_) {
+                chunked_ = false;
+            } else if (chunked_ || (status_ != 304 && response.content_length != 0)) {
+                return Result::Error;
+            }
             sized_ = true;
             expected_ = 0;
         } else if (!range_int{response.content_length}.to(&expected_)) {
@@ -320,14 +355,15 @@ void HttpsFetch::cancel() {
     state_ = State::Cancelled;
 }
 bool HttpsFetch::init(const HttpsEndpoint& endpoint, bool retry_after_jwks) {
-    if (context_.ssl_ctx || !endpoint.valid()) return false;
-    if (!init_tls_client_context(context_, endpoint.tls)) return false;
+    if (initialized_ || !endpoint.valid()) return false;
+    if (endpoint.tls.enabled && !init_tls_client_context(context_, endpoint.tls)) return false;
     endpoint_ = endpoint;
     retry_after_jwks_ = retry_after_jwks;
     if (!prepare_jwks_request({})) {
-        destroy_tls_client_context(context_);
+        if (endpoint.tls.enabled) destroy_tls_client_context(context_);
         return false;
     }
+    initialized_ = true;
     return true;
 }
 bool HttpsFetch::prepare_jwks_request(Str entity_tag) {
@@ -372,6 +408,7 @@ bool HttpsFetch::init_authorization(const HttpsEndpoint& endpoint, Str request) 
 bool HttpsFetch::init_callout(const HttpsEndpoint& endpoint, Str request) {
     if (!init_authorization(endpoint, request)) return false;
     callout_ = true;
+    head_request_ = request.len.value() >= 5 && __builtin_memcmp(request.ptr, "HEAD ", 5) == 0;
     return true;
 }
 bool HttpsFetch::init_dns(const HttpsEndpoint& endpoint) {
@@ -427,12 +464,12 @@ bool HttpsFetch::set_address(Str address) {
 
 bool HttpsFetch::start(u64 monotonic_ms, i64 timeout_ms) {
     range_int<1, kI64ExclusiveEnd> timeout;
-    if (!context_.ssl_ctx || state_ == State::Busy || !request_len_ || !monotonic_ms ||
-        !timeout.try_set(timeout_ms))
+    if ((!initialized_ && !context_.ssl_ctx) || state_ == State::Busy || !request_len_ ||
+        !monotonic_ms || !timeout.try_set(timeout_ms))
         return false;
     close();
     response_.reset(authorization_);
-    if (callout_) response_.reset_callout();
+    if (callout_) response_.reset_callout(head_request_);
     if (dns_) response_.reset_dns();
     if (conditional_jwks_ || retry_after_jwks_)
         response_.reset_jwks(conditional_jwks_, retry_after_jwks_);
@@ -449,7 +486,7 @@ bool HttpsFetch::start(u64 monotonic_ms, i64 timeout_ms) {
     if (fd_ < 0) return fail();
     const int kResult = connect(fd_, reinterpret_cast<const sockaddr*>(&address), length);
     if (kResult != 0 && errno != EINPROGRESS) return fail_connect(errno);
-    step_ = kResult == 0 ? start_tls : connected;
+    step_ = kResult == 0 ? (endpoint_.tls.enabled ? start_tls : write_plain) : connected;
     return true;
 }
 void HttpsFetch::advance(u64 monotonic_ms) {
@@ -472,6 +509,10 @@ bool HttpsFetch::connected(HttpsFetch& self) {
     socklen_t length = sizeof(error);
     if (getsockopt(self.fd_, SOL_SOCKET, SO_ERROR, &error, &length) != 0) return self.fail();
     if (error) return self.fail_connect(error);
+    if (!self.endpoint_.tls.enabled) {
+        self.step_ = write_plain;
+        return true;
+    }
     return start_tls(self);
 }
 bool HttpsFetch::start_tls(HttpsFetch& self) {
@@ -510,7 +551,7 @@ bool HttpsFetch::write(HttpsFetch& self) {
     RequestLength sent;
     if (end.value() < 0 || end.value() > length.value() || !sent.try_set(end.value()))
         return self.fail();
-    self.sent_ = sent.to<u32>();
+    self.sent_ = sent.to<decltype(self.sent_)>();
     if (self.sent_ == self.request_len_) self.step_ = read;
     return true;
 }
@@ -524,12 +565,57 @@ bool HttpsFetch::read(HttpsFetch& self) {
         using ReadLength = range_int<1, sizeof(bytes) + 1>;
         ReadLength length;
         if (!length.try_set(kResult)) return self.fail();
-        result = self.response_.append({bytes, length.to<u32>()});
+        result = self.response_.append({bytes, length.to<i64>()});
     } else {
         const int kError = SSL_get_error(self.ssl_.get(), kResult);
         if (kError == SSL_ERROR_WANT_READ || kError == SSL_ERROR_WANT_WRITE) return false;
         if (kError != SSL_ERROR_ZERO_RETURN) return self.fail();
         result = self.response_.finish();
+    }
+    if (result == BoundedJsonResponse::Result::Error) return self.fail();
+    if (result == BoundedJsonResponse::Result::Complete) {
+        self.close();
+        self.state_ = State::Done;
+        return false;
+    }
+    return true;
+}
+[[nodiscard]] bool HttpsFetch::write_plain(HttpsFetch& self) {
+    using RequestLength = range_int<0, sizeof(self.request_) + 1>;
+    RequestLength length;
+    if (!length.try_set(self.request_len_)) return self.fail();
+    const auto cursor = range_int{self.sent_};
+    RequestLength remaining;
+    if (!remaining.try_set((length - cursor).value()) || remaining.value() == 0) return self.fail();
+    const auto start = cursor.min(range_constant<sizeof(self.request_) - 1>());
+    const ssize_t kResult =
+        ::send(self.fd_, self.request_ + start.index(), remaining.to_u64(), MSG_NOSIGNAL);
+    if (kResult < 0)
+        return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? false : self.fail();
+    if (kResult == 0) return self.fail();
+    RequestLength sent_chunk;
+    if (!sent_chunk.try_set(kResult)) return self.fail();
+    const auto end = cursor + sent_chunk;
+    RequestLength sent;
+    if (end.value() < 0 || end.value() > length.value() || !sent.try_set(end.value()))
+        return self.fail();
+    self.sent_ = sent.to<decltype(self.sent_)>();
+    if (self.sent_ == self.request_len_) self.step_ = read_plain;
+    return true;
+}
+[[nodiscard]] bool HttpsFetch::read_plain(HttpsFetch& self) {
+    char bytes[4096];
+    const ssize_t kResult = ::recv(self.fd_, bytes, sizeof(bytes), 0);
+    BoundedJsonResponse::Result result;
+    if (kResult > 0) {
+        using ReadLength = range_int<1, sizeof(bytes) + 1>;
+        ReadLength length;
+        if (!length.try_set(kResult)) return self.fail();
+        result = self.response_.append({bytes, length.to<i64>()});
+    } else if (kResult == 0) {
+        result = self.response_.finish();
+    } else {
+        return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? false : self.fail();
     }
     if (result == BoundedJsonResponse::Result::Error) return self.fail();
     if (result == BoundedJsonResponse::Result::Complete) {

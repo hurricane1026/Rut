@@ -27,8 +27,9 @@ public:
     enum class Result : u8 { More, Complete, Error };
     static constexpr u32 kMaxBody = 8192;
     static constexpr u32 kMaxWire = 16384;
+    static constexpr u8 kMaxInterimResponses = 8;
     void reset(bool authorization = false);
-    void reset_callout();
+    void reset_callout(bool head_request = false);
     void reset_jwks(bool conditional, bool retry_after = false);
     void reset_dns();
     u16 status() const { return status_; }
@@ -48,6 +49,7 @@ private:
     u32 expected_ = 0;
     bool authorization_ = false;
     bool callout_ = false;
+    bool head_request_ = false;
     bool conditional_jwks_ = false;
     bool retry_after_jwks_ = false;
     bool dns_ = false;
@@ -55,6 +57,7 @@ private:
     bool headers_ = false;
     bool chunked_ = false;
     bool sized_ = false;
+    u8 interim_count_ = 0;
     ChunkedParser chunks_{};
     Result result_ = Result::More;
     Result consume();
@@ -96,6 +99,7 @@ private:
     i32 fd_ = -1;
     bool authorization_ = false;
     bool callout_ = false;
+    bool head_request_ = false;
     bool conditional_jwks_ = false;
     bool retry_after_jwks_ = false;
     bool dns_ = false;
@@ -105,6 +109,7 @@ private:
     u32 sent_ = 0;
     u64 started_ = 0;
     range_int<0, kI64ExclusiveEnd> timeout_ms_{};
+    bool initialized_ = false;
     State state_ = State::Idle;
     BoundedJsonResponse response_{};
     bool (*step_)(HttpsFetch&) = nullptr;
@@ -117,6 +122,8 @@ private:
     static bool handshake(HttpsFetch& self);
     static bool write(HttpsFetch& self);
     static bool read(HttpsFetch& self);
+    [[nodiscard]] static bool write_plain(HttpsFetch& self);
+    [[nodiscard]] static bool read_plain(HttpsFetch& self);
 };
 
 // Strong quoted ASCII entity-tag; bounded for owned JWKS validator storage.

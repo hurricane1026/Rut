@@ -356,10 +356,16 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
         loop->access_log->push(entry);
 }
 
-inline void grpc_discard_receive_data(Http2Conn& h, u32 stream_id, i64 len) {
+inline void grpc_discard_receive_data(Http2Conn& h,
+                                      Http2WireStreamId stream_id,
+                                      i64 len,
+                                      i64 conn_credited = 0) {
     if (!len || h.grpc.websocket_http1 || h.grpc.websocket_http1_downstream) return;
+    const auto total = range_int{len}.max(range_constant<0>());
+    const auto already = range_int{conn_credited}.max(range_constant<0>()).min(total);
+    const auto conn_need = (total - already).value();
     // The caller closes at a safe boundary after the parser releases its state.
-    if (!h.consume_data(stream_id, len)) h.recv_credit_failed = true;
+    if (!h.consume_data_split(stream_id, len, conn_need)) h.recv_credit_failed = true;
 }
 
 // Return all buffered credit on retirement (including cancellation), so one
@@ -371,7 +377,9 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     Connection* down = grpc_resolve_conn(loop, x->downstream);
     Connection* up = grpc_resolve_conn(loop, up_handle);
     if (Http2Conn* down_h2 = down ? grpc_resolve_h2(loop, *down) : nullptr) {
-        grpc_discard_receive_data(*down_h2, x->downstream_stream, x->upload_len);
+        grpc_discard_receive_data(
+            *down_h2, x->downstream_stream, x->upload_len, x->upload_conn_credited);
+        x->upload_conn_credited = 0;
         if (auto* stream = down_h2->find_stream(x->downstream_stream))
             stream->manual_window = false;
         grpc_detach(*down_h2, x);
@@ -1183,9 +1191,22 @@ inline void grpc_consume_output(GrpcExchange& x,
             return;
         }
         if (owner_h2 && !owner_h2->grpc.websocket_http1 &&
-            !owner_h2->grpc.websocket_http1_downstream &&
-            !owner_h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream, length))
-            x.failure = 13;
+            !owner_h2->grpc.websocket_http1_downstream) {
+            i64 conn_len = length;
+            if (from_client && x.upload_conn_credited > 0) {
+                range_int<0, GrpcExchange::kWindow + 1> consumed_len, credited;
+                if (!consumed_len.try_set(length) || !credited.try_set(x.upload_conn_credited)) {
+                    x.failure = 13;
+                    return;
+                }
+                const auto already = credited.min(consumed_len);
+                x.upload_conn_credited = (credited - already).value();
+                conn_len = (consumed_len - already).value();
+            }
+            if (!owner_h2->consume_data_split(
+                    from_client ? x.downstream_stream : x.upstream_stream, length, conn_len))
+                x.failure = 13;
+        }
     }
 }
 template <typename Loop>
@@ -1234,6 +1255,38 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
             ws_h2_sent(*x, true);
     conn.on_send = nullptr;
     grpc_on_upstream_data<Loop>(lp, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
+}
+
+[[nodiscard]] inline bool grpc_stamp_header_stream_id(u8* buf, i64 len, Http2WireStreamId sid) {
+    if (len == 0) return true;
+    range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> total;
+    if (!buf || !total.try_set(len) || (sid & 0x80000000u) != 0) return false;
+    const auto id = range_int{sid}.to_u64();
+    const u8 b0 = bounded_remainder<256>(id >> 24u).to<u8>();
+    const u8 b1 = bounded_remainder<256>(id >> 16u).to<u8>();
+    const u8 b2 = bounded_remainder<256>(id >> 8u).to<u8>();
+    const u8 b3 = bounded_remainder<256>(id).to<u8>();
+    for (range_int<0, GrpcExchange::kHeaders> pos; pos.value() < total.value();) {
+        Http2FrameHeader fh{};
+        if (parse_frame_header(buf + pos.index(), (total - pos).value(), &fh) !=
+            ParseStatus::Complete)
+            return false;
+        const auto next = pos + range_constant<kFrameHeaderSize>() + fh.length;
+        if (next.value() > total.value()) return false;
+        range_int<0, GrpcExchange::kHeaders> s0, s1, s2, s3;
+        if (!s0.try_set((pos + range_constant<5>()).value()) ||
+            !s1.try_set((pos + range_constant<6>()).value()) ||
+            !s2.try_set((pos + range_constant<7>()).value()) ||
+            !s3.try_set((pos + range_constant<8>()).value()))
+            return false;
+        buf[s0.index()] = b0;
+        buf[s1.index()] = b1;
+        buf[s2.index()] = b2;
+        buf[s3.index()] = b3;
+        if (next.value() == total.value()) return true;
+        if (!pos.try_set(next.value())) return false;
+    }
+    return false;
 }
 
 template <typename Loop>
@@ -1312,7 +1365,8 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                 if (stream && stream->state != Http2StreamState::Closed) grpc_advance_count(opened);
                 continue;
             }
-            if (x->failure || (x->response_end && !x->ws_accepted)) continue;
+            if (x->failure || (x->response_end && !x->ws_accepted) || x->upstream_stream == 0)
+                continue;
             if (x->upstream_stream < next_header) next_header = x->upstream_stream;
         }
         GrpcProxyState::Slot step;
@@ -1323,6 +1377,35 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
             GrpcExchange* x = grpc_resolve_exchange(loop->pool, kSlot.at(g.streams));
             if (!x || x->failure || (x->response_end && !x->ws_accepted)) continue;
+            // Defer upstream stream-ID allocation until held admission completes
+            // so a paused upload never blocks unrelated pooled requests.
+            if (!x->request_headers_sent && x->upstream_stream == 0) {
+                if (!x->request_end || next_header != 0x7fffffffu) continue;
+                if (!h.peer_settings_seen || (h.peer_settings.has_max_concurrent_streams &&
+                                              opened >= h.peer_settings.max_concurrent_streams))
+                    continue;
+                const Http2WireStreamId usid =
+                    wrap_seq<ProtocolSeqTag>(h.last_stream_id)
+                        .next(Http2WireStreamId{2})
+                        .prev(h.last_stream_id == 0 ? Http2WireStreamId{1} : Http2WireStreamId{0})
+                        .raw();
+                auto* opened_stream = h.open_stream(usid);
+                if (!opened_stream) {
+                    x->failure = 13;
+                    continue;
+                }
+                if (!grpc_stamp_header_stream_id(
+                        x->request_headers, x->request_headers_len, usid) ||
+                    !grpc_stamp_header_stream_id(
+                        x->request_trailers, x->request_trailers_len, usid)) {
+                    opened_stream->state = Http2StreamState::Closed;
+                    x->failure = 13;
+                    continue;
+                }
+                opened_stream->manual_window = true;
+                x->upstream_stream = usid;
+                next_header = usid;
+            }
             auto* stream = h.find_stream(x->upstream_stream);
             if (!stream) continue;
             i64 output_len = 0;
@@ -1331,6 +1414,9 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
             if (!x->request_headers_sent) {
                 // Stream creation is ordered even when DATA is round-robin.
                 if (x->upstream_stream != next_header) continue;
+                if (x->request_body_limit != 0 && !x->request_end &&
+                    x->request_body_limit < range_constant<GrpcExchange::kWindow>().value())
+                    continue;
                 if (!h.peer_settings_seen || (h.peer_settings.has_max_concurrent_streams &&
                                               opened >= h.peer_settings.max_concurrent_streams))
                     continue;
@@ -1648,7 +1734,8 @@ template <typename Loop>
                                    const hpack::Header* hs,
                                    i64 nh,
                                    const ParsedRequest& req,
-                                   bool end) {
+                                   bool end,
+                                   i64 request_body_limit = 0) {
     if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
     if (!down_h2) return false;
@@ -1806,14 +1893,19 @@ template <typename Loop>
         grpc_destroy_exchange(loop->pool, *x);
         return false;
     }
+    const bool kHoldAdmission =
+        !kWebsocket && request_body_limit != 0 &&
+        request_body_limit < range_constant<GrpcExchange::kWindow>().value() && !end;
     const Http2WireStreamId usid =
-        wrap_seq<ProtocolSeqTag>(up_h2->last_stream_id)
-            .next(Http2WireStreamId{2})
-            .prev(up_h2->last_stream_id == 0 ? Http2WireStreamId{1} : Http2WireStreamId{0})
-            .raw();
-    auto* stream = up_h2->open_stream(usid);
+        kHoldAdmission
+            ? Http2WireStreamId{0}
+            : wrap_seq<ProtocolSeqTag>(up_h2->last_stream_id)
+                  .next(Http2WireStreamId{2})
+                  .prev(up_h2->last_stream_id == 0 ? Http2WireStreamId{1} : Http2WireStreamId{0})
+                  .raw();
+    Http2Stream* stream = kHoldAdmission ? nullptr : up_h2->open_stream(usid);
     auto* down_stream = down_h2->find_stream(sid);
-    if (!stream || !down_stream) {
+    if ((!kHoldAdmission && !stream) || !down_stream) {
         grpc_release_backend_active(*x);
         grpc_destroy_exchange(loop->pool, *x);
         if (fresh) loop->close_conn(*up);
@@ -1879,7 +1971,7 @@ template <typename Loop>
     range_int<0, range_constant<sizeof(x->ws_offers)>().value() + 1> bounded_offers;
     if (!kWritten || !bounded_offers.try_set(offers_len) || kWritten < 0 ||
         kWritten > range_constant<sizeof(x->request_headers)>().value()) {
-        stream->state = Http2StreamState::Closed;
+        if (stream) stream->state = Http2StreamState::Closed;
         grpc_release_backend_active(*x);
         grpc_destroy_exchange(loop->pool, *x);
         if (fresh) loop->close_conn(*up);
@@ -1887,7 +1979,7 @@ template <typename Loop>
     }
     const ConnHandle up_handle = grpc_conn_handle_of(loop, *up);
     if (!up_handle.valid()) {
-        stream->state = Http2StreamState::Closed;
+        if (stream) stream->state = Http2StreamState::Closed;
         grpc_release_backend_active(*x);
         grpc_destroy_exchange(loop->pool, *x);
         if (fresh) loop->close_conn(*up);
@@ -1902,11 +1994,12 @@ template <typename Loop>
     x->deadline_us = deadline;
     x->has_request_length = req.has_content_length;
     x->expected_request_bytes = req.content_length;
+    x->request_body_limit = kWebsocket ? 0 : request_body_limit;
     x->request_end = end;
     x->upstream_id = uid;
     if (target.max_inflight) {
         if (!loop->upstream_acquire(uid, target.max_inflight)) {
-            stream->state = Http2StreamState::Closed;
+            if (stream) stream->state = Http2StreamState::Closed;
             grpc_release_backend_active(*x);
             grpc_destroy_exchange(loop->pool, *x);
             if (fresh) loop->close_conn(*up);
@@ -1940,7 +2033,8 @@ template <typename Loop>
     }
     grpc_attach(*down_h2, x);
     grpc_attach(*up_h2, x);
-    stream->manual_window = down_stream->manual_window = true;
+    if (stream) stream->manual_window = true;
+    down_stream->manual_window = true;
     down.on_close = &grpc_connection_closed<Loop>;
     if (x->failure) {
         x->response_end = true;
@@ -1980,7 +2074,8 @@ template <typename Loop>
                               const hpack::Header* hs,
                               i64 nh,
                               const ParsedRequest& req,
-                              bool end) {
+                              bool end,
+                              i64 request_body_limit) {
     if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     if constexpr (requires {
                       loop->grpc_upstreams;
@@ -1989,7 +2084,7 @@ template <typename Loop>
                       loop->disarm_yield_timer(down);
                       loop->arm_throttle_timer(down, u64{1});
                   })
-        return grpc_start_impl(loop, down, sid, cfg, uid, hs, nh, req, end);
+        return grpc_start_impl(loop, down, sid, cfg, uid, hs, nh, req, end, request_body_limit);
     else
         return false;
 }
@@ -2030,6 +2125,15 @@ template <typename Loop>
             i64 n = 0;
             bool done = false;
             auto write_error = [&] [[nodiscard]] {
+                if (x->body_limit_exceeded) {
+                    if (x->response_headers_sent)
+                        return cap >= 13
+                                   ? write_rst_stream(out, x->downstream_stream, Http2Error::Cancel)
+                                         .value()
+                                   : 0;
+                    const hpack::Header kHeader{{":status", 7}, {"413", 3}};
+                    return http2_write_headers(out, cap, x->downstream_stream, &kHeader, 1, true);
+                }
                 return x->websocket ? h2_websocket_error(out,
                                                          cap,
                                                          x->downstream_stream,
@@ -2160,6 +2264,18 @@ void grpc_request_data(
         if (!down_h2->consume_data(x.downstream_stream, len) && !x.failure) x.failure = 13;
         return;
     }
+    if (x.request_body_limit != 0) {
+        range_int<0, kI64ExclusiveEnd> body_limit;
+        if (!body_limit.try_set(x.request_body_limit) || !kCounted ||
+            x.request_bytes > body_limit.to_u64()) {
+            grpc_discard_receive_data(*down_h2, x.downstream_stream, len);
+            x.body_limit_exceeded = true;
+            x.failure = 13;
+            x.log_entry.status = 413;
+            grpc_detach_upstream_exchange(loop, *up_h2, x);
+            return;
+        }
+    }
     const auto kBuffered = previous + length;
     if (!kCounted || kBuffered.value() > kCapacity ||
         (x.has_request_length &&
@@ -2174,6 +2290,20 @@ void grpc_request_data(
     }
     if (len) __builtin_memcpy(x.upload + previous.index(), data, length.to_u64());
     x.upload_len = kBuffered.value();
+    // While headers are held for received-byte admission, return shared
+    // connection credit so concurrent uploads cannot deadlock on stream 0's
+    // 65,535-byte window. Stream credit stays withheld until forwarding or
+    // retirement so each upload remains strictly bounded by sizeof(x.upload).
+    if (!x.ws() && !x.request_headers_sent && x.request_body_limit != 0 &&
+        x.request_body_limit < range_constant<GrpcExchange::kWindow>().value() && len &&
+        !down_h2->grpc.websocket_http1 && !down_h2->grpc.websocket_http1_downstream) {
+        i64 next_credited = x.upload_conn_credited;
+        if (!try_add_to(&next_credited, len) ||
+            !down_h2->consume_data_split(x.downstream_stream, 0, len))
+            x.failure = 13;
+        else
+            x.upload_conn_credited = next_credited;
+    }
     if (x.ws()) {
         if (!ws_h2_process(x, true, down_h2)) x.failure = 13;
         if (end) ws_h2_eof(x, true, down_h2);
@@ -2479,7 +2609,8 @@ template <typename Loop>
                                     u16 uid,
                                     const u8* synth,
                                     i64 len,
-                                    bool end) {
+                                    bool end,
+                                    i64 request_body_limit) {
     Connection* down = d.conn();
     Http2Conn* down_h2 = down ? grpc_resolve_h2(d.loop, *down) : nullptr;
     if (!down || !down_h2) return false;
@@ -2534,7 +2665,7 @@ template <typename Loop>
                 .to<decltype(n)>();
         used = name_end;
     }
-    return grpc_start(d.loop, *down, sid, cfg, uid, hs, n, req, end);
+    return grpc_start(d.loop, *down, sid, cfg, uid, hs, n, req, end, request_body_limit);
 }
 
 }  // namespace rut

@@ -243,10 +243,11 @@ template <typename Loop>
                               const hpack::Header*,
                               i64,
                               const ParsedRequest&,
-                              bool);
+                              bool,
+                              i64 = 0);
 template <typename Loop>
 [[nodiscard]] bool grpc_start_synth(
-    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
+    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool, i64 = 0);
 template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
 template <typename Loop>
@@ -828,6 +829,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_body_start = 0;
     h2.pending_synth_len = 0;
     h2.pending_body_len = 0;
+    h2.pending_body_limit = 0;
     h2.pending_content_length = 0;
     h2.pending_has_content_length = false;
     h2.pending_buffer_body = false;
@@ -868,7 +870,9 @@ template <typename Loop>
                                          const RouteConfig* cfg,
                                          bool is_head,
                                          i64 content_length,
-                                         bool replace_owned_async = false) {
+                                         bool replace_owned_async = false,
+                                         bool has_content_length = true,
+                                         i64 request_body_limit = 0) {
     Connection* conn = d.conn();
     Http2Conn* h2_ptr = conn ? resolve_h2(d.loop, *conn) : nullptr;
     if (!conn || !h2_ptr) return false;
@@ -886,9 +890,10 @@ template <typename Loop>
 
     h2_async_epoch_enter(d.loop, *conn);
     h2.pending_stream = stream_id;
-    h2.pending_has_content_length = true;
+    h2.pending_has_content_length = has_content_length;
     h2.pending_content_length = content_length;
     h2.pending_body_len = 0;
+    h2.pending_body_limit = request_body_limit;
     h2.pending_buffer_body = false;
     h2.pending_local_outcome = true;
     h2.pending_local_status = o.status_code;
@@ -1047,6 +1052,10 @@ template <typename Loop>
     h2->pending_body_start = synth_len;
     h2->pending_synth_len = synth_len;
     h2->pending_body_len = 0;
+    h2->pending_body_limit =
+        (route && route->request_body_limit != 0 && route->request_body_limit_received_bytes)
+            ? route->request_body_limit
+            : 0;
     h2->pending_content_length = req.content_length;
     h2->pending_has_content_length = req.has_content_length;
     h2->pending_buffer_body = buffer_body;
@@ -1114,6 +1123,7 @@ template <typename Loop>
     h2->pending_body_start = synth_len;
     h2->pending_synth_len = synth_len;
     h2->pending_body_len = 0;
+    h2->pending_body_limit = 0;
     h2->pending_content_length = req.content_length;
     h2->pending_has_content_length = req.has_content_length;
     h2->pending_buffer_body = false;
@@ -1530,6 +1540,7 @@ inline void h2_clear_async(Http2Conn& h2) {
     h2.async_request_forwardable = false;
     h2.async_request_has_content_length = false;
     h2.async_request_content_length = 0;
+    h2.async_request_body_limit = 0;
     h2.async_timer_ms = 0;
     h2.async_fn = nullptr;
     h2.async_state = 0;
@@ -1571,7 +1582,8 @@ template <typename Loop>
                                     bool request_forwardable,
                                     bool is_head,
                                     const ParsedRequest* open_request = nullptr,
-                                    bool body_buffered_for_forward = false) {
+                                    bool body_buffered_for_forward = false,
+                                    i64 request_body_limit = 0) {
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(synth_len)) return false;
     Connection* conn = d.conn();
@@ -1619,6 +1631,7 @@ template <typename Loop>
     h2->async_request_has_content_length =
         open_request != nullptr && open_request->has_content_length;
     h2->async_request_content_length = open_request != nullptr ? open_request->content_length : 0;
+    h2->async_request_body_limit = request_body_limit;
     h2->async_timer_ms = o.timer_ms;
     h2->async_fn = fn;
     h2->async_state = o.next_state;
@@ -1794,6 +1807,10 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         h2_emit_status(d, stream_id, 400);
         return;
     }
+    const i64 kReceivedBytesLimit =
+        (route && route->request_body_limit != 0 && route->request_body_limit_received_bytes)
+            ? range_int{route->request_body_limit}.value()
+            : range_constant<0>().value();
     if (kOutcome.kind == JitDispatchOutcome::Kind::TimerYield) {
         if (!h2_suspend_timer(d,
                               stream_id,
@@ -1806,7 +1823,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                               request_forwardable,
                               is_head,
                               open_request,
-                              body_buffered_for_forward))
+                              body_buffered_for_forward,
+                              kReceivedBytesLimit))
             h2_emit_status(d, stream_id, 503);  // a stream is already suspended
         else {
             retain_json = true;
@@ -1876,13 +1894,17 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         }
         if (cfg->upstreams[kOutcome.upstream_id].http2 ||
             (h2->find_stream(stream_id) && h2->find_stream(stream_id)->websocket)) {
+            const bool kStreamWs =
+                h2->find_stream(stream_id) && h2->find_stream(stream_id)->websocket;
+            const i64 kBodyLimit = kStreamWs ? range_constant<0>().value() : kReceivedBytesLimit;
             if (!grpc_start_synth(d,
                                   stream_id,
                                   cfg,
                                   kOutcome.upstream_id,
                                   forward_synth,
                                   forward_len,
-                                  !request_body_followed))
+                                  !request_body_followed,
+                                  kBodyLimit))
                 h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
             return;
         }
@@ -1922,10 +1944,17 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     // exchange immediately when the handler chooses Forward.  A local response
     // has no upstream side effect, so park its already-computed outcome until
     // END_STREAM validates the length.
-    if (open_request != nullptr && open_request->has_content_length &&
-        grpc_request(*open_request)) {
-        if (h2_park_local_outcome(
-                d, stream_id, kOutcome, cfg, is_head, open_request->content_length))
+    if (open_request != nullptr && grpc_request(*open_request) &&
+        (open_request->has_content_length || kReceivedBytesLimit != 0)) {
+        if (h2_park_local_outcome(d,
+                                  stream_id,
+                                  kOutcome,
+                                  cfg,
+                                  is_head,
+                                  open_request->content_length,
+                                  false,
+                                  open_request->has_content_length,
+                                  kReceivedBytesLimit))
             retain_json = true;
         else
             h2_emit_status(d, stream_id, 503);
@@ -2363,11 +2392,13 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
 
     if (route->request_body_limit != 0) {
-        const u16 status = req.has_content_length &&
-                                   req.content_length > range_int{route->request_body_limit}.value()
-                               ? 413
-                           : !req.has_content_length && !end_stream ? 411
-                                                                    : 0;
+        const u16 status =
+            req.has_content_length &&
+                    req.content_length > range_int{route->request_body_limit}.value()
+                ? 413
+            : !req.has_content_length && !end_stream && !route->request_body_limit_received_bytes
+                ? 411
+                : 0;
         if (status != 0) {
             h2_emit_status(d, stream_id, status);
             return;
@@ -2457,7 +2488,9 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     switch (route->action) {
         case RouteAction::Static:
-            if (!end_stream && req.has_content_length) {
+            if (!end_stream &&
+                (req.has_content_length ||
+                 (route->request_body_limit != 0 && route->request_body_limit_received_bytes))) {
                 if (!h2_defer_until_data_end(d,
                                              stream_id,
                                              headers,
@@ -2486,7 +2519,9 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             // the immediate body-agnostic dispatch path below.
             const bool buffer_forward_body = h2_should_buffer_forward_body(*route, req);
             if (!end_stream && (route->needs_req_body || buffer_forward_body ||
-                                (req.has_content_length && !grpc_request(req)))) {
+                                (req.has_content_length && !grpc_request(req)) ||
+                                (route->request_body_limit != 0 &&
+                                 route->request_body_limit_received_bytes && !grpc_request(req)))) {
                 if (!h2_defer_until_data_end(
                         d,
                         stream_id,
@@ -2545,7 +2580,10 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                                 headers,
                                 nheaders,
                                 req,
-                                end_stream))
+                                end_stream,
+                                (!kWebsocket && route->request_body_limit_received_bytes)
+                                    ? range_int{route->request_body_limit}.value()
+                                    : range_constant<0>().value()))
                     h2_emit_status(d, stream_id, h2_forward_failure_status(*h2_ptr, stream_id));
                 return;
             }
@@ -2656,6 +2694,12 @@ void h2_on_data_cb(void* ctx,
         c.pending_overflow = true;
     } else {
         c.pending_body_len = (kLimit - remaining).value();
+    }
+    if (c.pending_body_limit != 0 &&
+        (c.pending_overflow || c.pending_body_len > range_int{c.pending_body_limit}.value())) {
+        h2_clear_pending(c);
+        h2_emit_status(*d, stream_id, 413);
+        return;
     }
     if (c.pending_buffer_body) {
         using BodyLength = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;
@@ -3364,13 +3408,18 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                  (h2->find_stream(kStreamId) && h2->find_stream(kStreamId)->websocket))) {
                 u8 resp[8192];
                 H2Dispatch<Loop> d{loop, &conn, resp, sizeof(resp), 0, false};
+                const bool kStreamWs =
+                    h2->find_stream(kStreamId) && h2->find_stream(kStreamId)->websocket;
+                const i64 kBodyLimit =
+                    kStreamWs ? range_constant<0>().value() : h2->async_request_body_limit;
                 if (!grpc_start_synth(d,
                                       kStreamId,
                                       async_cfg,
                                       kOutcome.upstream_id,
                                       forward_synth,
                                       forward_len,
-                                      !h2->async_request_stream_open)) {
+                                      !h2->async_request_stream_open,
+                                      kBodyLimit)) {
                     failure_status = h2_forward_failure_status(*h2, kStreamId);
                 } else {
                     conn.pending_handler_fn = nullptr;
@@ -3438,7 +3487,8 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     u8 resp[8192];
     H2Dispatch<Loop> d{loop, &conn, resp, sizeof(resp), 0, false};
     if (kOutcome.kind == JitDispatchOutcome::Kind::ReturnStatus) {
-        if (h2->async_request_stream_open && h2->async_request_has_content_length) {
+        if (h2->async_request_stream_open &&
+            (h2->async_request_has_content_length || h2->async_request_body_limit != 0)) {
             ParsedRequest request;
             HttpParser parser;
             parser.reset();
@@ -3451,7 +3501,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                           async_cfg,
                                           kIsHead,
                                           h2->async_request_content_length,
-                                          true)) {
+                                          true,
+                                          h2->async_request_has_content_length,
+                                          h2->async_request_body_limit)) {
                     retain_json = true;
                     conn.pending_handler_fn = nullptr;
                     conn.transition_to_reading_header(&on_h2_data<Loop>);

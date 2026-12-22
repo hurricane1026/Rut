@@ -107,6 +107,7 @@ enum class Op : u8 {
     Decompress,
     AesGcmEncrypt,
     AesGcmDecrypt,
+    ForwardBuffered,
 
 };
 

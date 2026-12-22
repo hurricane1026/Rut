@@ -5081,21 +5081,9 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         if (term.commit_response_mutations &&
             !b.emit_resp_commit_headers({term.span.line, term.span.col}))
             return frontend_error(FrontendError::OutOfMemory, term.span);
-        if (term.source_kind == MirTerminatorSourceKind::LocalRef) {
-            if (range_int{term.local_ref_index}.value() >= local_count)
-                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
-            // Runtime-value status doesn't carry a body literal today
-            // (source syntax is `return <local>`, no response()
-            // builder form on this path). Body plumbing on that path
-            // can follow when response(localVar) becomes valid.
-            const auto code_id = locals[term.local_ref_index];
-            if (!b.emit_ret_status(code_id, {term.span.line, term.span.col}))
-                return frontend_error(FrontendError::OutOfMemory, term.span);
-            return {};
-        }
-        // Literal form: intern the body (if any) into the module table
-        // and pack the 1-based idx into RetStatus's immediate. Empty /
-        // missing body ⇒ idx = 0 ⇒ runtime uses default status-reason.
+        // Intern the body (if any) into the module table and pack the
+        // 1-based idx into RetStatus's immediate (for both literal and
+        // runtime-local status codes). Empty / missing body ⇒ idx = 0.
         u16 body_idx = 0;
         if (term.response_body_local_index != 0xffffffffu) {
             if (range_int{term.response_body_local_index}.value() >= local_count)
@@ -5108,10 +5096,6 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         if (term.response_body.ptr != nullptr && term.response_body.len.value() > 0) {
             body_idx = b.intern_response_body(term.response_body);
             if (body_idx == 0) {
-                // intern returns 0 for both "table full" and "arena
-                // OOM for the body-bytes copy". Distinguish here so
-                // the diagnostic isn't misleading: if the count is
-                // still under the cap, the arena must have failed.
                 const auto err = b.mod->response_body_count < rir::Module::kMaxResponseBodies
                                      ? FrontendError::OutOfMemory
                                      : FrontendError::TooManyItems;
@@ -5120,15 +5104,11 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
         }
         // Intern the header set (if any) into the module's flat pool
         // and pack its 1-based idx into the same RetStatus imm slot.
-        // Missing kwarg ⇒ idx = 0 ⇒ runtime emits no custom headers.
         u16 headers_idx = 0;
         if (term.response_headers.len > 0) {
             headers_idx =
                 b.intern_response_headers(&term.response_headers[0], term.response_headers.len);
             if (headers_idx == 0) {
-                // Same failure disambiguation as intern_response_body:
-                // distinguish "sets table full" or "pool full" from
-                // "arena OOM mid-copy".
                 const bool sets_full = b.mod->header_set_count >= rir::Module::kMaxHeaderSets;
                 const bool pool_full = range_int{term.response_headers.len}.value() >
                                        (range_constant<rir::Module::kMaxHeaderPoolEntries>() -
@@ -5138,6 +5118,14 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                                           : FrontendError::OutOfMemory;
                 return frontend_error(err, term.span);
             }
+        }
+        if (term.source_kind == MirTerminatorSourceKind::LocalRef) {
+            if (range_int{term.local_ref_index}.value() >= local_count)
+                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+            const auto code_id = locals[term.local_ref_index];
+            if (!b.emit_ret_status(code_id, {term.span.line, term.span.col}, body_idx, headers_idx))
+                return frontend_error(FrontendError::OutOfMemory, term.span);
+            return {};
         }
         if (!b.emit_ret_status(
                 term.status_code, {term.span.line, term.span.col}, body_idx, headers_idx))
@@ -5758,6 +5746,7 @@ template <typename Predicate>
         if (node.kind == MirValueKind::HttpCallFanout) return true;
         return node.kind == MirValueKind::JsonOp &&
                ((node.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
+                 node.int_value == range_int{u8(json::Op::ForwardBuffered)}.value() ||
                  node.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
                  node.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
                 (node.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
@@ -6606,6 +6595,8 @@ template <typename Predicate>
         fn.value()->forward_preflight_mode = mir.functions[i].forward_preflight_mode;
         fn.value()->throttle_down_bps = mir.functions[i].throttle_down_bps;
         fn.value()->request_body_limit = mir.functions[i].request_body_limit;
+        fn.value()->request_body_limit_received_bytes =
+            mir.functions[i].request_body_limit_received_bytes;
         fn.value()->http_cache_ttl = mir.functions[i].http_cache_ttl;
         fn.value()->compress = mir.functions[i].compress;
         fn.value()->is_timer = mir.functions[i].is_timer;

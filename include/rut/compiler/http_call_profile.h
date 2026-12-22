@@ -20,6 +20,7 @@ inline bool is_http_call(const Instruction& inst) {
     return is_http_fanout(inst) ||
            (inst.op == Opcode::JsonOp &&
             (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
+             inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered) ||
              inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtIssueRs256Async) ||
              inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async) ||
              is_net_call(inst)));
@@ -121,8 +122,9 @@ inline bool function_uses_http_call(const Function& fn) {
 }
 inline bool http_call_profile_valid(const Function& fn) {
     if (!function_uses_http_call(fn)) return true;
-    if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 ||
-        function_uses_password(fn) || !fn.values || fn.value_count > 1048576)
+    const bool has_password = function_uses_password(fn);
+    if (fn.is_timer || fn.yield_count || fn.route_pattern.len.value() == 0 || !fn.values ||
+        fn.value_count > 1048576)
         return false;
     range_int<0, 18> calls;
     for (u32 b = 0; b < fn.block_count; ++b) {
@@ -137,6 +139,10 @@ inline bool http_call_profile_valid(const Function& fn) {
                 inst.op == Opcode::ResumeEventResult || inst.op == Opcode::WsMessageField)
                 return false;
             if (!is_http_call(inst)) continue;
+            if (has_password &&
+                !(inst.op == Opcode::JsonOp &&
+                  inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered)))
+                return false;
             if (is_net_call(inst)) {
                 if ((++calls).value() > 16 || !net_call_profile_valid(fn, inst)) return false;
                 continue;
@@ -214,7 +220,8 @@ inline bool http_call_profile_valid(const Function& fn) {
             if (args[0]->op != Opcode::ConstStr || args[2]->op != Opcode::ConstI32 ||
                 args[2]->imm.i32_val < 1 || args[2]->imm.i32_val > 60000)
                 return false;
-            if (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall)) {
+            if (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
+                inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered)) {
                 HttpsEndpoint endpoint;
                 if (!http_call_policy(args[0]->imm.str_val, endpoint)) return false;
             } else {

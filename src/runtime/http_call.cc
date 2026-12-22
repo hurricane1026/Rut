@@ -145,6 +145,14 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             bit = 4;
             value = endpoint.tls.ca;
             cap = sizeof(endpoint.tls.ca);
+        } else if (name.eq(lit_str("certFile"))) {
+            bit = 64;
+            value = endpoint.tls.cert;
+            cap = sizeof(endpoint.tls.cert);
+        } else if (name.eq(lit_str("keyFile"))) {
+            bit = 128;
+            value = endpoint.tls.key;
+            cap = sizeof(endpoint.tls.key);
         } else if (name.eq(lit_str("path"))) {
             bit = 8;
             value = endpoint.path;
@@ -156,6 +164,11 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
                 !range_int{port}.to(&endpoint.port))
                 return false;
             seen |= 16u;
+            continue;
+        } else if (name.eq(lit_str("tls"))) {
+            if ((seen & 32u) || doc.nodes[n].kind != json::Kind::Boolean) return false;
+            endpoint.tls.enabled = doc.raw(n).eq(lit_str("true"));
+            seen |= 32u;
             continue;
         } else
             return false;
@@ -169,7 +182,10 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
         value[length] = 0;
         seen |= bit;
     }
-    return (seen & 15u) == 15u && endpoint.valid();
+    if (((seen & 64u) != 0) != ((seen & 128u) != 0)) return false;
+    if (!endpoint.tls.enabled && (seen & (64u | 128u)) != 0) return false;
+    const u64 required = endpoint.tls.enabled ? 15u : (1u | 8u | 16u);
+    return (seen & required) == required && endpoint.valid();
 }
 
 bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 cap, u32& length) {
@@ -204,6 +220,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     }
     const Str verb{method, method_len};
     constexpr Str methods[] = {lit_str("GET"),
+                               lit_str("HEAD"),
                                lit_str("POST"),
                                lit_str("PUT"),
                                lit_str("PATCH"),
@@ -213,9 +230,13 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     for (auto allowed : methods)
         if (allowed.eq(verb)) verb_text = allowed.ptr;
     if (!verb_text || !(seen & 1u)) return false;
+    if (verb.eq(lit_str("HEAD")) && body_len != 0) return false;
     char port_suffix[7]{};
-    if (endpoint.port != 443)
+    const u16 default_port = endpoint.tls.enabled ? 443 : 80;
+    if (endpoint.port != default_port)
         snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());
+    const char* host_header =
+        endpoint.tls.server_name[0] ? endpoint.tls.server_name : endpoint.address;
     u32 physical_body_length;
     if (!range_int{body_len}.to(&physical_body_length)) return false;
     const int prefix = snprintf(out,
@@ -224,7 +245,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                                 "identity\r\nConnection: close\r\nContent-Length: %u\r\n",
                                 verb_text,
                                 endpoint.path,
-                                endpoint.tls.server_name,
+                                host_header,
                                 port_suffix,
                                 physical_body_length);
     u32 prefix_size;
@@ -244,18 +265,28 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
             if (!header_allowed(name)) return false;
             for (i64 i = 0; i < count.value(); ++i)
                 if (same(name, {names[i], sizes[i]})) return false;
-            char value[2048];
-            i64 size = 0;
-            StrLength checked_value_length;
-            if (!decoded(doc, n, value, sizeof(value), &size) ||
-                !checked_value_length.try_set(size) ||
-                validate_response_header(name.ptr, name.len, value, checked_value_length) !=
-                    HttpHeaderValidation::Ok)
+            auto emit_header_value = [&](i64 value_node) -> bool {
+                char value[2048];
+                i64 size = 0;
+                StrLength checked_value_length;
+                if (!decoded(doc, value_node, value, sizeof(value), &size) ||
+                    !checked_value_length.try_set(size) ||
+                    validate_response_header(name.ptr, name.len, value, checked_value_length) !=
+                        HttpHeaderValidation::Ok)
+                    return false;
+                wire.text(name);
+                wire.text(lit_str(": "));
+                wire.text(Str{value, checked_value_length});
+                wire.text(lit_str("\r\n"));
+                return wire.ok;
+            };
+            if (doc.nodes[n].kind == json::Kind::Array) {
+                if (doc.nodes[n].child == json::kNone) return false;
+                for (i64 v = doc.nodes[n].child; v != json::kNone; v = doc.nodes[v].next)
+                    if (!emit_header_value(v)) return false;
+            } else if (!emit_header_value(n)) {
                 return false;
-            wire.text(name);
-            wire.text(lit_str(": "));
-            wire.text(Str{value, checked_value_length});
-            wire.text(lit_str("\r\n"));
+            }
             count = slot + range_constant<1>();
         }
     }
