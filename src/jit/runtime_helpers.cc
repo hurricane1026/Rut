@@ -315,7 +315,7 @@ extern "C" void rut_helper_req_tls_field(
     *out_ptr = nullptr;
     *out_len = 0;
     if (!conn) return;
-    const auto* c = static_cast<const ConnectionBase*>(conn);
+    const auto* c = reinterpret_cast<const ConnectionBase*>(conn);
     if (!c->tls_active || !c->tls_handshake_complete) return;
     if (field_id == 0) {
         if (c->tls_server_name_length == 0) return;
@@ -342,7 +342,7 @@ extern "C" void rut_helper_req_tls_field(
 
 extern "C" void rut_helper_req_set_backend_index(void* conn, i64 index) {
     if (!conn) return;
-    auto& spec = static_cast<ConnectionBase*>(conn)->forward_load_balance;
+    auto& spec = reinterpret_cast<ConnectionBase*>(conn)->forward_load_balance;
     spec = {};
     range_int<0, UpstreamTarget::kMaxBackends> checked;
     if (checked.try_set(index)) {

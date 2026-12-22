@@ -371,7 +371,7 @@ void tls_capture_verified_client_identity(SSL* ssl,
     capture_x509_name_rfc2253(X509_get_subject_name(peer), subject, subject_len);
     capture_x509_name_rfc2253(X509_get_issuer_name(peer), issuer, issuer_len);
     if (san) {
-        auto* sans = static_cast<GENERAL_NAMES*>(
+        auto* sans = reinterpret_cast<GENERAL_NAMES*>(
             X509_get_ext_d2i(peer, NID_subject_alt_name, nullptr, nullptr));
         if (sans) {
             range_int<0, 513> pos;
