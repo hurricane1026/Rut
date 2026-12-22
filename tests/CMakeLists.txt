@@ -5977,6 +5977,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --backend ${backend})
         set_tests_properties(test_http_decompress_${backend} PROPERTIES
             LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME test_aes_gcm_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_aes_gcm.py
+                --server $<TARGET_FILE:rut> --backend ${backend})
+        set_tests_properties(test_aes_gcm_${backend} PROPERTIES
+            LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
         add_test(NAME test_forward_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_forward_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})

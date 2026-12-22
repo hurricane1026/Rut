@@ -706,7 +706,9 @@ struct HirExpr {
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
          value.int_value == range_int{u8(json::Op::FormatInt)}.value() ||
          value.int_value == range_int{u8(json::Op::HttpFire)}.value() ||
-         value.int_value == range_int{u8(json::Op::Decompress)}.value()))
+         value.int_value == range_int{u8(json::Op::Decompress)}.value() ||
+         value.int_value == range_int{u8(json::Op::AesGcmEncrypt)}.value() ||
+         value.int_value == range_int{u8(json::Op::AesGcmDecrypt)}.value()))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;

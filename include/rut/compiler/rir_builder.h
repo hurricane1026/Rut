@@ -1655,13 +1655,24 @@ struct Builder {
         const bool kJwtIssueWithId = op == std::to_underlying(json::Op::JwtIssueHs256WithId);
         const bool kJwtIssueWithIdAndScope =
             op == std::to_underlying(json::Op::JwtIssueHs256WithIdAndScope);
+        const bool kAesGcm = op == std::to_underlying(json::Op::AesGcmEncrypt) ||
+                             op == std::to_underlying(json::Op::AesGcmDecrypt);
         if ((kJwtIssue && count != 5) || (kJwtIssueWithId && count != 6) ||
-            (kJwtIssueWithIdAndScope && count != 7) ||
-            (!kJwtIssue && !kJwtIssueWithId && !kJwtIssueWithIdAndScope && count > 3) ||
+            (kJwtIssueWithIdAndScope && count != 7) || (kAesGcm && count != 4) ||
+            (!kJwtIssue && !kJwtIssueWithId && !kJwtIssueWithIdAndScope && !kAesGcm && count > 3) ||
             (count != 0 && args == nullptr))
             return err(RirError::InvalidState);
         for (u32 i = 0; i < count; ++i)
             if (!valid_val(args[i])) return err(RirError::InvalidState);
+        if (kAesGcm) {
+            range_int<0, 4> i;
+            for (;;) {
+                if (!val_has_type(args[i.index()], TypeKind::Str))
+                    return err(RirError::InvalidState);
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            if (result != TypeKind::Str || !optional) return err(RirError::InvalidState);
+        }
         if (kJwtIssue || kJwtIssueWithId || kJwtIssueWithIdAndScope) {
             const u32 kStringCount = kJwtIssueWithIdAndScope ? 6u : (kJwtIssueWithId ? 5u : 4u);
             for (u32 i = 0; i < kStringCount; ++i)

@@ -58387,6 +58387,192 @@ route POST "/guarded-decompress" {
     rir.destroy();
 }
 
+TEST(frontend, aes_gcm_requires_ordered_evaluation_in_conditional_helpers) {
+    const auto assert_branch_guards_aes_gcm = [&](const char* src, json::Op expected_op) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using OpCount = range_int<0, 1024>;
+        const auto block_count = range_int{fn.block_count};
+        OpCount op_count;
+        i64 op_block = -1;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto& block = fn.blocks[block_idx.index()];
+            const auto inst_count = range_int{block.inst_count};
+            for (Count ii; ii < inst_count.value();) {
+                Index inst_idx;
+                REQUIRE(inst_idx.try_set(ii.value()));
+                const auto& inst = block.insts[inst_idx.index()];
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == decltype(inst.imm.i32_val)(expected_op)) {
+                    REQUIRE(op_count.try_set((op_count + range_constant<1>()).value()));
+                    op_block = block_idx.value();
+                }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        REQUIRE_EQ(op_count.value(), 1);
+        CHECK_NE(op_block, 0);
+        bool guarded_by_br = false;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto* term = fn.blocks[block_idx.index()].terminator();
+            if (term && term->op == rir::Opcode::Br) {
+                const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+                const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+                if (then_bb != else_bb && (then_bb == op_block || else_bb == op_block))
+                    guarded_by_br = true;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        CHECK(guarded_by_br);
+        rir.destroy();
+    };
+
+    assert_branch_guards_aes_gcm(R"rut(
+func maybeSeal(_ enabled: bool, _ key: str, _ nonce: str, _ data: str, _ aad: str) -> Bytes {
+    if enabled {
+        aesGcmEncrypt(key, nonce, data, aad)
+    } else {
+        nil
+    }
+}
+route POST "/helper-cond-seal" {
+    let enabled = req.header("X-Seal").or("") == "1"
+    let sealed = maybeSeal(enabled, "0123456789abcdef", "0123456789ab", req.body, "")
+    guard let out = sealed else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                                 json::Op::AesGcmEncrypt);
+
+    assert_branch_guards_aes_gcm(R"rut(
+func maybeOpen(_ skip: bool, _ key: str, _ nonce: str, _ data: str, _ aad: str) -> Bytes {
+    if skip {
+        nil
+    } else {
+        aesGcmDecrypt(key, nonce, data, aad)
+    }
+}
+route POST "/helper-cond-open" {
+    let skip = req.header("X-Skip").or("") == "1"
+    let opened = maybeOpen(skip, "0123456789abcdef", "0123456789ab", req.body, "")
+    guard let plain = opened else { return 400 }
+    return response(200, body: plain)
+}
+)rut",
+                                 json::Op::AesGcmDecrypt);
+}
+
+TEST(frontend, aes_gcm_preserves_operand_respond_guard_order) {
+    const auto assert_operand_guards = [&](const char* src, json::Op expected_op) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        REQUIRE_EQ(hir.value().routes.len, 1u);
+        const auto& route = hir.value().routes[0];
+        // Only the route's own `guard let out = result else { return 400 }` remains;
+        // all four helper respond guards (411, 412, 413, 414) are embedded into operands 0..3.
+        CHECK_EQ(route.guards.len, 1u);
+        REQUIRE_GE(route.locals.len, 1u);
+        const auto& gcm = route.locals[0].init;
+        REQUIRE(gcm.kind == HirExprKind::JsonOp);
+        REQUIRE_EQ(gcm.int_value, range_int{u8(expected_op)}.value());
+        REQUIRE_EQ(gcm.args.len, 4u);
+        const i64 expected_statuses[4] = {411, 412, 413, 414};
+        range_int<0, 4> oi;
+        for (;;) {
+            REQUIRE(gcm.args[oi.index()] != nullptr);
+            REQUIRE(gcm.args[oi.index()]->kind == HirExprKind::RespondGuardThen);
+            CHECK_EQ(gcm.args[oi.index()]->respond_status_code, oi.at(expected_statuses));
+            if (!oi.try_set((oi + range_constant<1>()).value())) break;
+        }
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        CHECK(rir::verify_module(rir.module).ok);
+        rir.destroy();
+    };
+
+    assert_operand_guards(R"rut(
+func checkedKey(_ s: str) -> str {
+    guard s != "bad-key" else { respond 411 }
+    s
+}
+func checkedNonce(_ s: str) -> str {
+    guard s != "bad-nonce" else { respond 412 }
+    s
+}
+func checkedData(_ s: str) -> str {
+    guard s != "bad-data" else { respond 413 }
+    s
+}
+func checkedAad(_ s: str) -> str {
+    guard s != "bad-aad" else { respond 414 }
+    s
+}
+route POST "/guarded-seal" {
+    let result = aesGcmEncrypt(
+        checkedKey(req.header("X-Key").or("")),
+        checkedNonce(req.header("X-Nonce").or("")),
+        checkedData(req.body),
+        checkedAad(req.header("X-AAD").or("")))
+    guard let out = result else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                          json::Op::AesGcmEncrypt);
+
+    assert_operand_guards(R"rut(
+func checkedKey(_ s: str) -> str {
+    guard s != "bad-key" else { respond 411 }
+    s
+}
+func checkedNonce(_ s: str) -> str {
+    guard s != "bad-nonce" else { respond 412 }
+    s
+}
+func checkedData(_ s: str) -> str {
+    guard s != "bad-data" else { respond 413 }
+    s
+}
+func checkedAad(_ s: str) -> str {
+    guard s != "bad-aad" else { respond 414 }
+    s
+}
+route POST "/guarded-open" {
+    let result = aesGcmDecrypt(
+        checkedKey(req.header("X-Key").or("")),
+        checkedNonce(req.header("X-Nonce").or("")),
+        checkedData(req.body),
+        checkedAad(req.header("X-AAD").or("")))
+    guard let out = result else { return 400 }
+    return response(200, body: out)
+}
+)rut",
+                          json::Op::AesGcmDecrypt);
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"

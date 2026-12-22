@@ -17906,6 +17906,59 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                             expr.span,
                             route);
     }
+    if ((expr.name.eq(lit_str("aesGcmEncrypt")) || expr.name.eq(lit_str("aesGcmDecrypt"))) &&
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
+        constexpr auto detail = lit_str(
+            "aesGcmEncrypt/aesGcmDecrypt expects (key, nonce, data, aad) as unwrapped Bytes|str");
+        if (!route || pipe_lhs || first_arg_override || expr.args.len != 4)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr values[4]{};
+        HirGuardCount guard_begin[4]{};
+        HirGuardCount guard_end[4]{};
+        range_int<0, 4> i;
+        for (;;) {
+            if (!expr.args[i.index()])
+                return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+            i.at(guard_begin) = checked_guard_count(route->guards.len);
+            auto v = analyze_expr(
+                *expr.args[i.index()], route, mod, locals, checked_local_count, binding);
+            if (!v) return core::make_unexpected(v.error());
+            i.at(guard_end) = checked_guard_count(route->guards.len);
+            if ((v->type != HirTypeKind::Bytes && v->type != HirTypeKind::Str) || v->may_nil ||
+                v->may_error)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, expr.args[i.index()]->span, detail);
+            i.at(values) = v.value();
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        range_int<0, 4> wrap_i;
+        for (;;) {
+            if (wrap_i.at(guard_end) != wrap_i.at(guard_begin).value()) {
+                auto wrapped = embed_operand_guards(
+                    wrap_i.at(values), *route, mod, wrap_i.at(guard_begin), wrap_i.at(guard_end));
+                if (!wrapped) return core::make_unexpected(wrapped.error());
+                wrap_i.at(values) = wrapped.value();
+            }
+            if (!wrap_i.try_set((wrap_i + range_constant<1>()).value())) break;
+        }
+        rollback_guard_prefix(*route, range_constant<0>().at(guard_begin));
+        HirExpr out{};
+        out.kind = HirExprKind::JsonOp;
+        out.type = HirTypeKind::Bytes;
+        out.may_nil = true;
+        out.int_value = u8(expr.name.eq(lit_str("aesGcmEncrypt")) ? json::Op::AesGcmEncrypt
+                                                                  : json::Op::AesGcmDecrypt);
+        out.span = expr.span;
+        range_int<0, 4> push_i;
+        for (;;) {
+            if (!route->exprs.push(push_i.at(values)))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            if (!out.args.push(&route->exprs.back()))
+                return frontend_error(FrontendError::TooManyItems, expr.span);
+            if (!push_i.try_set((push_i + range_constant<1>()).value())) break;
+        }
+        return out;
+    }
     if (expr.name.eq(lit_str("decompress")) &&
         !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr auto detail =

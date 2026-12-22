@@ -2479,7 +2479,11 @@ jwt:     jwtDecode(tok, secret) -> Json? (HS256/384/512 verified claims;
          jwtIssueHs256WithIdAndScope(subject, issuer, audience, tokenId, scope,
          key, ttl:i32) -> str?; Crypto.issueJwtHs256WithIdAndScope wrapper;
          ⏳ other RS/ES algorithms and arbitrary-claims DSL jwtEncode
-crypto:  aesGcmEncrypt/Decrypt uuid()
+crypto:  aesGcmEncrypt(key, nonce, data, aad) -> Bytes? (AES-128/256-GCM; 16/32B key,
+         12B nonce, <=65536B plaintext, <=16384B AAD; returns ciphertext||16B tag)
+         aesGcmDecrypt(key, nonce, data, aad) -> Bytes? (verifies 16B tag; nil on
+         tamper/truncation/invalid bounds)
+         uuid()
          randomBytes(n) -> str? (one unwrapped i32 length, 1..4096 CSPRNG
          bytes; request-arena owned; nil on invalid bounds, missing usable arena,
          budget/pool/entropy failure; direct top-level route-let initializer;
