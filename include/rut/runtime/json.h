@@ -108,6 +108,10 @@ enum class Op : u8 {
     AesGcmEncrypt,
     AesGcmDecrypt,
     ForwardBuffered,
+    RsaOaepEncrypt,
+    RsaOaepDecrypt,
+    JweEncrypt,
+    JweDecrypt,
 
 };
 

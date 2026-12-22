@@ -62,7 +62,11 @@ using ScopedReadDepth = range_int<0, kScopedReadDepthLimit.value() + 2>;
         ((expr.int_value == range_int{u8(json::Op::HttpCall)}.value() ||
           expr.int_value == range_int{u8(json::Op::ForwardBuffered)}.value() ||
           expr.int_value == range_int{u8(json::Op::JwtIssueRs256Async)}.value() ||
-          expr.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value()) ||
+          expr.int_value == range_int{u8(json::Op::JwtReissueRs256Async)}.value() ||
+          expr.int_value == range_int{u8(json::Op::RsaOaepEncrypt)}.value() ||
+          expr.int_value == range_int{u8(json::Op::RsaOaepDecrypt)}.value() ||
+          expr.int_value == range_int{u8(json::Op::JweEncrypt)}.value() ||
+          expr.int_value == range_int{u8(json::Op::JweDecrypt)}.value()) ||
          (expr.int_value >= range_int{u8(json::Op::NetTcp)}.value() &&
           expr.int_value <= range_int{u8(json::Op::NetClose)}.value()) ||
          expr.int_value == range_int{u8(json::Op::NetRelease)}.value()))

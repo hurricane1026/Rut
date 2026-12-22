@@ -16,8 +16,15 @@ inline bool is_net_call(const Instruction& inst) {
 [[nodiscard]] inline bool is_http_fanout(const Instruction& inst) {
     return inst.op == Opcode::HttpFanout;
 }
+[[nodiscard]] inline bool is_rsa_crypto_op(const Instruction& inst) {
+    return inst.op == Opcode::JsonOp &&
+           (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::RsaOaepEncrypt) ||
+            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::RsaOaepDecrypt) ||
+            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JweEncrypt) ||
+            inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JweDecrypt));
+}
 inline bool is_http_call(const Instruction& inst) {
-    return is_http_fanout(inst) ||
+    return is_http_fanout(inst) || is_rsa_crypto_op(inst) ||
            (inst.op == Opcode::JsonOp &&
             (inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::HttpCall) ||
              inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered) ||
@@ -140,9 +147,31 @@ inline bool http_call_profile_valid(const Function& fn) {
                 return false;
             if (!is_http_call(inst)) continue;
             if (has_password &&
-                !(inst.op == Opcode::JsonOp &&
-                  inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered)))
+                !(is_rsa_crypto_op(inst) ||
+                  (inst.op == Opcode::JsonOp &&
+                   inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::ForwardBuffered))))
                 return false;
+            if (is_rsa_crypto_op(inst)) {
+                if ((++calls).value() > 16 || inst.operand_count != 2 || inst.extra_operands ||
+                    inst.result == kNoValue || inst.result.id >= fn.value_count)
+                    return false;
+                const auto* result = fn.values[inst.result.id].type;
+                if (!result || result->kind != TypeKind::Optional || !result->inner ||
+                    result->struct_def || result->inner->kind != TypeKind::Str ||
+                    result->inner->inner || result->inner->struct_def)
+                    return false;
+                range_int<0, 2> oi;
+                for (;;) {
+                    const auto id = inst.operand(oi.to<decltype(inst.operand_count)>());
+                    if (id == kNoValue || id.id >= fn.value_count) return false;
+                    const auto& value = fn.values[id.id];
+                    if (!value.type || value.type->kind != TypeKind::Str || value.type->inner ||
+                        value.type->struct_def)
+                        return false;
+                    if (!oi.try_set((oi + range_constant<1>()).value())) break;
+                }
+                continue;
+            }
             if (is_net_call(inst)) {
                 if ((++calls).value() > 16 || !net_call_profile_valid(fn, inst)) return false;
                 continue;

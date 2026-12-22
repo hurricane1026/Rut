@@ -575,7 +575,7 @@ void rut_helper_req_header_at(const u8* req_data,
 
 extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
     void* connection, void* context, u64 size, const u8* request, i64 length) {
-    range_int<1, 8193> request_bytes;
+    range_int<1, 131073> request_bytes;
     range_int<0, 8193> frame_bytes;
     if (!connection || !context || !request || !request_bytes.try_set(length) ||
         !frame_bytes.try_set(size) || size < sizeof(HttpCallFrameHeader))
@@ -594,8 +594,10 @@ extern "C" [[nodiscard]] void* rut_helper_http_call_frame(
     void* frame_storage = arena.alloc(size);
     if (!frame_storage) return nullptr;
     auto* frame = ::new (frame_storage) HttpCallFrameHeader;
-    auto* snapshot = static_cast<u8*>(arena.alloc(length));
-    if (!snapshot) return nullptr;
+    void* snapshot_storage = request_bytes.value() > 8192 ? arena.alloc_bulk(request_bytes.value())
+                                                          : arena.alloc(request_bytes.value());
+    if (!snapshot_storage) return nullptr;
+    auto* snapshot = ::new (snapshot_storage) u8[request_bytes.to_u64()];
     __builtin_memset(frame, 0, size);
     __builtin_memcpy(snapshot, request, request_bytes.to_u64());
     frame->set_request(snapshot);
@@ -1643,6 +1645,179 @@ extern "C" void rut_helper_aes_gcm_decrypt(ConnectionBase* conn,
                             has,
                             out_ptr,
                             out_len);
+}
+
+[[nodiscard]] static u64 pack_rsa_crypto_pending_retry(i64 retry_ms) {
+    range_int<1, RsaCryptoWorker::kMaxTimeoutMs + 1> bounded;
+    if (!bounded.try_set(retry_ms)) bounded = range_constant<1>();
+    return bounded.scaled_by<(1ULL << 32u)>().to_u64() | 0x80000000u;
+}
+
+[[nodiscard]] static u64 rut_helper_rsa_jwe_impl(RsaCryptoOp op,
+                                                 ConnectionBase* conn,
+                                                 SliceArena* arena,
+                                                 const char* pem,
+                                                 i64 pem_len,
+                                                 const char* data,
+                                                 i64 data_len,
+                                                 HttpCallFrameHeader* frame,
+                                                 u8* has,
+                                                 const char** out_ptr,
+                                                 i64* out_len) {
+    *has = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    if (!conn || !frame) return 0;
+    const bool first_call = !frame->http_call_active;
+    if (first_call) {
+        range_int<INT64_MIN, 16> started;
+        if (!started.try_set(frame->http_calls_started)) return 0;
+        frame->http_calls_started = (started + range_constant<1>()).value();
+        frame->http_call_active = 1;
+    }
+    i64 output_cap = RsaCryptoWorker::kMaxOutputBytes;
+    if (op == RsaCryptoOp::OaepEncrypt || op == RsaCryptoOp::OaepDecrypt)
+        output_cap = RsaCryptoWorker::kMaxOaepOutputBytes;
+    else if (op == RsaCryptoOp::JweDecrypt)
+        output_cap = RsaCryptoWorker::kMaxJwePlaintextBytes;
+    static thread_local u8 scratch[RsaCryptoWorker::kMaxOutputBytes];
+    i64 produced = 0;
+    i64 retry_ms = 0;
+    const auto status = rsa_crypto_for_request(conn,
+                                               first_call,
+                                               op,
+                                               {pem, pem_len},
+                                               {data, data_len},
+                                               scratch,
+                                               output_cap,
+                                               &produced,
+                                               &retry_ms);
+    if (status == RsaCryptoStatus::Pending) return pack_rsa_crypto_pending_retry(retry_ms);
+    frame->http_call_active = 0;
+    if (status != RsaCryptoStatus::Succeeded) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return 0;
+    }
+    if (produced == 0) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        *out_ptr = "";
+        *out_len = 0;
+        *has = 1;
+        return 0;
+    }
+    SliceArena* storage = arena;
+    if (storage == nullptr) storage = &conn->json_arena;
+    range_int<1, RsaCryptoWorker::kMaxOutputBytes + 1> checked_len;
+    if (!checked_len.try_set(produced) || !storage || !storage->backend.pool ||
+        storage->space_used() > (range_constant<262144>() - checked_len).to_u64() ||
+        (storage->current == nullptr && !storage->init(storage->backend.pool))) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return 0;
+    }
+    void* raw_storage = storage->alloc_bulk(checked_len.value());
+    if (!raw_storage) {
+        rut_crypto_clear_v1(scratch, sizeof(scratch));
+        return 0;
+    }
+    auto* result = ::new (raw_storage) char[checked_len.to_u64()];
+    __builtin_memcpy(result, scratch, checked_len.to_u64());
+    rut_crypto_clear_v1(scratch, checked_len.to<rut_crypto_size_v1>());
+    *out_ptr = result;
+    *out_len = checked_len.value();
+    *has = 1;
+    return 0;
+}
+
+extern "C" [[nodiscard]] u64 rut_helper_rsa_oaep_encrypt(ConnectionBase* conn,
+                                                         SliceArena* arena,
+                                                         const char* pem,
+                                                         i64 pem_len,
+                                                         const char* data,
+                                                         i64 data_len,
+                                                         HttpCallFrameHeader* frame,
+                                                         u8* has,
+                                                         const char** out_ptr,
+                                                         i64* out_len) {
+    return rut_helper_rsa_jwe_impl(RsaCryptoOp::OaepEncrypt,
+                                   conn,
+                                   arena,
+                                   pem,
+                                   pem_len,
+                                   data,
+                                   data_len,
+                                   frame,
+                                   has,
+                                   out_ptr,
+                                   out_len);
+}
+
+extern "C" [[nodiscard]] u64 rut_helper_rsa_oaep_decrypt(ConnectionBase* conn,
+                                                         SliceArena* arena,
+                                                         const char* pem,
+                                                         i64 pem_len,
+                                                         const char* data,
+                                                         i64 data_len,
+                                                         HttpCallFrameHeader* frame,
+                                                         u8* has,
+                                                         const char** out_ptr,
+                                                         i64* out_len) {
+    return rut_helper_rsa_jwe_impl(RsaCryptoOp::OaepDecrypt,
+                                   conn,
+                                   arena,
+                                   pem,
+                                   pem_len,
+                                   data,
+                                   data_len,
+                                   frame,
+                                   has,
+                                   out_ptr,
+                                   out_len);
+}
+
+extern "C" [[nodiscard]] u64 rut_helper_jwe_encrypt(ConnectionBase* conn,
+                                                    SliceArena* arena,
+                                                    const char* pem,
+                                                    i64 pem_len,
+                                                    const char* data,
+                                                    i64 data_len,
+                                                    HttpCallFrameHeader* frame,
+                                                    u8* has,
+                                                    const char** out_ptr,
+                                                    i64* out_len) {
+    return rut_helper_rsa_jwe_impl(RsaCryptoOp::JweEncrypt,
+                                   conn,
+                                   arena,
+                                   pem,
+                                   pem_len,
+                                   data,
+                                   data_len,
+                                   frame,
+                                   has,
+                                   out_ptr,
+                                   out_len);
+}
+
+extern "C" [[nodiscard]] u64 rut_helper_jwe_decrypt(ConnectionBase* conn,
+                                                    SliceArena* arena,
+                                                    const char* pem,
+                                                    i64 pem_len,
+                                                    const char* data,
+                                                    i64 data_len,
+                                                    HttpCallFrameHeader* frame,
+                                                    u8* has,
+                                                    const char** out_ptr,
+                                                    i64* out_len) {
+    return rut_helper_rsa_jwe_impl(RsaCryptoOp::JweDecrypt,
+                                   conn,
+                                   arena,
+                                   pem,
+                                   pem_len,
+                                   data,
+                                   data_len,
+                                   frame,
+                                   has,
+                                   out_ptr,
+                                   out_len);
 }
 
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,

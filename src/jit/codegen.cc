@@ -4582,6 +4582,98 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 break;
             }
+            if (kJsonOp == json::Op::RsaOaepEncrypt || kJsonOp == json::Op::RsaOaepDecrypt ||
+                kJsonOp == json::Op::JweEncrypt || kJsonOp == json::Op::JweDecrypt) {
+                if (!c.advance_call_state()) break;
+                auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
+                auto poll = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "rsa.poll");
+                auto pending = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "rsa.pending");
+                auto ready = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "rsa.ready");
+                const auto state = c.call_state.to_u64();
+                LLVMAddCase(c.call_dispatch, LLVMConstInt(c.i32_ty, state, 0), poll);
+                LLVMBuildBr(c.builder, poll);
+                LLVMPositionBuilderAtEnd(c.builder, poll);
+                auto pem = c.get_value(inst.operand(0));
+                auto data = c.get_value(inst.operand(1));
+                auto has = LLVMBuildAlloca(c.builder, c.i8_ty, "rsa.has");
+                auto out = LLVMBuildAlloca(c.builder, c.ptr_ty, "rsa.out");
+                auto length = LLVMBuildAlloca(c.builder, c.i64_ty, "rsa.len");
+                LLVMTypeRef params[] = {c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty};
+                auto type = LLVMFunctionType(c.i64_ty, params, 10, 0);
+                const char* helper_name =
+                    kJsonOp == json::Op::RsaOaepEncrypt
+                        ? "rut_helper_rsa_oaep_encrypt"
+                        : (kJsonOp == json::Op::RsaOaepDecrypt
+                               ? "rut_helper_rsa_oaep_decrypt"
+                               : (kJsonOp == json::Op::JweEncrypt ? "rut_helper_jwe_encrypt"
+                                                                  : "rut_helper_jwe_decrypt"));
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, helper_name);
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, helper_name, type);
+                LLVMValueRef args[] = {c.param_conn,
+                                       c.param_arena,
+                                       LLVMBuildExtractValue(c.builder, pem, 0, "rsa.pem.ptr"),
+                                       LLVMBuildExtractValue(c.builder, pem, 1, "rsa.pem.len"),
+                                       LLVMBuildExtractValue(c.builder, data, 0, "rsa.data.ptr"),
+                                       LLVMBuildExtractValue(c.builder, data, 1, "rsa.data.len"),
+                                       c.call_frame,
+                                       has,
+                                       out,
+                                       length};
+                auto reply = LLVMBuildCall2(c.builder, type, helper, args, 10, "rsa.reply");
+                auto status = LLVMBuildTrunc(c.builder, reply, c.i32_ty, "rsa.status");
+                auto waiting = LLVMBuildICmp(c.builder,
+                                             LLVMIntEQ,
+                                             status,
+                                             LLVMConstInt(c.i32_ty, 0x80000000u, 0),
+                                             "rsa.waiting");
+                LLVMBuildCondBr(c.builder, waiting, pending, ready);
+                LLVMPositionBuilderAtEnd(c.builder, pending);
+                auto pc =
+                    LLVMBuildStructGEP2(c.builder, c.call_frame_type, c.call_frame, 0, "rsa.pc");
+                const u64 state_u64 = state;
+                LLVMBuildStore(c.builder, LLVMConstInt(c.i32_ty, state_u64, 0), pc);
+                auto ms =
+                    LLVMBuildLShr(c.builder, reply, LLVMConstInt(c.i64_ty, 32, 0), "rsa.retry");
+                auto packed =
+                    LLVMBuildOr(c.builder,
+                                LLVMBuildShl(c.builder, ms, LLVMConstInt(c.i64_ty, 8, 0), "rsa.ms"),
+                                c.make_result_yield(0, std::to_underlying(YieldKind::Timer), 0),
+                                "rsa.yield");
+                c.emit_parse_unprime();
+                c.emit_time_unlatch();
+                LLVMBuildRet(c.builder, packed);
+                LLVMPositionBuilderAtEnd(c.builder, ready);
+                auto result = LLVMGetUndef(c.opt_str_ty);
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i8_ty, has, "rsa.has.val"),
+                                         0,
+                                         "rsa.res");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.ptr_ty, out, "rsa.out.val"),
+                                         1,
+                                         "rsa.res");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i64_ty, length, "rsa.len.val"),
+                                         2,
+                                         "rsa.res");
+                c.set_value(inst.result, result);
+                break;
+            }
             if (kJsonOp == json::Op::AesGcmEncrypt || kJsonOp == json::Op::AesGcmDecrypt) {
                 auto key = c.get_value(inst.operand(0));
                 auto nonce = c.get_value(inst.operand(1));
@@ -7016,6 +7108,31 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                             if (type == nullptr || type->kind != expected ||
                                 type->inner != nullptr || type->struct_def != nullptr)
                                 return {nullptr, nullptr, false};
+                        }
+                    }
+                    if (kJsonOp == json::Op::RsaOaepEncrypt ||
+                        kJsonOp == json::Op::RsaOaepDecrypt || kJsonOp == json::Op::JweEncrypt ||
+                        kJsonOp == json::Op::JweDecrypt) {
+                        if (inst.operand_count != 2 || inst.result == rir::kNoValue ||
+                            inst.result.id >= fn.value_count || fn.values == nullptr)
+                            return {nullptr, nullptr, false};
+                        const rir::Type* result = fn.values[inst.result.id].type;
+                        if (result == nullptr || result->kind != rir::TypeKind::Optional ||
+                            result->inner == nullptr || result->inner->kind != rir::TypeKind::Str ||
+                            result->inner->inner != nullptr || result->struct_def != nullptr ||
+                            result->inner->struct_def != nullptr)
+                            return {nullptr, nullptr, false};
+                        range_int<0, 2> oi;
+                        for (;;) {
+                            const rir::ValueId kId =
+                                inst.operand(oi.to<decltype(inst.operand_count)>());
+                            if (kId == rir::kNoValue || kId.id >= fn.value_count)
+                                return {nullptr, nullptr, false};
+                            const rir::Type* type = fn.values[kId.id].type;
+                            if (type == nullptr || type->kind != rir::TypeKind::Str ||
+                                type->inner != nullptr || type->struct_def != nullptr)
+                                return {nullptr, nullptr, false};
+                            if (!oi.try_set((oi + range_constant<1>()).value())) break;
                         }
                     }
                     if (kJsonOp == json::Op::AesGcmEncrypt || kJsonOp == json::Op::AesGcmDecrypt) {

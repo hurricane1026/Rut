@@ -2496,6 +2496,11 @@ crypto:  aesGcmEncrypt(key, nonce, data, aad) -> Bytes? (AES-128/256-GCM; 16/32B
          12B nonce, <=65536B plaintext, <=16384B AAD; returns ciphertext||16B tag)
          aesGcmDecrypt(key, nonce, data, aad) -> Bytes? (verifies 16B tag; nil on
          tamper/truncation/invalid bounds)
+         rsaOaepEncrypt(pubPem, data) -> Bytes? / rsaOaepDecrypt(privPem, data) -> Bytes?
+         (RSAES-OAEP SHA-256/MGF1-SHA256; enforces 2048..4096-bit RSA keys)
+         jweEncrypt(pubPem, plaintext) -> str? / jweDecrypt(privPem, token) -> Bytes?
+         (RFC 7516 Compact JWE, alg=RSA-OAEP-256, enc=A256GCM; <=32768B plaintext;
+         rejects alg/enc confusion, crit/zip headers, padding, or AAD/tag tamper)
          uuid()
          randomBytes(n) -> str? (one unwrapped i32 length, 1..4096 CSPRNG
          bytes; request-arena owned; nil on invalid bounds, missing usable arena,

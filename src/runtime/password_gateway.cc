@@ -45,6 +45,7 @@ void detail::PasswordBinding::leave() {
         if (request) {
             const auto id = conn->id;
             gateway->net_clients.cancel(id, request);
+            gateway->rsa_crypto.cancel(id, request);
             if (auto* signing = gateway->signing_gateway()) signing->cancel(id, request);
         }
     }
@@ -81,6 +82,15 @@ core::Expected<void, Error> PasswordGateway::start() {
         worker.stop();
     }
     if (!net) return net;
+    auto rsa_crypto_ready = rsa_crypto.start();
+    if (!rsa_crypto_ready) {
+        net_clients.stop();
+        http_fire.stop();
+        http_calls.stop();
+        forward_auth.stop();
+        worker.stop();
+        return rsa_crypto_ready;
+    }
     if (signer_key) {
         void* memory = mmap(nullptr,
                             sizeof(JwtSignGateway),
@@ -90,6 +100,7 @@ core::Expected<void, Error> PasswordGateway::start() {
                             0);
         if (memory == MAP_FAILED) {
             const auto error = Error::from_errno(Error::Source::Mmap);
+            rsa_crypto.stop();
             net_clients.stop();
             http_fire.stop();
             http_calls.stop();
@@ -102,6 +113,7 @@ core::Expected<void, Error> PasswordGateway::start() {
             signer->~JwtSignGateway();
             munmap(memory, sizeof(JwtSignGateway));
             signer = nullptr;
+            rsa_crypto.stop();
             net_clients.stop();
             http_fire.stop();
             http_calls.stop();
@@ -110,7 +122,7 @@ core::Expected<void, Error> PasswordGateway::start() {
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
         }
     }
-    return net;
+    return rsa_crypto_ready;
 }
 void PasswordGateway::stop() {
     if (signer) {
@@ -119,6 +131,7 @@ void PasswordGateway::stop() {
         munmap(signer, sizeof(JwtSignGateway));
         signer = nullptr;
     }
+    rsa_crypto.stop();
     net_clients.stop();
     http_fire.stop();
     http_calls.stop();
@@ -131,6 +144,7 @@ void PasswordGateway::stop() {
 }
 void PasswordGateway::cancel(ConnectionId connection) {
     if (signer) signer->cancel(connection);
+    rsa_crypto.cancel(connection);
     net_clients.cancel(connection);
     HttpCallWorker::ConnectionId connection_id;
     if (connection_id.try_set(connection)) http_calls.cancel(connection_id);
@@ -143,6 +157,7 @@ void PasswordGateway::cancel(ConnectionId connection) {
 }
 void PasswordGateway::cancel_request(ConnectionId connection, u64 generation) {
     if (signer) signer->cancel(connection, generation);
+    rsa_crypto.cancel(connection, generation);
     net_clients.cancel(connection, generation);
     HttpCallWorker::ConnectionId connection_id;
     if (connection_id.try_set(connection)) http_calls.cancel(connection_id, generation);
@@ -554,6 +569,35 @@ HttpCallReply http_call_for_request(void* connection,
     if (!connection || !current_scope || !current_scope->gateway) return false;
     return current_scope->gateway->http_fire.enqueue(
         endpoint, request, jwt_monotonic_ms(), timeout_ms);
+}
+[[nodiscard]] RsaCryptoStatus rsa_crypto_for_request(ConnectionBase* connection,
+                                                     bool first_call,
+                                                     RsaCryptoOp op,
+                                                     Str pem,
+                                                     Str input,
+                                                     u8* output,
+                                                     i64 output_cap,
+                                                     i64* output_len,
+                                                     i64* retry_ms) {
+    if (retry_ms) *retry_ms = 0;
+    if (!output_len) return RsaCryptoStatus::Invalid;
+    *output_len = 0;
+    const auto generation = auth_request_generation(connection);
+    const u64 now_ms = jwt_monotonic_ms();
+    if (!generation || !now_ms) return RsaCryptoStatus::Failed;
+    const auto status = current_scope->gateway->rsa_crypto.call(first_call,
+                                                                connection->id,
+                                                                generation,
+                                                                op,
+                                                                pem,
+                                                                input,
+                                                                now_ms,
+                                                                output,
+                                                                output_cap,
+                                                                output_len,
+                                                                retry_ms);
+    if (status == RsaCryptoStatus::Pending) current_scope->pending = true;
+    return status;
 }
 [[nodiscard]] HttpRaceReply http_race_timer_for_request(ConnectionBase* connection,
                                                         HttpCallFrameHeader& frame,
