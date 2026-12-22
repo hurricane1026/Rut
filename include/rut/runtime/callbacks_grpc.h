@@ -2506,7 +2506,8 @@ template <typename Loop>
                                     u16 uid,
                                     const u8* synth,
                                     i64 len,
-                                    bool end) {
+                                    bool end,
+                                    i64 request_body_limit) {
     Connection* down = d.conn();
     Http2Conn* down_h2 = down ? grpc_resolve_h2(d.loop, *down) : nullptr;
     if (!down || !down_h2) return false;
@@ -2561,7 +2562,7 @@ template <typename Loop>
                 .to<decltype(n)>();
         used = name_end;
     }
-    return grpc_start(d.loop, *down, sid, cfg, uid, hs, n, req, end);
+    return grpc_start(d.loop, *down, sid, cfg, uid, hs, n, req, end, request_body_limit);
 }
 
 }  // namespace rut

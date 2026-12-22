@@ -62,10 +62,26 @@ def main():
                 self.send_header('Content-Length', '2')
                 self.end_headers()
                 self.wfile.write(b'ok')
+            elif self.path == '/repeat-hdr':
+                tags = self.headers.get_all('X-Tag') or []
+                out = '|'.join(tags).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
             else:
                 self.send_response(404)
                 self.send_header('Content-Length', '0')
                 self.end_headers()
+
+        def do_HEAD(self):
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            with lock:
+                seen_requests.append(('HEAD:' + self.path, hdrs, b''))
+            self.send_response(200)
+            self.send_header('Content-Length', '123')
+            self.send_header('X-Head-Ok', '1')
+            self.end_headers()
 
         def do_POST(self):
             n = int(self.headers.get('Content-Length', '0'))
@@ -245,6 +261,31 @@ route GET "/dead" {{
     guard let up = upOpt else {{ return 502 }}
     return 200
 }}
+
+route HEAD "/head" {{
+    let upOpt = forward(backend, buffered: true)
+    guard let up = upOpt else {{ return 502 }}
+    guard let statusNode = json.get(up, "/status") else {{ return 502 }}
+    let status = json.int(statusNode).or(502)
+    guard let hdrNode = json.get(up, "/headers/x-head-ok/0") else {{ return 500 }}
+    guard json.string(hdrNode).or("") == "1" else {{ return 500 }}
+    return response(status)
+}}
+
+route GET "/repeat-hdr" {{
+    let upOpt = forward(backend, buffered: true)
+    guard let up = upOpt else {{ return 502 }}
+    guard let statusNode = json.get(up, "/status") else {{ return 502 }}
+    let status = json.int(statusNode).or(502)
+    guard let bodyNode = json.get(up, "/body") else {{ return 500 }}
+    guard let body = json.string(bodyNode) else {{ return 500 }}
+    return response(status, body: body)
+}}
+
+route GET "/status-i32" {{
+    guard let code = parseInt(req.query("status").or("")) else {{ return 400 }}
+    return response(code)
+}}
 ''')
             with log.open('wb') as stream:
                 process = subprocess.Popen(
@@ -322,8 +363,38 @@ route GET "/dead" {{
                 assert data == b'mtls-ok', data
                 with lock:
                     assert len(mtls_peer_certs) == 1 and mtls_peer_certs[0], mtls_peer_certs
+
+                # 7b. Buffered HEAD forwards HEAD verb and ignores representation Content-Length
+                conn.request('HEAD', '/head')
+                r = conn.getresponse()
+                data = r.read()
+                assert r.status == 200, (r.status, data)
+                assert data == b'', data
+
+                # 7d. Dynamic i32 response status validates [100, 599] and falls back to 502
+                for raw_status, expected in [('0', 502), ('700', 502), ('-1', 502), ('201', 201)]:
+                    conn.request('GET', f'/status-i32?status={raw_status}')
+                    r = conn.getresponse()
+                    r.read()
+                    assert r.status == expected, (raw_status, r.status, expected)
             finally:
                 conn.close()
+
+            # 7c. Repeated end-to-end request headers are preserved losslessly as separate field lines
+            with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
+                raw.sendall(
+                    b'GET /repeat-hdr HTTP/1.1\r\nHost: test\r\n'
+                    b'X-Tag: one\r\nX-Tag: two,3\r\nConnection: close\r\n\r\n'
+                )
+                buf = bytearray()
+                while True:
+                    chunk = raw.recv(4096)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                text = buf.decode(errors='replace')
+                assert text.startswith('HTTP/1.1 200 '), text
+                assert text.endswith('\r\n\r\none|two,3'), text
 
             # 8. Pipelined HTTP/1 GET followed by successor in the same packet must NOT leak
             # successor bytes as the first request's forwarded body.
@@ -351,6 +422,8 @@ route GET "/dead" {{
                 assert len(auth_reqs) == 1, auth_reqs
                 assert auth_reqs[0][1].get('x-consumer-id') == 'alice', auth_reqs[0]
                 assert 'authorization' not in auth_reqs[0][1], auth_reqs[0]
+                head_reqs = [entry for entry in seen_requests if entry[0] == 'HEAD:/head']
+                assert len(head_reqs) == 1, head_reqs
 
             print(f'PASS: {args.backend} forward(buffered: true) & dynamic response(status, body: ...)')
     finally:

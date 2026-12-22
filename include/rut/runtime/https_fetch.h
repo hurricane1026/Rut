@@ -28,7 +28,7 @@ public:
     static constexpr u32 kMaxBody = 8192;
     static constexpr u32 kMaxWire = 16384;
     void reset(bool authorization = false);
-    void reset_callout();
+    void reset_callout(bool head_request = false);
     void reset_jwks(bool conditional, bool retry_after = false);
     void reset_dns();
     u16 status() const { return status_; }
@@ -48,6 +48,7 @@ private:
     u32 expected_ = 0;
     bool authorization_ = false;
     bool callout_ = false;
+    bool head_request_ = false;
     bool conditional_jwks_ = false;
     bool retry_after_jwks_ = false;
     bool dns_ = false;
@@ -96,6 +97,7 @@ private:
     i32 fd_ = -1;
     bool authorization_ = false;
     bool callout_ = false;
+    bool head_request_ = false;
     bool conditional_jwks_ = false;
     bool retry_after_jwks_ = false;
     bool dns_ = false;

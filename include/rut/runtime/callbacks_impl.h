@@ -2895,9 +2895,11 @@ template <typename Loop>
                 const uintptr_t old_addr = reinterpret_cast<uintptr_t>(old_base);
                 const uintptr_t canon_addr = reinterpret_cast<uintptr_t>(canon_ptr);
                 uintptr_t raw_off = 0;
-                const bool has_canon = canon_ptr != nullptr && old_base != nullptr &&
-                                       !sub_overflow(canon_addr, old_addr, &raw_off) &&
-                                       raw_off <= range_int{conn.req_header_end}.to_u64();
+                bool has_canon = false;
+                if (canon_ptr != nullptr && old_base != nullptr && canon_addr >= old_addr) {
+                    if (sub_overflow(canon_addr, old_addr, &raw_off)) return false;
+                    has_canon = raw_off <= range_int{conn.req_header_end}.to_u64();
+                }
                 range_int<0, UINT32_MAX> canon_off;
                 const bool reanchor = has_canon && canon_off.try_set(raw_off);
                 if (reserve_request_receive_headroom(loop->pool, conn, minimum.value()) &&

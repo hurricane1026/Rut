@@ -794,6 +794,9 @@ extern "C" [[nodiscard]] u64 rut_helper_forward_buffered(ConnectionBase* connect
                         case HttpMethod::GET:
                             verb = lit_str("GET");
                             break;
+                        case HttpMethod::HEAD:
+                            verb = lit_str("HEAD");
+                            break;
                         case HttpMethod::POST:
                             verb = lit_str("POST");
                             break;
@@ -995,10 +998,39 @@ extern "C" [[nodiscard]] u64 rut_helper_forward_buffered(ConnectionBase* connect
                                     break;
                                 }
                                 w.put(':');
-                                if (!json::quote(hval, w)) {
+                                range_int<0, kMaxBufferedHeaders + 1> match_count;
+                                for (range_int<0, kMaxBufferedHeaders> mi = ei;
+                                     mi.value() < effective_count.value();) {
+                                    if (header_name_eq(hname, mi.at(effective).name) &&
+                                        !match_count.try_set(
+                                            (match_count + range_constant<1>()).value())) {
+                                        w.ok = false;
+                                        break;
+                                    }
+                                    if (!mi.try_set((mi + range_constant<1>()).value())) break;
+                                }
+                                if (!w.ok) break;
+                                if (match_count.value() > 1) {
+                                    w.put('[');
+                                    bool first_val = true;
+                                    for (range_int<0, kMaxBufferedHeaders> mi = ei;
+                                         mi.value() < effective_count.value();) {
+                                        if (header_name_eq(hname, mi.at(effective).name)) {
+                                            if (!first_val) w.put(',');
+                                            first_val = false;
+                                            if (!json::quote(mi.at(effective).value, w)) {
+                                                w.ok = false;
+                                                break;
+                                            }
+                                        }
+                                        if (!mi.try_set((mi + range_constant<1>()).value())) break;
+                                    }
+                                    w.put(']');
+                                } else if (!json::quote(hval, w)) {
                                     w.ok = false;
                                     break;
                                 }
+                                if (!w.ok) break;
                                 out_slot.at(emitted_names) = hname;
                             }
                             if (!ei.try_set((ei + range_constant<1>()).value())) break;

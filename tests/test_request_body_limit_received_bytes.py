@@ -313,6 +313,7 @@ route POST "/strict" {{ return 204 }}
             assert h2_stream_no_cl(port, '/strict', [b'a']) == 411
 
             # 6. H2 upstream route (compiled JitHandler) enforces receivedBytes limit without CL
+            assert h2_stream_no_cl(port, '/grpc', [b'ab', b'cd'], grpc=True) == 200
             assert h2_stream_no_cl(port, '/grpc', [b'ab', b'cd', b'e'], grpc=True) == 413
 
             # Verify origin NEVER received any >4 byte payload on /proxy and received full 32 KiB on /proxy64
@@ -323,7 +324,7 @@ route POST "/strict" {{ return 204 }}
                     ('/proxy64', body32),
                     ('/proxy', b'ab'),
                 ], received
-                assert grpc_received == [], grpc_received
+                assert grpc_received == [(1, b'abcd')], grpc_received
             print(f'PASS: {args.backend} @requestBodyLimit(mode: .receivedBytes) H1 chunked & H2 DATA')
     finally:
         if process is not None and process.poll() is None:

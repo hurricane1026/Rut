@@ -5741,18 +5741,16 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (inst.operand_count > 0) {
                 status = c.get_value(inst.operands[0]);
                 LLVMTypeRef st_ty = LLVMTypeOf(status);
-                if (st_ty == c.i64_ty) {
-                    LLVMValueRef lo_ok = LLVMBuildICmp(
-                        c.builder, LLVMIntSGE, status, LLVMConstInt(c.i64_ty, 100, 0), "st.lo");
-                    LLVMValueRef hi_ok = LLVMBuildICmp(
-                        c.builder, LLVMIntSLE, status, LLVMConstInt(c.i64_ty, 599, 0), "st.hi");
-                    LLVMValueRef valid = LLVMBuildAnd(c.builder, lo_ok, hi_ok, "st.valid");
-                    LLVMValueRef trunc = LLVMBuildTrunc(c.builder, status, c.i32_ty, "code.trunc");
-                    status = LLVMBuildSelect(
-                        c.builder, valid, trunc, LLVMConstInt(c.i32_ty, 502, 0), "code.safe");
-                } else if (st_ty != c.i32_ty) {
-                    status = LLVMBuildZExt(c.builder, status, c.i32_ty, "code.ext");
-                }
+                if (st_ty != c.i64_ty)
+                    status = LLVMBuildZExt(c.builder, status, c.i64_ty, "code.ext");
+                LLVMValueRef lo_ok = LLVMBuildICmp(
+                    c.builder, LLVMIntSGE, status, LLVMConstInt(c.i64_ty, 100, 0), "st.lo");
+                LLVMValueRef hi_ok = LLVMBuildICmp(
+                    c.builder, LLVMIntSLE, status, LLVMConstInt(c.i64_ty, 599, 0), "st.hi");
+                LLVMValueRef valid = LLVMBuildAnd(c.builder, lo_ok, hi_ok, "st.valid");
+                LLVMValueRef trunc = LLVMBuildTrunc(c.builder, status, c.i32_ty, "code.trunc");
+                status = LLVMBuildSelect(
+                    c.builder, valid, trunc, LLVMConstInt(c.i32_ty, 502, 0), "code.safe");
                 status = LLVMBuildAnd(
                     c.builder, status, LLVMConstInt(c.i32_ty, 0xffffu, 0), "code.mask");
             } else {

@@ -70,6 +70,7 @@ bool HttpsEndpoint::valid() const {
 void BoundedJsonResponse::reset(bool authorization) {
     authorization_ = authorization;
     callout_ = false;
+    head_request_ = false;
     conditional_jwks_ = false;
     retry_after_jwks_ = false;
     dns_ = false;
@@ -79,9 +80,10 @@ void BoundedJsonResponse::reset(bool authorization) {
     chunks_.reset();
     result_ = Result::More;
 }
-void BoundedJsonResponse::reset_callout() {
+void BoundedJsonResponse::reset_callout(bool head_request) {
     reset(true);
     callout_ = true;
+    head_request_ = head_request;
 }
 void BoundedJsonResponse::reset_jwks(bool conditional, bool retry_after) {
     reset();
@@ -142,7 +144,8 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
              response.status_code != 401 && response.status_code != 403) ||
             response.headers_truncated || response.content_length_count > 1 ||
             (response.content_length > body_limit.value() &&
-             !((callout_ || conditional_jwks_) && response.status_code == 304)))
+             !((callout_ || conditional_jwks_) && response.status_code == 304) &&
+             !(callout_ && head_request_)))
             return Result::Error;
         range_int<0, 3> transfer_count, type_count, encoding_count;
         for (u32 i = 0; i < response.header_count; ++i) {
@@ -183,9 +186,13 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
         headers_ = true;
         chunked_ = transfer_count != 0;
         sized_ = response.has_content_length;
-        if ((callout_ && (status_ == 204 || status_ == 205 || status_ == 304)) ||
+        if ((callout_ && (head_request_ || status_ == 204 || status_ == 205 || status_ == 304)) ||
             (conditional_jwks_ && status_ == 304)) {
-            if (chunked_ || (status_ != 304 && response.content_length != 0)) return Result::Error;
+            if (head_request_) {
+                chunked_ = false;
+            } else if (chunked_ || (status_ != 304 && response.content_length != 0)) {
+                return Result::Error;
+            }
             sized_ = true;
             expected_ = 0;
         } else if (!range_int{response.content_length}.to(&expected_)) {
@@ -373,6 +380,7 @@ bool HttpsFetch::init_authorization(const HttpsEndpoint& endpoint, Str request) 
 bool HttpsFetch::init_callout(const HttpsEndpoint& endpoint, Str request) {
     if (!init_authorization(endpoint, request)) return false;
     callout_ = true;
+    head_request_ = request.len.value() >= 5 && __builtin_memcmp(request.ptr, "HEAD ", 5) == 0;
     return true;
 }
 bool HttpsFetch::init_dns(const HttpsEndpoint& endpoint) {
@@ -433,7 +441,7 @@ bool HttpsFetch::start(u64 monotonic_ms, i64 timeout_ms) {
         return false;
     close();
     response_.reset(authorization_);
-    if (callout_) response_.reset_callout();
+    if (callout_) response_.reset_callout(head_request_);
     if (dns_) response_.reset_dns();
     if (conditional_jwks_ || retry_after_jwks_)
         response_.reset_jwks(conditional_jwks_, retry_after_jwks_);

@@ -1113,7 +1113,19 @@ TEST(https_fetch, callout_request_rejects_transport_injection_and_preserves_body
     CHECK(strstr(wire, "\r\nHost: localhost\r\n") != nullptr);
     CHECK(strstr(wire, "Content-Length: 16\r\n") != nullptr);
     CHECK(strstr(wire, "\r\n\r\n{\"user\":\"alice\"}") != nullptr);
+    REQUIRE(http_call_request(
+        endpoint,
+        lit_str(R"({"method":"HEAD","headers":{"X-Tag":["one","two,3"]},"body":""})"),
+        wire,
+        sizeof(wire),
+        length));
+    wire[length] = 0;
+    CHECK(strstr(wire, "HEAD /check?x=1 HTTP/1.1\r\n") != nullptr);
+    CHECK(strstr(wire, "\r\nX-Tag: one\r\nX-Tag: two,3\r\n") != nullptr);
     const Str bad[] = {lit_str(R"({"method":"CONNECT"})"),
+                       lit_str(R"({"method":"HEAD","body":"x"})"),
+                       lit_str(R"({"method":"GET","headers":{"X-Tag":[]}})"),
+                       lit_str(R"({"method":"GET","headers":{"X-Tag":["ok","bad\r\nX: 1"]}})"),
                        lit_str(R"({"method":"GET","url":"http://attacker"})"),
                        lit_str(R"({"method":"GET","headers":{"Host":"attacker"}})"),
                        lit_str(R"({"method":"GET","headers":{"Content-Length":"99"}})"),
@@ -1163,6 +1175,22 @@ TEST(https_fetch, callout_profile_admits_http_errors_but_not_ambiguous_or_partia
     CHECK(
         response.append(lit_str("HTTP/1.1 304 Not Modified\r\nContent-Length: 100000\r\n\r\nx")) ==
         BoundedJsonResponse::Result::Error);
+    response.reset_callout(true);
+    CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Complete);
+    CHECK_EQ(response.status(), 200u);
+    CHECK(response.body().empty());
+    response.reset_callout(true);
+    CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Complete);
+    CHECK(response.body().empty());
+    response.reset_callout(true);
+    CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Complete);
+    CHECK(response.body().empty());
+    response.reset_callout(true);
+    CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\nx")) ==
+          BoundedJsonResponse::Result::Error);
     response.reset_callout();
     CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")) ==
           BoundedJsonResponse::Result::Error);

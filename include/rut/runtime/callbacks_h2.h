@@ -247,7 +247,7 @@ template <typename Loop>
                               i64 = 0);
 template <typename Loop>
 [[nodiscard]] bool grpc_start_synth(
-    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
+    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool, i64 = 0);
 template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
 template <typename Loop>
@@ -870,7 +870,9 @@ template <typename Loop>
                                          const RouteConfig* cfg,
                                          bool is_head,
                                          i64 content_length,
-                                         bool replace_owned_async = false) {
+                                         bool replace_owned_async = false,
+                                         bool has_content_length = true,
+                                         i64 request_body_limit = 0) {
     Connection* conn = d.conn();
     Http2Conn* h2_ptr = conn ? resolve_h2(d.loop, *conn) : nullptr;
     if (!conn || !h2_ptr) return false;
@@ -888,10 +890,10 @@ template <typename Loop>
 
     h2_async_epoch_enter(d.loop, *conn);
     h2.pending_stream = stream_id;
-    h2.pending_has_content_length = true;
+    h2.pending_has_content_length = has_content_length;
     h2.pending_content_length = content_length;
     h2.pending_body_len = 0;
-    h2.pending_body_limit = 0;
+    h2.pending_body_limit = request_body_limit;
     h2.pending_buffer_body = false;
     h2.pending_local_outcome = true;
     h2.pending_local_status = o.status_code;
@@ -1884,13 +1886,20 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         }
         if (cfg->upstreams[kOutcome.upstream_id].http2 ||
             (h2->find_stream(stream_id) && h2->find_stream(stream_id)->websocket)) {
+            const bool kStreamWs =
+                h2->find_stream(stream_id) && h2->find_stream(stream_id)->websocket;
+            const i64 kBodyLimit = (!kStreamWs && route && route->request_body_limit != 0 &&
+                                    route->request_body_limit_received_bytes)
+                                       ? range_int{route->request_body_limit}.value()
+                                       : range_constant<0>().value();
             if (!grpc_start_synth(d,
                                   stream_id,
                                   cfg,
                                   kOutcome.upstream_id,
                                   forward_synth,
                                   forward_len,
-                                  !request_body_followed))
+                                  !request_body_followed,
+                                  kBodyLimit))
                 h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
             return;
         }
@@ -1930,10 +1939,21 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     // exchange immediately when the handler chooses Forward.  A local response
     // has no upstream side effect, so park its already-computed outcome until
     // END_STREAM validates the length.
-    if (open_request != nullptr && open_request->has_content_length &&
-        grpc_request(*open_request)) {
-        if (h2_park_local_outcome(
-                d, stream_id, kOutcome, cfg, is_head, open_request->content_length))
+    const i64 kReceivedBytesLimit =
+        (route && route->request_body_limit != 0 && route->request_body_limit_received_bytes)
+            ? range_int{route->request_body_limit}.value()
+            : range_constant<0>().value();
+    if (open_request != nullptr && grpc_request(*open_request) &&
+        (open_request->has_content_length || kReceivedBytesLimit != 0)) {
+        if (h2_park_local_outcome(d,
+                                  stream_id,
+                                  kOutcome,
+                                  cfg,
+                                  is_head,
+                                  open_request->content_length,
+                                  false,
+                                  open_request->has_content_length,
+                                  kReceivedBytesLimit))
             retain_json = true;
         else
             h2_emit_status(d, stream_id, 503);
@@ -2497,10 +2517,10 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             // avoid buffering DATA; requests without a declared length retain
             // the immediate body-agnostic dispatch path below.
             const bool buffer_forward_body = h2_should_buffer_forward_body(*route, req);
-            if (!end_stream &&
-                (route->needs_req_body || buffer_forward_body ||
-                 (req.has_content_length && !grpc_request(req)) ||
-                 (route->request_body_limit != 0 && route->request_body_limit_received_bytes))) {
+            if (!end_stream && (route->needs_req_body || buffer_forward_body ||
+                                (req.has_content_length && !grpc_request(req)) ||
+                                (route->request_body_limit != 0 &&
+                                 route->request_body_limit_received_bytes && !grpc_request(req)))) {
                 if (!h2_defer_until_data_end(
                         d,
                         stream_id,
