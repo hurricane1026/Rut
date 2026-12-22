@@ -82,8 +82,8 @@ target_compile_options(rut_brotli_enc PRIVATE -O2 -DNDEBUG -DBROTLI_ENCODER_CLEA
 target_link_libraries(rut_brotli_enc PUBLIC rut_brotli_common m)
 set_target_properties(rut_brotli_enc PROPERTIES LINKER_LANGUAGE C)
 
-# Test-only decoder for round-trip verification of HTTP Content-Encoding: br.
-add_library(rut_brotli_dec_test STATIC EXCLUDE_FROM_ALL
+# Static Brotli decoder for HTTP Content-Encoding: br decompression.
+add_library(rut_brotli_dec_test STATIC
     ${_rut_brotli_c_dir}/dec/bit_reader.c
     ${_rut_brotli_c_dir}/dec/decode.c
     ${_rut_brotli_c_dir}/dec/huffman.c

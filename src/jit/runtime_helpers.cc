@@ -34,6 +34,7 @@
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/http_call.h"
+#include "rut/runtime/http_compress.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/http_tokens.h"
 #include "rut/runtime/jwt_claims.h"
@@ -1105,6 +1106,59 @@ extern "C" [[nodiscard]] u8 rut_helper_http_fire(ConnectionBase* connection,
     return http_fire_for_request(connection, endpoint, {request, request_len}, bounded_timeout)
                ? u8{1}
                : u8{0};
+}
+
+extern "C" void rut_helper_http_decompress(ConnectionBase* conn,
+                                           SliceArena* arena,
+                                           const char* encoding,
+                                           i64 encoding_len,
+                                           const char* data,
+                                           i64 data_len,
+                                           JitDecompressMaxBytes max_bytes,
+                                           u8* has,
+                                           const char** out_ptr,
+                                           i64* out_len) {
+    *has = 0;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    range_int<1, kMaxHttpDecompressBytes + 1> cap;
+    range_int<0, kMaxHttpDecompressInputBytes + 1> in_len_checked;
+    if (!cap.try_set(max_bytes) || encoding_len <= 0 || !encoding ||
+        !in_len_checked.try_set(data_len) || (in_len_checked.value() > 0 && !data))
+        return;
+    HttpEncoding enc = HttpEncoding::Identity;
+    if (!http_parse_encoding({encoding, encoding_len}, &enc)) return;
+    SliceArena* storage = arena;
+    if (storage == nullptr && conn != nullptr) storage = &conn->json_arena;
+    if (!storage || !storage->backend.pool) return;
+    static thread_local u8 scratch[kMaxHttpDecompressBytes];
+    i64 decoded_len = 0;
+    if (!http_decompress_oneshot(*storage->backend.pool,
+                                 enc,
+                                 reinterpret_cast<const u8*>(data),
+                                 in_len_checked.value(),
+                                 scratch,
+                                 cap.value(),
+                                 &decoded_len))
+        return;
+    if (decoded_len == 0) {
+        *out_ptr = "";
+        *out_len = 0;
+        *has = 1;
+        return;
+    }
+    range_int<1, kMaxHttpDecompressBytes + 1> checked_len;
+    if (!checked_len.try_set(decoded_len) ||
+        storage->space_used() > (range_constant<262144>() - checked_len).to_u64() ||
+        (storage->current == nullptr && !storage->init(storage->backend.pool)))
+        return;
+    void* raw_storage = storage->alloc_bulk(checked_len.value());
+    if (!raw_storage) return;
+    auto* result = ::new (raw_storage) char[checked_len.to_u64()];
+    __builtin_memcpy(result, scratch, checked_len.to_u64());
+    *out_ptr = result;
+    *out_len = decoded_len;
+    *has = 1;
 }
 
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,

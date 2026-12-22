@@ -4,6 +4,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/slice_pool.h"
 
+#include <brotli/decode.h>
 #include <brotli/encode.h>
 #include <string.h>
 
@@ -911,6 +912,136 @@ bool http_compress_oneshot(SlicePool& pool,
 
     if (require_smaller && out_pos.value() >= in_ext.value()) return false;
     *out_len = out_pos.value();
+    return true;
+}
+
+bool http_parse_encoding(Str name, HttpEncoding* out) noexcept {
+    if (!out || !name.ptr || name.len.value() <= 0 || name.len.value() > 16) return false;
+    if (eq_ci(name, lit_str("identity"))) {
+        *out = HttpEncoding::Identity;
+        return true;
+    }
+    if (eq_ci(name, lit_str("gzip")) || eq_ci(name, lit_str("x-gzip"))) {
+        *out = HttpEncoding::Gzip;
+        return true;
+    }
+    if (eq_ci(name, lit_str("deflate"))) {
+        *out = HttpEncoding::Deflate;
+        return true;
+    }
+    if (eq_ci(name, lit_str("br"))) {
+        *out = HttpEncoding::Brotli;
+        return true;
+    }
+    if (eq_ci(name, lit_str("zstd"))) {
+        *out = HttpEncoding::Zstd;
+        return true;
+    }
+    return false;
+}
+
+bool http_decompress_oneshot(SlicePool& pool,
+                             HttpEncoding encoding,
+                             const u8* in,
+                             i64 in_len,
+                             u8* out,
+                             i64 out_cap,
+                             i64* out_len) noexcept {
+    if (!out_len) return false;
+    *out_len = 0;
+    range_int<0, kMaxHttpDecompressInputBytes + 1> in_ext;
+    range_int<0, kMaxHttpDecompressBytes + 1> out_ext;
+    if (!in_ext.try_set(in_len) || !out_ext.try_set(out_cap)) return false;
+    if (in_ext.value() > 0 && !in) return false;
+    if (out_ext.value() > 0 && !out) return false;
+
+    if (encoding == HttpEncoding::Identity) {
+        if (in_ext.value() > out_ext.value()) return false;
+        if (in_ext.value() > 0) __builtin_memcpy(out, in, in_ext.to_u64());
+        *out_len = in_ext.value();
+        return true;
+    }
+    if (in_ext.value() == 0) return false;
+
+    if (encoding != HttpEncoding::Gzip && encoding != HttpEncoding::Deflate &&
+        encoding != HttpEncoding::Brotli && encoding != HttpEncoding::Zstd) {
+        return false;
+    }
+
+    if (encoding == HttpEncoding::Zstd) {
+        // Avoid expanding ZSTD_CONTENTSIZE_{UNKNOWN,ERROR} (0ULL - 1 / 0ULL - 2),
+        // which trigger the AST arithmetic-proof gate at the macro expansion site.
+        // Exact values are static_asserted against zstd.h in tests/test_http_compress.cc.
+        constexpr unsigned long long kZstdContentSizeUnknown = 0xffffffffffffffffULL;
+        constexpr unsigned long long kZstdContentSizeError = 0xfffffffffffffffeULL;
+        const unsigned long long frame_size = ZSTD_getFrameContentSize(in, in_ext.to_u64());
+        if (frame_size == kZstdContentSizeError) return false;
+        if (frame_size != kZstdContentSizeUnknown && frame_size > out_ext.to_u64()) return false;
+        const size_t compressed_size = ZSTD_findFrameCompressedSize(in, in_ext.to_u64());
+        if (ZSTD_isError(compressed_size) || compressed_size != in_ext.to_u64()) return false;
+    }
+
+    // Allocate all decoder state from a SlicePool bulk slice (matching
+    // HttpStreamCompressor::init) with zero process-heap malloc/new.
+    SliceLease storage = pool.alloc_bulk_lease();
+    if (!storage) return false;
+    auto* codec = new (storage.data()) HttpCompressCodec{};
+    codec->pool = &pool;
+    codec->encoding = encoding;
+
+    bool ok = false;
+    range_int<0, kMaxHttpDecompressBytes + 1> decoded{};
+    if (encoding == HttpEncoding::Gzip || encoding == HttpEncoding::Deflate) {
+        codec->zstream.zalloc = zlib_codec_alloc;
+        codec->zstream.zfree = zlib_codec_free;
+        codec->zstream.opaque = codec;
+        const int wbits = encoding == HttpEncoding::Gzip ? (16 + MAX_WBITS) : MAX_WBITS;
+        if (inflateInit2(&codec->zstream, wbits) == Z_OK) {
+            codec->zstream.next_in = in;
+            codec->zstream.avail_in = in_ext.to<uInt>();
+            codec->zstream.next_out = out;
+            codec->zstream.avail_out = out_ext.to<uInt>();
+            const int rc = inflate(&codec->zstream, Z_FINISH);
+            const bool stream_ok = rc == Z_STREAM_END && codec->zstream.avail_in == 0;
+            const u64 produced = codec->zstream.total_out;
+            inflateEnd(&codec->zstream);
+            if (stream_ok && decoded.try_set(produced) && decoded.value() <= out_ext.value()) {
+                ok = true;
+            }
+        }
+    } else if (encoding == HttpEncoding::Brotli) {
+        auto* st = BrotliDecoderCreateInstance(brotli_codec_alloc, brotli_codec_free, codec);
+        if (st != nullptr) {
+            size_t avail_in = in_ext.to_u64();
+            const uint8_t* next_in = in;
+            size_t avail_out = out_ext.to_u64();
+            uint8_t* next_out = out;
+            size_t total_out = 0;
+            const auto rc = BrotliDecoderDecompressStream(
+                st, &avail_in, &next_in, &avail_out, &next_out, &total_out);
+            const bool stream_ok = rc == BROTLI_DECODER_RESULT_SUCCESS && avail_in == 0;
+            BrotliDecoderDestroyInstance(st);
+            if (stream_ok && decoded.try_set(total_out) && decoded.value() <= out_ext.value()) {
+                ok = true;
+            }
+        }
+    } else if (encoding == HttpEncoding::Zstd) {
+        const ZSTD_customMem cmem{zstd_codec_alloc, zstd_codec_free, codec};
+        ZSTD_DCtx* dctx = ZSTD_createDCtx_advanced(cmem);
+        if (dctx != nullptr) {
+            const size_t rc = ZSTD_decompressDCtx(dctx, out, out_ext.to_u64(), in, in_ext.to_u64());
+            ZSTD_freeDCtx(dctx);
+            if (!ZSTD_isError(rc) && decoded.try_set(rc) && decoded.value() <= out_ext.value()) {
+                ok = true;
+            }
+        }
+    }
+
+    codec->release_extra_slices();
+    codec->~HttpCompressCodec();
+    storage.release(pool);
+    if (!ok) return false;
+    *out_len = decoded.value();
     return true;
 }
 

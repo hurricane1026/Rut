@@ -6643,7 +6643,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 
 | Feature | Current Boundary / Remaining Gap |
 |---|---|
-| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body and streaming response compression is implemented (`#1467`); generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, request/response decompression, and `chain after` on `wait`/`for` routes remain pending (`S2.1`–`S2.3`) |
+| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body, streaming response compression is implemented (`#1467`), and bounded `decompress(encoding, data[, maxBytes]) -> Bytes?` is implemented; generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, automatic request/response decompression, and `chain after` on `wait`/`for` routes remain pending (`S2.1`–`S2.3`) |
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`), bounded two-arm `wait any` races (`#1396`), bounded 1–4 handle parallel `submit`/`wait` fanout (`S2.1`), non-blocking sidecar `fire httpCall(...)` with isolated 32-slot worker (`S2.2`), and runtime dynamic-endpoint `tcp`/`udp` (`S2.2`) are implemented in codegen/runtime |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
@@ -11665,9 +11665,31 @@ resolved at compile time to canonical wire strings:
   `.css`, `.svg`, `.wasm`, `.grpc`, `.octetStream`.
 
 MIME shorthand dot-enums are restricted to `Content-Type` headers, and string
-literals remain supported for custom header names and custom media types. See
-[the language card](docs/language-card.md#http-response-compression-implemented)
+literals remain supported for custom header names and custom media types. See [the language card](docs/language-card.md#http-response-compression-implemented)
 for decorator syntax and defaults.
+
+### Bounded decompression (`decompress`)
+
+Implemented `decompress(encoding, data[, maxBytes]) -> Bytes?` as a built-in
+primitive (no new keyword) backed by `http_decompress_oneshot` and lowered as
+`json::Op::Decompress` (ordered evaluation preserved so conditional branches
+only decompress when selected). Supported case-insensitive ASCII encodings are
+`identity`, `gzip` (and alias `x-gzip`), `deflate` (zlib stream), `br`, and
+`zstd`.
+
+`encoding` must be non-optional `str`, `data` must be non-optional `Bytes` or
+`str`, and optional `maxBytes` must be non-optional `i32` (default and maximum
+`65536`, valid range `1..65536`). Decoded output is capped at
+`kMaxHttpDecompressBytes` (`65536`), while compressed input uses a separate
+ceiling `kMaxHttpDecompressInputBytes` (`131072`) so valid incompressible
+65536-byte payloads with framing overhead (for example, gzip header/trailer and
+stored blocks) still decode cleanly. All `gzip`/`deflate`, `br`, and `zstd`
+decoder state is allocated from the shard `SlicePool` via `HttpCompressCodec`
+(zero process-heap `malloc`/`new` on the hot path). Unknown encodings,
+truncated streams, trailing garbage, invalid `maxBytes`, input/output limit
+violations, and pool exhaustion fail closed by returning `nil`. See
+[the language card](docs/language-card.md#bounded-decompression-implemented)
+for syntax and examples.
 
 ### Configuration-owned asymmetric public keys
 

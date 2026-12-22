@@ -58245,6 +58245,148 @@ route POST "/all-fire" {
 )rut");
 }
 
+TEST(frontend, decompress_conditional_branch_avoids_eager_materialization) {
+    const auto assert_branch_guards_decompress = [&](const char* src) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using DecompressCount = range_int<0, 1024>;
+        const auto block_count = range_int{fn.block_count};
+        DecompressCount decompress_count;
+        i64 decompress_block = -1;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto& block = fn.blocks[block_idx.index()];
+            const auto inst_count = range_int{block.inst_count};
+            for (Count ii; ii < inst_count.value();) {
+                Index inst_idx;
+                REQUIRE(inst_idx.try_set(ii.value()));
+                const auto& inst = block.insts[inst_idx.index()];
+                if (inst.op == rir::Opcode::JsonOp &&
+                    inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::Decompress)) {
+                    REQUIRE(
+                        decompress_count.try_set((decompress_count + range_constant<1>()).value()));
+                    decompress_block = block_idx.value();
+                }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        REQUIRE_EQ(decompress_count.value(), 1);
+        CHECK_NE(decompress_block, 0);
+        bool guarded_by_br = false;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto* term = fn.blocks[block_idx.index()].terminator();
+            if (term && term->op == rir::Opcode::Br) {
+                const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+                const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+                if (then_bb != else_bb &&
+                    (then_bb == decompress_block || else_bb == decompress_block))
+                    guarded_by_br = true;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        CHECK(guarded_by_br);
+        rir.destroy();
+    };
+
+    assert_branch_guards_decompress(R"rut(
+func maybeDecompress(_ enabled: bool, _ enc: str, _ data: str) -> Bytes {
+    if enabled {
+        decompress(enc, data, 1024)
+    } else {
+        nil
+    }
+}
+route POST "/helper-cond-decompress" {
+    let enabled = req.header("X-Decompress").or("") == "1"
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = maybeDecompress(enabled, enc, req.body)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+)rut");
+
+    assert_branch_guards_decompress(R"rut(
+func maybeDecompressElse(_ skip: bool, _ enc: str, _ data: str) -> Bytes {
+    if skip {
+        nil
+    } else {
+        decompress(enc, data, 1024)
+    }
+}
+route POST "/helper-else-decompress" {
+    let skip = req.header("X-Skip").or("") == "1"
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = maybeDecompressElse(skip, enc, req.body)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+)rut");
+}
+
+TEST(frontend, decompress_preserves_operand_respond_guard_order) {
+    const char* src = R"rut(
+func checkedEncoding(_ raw: str) -> str {
+    guard raw != "bad-enc" else { respond 415 }
+    raw
+}
+func checkedBody(_ body: str) -> str {
+    guard body != "bad-body" else { respond 422 }
+    body
+}
+route POST "/guarded-decompress" {
+    let enc = req.header("Content-Encoding").or("identity")
+    let decoded = decompress(checkedEncoding(enc), checkedBody(req.body), 1024)
+    guard let plain = decoded else { return 400 }
+    return response(200, body: plain)
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir.value().routes.len, 1u);
+    const auto& route = hir.value().routes[0];
+    // Only the route's own `guard let plain = decoded else { return 400 }` remains;
+    // both helper respond guards (415, 422) are embedded into operands 0 and 1.
+    CHECK_EQ(route.guards.len, 1u);
+    REQUIRE_GE(route.locals.len, 2u);
+    const auto& decomp = route.locals[1].init;
+    REQUIRE(decomp.kind == HirExprKind::JsonOp);
+    REQUIRE_EQ(decomp.int_value, range_int{u8(json::Op::Decompress)}.value());
+    REQUIRE_EQ(decomp.args.len, 3u);
+    REQUIRE(decomp.args[0] != nullptr);
+    REQUIRE(decomp.args[0]->kind == HirExprKind::RespondGuardThen);
+    CHECK_EQ(decomp.args[0]->respond_status_code, 415);
+    REQUIRE(decomp.args[1] != nullptr);
+    REQUIRE(decomp.args[1]->kind == HirExprKind::RespondGuardThen);
+    CHECK_EQ(decomp.args[1]->respond_status_code, 422);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {
     const char* kPolicy =
         "\"{\\\"address\\\":\\\"127.0.0.1\\\",\\\"port\\\":8443,\\\"serverName\\\":"

@@ -4582,6 +4582,60 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 break;
             }
+            if (kJsonOp == json::Op::Decompress) {
+                auto enc = c.get_value(inst.operand(0));
+                auto data = c.get_value(inst.operand(1));
+                auto max_bytes = c.get_value(inst.operand(2));
+                auto has = LLVMBuildAlloca(c.builder, c.i8_ty, "decomp.has");
+                auto out = LLVMBuildAlloca(c.builder, c.ptr_ty, "decomp.out");
+                auto length = LLVMBuildAlloca(c.builder, c.i64_ty, "decomp.len");
+                LLVMTypeRef params[] = {c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.ptr_ty,
+                                        c.i64_ty,
+                                        c.i32_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty,
+                                        c.ptr_ty};
+                auto type = LLVMFunctionType(c.void_ty, params, 10, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_decompress");
+                if (!helper)
+                    helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_decompress", type);
+                LLVMValueRef args[] = {c.param_conn,
+                                       c.param_arena,
+                                       LLVMBuildExtractValue(c.builder, enc, 0, "decomp.enc.ptr"),
+                                       LLVMBuildExtractValue(c.builder, enc, 1, "decomp.enc.len"),
+                                       LLVMBuildExtractValue(c.builder, data, 0, "decomp.data.ptr"),
+                                       LLVMBuildExtractValue(c.builder, data, 1, "decomp.data.len"),
+                                       max_bytes,
+                                       has,
+                                       out,
+                                       length};
+                LLVMBuildCall2(c.builder, type, helper, args, 10, "");
+                auto result = LLVMGetUndef(c.opt_str_ty);
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.i8_ty, has, "decomp.has.val"),
+                                         0,
+                                         "decomp.result");
+                result =
+                    LLVMBuildInsertValue(c.builder,
+                                         result,
+                                         LLVMBuildLoad2(c.builder, c.ptr_ty, out, "decomp.out.val"),
+                                         1,
+                                         "decomp.result");
+                result = LLVMBuildInsertValue(
+                    c.builder,
+                    result,
+                    LLVMBuildLoad2(c.builder, c.i64_ty, length, "decomp.len.val"),
+                    2,
+                    "decomp.result");
+                c.set_value(inst.result, result);
+                break;
+            }
             if (kJsonOp == json::Op::HttpFire) {
                 auto policy = c.get_value(inst.operand(0));
                 auto request = c.get_value(inst.operand(1));

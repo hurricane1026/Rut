@@ -21,13 +21,14 @@ using JitJsonPathLength = u32;     // RUT_32BIT: ABI generated WebSocket JSON pa
 using JitJsonOperandLength = u32;  // RUT_32BIT: ABI generated WebSocket JSON value i32 length.
 using JitRequestLength = u32;      // RUT_32BIT: ABI generated HTTP handler request-length argument.
 using JitHttpCallTimeoutMs = u32;  // RUT_32BIT: ABI generated HTTP-call timeout argument.
-using JitRoutingSelector = i32;    // RUT_32BIT: ABI generated routing-selector i32 argument.
-using JitJwtTtlSeconds = i32;      // RUT_32BIT: ABI generated JWT TTL i32 argument.
-using JitHeaderCount = i32;        // RUT_32BIT: ABI generated header-count i32 return.
-using JitHeaderNameLength = u32;   // RUT_32BIT: ABI generated header-name i32 argument.
-using JitLookupNameLength = u32;   // RUT_32BIT: ABI generated lookup-name i32 argument.
-using JitFnv32 = i32;              // RUT_32BIT: ABI generated FNV-32 hash return.
-using JitStringLength = u32;       // RUT_32BIT: ABI generated helper i32 string-length output slot.
+using JitDecompressMaxBytes = i32;  // RUT_32BIT: ABI generated decompress maxBytes i32 argument.
+using JitRoutingSelector = i32;     // RUT_32BIT: ABI generated routing-selector i32 argument.
+using JitJwtTtlSeconds = i32;       // RUT_32BIT: ABI generated JWT TTL i32 argument.
+using JitHeaderCount = i32;         // RUT_32BIT: ABI generated header-count i32 return.
+using JitHeaderNameLength = u32;    // RUT_32BIT: ABI generated header-name i32 argument.
+using JitLookupNameLength = u32;    // RUT_32BIT: ABI generated lookup-name i32 argument.
+using JitFnv32 = i32;               // RUT_32BIT: ABI generated FNV-32 hash return.
+using JitStringLength = u32;  // RUT_32BIT: ABI generated helper i32 string-length output slot.
 struct CacheLocalState;
 struct CacheNotifyMessage;
 enum class CacheNotifyApplyResult : u8;
@@ -185,6 +186,16 @@ using JitHttpRaceScalar = rut::i32;  // RUT_32BIT: ABI HttpRaceResult i32 field.
                                            const char* request,
                                            rut::i64 request_len,
                                            rut::JitHttpCallTimeoutMs timeout);
+void rut_helper_http_decompress(rut::ConnectionBase* conn,
+                                rut::SliceArena* arena,
+                                const char* encoding,
+                                rut::i64 encoding_len,
+                                const char* data,
+                                rut::i64 data_len,
+                                rut::JitDecompressMaxBytes max_bytes,
+                                rut::u8* has,
+                                const char** out_ptr,
+                                rut::i64* out_len);
 
 // ── Request Access ─────────────────────────────────────────────────
 [[nodiscard]] rut::u8 rut_helper_sha256_hex_valid(const char* value, rut::i64 len);
