@@ -252,12 +252,13 @@ private:
         // when writing to shared STDERR_FILENO so diagnostics cannot interleave
         // inside a >512-byte JSON line, while NEVER holding the mutex while
         // waiting for initial POLLOUT readiness before byte 0 is written.
+        // Once byte 0 has been written, retain the record across ordinary
+        // backpressure (!is_stopping()) so partial lines are never concatenated;
+        // only the monotonic shutdown deadline may abandon draining on exit.
         StderrRecordLock stderr_lock(fd == STDERR_FILENO);
-        ShutdownDeadline locked_deadline{};
         RecordLen off{};
         while (off.value() < len.value()) {
-            auto timeout_ms = deadline->poll_timeout_ms(is_stopping());
-            if (off.value() > 0) timeout_ms = timeout_ms.min(locked_deadline.poll_timeout_ms(true));
+            const auto timeout_ms = deadline->poll_timeout_ms(is_stopping());
             if (timeout_ms.value() <= 0) return false;
             pollfd pfd{fd, POLLOUT, 0};
             const int prc = ::poll(&pfd, 1, timeout_ms.to<int>());
@@ -266,9 +267,7 @@ private:
                 return false;
             }
             if (prc == 0) {
-                if (deadline->expired(is_stopping()) ||
-                    (off.value() > 0 && locked_deadline.expired(true)))
-                    return false;
+                if (deadline->expired(is_stopping())) return false;
                 continue;
             }
             constexpr u64 kPollErrorMask = range_constant<POLLERR>().to_u64() |
@@ -278,9 +277,7 @@ private:
             if (!revents.try_set(pfd.revents) || (revents.to_u64() & kPollErrorMask) != 0u)
                 return false;
             if ((revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u) continue;
-            if (deadline->expired(is_stopping()) ||
-                (off.value() > 0 && locked_deadline.expired(true)))
-                return false;
+            if (deadline->expired(is_stopping())) return false;
 
             stderr_lock.lock();
             const auto rem = (len - off).max(range_constant<0>());
@@ -290,9 +287,7 @@ private:
                 if (off.value() == 0) stderr_lock.unlock();
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                    if (deadline->expired(is_stopping()) ||
-                        (off.value() > 0 && locked_deadline.expired(true)))
-                        return false;
+                    if (deadline->expired(is_stopping())) return false;
                     continue;
                 }
                 return false;
@@ -341,7 +336,10 @@ private:
             }
 
             if (drained_any) continue;
-            if (is_stopping()) break;
+            if (is_stopping()) {
+                if (has_pending_records() && !shutdown_deadline.expired(true)) continue;
+                break;
+            }
 
             pthread_mutex_lock(&wake_mu);
             if (!has_pending_records() && !is_stopping()) {

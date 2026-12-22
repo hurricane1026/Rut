@@ -23670,7 +23670,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 const bool timer_effect = init->kind == HirExprKind::TimerSchedule ||
                                           init->kind == HirExprKind::TimerHandleCancel ||
                                           init->kind == HirExprKind::TimerHandleReschedule;
-                if (inner.kind == AstStmtKind::Expr && !timer_effect)
+                const bool obs_effect = hir_has_observability_op(init.value());
+                if (inner.kind == AstStmtKind::Expr && !timer_effect && !obs_effect)
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                 body->lexical_timer_locals |= timer_effect;
                 body->iteration_timer_locals |= timer_effect && route->timer_in_static_loop;
@@ -23680,7 +23681,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     return frontend_error(FrontendError::UnsupportedSyntax, inner.expr.span);
                 auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
-                body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
+                body->lexical_checked_locals |=
+                    hir_has_checked_arithmetic(init.value()) || obs_effect;
                 local.type = init->type;
                 local.has_int_range = init->has_int_range;
                 local.int_range = init->int_range;
