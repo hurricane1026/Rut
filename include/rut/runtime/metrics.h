@@ -87,6 +87,7 @@ struct CustomMetricsTable {
         char name[kMaxCustomMetricNameLen]{};
         u8 name_len = 0;
         Kind kind = Kind::None;
+        u8 published = 0;
         u64 counter_val = 0;
         i64 gauge_val = 0;
         LatencyHistogram hist{};
@@ -171,6 +172,7 @@ struct CustomMetricsTable {
             __builtin_memset(slot.name, 0, sizeof(slot.name));
             slot.name_len = 0;
             slot.kind = Kind::None;
+            slot.published = 0;
             slot.counter_val = 0;
             slot.gauge_val = 0;
             slot.hist.init();
@@ -299,6 +301,10 @@ struct CustomMetricCatalog {
             slot.counter_val = 0;
             slot.gauge_val = 0;
             slot.hist.init();
+            // Publish with release ordering after all slot metadata and initial
+            // values are written so cross-shard readers on weakly ordered
+            // architectures (ARM64) never observe a half-initialized slot.
+            __atomic_store_n(&slot.published, u8{1}, __ATOMIC_RELEASE);
         }
         SlotCount next_end;
         if (next_end.try_set((slot_idx + range_constant<1>()).value()) &&
@@ -312,7 +318,6 @@ struct CustomMetricCatalog {
     if (!new_idx.try_set(count.value()) ||
         !next_count.try_set((count + range_constant<1>()).value()))
         return nullptr;
-    count = next_count;
     auto& slot = new_idx.at(slots);
     __builtin_memcpy(slot.name, name, bounded_len.to_u64());
     slot.name_len = bounded_len.to<u8>();
@@ -320,6 +325,8 @@ struct CustomMetricCatalog {
     slot.counter_val = 0;
     slot.gauge_val = 0;
     slot.hist.init();
+    __atomic_store_n(&slot.published, u8{1}, __ATOMIC_RELEASE);
+    count = next_count;
     return &slot;
 }
 
@@ -619,20 +626,23 @@ struct ShardMetrics {
         TelemetryCounter<u64>::increment(&agg.custom_logs_emitted, s.custom_logs_emitted);
         TelemetryCounter<u64>::increment(&agg.custom_logs_dropped, s.custom_logs_dropped);
         if (custom_out && s.custom) {
-            CustomMetricsTable::SlotCount cm{};
-            while (cm.value() < s.custom->count.value()) {
-                CustomMetricsTable::SlotIndex idx;
-                if (!idx.try_set(cm.value())) break;
-                const auto& src = idx.at(s.custom->slots);
-                if (src.kind != CustomMetricsTable::Kind::None) {
+            checked_index_range<CustomMetricsTable::kMaxCustomMetrics> custom_slots;
+            if (decltype(custom_slots)::try_make(CustomMetricsTable::kMaxCustomMetrics,
+                                                 &custom_slots)) {
+                for (const auto idx : custom_slots) {
+                    const auto& src = idx.at(s.custom->slots);
+                    if (__atomic_load_n(&src.published, __ATOMIC_ACQUIRE) == 0 ||
+                        src.kind == CustomMetricsTable::Kind::None)
+                        continue;
+                    const auto src_kind = src.kind;
                     auto* dst = custom_out->find_or_add(
-                        src.name, range_int{src.name_len}.value(), src.kind);
+                        src.name, range_int{src.name_len}.value(), src_kind);
                     if (dst != nullptr) {
-                        if (src.kind == CustomMetricsTable::Kind::Counter) {
+                        if (src_kind == CustomMetricsTable::Kind::Counter) {
                             TelemetryCounter<u64>::increment(&dst->counter_val, src.counter_val);
-                        } else if (src.kind == CustomMetricsTable::Kind::Gauge) {
+                        } else if (src_kind == CustomMetricsTable::Kind::Gauge) {
                             dst->gauge_val = saturating_add_i64(dst->gauge_val, src.gauge_val);
-                        } else if (src.kind == CustomMetricsTable::Kind::Histogram) {
+                        } else if (src_kind == CustomMetricsTable::Kind::Histogram) {
                             checked_index_range<LatencyHistogram::kBucketCount> buckets;
                             if (decltype(buckets)::try_make(LatencyHistogram::kBucketCount,
                                                             &buckets)) {
@@ -645,7 +655,6 @@ struct ShardMetrics {
                         }
                     }
                 }
-                if (!cm.try_set((cm + range_constant<1>()).value())) break;
             }
         }
         if (!i.try_set((i + range_constant<1>()).value())) break;
