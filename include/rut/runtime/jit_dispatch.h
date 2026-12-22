@@ -185,7 +185,7 @@ template <typename Loop>
     if (!fn || !conn || !loop) return {};
     ShardMetrics* active_metrics = nullptr;
     if constexpr (requires { loop->metrics; }) active_metrics = loop->metrics;
-    ScopedShardMetrics metrics_scope(active_metrics);
+    ScopedShardMetrics metrics_scope(active_metrics, conn_custom_metrics_current(loop, conn));
     if (auto* gateway = request_password_gateway(loop)) {
         if constexpr (requires {
                           loop->conn_handle_of(*conn);

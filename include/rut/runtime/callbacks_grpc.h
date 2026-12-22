@@ -403,7 +403,9 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     if (x->slot_held) loop->upstream_release(x->upstream_id);
     grpc_release_backend_active(*x);
     {
-        ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+        ScopedShardMetrics metrics_scope(
+            loop_shard_metrics(loop),
+            conn_custom_metrics_current(loop, x->ws() ? &x->ws()->callback : nullptr));
         grpc_destroy_exchange(loop->pool, *x);
     }
     if (Connection* live_up = grpc_resolve_conn(loop, up_handle); live_up) {
@@ -1073,7 +1075,9 @@ void grpc_response_data(
     if (len) __builtin_memcpy(x->download + previous.index(), data, length.to_u64());
     x->download_len = kBuffered.value();
     if (x->ws() && x->ws_accepted) {
-        ScopedShardMetrics metrics_scope(loop_shard_metrics(dispatch->loop));
+        ScopedShardMetrics metrics_scope(
+            loop_shard_metrics(dispatch->loop),
+            conn_custom_metrics_current(dispatch->loop, &x->ws()->callback));
         Connection* up = grpc_resolve_conn(dispatch->loop, x->upstream);
         Http2Conn* up_h2 = up ? grpc_resolve_h2(dispatch->loop, *up) : nullptr;
         if (!ws_h2_process(*x, false, up_h2)) x->failure = 13;
@@ -1155,7 +1159,9 @@ template <typename Loop>
                                            GrpcExchange& x,
                                            bool from_client,
                                            i64* length) {
-    ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+    ScopedShardMetrics metrics_scope(
+        loop_shard_metrics(loop),
+        conn_custom_metrics_current(loop, x.ws() ? &x.ws()->callback : nullptr));
     Connection* owner = grpc_resolve_conn(loop, from_client ? x.downstream : x.upstream);
     Http2Conn* owner_h2 = owner ? grpc_resolve_h2(loop, *owner) : nullptr;
     return grpc_output(x, from_client, length, owner_h2);
@@ -1216,7 +1222,9 @@ inline void grpc_consume_output(GrpcExchange& x,
 }
 template <typename Loop>
 inline void grpc_consume_output(Loop* loop, GrpcExchange& x, bool from_client, i64 length) {
-    ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+    ScopedShardMetrics metrics_scope(
+        loop_shard_metrics(loop),
+        conn_custom_metrics_current(loop, x.ws() ? &x.ws()->callback : nullptr));
     Connection* owner = grpc_resolve_conn(loop, from_client ? x.downstream : x.upstream);
     Http2Conn* owner_h2 = owner ? grpc_resolve_h2(loop, *owner) : nullptr;
     grpc_consume_output(x, from_client, length, owner_h2);
@@ -2244,7 +2252,8 @@ void grpc_request_data(
     }
     if (x.ws()) {
         {
-            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &x.ws()->callback));
             if (!ws_h2_process(x, true, down_h2)) x.failure = 13;
             if (end) ws_h2_eof(x, true, down_h2);
         }

@@ -620,12 +620,24 @@ struct ShardMetrics {
     return active;
 }
 
+[[nodiscard]] inline bool& current_thread_custom_metrics_enabled() {
+    thread_local bool enabled = true;
+    return enabled;
+}
+
 struct ScopedShardMetrics {
     ShardMetrics* prev = nullptr;
-    explicit ScopedShardMetrics(ShardMetrics* m) : prev(current_thread_shard_metrics()) {
+    bool prev_custom_enabled = true;
+    explicit ScopedShardMetrics(ShardMetrics* m, bool allow_custom = true)
+        : prev(current_thread_shard_metrics()),
+          prev_custom_enabled(current_thread_custom_metrics_enabled()) {
         current_thread_shard_metrics() = m;
+        current_thread_custom_metrics_enabled() = allow_custom;
     }
-    ~ScopedShardMetrics() { current_thread_shard_metrics() = prev; }
+    ~ScopedShardMetrics() {
+        current_thread_shard_metrics() = prev;
+        current_thread_custom_metrics_enabled() = prev_custom_enabled;
+    }
     ScopedShardMetrics(const ScopedShardMetrics&) = delete;
     [[nodiscard]] ScopedShardMetrics& operator=(const ScopedShardMetrics&) = delete;
 };
@@ -636,6 +648,21 @@ template <typename Loop>
         return loop ? loop->metrics : nullptr;
     } else {
         return nullptr;
+    }
+}
+
+template <typename Loop, typename Conn>
+[[nodiscard]] inline bool conn_custom_metrics_current(Loop* loop, const Conn* conn) {
+    if (!loop || !conn) return true;
+    if constexpr (requires {
+                      loop->config_ptr;
+                      conn->request_config.config_ptr();
+                  }) {
+        const auto* active_cfg = loop->config_ptr ? loop->config_ptr->config_ptr() : nullptr;
+        const auto* pinned_cfg = conn->request_config.config_ptr();
+        return pinned_cfg == nullptr || active_cfg == nullptr || pinned_cfg == active_cfg;
+    } else {
+        return true;
     }
 }
 

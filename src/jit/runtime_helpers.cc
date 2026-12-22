@@ -367,7 +367,7 @@ extern "C" void rut_helper_req_set_backend_index(void* conn, i64 index) {
 
 extern "C" [[nodiscard]] u8 rut_helper_metric_op(
     void* /*conn*/, u8 op, const char* name, i64 name_len, i64 value) {
-    if (!name || name_len <= 0) return 0;
+    if (!name || name_len <= 0 || !current_thread_custom_metrics_enabled()) return 0;
     auto* metrics = current_thread_shard_metrics();
     if (!metrics) return 0;
     if (op == 0) return metrics->inc_custom_counter(name, name_len, value) ? 1 : 0;

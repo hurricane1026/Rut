@@ -13929,7 +13929,8 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         i64 consumed = 0, produced = 0;
         WsInspectStatus st = WsInspectStatus::Ok;
         {
-            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &conn));
             st = conn.ws_inspect_direction(true,
                                            conn.recv_buf.data(),
                                            conn.recv_buf.len(),
@@ -14024,7 +14025,8 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         i64 consumed = 0, produced = 0;
         WsInspectStatus st = WsInspectStatus::Ok;
         {
-            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &conn));
             st = conn.ws_inspect_direction(false,
                                            conn.upstream_recv_buf.data(),
                                            conn.upstream_recv_buf.len(),
@@ -14466,7 +14468,8 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
         conn.ws_session_started = true;
         WsFrameAction kAction = WsFrameAction::Drop;
         if (conn.ws_open_handler) {
-            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &conn));
             kAction = conn.ws_open_handler(&conn, WsOpcode::Text, nullptr, 0, true);
         }
         if (kAction == WsFrameAction::Close || kAction == WsFrameAction::CloseDynamic) {

@@ -896,6 +896,40 @@ TEST(custom_metrics, reload_skips_reader_pinned_bank_until_released) {
     CHECK(reused_bank0);
 }
 
+TEST_F(MetricsLoopF, retired_generation_disables_custom_metric_registration) {
+    REQUIRE(self.wire_proxy());
+    self.m.attach_custom(0);
+
+    auto cfg1 = rut::make_mapped<RouteConfig>();
+    auto cfg2 = rut::make_mapped<RouteConfig>();
+    PinnedConfigSlot active_slot{};
+    active_slot.set_borrowed(cfg1.get());
+    self.loop.config_ptr = &active_slot;
+    self.c->request_config.set_borrowed(cfg1.get());
+
+    // Matching generation: custom metrics enabled.
+    CHECK(conn_custom_metrics_current(&self.loop, self.c));
+
+    // Hot reload swaps active config and resets custom metrics bank.
+    active_slot.set_borrowed(cfg2.get());
+    self.m.reset_custom_for_reload();
+
+    // Suspended connection pinned to cfg1 is retired: allow_custom is false.
+    CHECK_FALSE(conn_custom_metrics_current(&self.loop, self.c));
+    {
+        ScopedShardMetrics retired_scope(&self.m, conn_custom_metrics_current(&self.loop, self.c));
+        CHECK_EQ(current_thread_shard_metrics(), &self.m);
+        CHECK_FALSE(current_thread_custom_metrics_enabled());
+    }
+    CHECK(current_thread_custom_metrics_enabled());
+    CHECK(current_thread_shard_metrics() == nullptr);
+
+    // New generation registers "same" as a gauge cleanly without conflict.
+    self.c->request_config.set_borrowed(cfg2.get());
+    CHECK(conn_custom_metrics_current(&self.loop, self.c));
+    CHECK(self.m.set_custom_gauge("same", 4, 2));
+}
+
 TEST(custom_metrics, stderr_write_mutex_serializes_concurrent_writers) {
     struct Shared {
         i64 counter = 0;

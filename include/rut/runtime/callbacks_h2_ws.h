@@ -32,7 +32,9 @@ void h2ws_open_sessions(Loop* loop, Connection& down) {
             Connection* up = grpc_resolve_conn(loop, x->upstream);
             Http2Conn* up_h2 = up ? resolve_h2(loop, *up) : nullptr;
             {
-                ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+                ScopedShardMetrics metrics_scope(
+                    loop_shard_metrics(loop),
+                    conn_custom_metrics_current(loop, &x->ws()->callback));
                 if (!ws_h2_open(*x) || !ws_h2_process(*x, true, down_h2) ||
                     !ws_h2_process(*x, false, up_h2))
                     x->failure = 13;
@@ -391,7 +393,8 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                              produced_bytes.to_u64());
         x->download_len = buffered.value();
         if (x->ws() && x->ws_accepted) {
-            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &x->ws()->callback));
             if (!ws_h2_process(*x, false, h2)) x->failure = 13;
         }
         c.consume_request_receive_buffer(consumed);
@@ -409,7 +412,8 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                c.resp_chunk_parser.state != ChunkedParser::State::Complete))))
             x->failure = 13;
         if (x->ws() && x->ws_accepted) {
-            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop),
+                                             conn_custom_metrics_current(loop, &x->ws()->callback));
             ws_h2_eof(*x, false, h2);
         } else
             x->response_end = true;
