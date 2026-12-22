@@ -55186,6 +55186,24 @@ TEST(frontend, forward_buffered_preserves_mtls_client_cert_and_key) {
     rir.destroy();
 }
 
+TEST(frontend, forward_buffered_rejects_dns_upstream) {
+    const char* src =
+        "upstream remote {\n"
+        "    host: \"example.com\", port: 8080\n"
+        "}\n"
+        "route GET \"/\" {\n"
+        "    let upOpt = forward(remote, buffered: true)\n"
+        "    guard let up = upOpt else { return 502 }\n"
+        "    return 200\n"
+        "}\n";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    CHECK(!hir);
+}
+
 TEST(frontend, upstream_connect_timeout_bounds_and_prebound) {
     for (const char* value : {"1s", "1000ms", "1m", "63s"}) {
         char source[160];

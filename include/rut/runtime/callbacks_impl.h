@@ -2913,6 +2913,8 @@ template <typename Loop>
     return conn.recv_buf.write_avail() > 0;
 }
 
+[[nodiscard]] inline bool account_request_bytes(Connection& conn, Http1BufferExtent bytes);
+
 template <typename Loop>
 void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = reinterpret_cast<Loop*>(lp);
@@ -2926,6 +2928,14 @@ void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
+    Http1BufferExtent received;
+    Http1BufferExtent buf_len;
+    if (!received.try_set(ev.result) || !buf_len.try_set(conn.recv_buf.len()) ||
+        received.value() > buf_len.value()) {
+        respond_chunked_limit_status<Loop>(loop, conn, 503);
+        return;
+    }
+    const auto prev_buf_len = buf_len - received;
     const RouteConfig* config = conn.request_config.config_ptr();
     const RouteEntry* route = nullptr;
     RouteParam route_params[kMaxRouteParams]{};
@@ -2940,6 +2950,21 @@ void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
                                         conn.routing_host());
     }
     const ChunkLimitResult res = scan_chunked_limit_step(conn);
+    if (res == ChunkLimitResult::Done) {
+        Http1BufferExtent scan_end;
+        if (scan_end.try_set(conn.req_chunk_scan_offset) &&
+            scan_end.value() > prev_buf_len.value()) {
+            Http1BufferExtent consumed;
+            if (!consumed.try_set((scan_end - prev_buf_len).value()) ||
+                !account_request_bytes(conn, consumed)) {
+                respond_chunked_limit_status<Loop>(loop, conn, 503);
+                return;
+            }
+        }
+    } else if (!account_request_bytes(conn, received)) {
+        respond_chunked_limit_status<Loop>(loop, conn, 503);
+        return;
+    }
     if (res == ChunkLimitResult::Exceeded) {
         respond_chunked_limit_status<Loop>(loop, conn, 413);
         return;

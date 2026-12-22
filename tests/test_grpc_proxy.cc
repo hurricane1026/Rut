@@ -6100,7 +6100,8 @@ TEST(grpc_proxy, received_bytes_limit_enforced_and_held_before_forwarding) {
     H2Dispatch<LocalLoop> dispatch{&loop, down, dispatch_buf, sizeof(dispatch_buf), 0, false};
 
     // 1. In-limit open stream (2 + 2 = 4 bytes): held before END_STREAM, then sent.
-    REQUIRE(down_h2->open_stream(1) != nullptr);
+    auto* ok_stream = down_h2->open_stream(1);
+    REQUIRE(ok_stream != nullptr);
     h2_dispatch_request(dispatch, 1, hs, 5, false);
     auto* ok_rpc = grpc_find(loop.pool, *down_h2, 1);
     REQUIRE(ok_rpc != nullptr);
@@ -6115,19 +6116,28 @@ TEST(grpc_proxy, received_bytes_limit_enforced_and_held_before_forwarding) {
     up_h2->conn_send_window = 65535;
     auto* up_stream = up_h2->find_stream(ok_rpc->upstream_stream);
     if (up_stream) up_stream->send_window = 65535;
+    ok_stream->recv_unconsumed = 2;
+    down_h2->conn_recv_window -= 2;
     grpc_request_data(&loop, *down, *ok_rpc, reinterpret_cast<const u8*>("ab"), 2, false);
     CHECK_FALSE(ok_rpc->request_headers_sent);
+    ok_stream->recv_unconsumed = 4;
+    down_h2->conn_recv_window -= 2;
     grpc_request_data(&loop, *down, *ok_rpc, reinterpret_cast<const u8*>("cd"), 2, true);
     CHECK(ok_rpc->request_headers_sent);
     CHECK_FALSE(ok_rpc->body_limit_exceeded);
 
     // 2. Over-limit open stream (2 + 3 = 5 bytes > 4): rejected with HTTP 413 and never forwarded.
-    REQUIRE(down_h2->open_stream(3) != nullptr);
+    auto* over_stream = down_h2->open_stream(3);
+    REQUIRE(over_stream != nullptr);
     h2_dispatch_request(dispatch, 3, hs, 5, false);
     auto* over_rpc = grpc_find(loop.pool, *down_h2, 3);
     REQUIRE(over_rpc != nullptr);
+    over_stream->recv_unconsumed = 2;
+    down_h2->conn_recv_window -= 2;
     grpc_request_data(&loop, *down, *over_rpc, reinterpret_cast<const u8*>("ab"), 2, false);
     CHECK_FALSE(over_rpc->request_headers_sent);
+    over_stream->recv_unconsumed = 5;
+    down_h2->conn_recv_window -= 3;
     grpc_request_data(&loop, *down, *over_rpc, reinterpret_cast<const u8*>("cde"), 3, false);
     CHECK(over_rpc->body_limit_exceeded);
     CHECK_FALSE(over_rpc->request_headers_sent);
@@ -6156,6 +6166,153 @@ TEST(grpc_proxy, received_bytes_limit_enforced_and_held_before_forwarding) {
     REQUIRE(decoded_count >= 1);
     CHECK(decoded_headers[0].name.eq({":status", 7}));
     CHECK(decoded_headers[0].value.eq({"413", 3}));
+
+    loop.force_close_all();
+    loop.shutdown();
+}
+
+TEST(grpc_proxy, concurrent_received_bytes_uploads_replenish_conn_credit_without_double_credit) {
+    struct LocalLoop : EpollEventLoop {
+        Connection* tracked_down = nullptr;
+        i64 conn_window_updates = 0;
+        i64 stream1_window_updates = 0;
+        i64 stream3_window_updates = 0;
+        bool submit_connect(Connection&, const void*, size_t) { return true; }
+        bool submit_send(Connection& conn, const u8* data, i64 len) {
+            if (&conn == tracked_down && data != nullptr && len >= kFrameHeaderSize) {
+                range_int<0, 1048576> total;
+                if (total.try_set(len)) {
+                    for (range_int<0, 1048576> pos;
+                         (pos + range_constant<kFrameHeaderSize>()).value() <= total.value();) {
+                        Http2FrameHeader fh{};
+                        if (parse_frame_header(data + pos.index(), (total - pos).value(), &fh) !=
+                            ParseStatus::Complete)
+                            break;
+                        const auto next = pos + range_constant<kFrameHeaderSize>() + fh.length;
+                        if (next.value() > total.value()) break;
+                        if (data[(pos + range_constant<3>()).index()] == 8u &&
+                            fh.length.value() == 4) {
+                            const auto p = pos + range_constant<kFrameHeaderSize>();
+                            const i64 inc = (range_int{data[p.index()]}.scaled_by<16777216>() +
+                                             range_int{data[(p + range_constant<1>()).index()]}
+                                                 .scaled_by<65536>() +
+                                             range_int{data[(p + range_constant<2>()).index()]}
+                                                 .scaled_by<256>() +
+                                             range_int{data[(p + range_constant<3>()).index()]})
+                                                .value();
+                            if (fh.stream_id == 0u) conn_window_updates += inc;
+                            if (fh.stream_id == 1u) stream1_window_updates += inc;
+                            if (fh.stream_id == 3u) stream3_window_updates += inc;
+                        }
+                        if (!pos.try_set(next.value())) break;
+                    }
+                }
+            }
+            return true;
+        }
+    } loop;
+    REQUIRE(loop.init(0, -1).has_value());
+    auto cfg = rut::make_mapped<RouteConfig>();
+    REQUIRE(cfg->add_upstream("grpc", 0x7f000001, 9001).has_value());
+    cfg->upstreams[0].http2 = true;
+    REQUIRE(cfg->add_proxy("/Echo", 'P', 0));
+    constexpr i64 kLimit = 48 * 1024;
+    constexpr i64 kFirstChunk = 32 * 1024;
+    constexpr i64 kSecondChunk = 8 * 1024;
+    cfg->routes[0].request_body_limit = kLimit;
+    cfg->routes[0].request_body_limit_received_bytes = true;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(cfg.get());
+    loop.config_ptr = &active;
+
+    Connection* down = loop.alloc_conn();
+    REQUIRE(down != nullptr);
+    loop.tracked_down = down;
+    REQUIRE(loop.alloc_h2(*down));
+    Http2Conn* down_h2 = loop.resolve_h2(*down);
+    REQUIRE(down_h2 != nullptr);
+    down_h2->init_client();
+    down->request_config.set_borrowed(cfg.get());
+
+    const hpack::Header hs[] = {{{":method", 7}, {"POST", 4}},
+                                {{":scheme", 7}, {"http", 4}},
+                                {{":path", 5}, {"/Echo", 5}},
+                                {{":authority", 10}, {"localhost", 9}},
+                                {{"content-type", 12}, {"application/grpc", 16}}};
+    u8 dispatch_buf[1024]{};
+    H2Dispatch<LocalLoop> dispatch{&loop, down, dispatch_buf, sizeof(dispatch_buf), 0, false};
+
+    auto* s1 = down_h2->open_stream(1);
+    auto* s3 = down_h2->open_stream(3);
+    REQUIRE(s1 != nullptr);
+    REQUIRE(s3 != nullptr);
+    h2_dispatch_request(dispatch, 1, hs, 5, false);
+    h2_dispatch_request(dispatch, 3, hs, 5, false);
+    auto* rpc1 = grpc_find(loop.pool, *down_h2, 1);
+    auto* rpc3 = grpc_find(loop.pool, *down_h2, 3);
+    REQUIRE(rpc1 != nullptr);
+    REQUIRE(rpc3 != nullptr);
+    Connection* up = loop.resolve_conn(rpc1->upstream);
+    REQUIRE(up != nullptr);
+    Http2Conn* up_h2 = loop.resolve_h2(*up);
+    REQUIRE(up_h2 != nullptr);
+    up_h2->grpc.connecting = false;
+    up_h2->grpc.preface_sent = true;
+    up_h2->peer_settings_seen = true;
+    up_h2->conn_send_window = 262144;
+    if (auto* us1 = up_h2->find_stream(rpc1->upstream_stream)) us1->send_window = 262144;
+    if (auto* us3 = up_h2->find_stream(rpc3->upstream_stream)) us3->send_window = 262144;
+
+    u8 payload[kFirstChunk]{};
+    // Simulate incoming DATA accounting on the downstream HTTP/2 connection.
+    s1->recv_unconsumed = kFirstChunk;
+    down_h2->conn_recv_window -= kFirstChunk;
+    grpc_request_data(&loop, *down, *rpc1, payload, kFirstChunk, false);
+    s3->recv_unconsumed = kFirstChunk;
+    down_h2->conn_recv_window -= kFirstChunk;
+    grpc_request_data(&loop, *down, *rpc3, payload, kFirstChunk, false);
+    CHECK_FALSE(rpc1->request_headers_sent);
+    CHECK_FALSE(rpc3->request_headers_sent);
+    CHECK_EQ(loop.conn_window_updates + range_int{down_h2->conn_recv_credit}.value(),
+             2 * kFirstChunk);
+    CHECK_EQ(down_h2->conn_recv_window + range_int{down_h2->conn_recv_credit}.value(), 65535);
+    CHECK_EQ(loop.stream1_window_updates, 0);
+    CHECK_EQ(loop.stream3_window_updates, 0);
+    CHECK_EQ(s1->recv_credit, 0u);
+    CHECK_EQ(s3->recv_credit, 0u);
+    CHECK_EQ(rpc1->upload_conn_credited, kFirstChunk);
+    CHECK_EQ(rpc3->upload_conn_credited, kFirstChunk);
+
+    // Finish both 40 KiB uploads; headers send once END_STREAM arrives and
+    // forwarding returns only the stream credit (no double connection credit).
+    s1->recv_unconsumed = kFirstChunk + kSecondChunk;
+    down_h2->conn_recv_window -= kSecondChunk;
+    grpc_request_data(&loop, *down, *rpc1, payload, kSecondChunk, true);
+    s3->recv_unconsumed = kFirstChunk + kSecondChunk;
+    down_h2->conn_recv_window -= kSecondChunk;
+    grpc_request_data(&loop, *down, *rpc3, payload, kSecondChunk, true);
+    for (range_int<0, 16> step; up->send_buf.len() > 0 && step.value() < 16;) {
+        range_int<0, INT32_MAX> send_len;
+        REQUIRE(send_len.try_set(up->send_buf.len()));
+        grpc_on_upstream_sent<LocalLoop>(
+            &loop, *up, {up->id, send_len.to<IoEvent::Result>(), 0, 0, IoEventType::Send, 0});
+        if (!step.try_set((step + range_constant<1>()).value())) break;
+    }
+    CHECK(rpc1->request_headers_sent);
+    CHECK(rpc3->request_headers_sent);
+    CHECK_FALSE(rpc1->body_limit_exceeded);
+    CHECK_FALSE(rpc3->body_limit_exceeded);
+    CHECK_EQ(loop.conn_window_updates + range_int{down_h2->conn_recv_credit}.value(),
+             2 * (kFirstChunk + kSecondChunk));
+    // Drain any remaining upload bytes and ensure total connection credit
+    // never exceeds the 80 KiB actually received.
+    const i64 before_conn_credit =
+        loop.conn_window_updates + range_int{down_h2->conn_recv_credit}.value();
+    if (rpc1->upload_len > 0) grpc_consume_output(&loop, *rpc1, true, rpc1->upload_len);
+    if (rpc3->upload_len > 0) grpc_consume_output(&loop, *rpc3, true, rpc3->upload_len);
+    CHECK_EQ(loop.conn_window_updates + range_int{down_h2->conn_recv_credit}.value(),
+             before_conn_credit);
+    CHECK_EQ(rpc1->upload_conn_credited, 0);
+    CHECK_EQ(rpc3->upload_conn_credited, 0);
 
     loop.force_close_all();
     loop.shutdown();

@@ -206,7 +206,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='rut-body-limit-rx-') as tmp:
             root = Path(tmp)
-            source, log = root / 'app.rut', root / 'server.log'
+            source, log, access_log = root / 'app.rut', root / 'server.log', root / 'access.log'
             source.write_text(f'''
 upstream backend {{ host: "127.0.0.1", port: {origin.server_port} }}
 upstream grpc_backend {{ host: "127.0.0.1", port: {grpc_port}, protocol: .http2 }}
@@ -237,7 +237,8 @@ route POST "/strict" {{ return 204 }}
             with log.open('wb') as stream:
                 process = subprocess.Popen(
                     [args.server, '0', str(source), '--shards', '1',
-                     '--no-pin', '--drain', '0', '--metrics', '--backend', args.backend],
+                     '--no-pin', '--drain', '0', '--metrics',
+                     '--access-log', str(access_log), '--backend', args.backend],
                     stdout=stream, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
@@ -261,6 +262,22 @@ route POST "/strict" {{ return 204 }}
             assert r.startswith(b'HTTP/1.1 200 '), r
             r = h1_chunked_request(port, '/local', [b'12', b'34'], split=True)
             assert r.startswith(b'HTTP/1.1 204 '), r
+            expected_local_head = (
+                b'POST /local HTTP/1.1\r\n'
+                b'Host: test\r\n'
+                b'Transfer-Encoding: chunked\r\n'
+                b'Connection: close\r\n\r\n'
+            )
+            expected_local_body = b'2\r\n12\r\n2\r\n34\r\n0\r\n\r\n'
+            expected_local_req_size = len(expected_local_head) + len(expected_local_body)
+            # Split chunked request followed by pipelined bytes in the final packet
+            # must count only this request's framing and body in the access log.
+            with socket.create_connection(('127.0.0.1', port), timeout=5) as client:
+                client.sendall(expected_local_head)
+                time.sleep(0.02)
+                client.sendall(expected_local_body + b'GET /ignored HTTP/1.1\r\nHost: test\r\n\r\n')
+                resp = client.recv(4096)
+                assert resp.startswith(b'HTTP/1.1 204 '), resp
 
             # 2. H1 chunked > 4 bytes (single & split) rejected with 413 and NOT forwarded!
             r = h1_chunked_request(port, '/proxy', [b'ab', b'cde'], split=False)
@@ -315,6 +332,30 @@ route POST "/strict" {{ return 204 }}
             # 6. H2 upstream route (compiled JitHandler) enforces receivedBytes limit without CL
             assert h2_stream_no_cl(port, '/grpc', [b'ab', b'cd'], grpc=True) == 200
             assert h2_stream_no_cl(port, '/grpc', [b'ab', b'cd', b'e'], grpc=True) == 413
+
+            # Verify delayed chunked /local uploads account for exact framing+body bytes
+            # and exclude pipelined successor bytes.
+            expected_ext_req_size = (
+                len(expected_local_head) + len(b'2;' + b'e' * (300 * 1024) + b'\r\nab\r\n0\r\n\r\n')
+            )
+            deadline = time.monotonic() + 5
+            local_sizes = []
+            while time.monotonic() < deadline:
+                if access_log.exists():
+                    lines = access_log.read_text(errors='replace').splitlines()
+                    local_sizes = [
+                        int(m.group(1))
+                        for line in lines
+                        if (m := re.search(r' POST /local 204 \d+us (\d+) ', line))
+                    ]
+                    if len(local_sizes) >= 3:
+                        break
+                time.sleep(0.025)
+            assert local_sizes == [
+                expected_local_req_size,
+                expected_local_req_size,
+                expected_ext_req_size,
+            ], local_sizes
 
             # Verify origin NEVER received any >4 byte payload on /proxy and received full 32 KiB on /proxy64
             with lock:

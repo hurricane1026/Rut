@@ -57,6 +57,7 @@ struct GrpcExchange {
     bool slot_held;
     u16 upstream_id;
     i64 upload_len;
+    i64 upload_conn_credited;
     i64 download_len;
     u64 response_bytes;
     i64 expected_response_bytes;
@@ -100,7 +101,7 @@ struct GrpcExchange {
         backend_active = nullptr;
         slot_held = false;
         upstream_id = 0;
-        upload_len = download_len = 0;
+        upload_len = upload_conn_credited = download_len = 0;
         response_bytes = 0;
         expected_response_bytes = 0;
         request_headers_len = request_trailers_len = 0;

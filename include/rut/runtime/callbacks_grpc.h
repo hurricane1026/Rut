@@ -356,10 +356,16 @@ void grpc_observe(Loop* loop, GrpcExchange& x) {
         loop->access_log->push(entry);
 }
 
-inline void grpc_discard_receive_data(Http2Conn& h, u32 stream_id, i64 len) {
+inline void grpc_discard_receive_data(Http2Conn& h,
+                                      Http2WireStreamId stream_id,
+                                      i64 len,
+                                      i64 conn_credited = 0) {
     if (!len || h.grpc.websocket_http1 || h.grpc.websocket_http1_downstream) return;
+    const auto total = range_int{len}.max(range_constant<0>());
+    const auto already = range_int{conn_credited}.max(range_constant<0>()).min(total);
+    const auto conn_need = (total - already).value();
     // The caller closes at a safe boundary after the parser releases its state.
-    if (!h.consume_data(stream_id, len)) h.recv_credit_failed = true;
+    if (!h.consume_data_split(stream_id, len, conn_need)) h.recv_credit_failed = true;
 }
 
 // Return all buffered credit on retirement (including cancellation), so one
@@ -371,7 +377,9 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     Connection* down = grpc_resolve_conn(loop, x->downstream);
     Connection* up = grpc_resolve_conn(loop, up_handle);
     if (Http2Conn* down_h2 = down ? grpc_resolve_h2(loop, *down) : nullptr) {
-        grpc_discard_receive_data(*down_h2, x->downstream_stream, x->upload_len);
+        grpc_discard_receive_data(
+            *down_h2, x->downstream_stream, x->upload_len, x->upload_conn_credited);
+        x->upload_conn_credited = 0;
         if (auto* stream = down_h2->find_stream(x->downstream_stream))
             stream->manual_window = false;
         grpc_detach(*down_h2, x);
@@ -1183,9 +1191,22 @@ inline void grpc_consume_output(GrpcExchange& x,
             return;
         }
         if (owner_h2 && !owner_h2->grpc.websocket_http1 &&
-            !owner_h2->grpc.websocket_http1_downstream &&
-            !owner_h2->consume_data(from_client ? x.downstream_stream : x.upstream_stream, length))
-            x.failure = 13;
+            !owner_h2->grpc.websocket_http1_downstream) {
+            i64 conn_len = length;
+            if (from_client && x.upload_conn_credited > 0) {
+                range_int<0, GrpcExchange::kWindow + 1> consumed_len, credited;
+                if (!consumed_len.try_set(length) || !credited.try_set(x.upload_conn_credited)) {
+                    x.failure = 13;
+                    return;
+                }
+                const auto already = credited.min(consumed_len);
+                x.upload_conn_credited = (credited - already).value();
+                conn_len = (consumed_len - already).value();
+            }
+            if (!owner_h2->consume_data_split(
+                    from_client ? x.downstream_stream : x.upstream_stream, length, conn_len))
+                x.failure = 13;
+        }
     }
 }
 template <typename Loop>
@@ -2201,6 +2222,20 @@ void grpc_request_data(
     }
     if (len) __builtin_memcpy(x.upload + previous.index(), data, length.to_u64());
     x.upload_len = kBuffered.value();
+    // While headers are held for received-byte admission, return shared
+    // connection credit so concurrent uploads cannot deadlock on stream 0's
+    // 65,535-byte window. Stream credit stays withheld until forwarding or
+    // retirement so each upload remains strictly bounded by sizeof(x.upload).
+    if (!x.ws() && !x.request_headers_sent && x.request_body_limit != 0 &&
+        x.request_body_limit <= range_constant<GrpcExchange::kWindow>().value() && len &&
+        !down_h2->grpc.websocket_http1 && !down_h2->grpc.websocket_http1_downstream) {
+        i64 next_credited = x.upload_conn_credited;
+        if (!try_add_to(&next_credited, len) ||
+            !down_h2->consume_data_split(x.downstream_stream, 0, len))
+            x.failure = 13;
+        else
+            x.upload_conn_credited = next_credited;
+    }
     if (x.ws()) {
         if (!ws_h2_process(x, true, down_h2)) x.failure = 13;
         if (end) ws_h2_eof(x, true, down_h2);

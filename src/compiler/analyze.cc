@@ -18058,6 +18058,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (!found)
             return frontend_error(
                 FrontendError::UnknownUpstream, expr.args[0]->span, expr.args[0]->name);
+        if (found->dns_host.len.value() != 0)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.span,
+                lit_str("forward(upstream, buffered: true) requires a literal IPv4 address"));
         if (!found->has_address || found->port == 0)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
         char policy_buf[2048];

@@ -315,6 +315,10 @@ struct RUT_POOLED_OBJECT Http2Conn {
     [[nodiscard]] Http2Stream* open_stream(Http2WireStreamId id);
     // Return previously delivered DATA credit. False on double-consume/overflow.
     [[nodiscard]] bool consume_data(Http2WireStreamId stream_id, i64 len);
+    // Return stream and connection receive credit independently (for bounded admission).
+    [[nodiscard]] bool consume_data_split(Http2WireStreamId stream_id,
+                                          i64 stream_len,
+                                          i64 conn_len);
 
     [[nodiscard]] const RouteEntry* resolve_pending_route() const {
         const RouteConfig* cfg = pending_route_config.config_ptr();
