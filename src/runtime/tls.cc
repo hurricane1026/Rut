@@ -511,84 +511,106 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     return ctx;
 }
 
-static bool normalize_sni_pattern(const char* raw,
-                                  char out[254],
-                                  u16& out_len,
-                                  bool& out_wildcard) {
-    out_len = 0;
-    out_wildcard = false;
+[[nodiscard]] constexpr char sni_ascii_lower(char c) noexcept {
+    range_int<'A', 'Z' + 1> upper;
+    if (upper.try_set(byte_value(c))) return (upper + range_constant<'a' - 'A'>()).to<char>();
+    return c;
+}
+
+[[nodiscard]] static bool normalize_sni_pattern(
+    const char* raw,
+    char (&out)[TlsServerContext::kSniHostBufSize],
+    range_int<0, TlsServerContext::kMaxSniHostLen + 1>* out_len,
+    bool* out_wildcard) {
+    if (!out_len || !out_wildcard) return false;
+    *out_len = range_constant<0>();
+    *out_wildcard = false;
     if (!raw || raw[0] == '\0') return false;
     const char* p = raw;
     if (p[0] == '*' && p[1] == '.') {
-        out_wildcard = true;
+        *out_wildcard = true;
         p += 1;  // keep leading '.' (e.g. ".beta.example.com")
         if (p[1] == '\0' || p[1] == '.') return false;
     }
-    u32 n = 0;
+    range_int<0, TlsServerContext::kMaxSniHostLen + 1> n{};
     bool prev_dot = false;
     for (; *p != '\0'; ++p) {
-        if (n >= 253) return false;
-        unsigned char c = static_cast<unsigned char>(*p);
-        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + ('a' - 'A'));
+        range_int<0, TlsServerContext::kMaxSniHostLen> pos;
+        if (!pos.try_set(n.value())) return false;
+        const char c = sni_ascii_lower(*p);
         const bool is_label =
             (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
         if (!is_label) return false;
         if (c == '.') {
-            if (prev_dot || (!out_wildcard && n == 0)) return false;
+            if (prev_dot || (!*out_wildcard && n == 0)) return false;
             prev_dot = true;
         } else {
             prev_dot = false;
         }
-        out[n++] = static_cast<char>(c);
+        pos.at(out) = c;
+        if (!n.try_set((pos + range_constant<1>()).value())) return false;
     }
     if (n == 0 || prev_dot) return false;
-    if (out_wildcard) {
+    if (*out_wildcard) {
         // Require at least one dot after the leading dot (e.g. ".example.com", not ".com").
         bool inner_dot = false;
-        for (u32 i = 1; i < n; ++i)
-            if (out[i] == '.') inner_dot = true;
+        range_int<1, TlsServerContext::kMaxSniHostLen> idx{};
+        while (idx < n.value()) {
+            if (idx.at(out) == '.') inner_dot = true;
+            if (!idx.try_set((idx + range_constant<1>()).value())) break;
+        }
         if (!inner_dot) return false;
     }
-    out[n] = '\0';
-    out_len = static_cast<u16>(n);
+    n.at(out) = '\0';
+    *out_len = n;
     return true;
 }
 
 static int sni_select_cb(SSL* ssl, int* /*ad*/, void* arg) {
-    auto* ctx = static_cast<TlsServerContext*>(arg);
+    const auto* ctx = reinterpret_cast<const TlsServerContext*>(arg);
     if (!ctx || ctx->sni_count == 0) return SSL_TLSEXT_ERR_OK;
     const char* raw = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
     if (!raw || raw[0] == '\0') return SSL_TLSEXT_ERR_NOACK;
-    char lower[254]{};
-    u32 len = 0;
-    for (; raw[len] != '\0'; ++len) {
-        if (len >= 253) return SSL_TLSEXT_ERR_OK;
-        unsigned char c = static_cast<unsigned char>(raw[len]);
-        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + ('a' - 'A'));
-        lower[len] = static_cast<char>(c);
+    char lower[TlsServerContext::kSniHostBufSize]{};
+    range_int<0, TlsServerContext::kMaxSniHostLen + 1> len{};
+    for (const char* p = raw; *p != '\0'; ++p) {
+        range_int<0, TlsServerContext::kMaxSniHostLen> pos;
+        if (!pos.try_set(len.value())) return SSL_TLSEXT_ERR_OK;
+        pos.at(lower) = sni_ascii_lower(*p);
+        if (!len.try_set((pos + range_constant<1>()).value())) return SSL_TLSEXT_ERR_OK;
     }
     // 1. Exact match takes precedence over wildcard.
-    for (u32 i = 0; i < ctx->sni_count && i < TlsServerContext::kMaxSniCerts; ++i) {
-        const auto& e = ctx->sni_entries[i];
-        if (!e.wildcard && e.ssl_ctx && e.host_len == len &&
-            __builtin_memcmp(lower, e.host, len) == 0) {
+    range_int<0, TlsServerContext::kMaxSniCerts> idx{};
+    while (idx < ctx->sni_count.value()) {
+        const auto& e = idx.at(ctx->sni_entries);
+        if (!e.wildcard && e.ssl_ctx && e.host_len == len.value() &&
+            __builtin_memcmp(lower, e.host, len.to_u64()) == 0) {
             SSL_set_SSL_CTX(ssl, e.ssl_ctx.get());
             return SSL_TLSEXT_ERR_OK;
         }
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
     }
     // 2. Single-label wildcard match (RFC 6125: "*.beta.example.com" matches
     //    "api.beta.example.com", NOT "beta.example.com" and NOT "a.b.beta.example.com").
-    u32 first_dot = 0;
-    while (first_dot < len && lower[first_dot] != '.') ++first_dot;
-    if (first_dot > 0 && first_dot < len) {
-        const char* suffix = lower + first_dot;  // includes leading '.'
-        const u32 suffix_len = len - first_dot;
-        for (u32 i = 0; i < ctx->sni_count && i < TlsServerContext::kMaxSniCerts; ++i) {
-            const auto& e = ctx->sni_entries[i];
-            if (e.wildcard && e.ssl_ctx && e.host_len == suffix_len &&
-                __builtin_memcmp(suffix, e.host, suffix_len) == 0) {
-                SSL_set_SSL_CTX(ssl, e.ssl_ctx.get());
-                return SSL_TLSEXT_ERR_OK;
+    range_int<0, TlsServerContext::kMaxSniHostLen + 1> first_dot{};
+    while (first_dot < len.value()) {
+        range_int<0, TlsServerContext::kMaxSniHostLen> scan_pos;
+        if (!scan_pos.try_set(first_dot.value()) || scan_pos.at(lower) == '.') break;
+        if (!first_dot.try_set((scan_pos + range_constant<1>()).value())) break;
+    }
+    if (first_dot > 0 && first_dot < len.value()) {
+        const char* suffix = lower + first_dot.index();  // includes leading '.'
+        range_int<1, TlsServerContext::kMaxSniHostLen> suffix_len;
+        if (suffix_len.try_set((len - first_dot).value())) {
+            range_int<0, TlsServerContext::kMaxSniCerts> widx{};
+            while (widx < ctx->sni_count.value()) {
+                const auto& e = widx.at(ctx->sni_entries);
+                if (e.wildcard && e.ssl_ctx && e.host_len == suffix_len.value() &&
+                    __builtin_memcmp(suffix, e.host, suffix_len.to_u64()) == 0) {
+                    SSL_set_SSL_CTX(ssl, e.ssl_ctx.get());
+                    return SSL_TLSEXT_ERR_OK;
+                }
+                if (!widx.try_set((widx + range_constant<1>()).value())) break;
             }
         }
     }
@@ -602,18 +624,26 @@ static int sni_select_cb(SSL* ssl, int* /*ad*/, void* arg) {
                                                                   const char* client_ca_path,
                                                                   const char* client_crl_path,
                                                                   bool verify_crl_issuer) {
-    if (!ctx || !ctx->ssl_ctx || !host || !cert_path || !key_path ||
-        ctx->sni_count >= TlsServerContext::kMaxSniCerts)
+    if (!ctx || !ctx->ssl_ctx || !host || !cert_path || !key_path)
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    char norm[254]{};
-    u16 norm_len = 0;
+    range_int<0, TlsServerContext::kMaxSniCerts> slot_idx;
+    if (!slot_idx.try_set(ctx->sni_count.value()))
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    range_int<0, TlsServerContext::kMaxSniCerts + 1> next_count;
+    if (!next_count.try_set((slot_idx + range_constant<1>()).value()))
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    char norm[TlsServerContext::kSniHostBufSize]{};
+    range_int<0, TlsServerContext::kMaxSniHostLen + 1> norm_len{};
     bool wildcard = false;
-    if (!normalize_sni_pattern(host, norm, norm_len, wildcard))
+    if (!normalize_sni_pattern(host, norm, &norm_len, &wildcard))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    for (u32 i = 0; i < ctx->sni_count; ++i) {
-        if (ctx->sni_entries[i].wildcard == wildcard && ctx->sni_entries[i].host_len == norm_len &&
-            __builtin_memcmp(ctx->sni_entries[i].host, norm, norm_len) == 0)
+    range_int<0, TlsServerContext::kMaxSniCerts> idx{};
+    while (idx < ctx->sni_count.value()) {
+        const auto& e = idx.at(ctx->sni_entries);
+        if (e.wildcard == wildcard && e.host_len == norm_len.value() &&
+            __builtin_memcmp(e.host, norm, norm_len.to_u64()) == 0)
             return core::make_unexpected(Error::make(EEXIST, Error::Source::Socket));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
     }
     auto sni_ssl_ctx = TlsServerContext::Context::adopt(SSL_CTX_new(TLS_server_method()));
     if (!sni_ssl_ctx) return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
@@ -638,11 +668,12 @@ static int sni_select_cb(SSL* ssl, int* /*ad*/, void* arg) {
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
     SSL_CTX_set_alpn_select_cb(raw_ctx, alpn_select_cb, ctx);
-    auto& slot = ctx->sni_entries[ctx->sni_count++];
-    __builtin_memcpy(slot.host, norm, norm_len + 1);
+    auto& slot = slot_idx.at(ctx->sni_entries);
+    __builtin_memcpy(slot.host, norm, (norm_len + range_constant<1>()).to_u64());
     slot.host_len = norm_len;
     slot.wildcard = wildcard;
-    slot.ssl_ctx = static_cast<TlsServerContext::Context&&>(sni_ssl_ctx);
+    slot.ssl_ctx = sni_ssl_ctx.take();
+    ctx->sni_count = next_count;
     if (ctx->sni_count == 1) {
         SSL_CTX_set_tlsext_servername_callback(ctx->ssl_ctx.get(), sni_select_cb);
         SSL_CTX_set_tlsext_servername_arg(ctx->ssl_ctx.get(), ctx);

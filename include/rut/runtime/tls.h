@@ -2,6 +2,7 @@
 
 #include "core/expected.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/common/upstream_tls.h"
 #include "rut/runtime/error.h"
@@ -38,15 +39,17 @@ struct TlsServerContext {
     Method bridge_bio_method;
     Context ssl_ctx;
     // Bounded downstream SNI multi-certificate table (exact + single-label wildcard).
-    static constexpr u32 kMaxSniCerts = 16;
+    static constexpr i64 kMaxSniCerts = 16;
+    static constexpr i64 kMaxSniHostLen = 253;
+    static constexpr i64 kSniHostBufSize = kMaxSniHostLen + 1;
     struct SniEntry {
-        char host[254]{};
-        u16 host_len = 0;
+        char host[kSniHostBufSize]{};
+        range_int<0, kMaxSniHostLen + 1> host_len{};
         bool wildcard = false;
         Context ssl_ctx;
     };
     SniEntry sni_entries[kMaxSniCerts]{};
-    u32 sni_count = 0;
+    range_int<0, kMaxSniCerts + 1> sni_count{};
     // Whether the ALPN select callback advertises "h2". When false the server
     // only ever selects "http/1.1", so an h2-capable client downgrades.
     bool offer_h2 = false;

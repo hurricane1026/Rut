@@ -1306,7 +1306,7 @@ int main(int argc, char** argv) {
     const char* tls_cert_path = nullptr;
     const char* tls_key_path = nullptr;
     const char* tls_sni_specs[TlsServerContext::kMaxSniCerts]{};
-    u32 tls_sni_spec_count = 0;
+    range_int<0, TlsServerContext::kMaxSniCerts + 1> tls_sni_spec_count{};
     const char* tls_client_ca_path = nullptr;
     const char* tls_client_crl_path = nullptr;
     bool tls_client_crl_verify_issuer = false;
@@ -1683,12 +1683,17 @@ int main(int argc, char** argv) {
                     write_str("--tls-sni-cert requires HOST=CERT:KEY\n");
                     return 1;
                 }
-                if (tls_sni_spec_count >= TlsServerContext::kMaxSniCerts) {
+                range_int<0, TlsServerContext::kMaxSniCerts> slot_idx;
+                if (!slot_idx.try_set(tls_sni_spec_count.value())) {
                     write_str("Too many --tls-sni-cert entries\n");
                     return 1;
                 }
                 i = next;
-                tls_sni_specs[tls_sni_spec_count++] = argv[i.index()];
+                slot_idx.at(tls_sni_specs) = argv[i.index()];
+                if (!tls_sni_spec_count.try_set((slot_idx + range_constant<1>()).value())) {
+                    write_str("Too many --tls-sni-cert entries\n");
+                    return 1;
+                }
             } else if (str_eq(argv[i.index()], "--tls-cert")) {
                 if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-cert requires a path argument\n");
@@ -1917,8 +1922,9 @@ int main(int argc, char** argv) {
             return 1;
         }
         tls_server = tls_result.value().take();
-        for (u32 si = 0; si < tls_sni_spec_count; ++si) {
-            const char* spec = tls_sni_specs[si];
+        range_int<0, TlsServerContext::kMaxSniCerts> si{};
+        while (si < tls_sni_spec_count.value()) {
+            const char* spec = si.at(tls_sni_specs);
             const char* eq = nullptr;
             const char* colon = nullptr;
             for (const char* p = spec; *p != '\0'; ++p) {
@@ -1931,16 +1937,17 @@ int main(int argc, char** argv) {
                 write_str("--tls-sni-cert must be HOST=CERT:KEY\n");
                 return 1;
             }
-            const auto host_len = static_cast<size_t>(eq - spec);
-            const auto cert_len = static_cast<size_t>(colon - (eq + 1));
-            if (host_len >= 254 || cert_len >= 1024) {
+            constexpr i64 kMaxCertPathLen = 1023;
+            range_int<1, TlsServerContext::kMaxSniHostLen + 1> host_len;
+            range_int<1, kMaxCertPathLen + 1> cert_len;
+            if (!host_len.try_set(eq - spec) || !cert_len.try_set(colon - (eq + 1))) {
                 write_str("--tls-sni-cert host or cert path too long\n");
                 return 1;
             }
-            char host_buf[254]{};
-            char cert_buf[1024]{};
-            __builtin_memcpy(host_buf, spec, host_len);
-            __builtin_memcpy(cert_buf, eq + 1, cert_len);
+            char host_buf[TlsServerContext::kSniHostBufSize]{};
+            char cert_buf[kMaxCertPathLen + 1]{};
+            __builtin_memcpy(host_buf, spec, host_len.to_u64());
+            __builtin_memcpy(cert_buf, eq + 1, cert_len.to_u64());
             auto sni_res = add_tls_server_sni_cert(tls_server.get(),
                                                    host_buf,
                                                    cert_buf,
@@ -1952,6 +1959,7 @@ int main(int argc, char** argv) {
                 write_error("Failed to load --tls-sni-cert", sni_res.error());
                 return 1;
             }
+            if (!si.try_set((si + range_constant<1>()).value())) break;
         }
         write_str("TLS: enabled\n");
         if (tls_client_ca_path) write_str("TLS client certificate verification: required\n");
