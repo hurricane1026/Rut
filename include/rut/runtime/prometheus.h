@@ -39,16 +39,34 @@ struct Writer {
     void str(const char* s) {
         while (*s != '\0') ch(*s++);
     }
-    void strn(const char* s, u32 n) {
-        for (u32 i = 0; i < n; ++i) ch(s[i]);
+    void strn(const char* s, i64 n) {
+        if (!s || n <= 0) return;
+        CustomMetricsTable::NameCursor limit;
+        if (!limit.try_set(n)) {
+            ok = false;
+            return;
+        }
+        CustomMetricsTable::NameCursor idx{};
+        while (idx.value() < limit.value()) {
+            ch(s[idx.index()]);
+            if (!idx.try_set((idx + range_constant<1>()).value())) break;
+        }
     }
     void i64v(i64 v) {
-        if (v < 0) {
-            ch('-');
-            u64 mag = v == INT64_MIN ? (u64{1} << 63u) : static_cast<u64>(-v);
-            u64v(mag);
-        } else {
-            u64v(static_cast<u64>(v));
+        char tmp[kFormatIntegerBufferSize];
+        const Str digits = format_integer(v, tmp);
+        range_int<1, kFormatIntegerBufferSize + 1> length;
+        if (!length.try_set(digits.len.value()))
+            RUT_TRAP("prometheus i64 formatter length escaped its range");
+        range_int<0, kFormatIntegerBufferSize> index;
+        while (index.value() < length.value()) {
+            ch(digits.ptr[index.index()]);
+            const auto next = index + range_constant<1>();
+            if (next.value() == length.value()) break;
+            if (!index.try_set(next.value())) {
+                ok = false;
+                return;
+            }
         }
     }
     void u64v(u64 v) {
@@ -282,49 +300,57 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
                 "counter",
                 m.custom_logs_dropped);
     if (m.custom) {
-        for (u32 cm = 0; cm < m.custom->count && cm < CustomMetricsTable::kMaxCustomMetrics; ++cm) {
-            const auto& slot = m.custom->slots[cm];
+        CustomMetricsTable::SlotCount cm{};
+        while (cm.value() < m.custom->count.value()) {
+            CustomMetricsTable::SlotIndex slot_idx;
+            if (!slot_idx.try_set(cm.value())) break;
+            const auto& slot = slot_idx.at(m.custom->slots);
+            const i64 name_len = range_int{slot.name_len}.value();
             if (slot.kind == CustomMetricsTable::Kind::Counter) {
                 w.str("# TYPE rut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.str(" counter\nrut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.ch(' ');
                 w.u64v(slot.counter_val);
                 w.ch('\n');
             } else if (slot.kind == CustomMetricsTable::Kind::Gauge) {
                 w.str("# TYPE rut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.str(" gauge\nrut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.ch(' ');
                 w.i64v(slot.gauge_val);
                 w.ch('\n');
             } else if (slot.kind == CustomMetricsTable::Kind::Histogram) {
                 w.str("# TYPE rut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.str(" histogram\n");
                 u64 cum = 0;
-                for (u32 b = 0; b < LatencyHistogram::kBucketCount; ++b) {
-                    TelemetryCounter<u64>::increment(&cum, slot.hist.buckets[b]);
-                    w.str("rut_custom_");
-                    w.strn(slot.name, slot.name_len);
-                    w.str("_bucket{le=\"");
-                    w.str(kPromLatencyLe[b]);
-                    w.str("\"} ");
-                    w.u64v(cum);
-                    w.ch('\n');
+                checked_index_range<LatencyHistogram::kBucketCount> buckets;
+                if (decltype(buckets)::try_make(LatencyHistogram::kBucketCount, &buckets)) {
+                    for (const auto b : buckets) {
+                        TelemetryCounter<u64>::increment(&cum, b.at(slot.hist.buckets));
+                        w.str("rut_custom_");
+                        w.strn(slot.name, name_len);
+                        w.str("_bucket{le=\"");
+                        w.str(b.at(kPromLatencyLe));
+                        w.str("\"} ");
+                        w.u64v(cum);
+                        w.ch('\n');
+                    }
                 }
                 w.str("rut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.str("_sum ");
                 w.seconds_from_us(slot.hist.sum_us);
                 w.str("\nrut_custom_");
-                w.strn(slot.name, slot.name_len);
+                w.strn(slot.name, name_len);
                 w.str("_count ");
                 w.u64v(slot.hist.count);
                 w.ch('\n');
             }
+            if (!cm.try_set((cm + range_constant<1>()).value())) break;
         }
     }
 

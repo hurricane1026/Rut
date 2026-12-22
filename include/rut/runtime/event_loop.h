@@ -996,7 +996,10 @@ public:
                     record_background_timer(BackgroundTimerEvent::Started);
                     if (now > due.deadline_ns)
                         record_background_timer(BackgroundTimerEvent::LateStart);
-                    cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
+                    {
+                        ScopedShardMetrics metrics_scope(self().metrics);
+                        cfg->timers[due.timer].fn(nullptr, &context, nullptr, 0, &scratch);
+                    }
                     scratch.destroy();
                 }
             }
@@ -1224,7 +1227,10 @@ public:
             }
             record_background_timer(BackgroundTimerEvent::Started);
             if (now > message.due_at_ns) record_background_timer(BackgroundTimerEvent::LateStart);
-            cfg->timers[message.timer].fn(nullptr, &ctx, nullptr, 0, &scratch);
+            {
+                ScopedShardMetrics metrics_scope(self().metrics);
+                cfg->timers[message.timer].fn(nullptr, &ctx, nullptr, 0, &scratch);
+            }
             scratch.destroy();
             auto& count = timer_fire_count[message.timer];
             if (count < INT64_MAX) {

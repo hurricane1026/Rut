@@ -353,11 +353,21 @@ extern "C" void rut_helper_req_set_backend_index(void* conn, i64 index) {
     }
 }
 
+[[nodiscard]] static i64 timespec_to_unix_us(const timespec& ts) {
+    range_int<0, INT64_MAX / 1'000'000> bounded_sec;
+    range_int<0, 1'000'000'000> bounded_nsec;
+    if (!bounded_sec.try_set(ts.tv_sec) || !bounded_nsec.try_set(ts.tv_nsec)) return 0;
+    const auto sec_us = bounded_sec.scaled_by<1'000'000>();
+    const auto nsec_us = bounded_nsec.divided_by<1000>();
+    range_int<0, __int128_t{INT64_MAX} + 1> total_us;
+    if (!total_us.try_set((sec_us + nsec_us).value())) return 0;
+    return total_us.value();
+}
+
 extern "C" [[nodiscard]] u8 rut_helper_metric_op(
-    void* conn, u32 op, const char* name, i64 name_len, i64 value) {
-    if (!conn || !name || name_len <= 0) return 0;
-    auto* c = static_cast<ConnectionBase*>(conn);
-    auto* metrics = static_cast<ShardMetrics*>(c->shard_metrics);
+    void* /*conn*/, u8 op, const char* name, i64 name_len, i64 value) {
+    if (!name || name_len <= 0) return 0;
+    auto* metrics = current_thread_shard_metrics();
     if (!metrics) return 0;
     if (op == 0) return metrics->inc_custom_counter(name, name_len, value) ? 1 : 0;
     if (op == 1) return metrics->set_custom_gauge(name, name_len, value) ? 1 : 0;
@@ -365,16 +375,14 @@ extern "C" [[nodiscard]] u8 rut_helper_metric_op(
     return 0;
 }
 
-extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* conn,
+extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* /*conn*/,
                                                 const char* level,
                                                 i64 level_len,
                                                 const char* msg,
                                                 i64 msg_len,
                                                 const char* fields,
                                                 i64 fields_len) {
-    auto* metrics =
-        conn ? static_cast<ShardMetrics*>(static_cast<ConnectionBase*>(conn)->shard_metrics)
-             : nullptr;
+    auto* metrics = current_thread_shard_metrics();
     if (!level || level_len <= 0 || level_len > 16 || msg_len < 0 || msg_len > 2048 ||
         (msg_len > 0 && !msg) || fields_len < 0 || fields_len > 2048 ||
         (fields_len > 0 && !fields)) {
@@ -382,19 +390,12 @@ extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* conn,
         return 0;
     }
     char line[4096];
-    json::Writer w{line, sizeof(line) - 1};
+    json::Writer w{line, range_constant<sizeof(line) - 1>().value()};
     timespec ts{};
-    i64 unix_us = 0;
-    if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec >= 0) {
-        unix_us = static_cast<i64>(ts.tv_sec) * 1'000'000LL + static_cast<i64>(ts.tv_nsec) / 1000;
-    }
-    char ts_buf[32];
-    const int ts_n = snprintf(ts_buf, sizeof(ts_buf), "%lld", static_cast<long long>(unix_us));
+    const i64 unix_us = clock_gettime(CLOCK_REALTIME, &ts) == 0 ? timespec_to_unix_us(ts) : 0;
+    char ts_buf[kFormatIntegerBufferSize];
     w.text(lit_str("{\"ts\":"));
-    if (ts_n > 0 && ts_n < static_cast<int>(sizeof(ts_buf)))
-        w.text({ts_buf, ts_n});
-    else
-        w.put('0');
+    w.text(format_integer(unix_us, ts_buf));
     w.text(lit_str(",\"level\":"));
     if (!json::quote({level, level_len}, w)) {
         if (metrics) metrics->on_custom_log(false);
@@ -406,16 +407,25 @@ extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* conn,
         return 0;
     }
     if (fields_len > 0) {
+        thread_local json::Document fields_doc;
+        if (!fields_doc.parse({fields, fields_len})) {
+            if (metrics) metrics->on_custom_log(false);
+            return 0;
+        }
         w.text(lit_str(",\"fields\":"));
-        w.text({fields, fields_len});
+        if (!fields_doc.write(0, w)) {
+            if (metrics) metrics->on_custom_log(false);
+            return 0;
+        }
     }
     w.text(lit_str("}\n"));
-    if (!w.ok || w.len <= 0) {
+    range_int<1, sizeof(line)> write_len;
+    if (!w.ok || !write_len.try_set(w.len)) {
         if (metrics) metrics->on_custom_log(false);
         return 0;
     }
-    const ssize_t written = ::write(STDERR_FILENO, line, static_cast<size_t>(w.len));
-    const bool ok = written == w.len;
+    const ssize_t written = ::write(STDERR_FILENO, line, write_len.to_u64());
+    const bool ok = written == write_len.value();
     if (metrics) metrics->on_custom_log(ok);
     return ok ? 1 : 0;
 }

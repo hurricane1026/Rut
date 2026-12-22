@@ -712,7 +712,11 @@ struct HirExpr {
          value.int_value == range_int{u8(json::Op::RsaOaepEncrypt)}.value() ||
          value.int_value == range_int{u8(json::Op::RsaOaepDecrypt)}.value() ||
          value.int_value == range_int{u8(json::Op::JweEncrypt)}.value() ||
-         value.int_value == range_int{u8(json::Op::JweDecrypt)}.value()))
+         value.int_value == range_int{u8(json::Op::JweDecrypt)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricInc)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricSet)}.value() ||
+         value.int_value == range_int{u8(json::Op::MetricObserve)}.value() ||
+         value.int_value == range_int{u8(json::Op::LogEmit)}.value()))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;

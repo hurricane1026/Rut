@@ -1598,7 +1598,6 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     u16 tls_client_issuer_len = 0;
     char tls_client_san[512]{};
     u16 tls_client_san_len = 0;
-    void* shard_metrics = nullptr;
     // Active wire protocol. Defaults to Http11; set from the ALPN result once
     // the TLS handshake completes, or on detecting the cleartext h2c preface.
     ConnProtocol protocol;
@@ -2618,7 +2617,6 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         tls_client_issuer_len = 0;
         __builtin_memset(tls_client_san, 0, sizeof(tls_client_san));
         tls_client_san_len = 0;
-        shard_metrics = nullptr;
         tls_server_name_length = 0;
         __builtin_memset(tls_server_name, 0, sizeof(tls_server_name));
         protocol = ConnProtocol::Http11;

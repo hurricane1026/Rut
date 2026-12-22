@@ -1304,8 +1304,7 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // (24-byte ChunkedParser + two u32s + i64 + bool) adds 40 bytes.
     // Handshake-captured mTLS client identity (256-byte subject, 256-byte
     // issuer, 512-byte SAN + lengths + alignment = 1032 bytes) adds 1032 bytes.
-    // Per-connection shard_metrics pointer adds 8 bytes.
-    CHECK_EQ(sizeof(Connection), 7912u);
+    CHECK_EQ(sizeof(Connection), 7904u);
 }
 
 TEST(iouring_idle_trim,

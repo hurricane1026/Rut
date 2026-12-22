@@ -4625,27 +4625,68 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             if (kJsonOp == json::Op::MetricInc || kJsonOp == json::Op::MetricSet ||
                 kJsonOp == json::Op::MetricObserve) {
-                const u32 op_id = kJsonOp == json::Op::MetricInc   ? 0u
-                                  : kJsonOp == json::Op::MetricSet ? 1u
-                                                                   : 2u;
+                const u8 op_id = kJsonOp == json::Op::MetricInc   ? u8{0}
+                                 : kJsonOp == json::Op::MetricSet ? u8{1}
+                                                                  : u8{2};
                 auto name = c.get_value(inst.operand(0));
                 auto val = c.get_value(inst.operand(1));
-                if (LLVMTypeOf(val) != c.i64_ty)
-                    val = LLVMBuildSExt(c.builder, val, c.i64_ty, "metric.val");
-                LLVMTypeRef params[] = {c.ptr_ty, c.i32_ty, c.ptr_ty, c.i64_ty, c.i64_ty};
+                auto val_ty = LLVMTypeOf(val);
+                const unsigned width = LLVMGetIntTypeWidth(val_ty);
+                LLVMTypeRef params[] = {c.ptr_ty, c.i8_ty, c.ptr_ty, c.i64_ty, c.i64_ty};
                 auto type = LLVMFunctionType(c.i8_ty, params, 5, 0);
                 auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_metric_op");
                 if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_metric_op", type);
-                LLVMValueRef args[] = {c.param_conn,
-                                       LLVMConstInt(c.i32_ty, op_id, 0),
-                                       LLVMBuildExtractValue(c.builder, name, 0, "metric.name.ptr"),
-                                       LLVMBuildExtractValue(c.builder, name, 1, "metric.name.len"),
-                                       val};
-                auto res = LLVMBuildCall2(c.builder, type, helper, args, 5, "metric.ok");
-                c.set_value(
-                    inst.result,
-                    LLVMBuildICmp(
-                        c.builder, LLVMIntNE, res, LLVMConstInt(c.i8_ty, 0, 0), "metric.b"));
+                if (width > 64) {
+                    auto ge_min = LLVMBuildICmp(c.builder,
+                                                LLVMIntSGE,
+                                                val,
+                                                LLVMConstInt(val_ty, unsigned_bits(INT64_MIN), 1),
+                                                "metric.val.gemin");
+                    auto le_max = LLVMBuildICmp(c.builder,
+                                                LLVMIntSLE,
+                                                val,
+                                                LLVMConstInt(val_ty, unsigned_bits(INT64_MAX), 0),
+                                                "metric.val.lemax");
+                    auto in_range = LLVMBuildAnd(c.builder, ge_min, le_max, "metric.val.inrange");
+                    auto parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c.builder));
+                    auto call_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "metric.call");
+                    auto oor_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "metric.oor");
+                    auto done_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, parent, "metric.done");
+                    LLVMBuildCondBr(c.builder, in_range, call_bb, oor_bb);
+                    LLVMPositionBuilderAtEnd(c.builder, call_bb);
+                    auto trunc_val = LLVMBuildTrunc(c.builder, val, c.i64_ty, "metric.val.trunc");
+                    LLVMValueRef args[] = {
+                        c.param_conn,
+                        LLVMConstInt(c.i8_ty, op_id, 0),
+                        LLVMBuildExtractValue(c.builder, name, 0, "metric.name.ptr"),
+                        LLVMBuildExtractValue(c.builder, name, 1, "metric.name.len"),
+                        trunc_val};
+                    auto res = LLVMBuildCall2(c.builder, type, helper, args, 5, "metric.ok");
+                    auto call_ok = LLVMBuildICmp(
+                        c.builder, LLVMIntNE, res, LLVMConstInt(c.i8_ty, 0, 0), "metric.b");
+                    LLVMBuildBr(c.builder, done_bb);
+                    LLVMPositionBuilderAtEnd(c.builder, oor_bb);
+                    LLVMBuildBr(c.builder, done_bb);
+                    LLVMPositionBuilderAtEnd(c.builder, done_bb);
+                    auto phi = LLVMBuildPhi(c.builder, c.i1_ty, "metric.res");
+                    LLVMValueRef phi_vals[] = {call_ok, LLVMConstInt(c.i1_ty, 0, 0)};
+                    LLVMBasicBlockRef phi_bbs[] = {call_bb, oor_bb};
+                    LLVMAddIncoming(phi, phi_vals, phi_bbs, 2);
+                    c.set_value(inst.result, phi);
+                } else {
+                    if (width < 64) val = LLVMBuildSExt(c.builder, val, c.i64_ty, "metric.val");
+                    LLVMValueRef args[] = {
+                        c.param_conn,
+                        LLVMConstInt(c.i8_ty, op_id, 0),
+                        LLVMBuildExtractValue(c.builder, name, 0, "metric.name.ptr"),
+                        LLVMBuildExtractValue(c.builder, name, 1, "metric.name.len"),
+                        val};
+                    auto res = LLVMBuildCall2(c.builder, type, helper, args, 5, "metric.ok");
+                    c.set_value(
+                        inst.result,
+                        LLVMBuildICmp(
+                            c.builder, LLVMIntNE, res, LLVMConstInt(c.i8_ty, 0, 0), "metric.b"));
+                }
                 break;
             }
             if (kJsonOp == json::Op::LogEmit) {

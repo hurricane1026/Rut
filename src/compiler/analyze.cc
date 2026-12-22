@@ -7524,13 +7524,17 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             name_val->str_value.len.value() > 64)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
         const Str mname = name_val->str_value;
+        if (mname.eq(lit_str("logs_emitted_total")) || mname.eq(lit_str("logs_dropped_total")))
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
         auto is_prom_char = [](char c, bool first) {
             return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' ||
                    (!first && c >= '0' && c <= '9');
         };
-        for (i64 i = 0; i < mname.len.value(); ++i)
-            if (!is_prom_char(mname.ptr[i], i == 0))
+        for (range_int<0, 65> i{}; i.value() < mname.len.value();) {
+            if (!is_prom_char(mname.ptr[i.index()], i.value() == 0))
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
         HirExpr val_expr{};
         if (expr.args.len == 2) {
             if (!expr.args[1])

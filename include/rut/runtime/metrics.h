@@ -1,7 +1,9 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/shard_limits.h"
 #include "rut/common/types.h"
 #include "rut/runtime/rate_limit.h"
@@ -72,9 +74,14 @@ enum class BackgroundTimerEvent : u8 {
     Count,
 };
 
+struct CustomMetricCatalog;
+
 struct CustomMetricsTable {
-    static constexpr u32 kMaxCustomMetrics = 32;
-    static constexpr u32 kMaxCustomMetricNameLen = 64;
+    static constexpr i64 kMaxCustomMetrics = 32;
+    static constexpr i64 kMaxCustomMetricNameLen = 64;
+    using SlotCount = range_int<0, kMaxCustomMetrics + 1>;
+    using SlotIndex = range_int<0, kMaxCustomMetrics>;
+    using NameCursor = range_int<0, kMaxCustomMetricNameLen + 1>;
     enum class Kind : u8 { None = 0, Counter = 1, Gauge = 2, Histogram = 3 };
     struct Slot {
         char name[kMaxCustomMetricNameLen]{};
@@ -85,58 +92,246 @@ struct CustomMetricsTable {
         LatencyHistogram hist{};
     };
     Slot slots[kMaxCustomMetrics]{};
-    u32 count = 0;
+    SlotCount count{};
+    CustomMetricCatalog* catalog = nullptr;
 
-    void init() {
-        count = 0;
-        for (u32 i = 0; i < kMaxCustomMetrics; ++i) {
-            __builtin_memset(slots[i].name, 0, sizeof(slots[i].name));
-            slots[i].name_len = 0;
-            slots[i].kind = Kind::None;
-            slots[i].counter_val = 0;
-            slots[i].gauge_val = 0;
-            slots[i].hist.init();
-        }
+    [[nodiscard]] static bool is_reserved_name(const char* name, i64 len) {
+        if (!name) return false;
+        constexpr i64 kLogsEmittedLen = 18;
+        constexpr i64 kLogsDroppedLen = 18;
+        if (len == kLogsEmittedLen &&
+            __builtin_memcmp(name, "logs_emitted_total", kLogsEmittedLen) == 0)
+            return true;
+        if (len == kLogsDroppedLen &&
+            __builtin_memcmp(name, "logs_dropped_total", kLogsDroppedLen) == 0)
+            return true;
+        return false;
     }
 
-    static bool valid_name(const char* name, i64 len) {
-        if (!name || len <= 0 || len > static_cast<i64>(kMaxCustomMetricNameLen)) return false;
+    [[nodiscard]] static bool valid_name(const char* name, i64 len) {
+        NameCursor bounded_len;
+        if (!name || len <= 0 || !bounded_len.try_set(len)) return false;
+        if (is_reserved_name(name, len)) return false;
         const char c0 = name[0];
         if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' || c0 == ':'))
             return false;
-        for (i64 i = 1; i < len; ++i) {
-            const char c = name[i];
+        NameCursor idx;
+        if (!idx.try_set(1)) return false;
+        while (idx.value() < bounded_len.value()) {
+            const char c = name[idx.index()];
             if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                   c == '_' || c == ':'))
                 return false;
+            if (!idx.try_set((idx + range_constant<1>()).value())) break;
         }
         return true;
     }
 
-    Slot* find_or_add(const char* name, i64 len, Kind kind) {
-        if (!valid_name(name, len)) return nullptr;
-        for (u32 i = 0; i < count && i < kMaxCustomMetrics; ++i) {
-            auto& slot = slots[i];
-            if (slot.name_len == static_cast<u8>(len) &&
-                __builtin_memcmp(slot.name, name, static_cast<size_t>(len)) == 0) {
-                return slot.kind == kind ? &slot : nullptr;
+    [[nodiscard]] static bool matches_with_suffix(const char* base,
+                                                  i64 base_len,
+                                                  const char* cand,
+                                                  i64 cand_len,
+                                                  const char* suffix,
+                                                  i64 suffix_len) {
+        i64 total = 0;
+        if (base_len <= 0 || suffix_len <= 0 || add_overflow(base_len, suffix_len, &total) ||
+            cand_len != total)
+            return false;
+        NameCursor base_bounded;
+        NameCursor suffix_bounded;
+        if (!base_bounded.try_set(base_len) || !suffix_bounded.try_set(suffix_len)) return false;
+        return __builtin_memcmp(cand, base, base_bounded.to_u64()) == 0 &&
+               __builtin_memcmp(cand + base_bounded.index(), suffix, suffix_bounded.to_u64()) == 0;
+    }
+
+    [[nodiscard]] static bool has_histogram_collision(
+        const char* a, i64 a_len, Kind a_kind, const char* b, i64 b_len, Kind b_kind) {
+        if (a_kind == Kind::Histogram) {
+            if (matches_with_suffix(a, a_len, b, b_len, "_sum", 4) ||
+                matches_with_suffix(a, a_len, b, b_len, "_count", 6) ||
+                matches_with_suffix(a, a_len, b, b_len, "_bucket", 7))
+                return true;
+        }
+        if (b_kind == Kind::Histogram) {
+            if (matches_with_suffix(b, b_len, a, a_len, "_sum", 4) ||
+                matches_with_suffix(b, b_len, a, a_len, "_count", 6) ||
+                matches_with_suffix(b, b_len, a, a_len, "_bucket", 7))
+                return true;
+        }
+        return false;
+    }
+
+    void init(CustomMetricCatalog* cat = nullptr) {
+        count = {};
+        catalog = cat;
+        checked_index_range<kMaxCustomMetrics> range;
+        if (!decltype(range)::try_make(kMaxCustomMetrics, &range)) return;
+        for (const auto slot_idx : range) {
+            auto& slot = slot_idx.at(slots);
+            __builtin_memset(slot.name, 0, sizeof(slot.name));
+            slot.name_len = 0;
+            slot.kind = Kind::None;
+            slot.counter_val = 0;
+            slot.gauge_val = 0;
+            slot.hist.init();
+        }
+    }
+
+    [[nodiscard]] Slot* find_or_add(const char* name, i64 len, Kind kind);
+};
+
+// Process-wide bounded catalog of custom metric names and kinds.
+// Accessed only on the cold first-touch registration path per shard; the hot
+// path reads and mutates the shard-local CustomMetricsTable without locking.
+// Enforcing the 32-slot cap here guarantees every accepted metric across all
+// shards can be aggregated and exported without silent truncation.
+struct CustomMetricCatalog {
+    static constexpr i64 kMaxCustomMetrics = CustomMetricsTable::kMaxCustomMetrics;
+    static constexpr i64 kMaxCustomMetricNameLen = CustomMetricsTable::kMaxCustomMetricNameLen;
+    using SlotCount = CustomMetricsTable::SlotCount;
+    using SlotIndex = CustomMetricsTable::SlotIndex;
+    struct Entry {
+        char name[kMaxCustomMetricNameLen]{};
+        u8 name_len = 0;
+        CustomMetricsTable::Kind kind = CustomMetricsTable::Kind::None;
+    };
+    Entry entries[kMaxCustomMetrics]{};
+    SlotCount count{};
+    u8 lock_state = 0;
+
+    void init() {
+        count = {};
+        lock_state = 0;
+        checked_index_range<kMaxCustomMetrics> range;
+        if (!decltype(range)::try_make(kMaxCustomMetrics, &range)) return;
+        for (const auto idx : range) {
+            auto& e = idx.at(entries);
+            __builtin_memset(e.name, 0, sizeof(e.name));
+            e.name_len = 0;
+            e.kind = CustomMetricsTable::Kind::None;
+        }
+    }
+
+    [[nodiscard]] bool find_or_register(const char* name,
+                                        i64 len,
+                                        CustomMetricsTable::Kind kind,
+                                        SlotIndex* out_slot) {
+        if (!out_slot || !CustomMetricsTable::valid_name(name, len)) return false;
+        CustomMetricsTable::NameCursor bounded_len;
+        if (!bounded_len.try_set(len)) return false;
+        while (__atomic_exchange_n(&lock_state, u8{1}, __ATOMIC_ACQUIRE) != 0) {
+#if defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+        }
+        bool ok = false;
+        bool matched = false;
+        bool conflict = false;
+        SlotCount cur{};
+        while (cur.value() < count.value()) {
+            SlotIndex idx;
+            if (!idx.try_set(cur.value())) break;
+            const auto& e = idx.at(entries);
+            const i64 e_len = range_int{e.name_len}.value();
+            if (e_len == len && __builtin_memcmp(e.name, name, bounded_len.to_u64()) == 0) {
+                matched = true;
+                if (e.kind == kind) {
+                    *out_slot = idx;
+                    ok = true;
+                }
+                break;
+            }
+            if (CustomMetricsTable::has_histogram_collision(
+                    e.name, e_len, e.kind, name, len, kind)) {
+                conflict = true;
+                break;
+            }
+            if (!cur.try_set((cur + range_constant<1>()).value())) break;
+        }
+        if (!matched && !conflict && count.value() < kMaxCustomMetrics) {
+            SlotIndex new_idx;
+            SlotCount next_count;
+            if (new_idx.try_set(count.value()) &&
+                next_count.try_set((count + range_constant<1>()).value())) {
+                auto& e = new_idx.at(entries);
+                __builtin_memcpy(e.name, name, bounded_len.to_u64());
+                e.name_len = bounded_len.to<u8>();
+                e.kind = kind;
+                count = next_count;
+                *out_slot = new_idx;
+                ok = true;
             }
         }
-        if (count >= kMaxCustomMetrics) return nullptr;
-        auto& slot = slots[count++];
-        __builtin_memcpy(slot.name, name, static_cast<size_t>(len));
-        slot.name_len = static_cast<u8>(len);
-        slot.kind = kind;
-        slot.counter_val = 0;
-        slot.gauge_val = 0;
-        slot.hist.init();
-        return &slot;
+        __atomic_store_n(&lock_state, u8{0}, __ATOMIC_RELEASE);
+        return ok;
     }
 };
 
-inline CustomMetricsTable* shard_custom_metrics_storage(u32 shard_id) {
+[[nodiscard]] inline CustomMetricsTable::Slot* CustomMetricsTable::find_or_add(const char* name,
+                                                                               i64 len,
+                                                                               Kind kind) {
+    if (!valid_name(name, len)) return nullptr;
+    NameCursor bounded_len;
+    if (!bounded_len.try_set(len)) return nullptr;
+    SlotCount cur{};
+    while (cur.value() < count.value()) {
+        SlotIndex idx;
+        if (!idx.try_set(cur.value())) break;
+        auto& slot = idx.at(slots);
+        if (slot.kind != Kind::None) {
+            const i64 slot_len = range_int{slot.name_len}.value();
+            if (slot_len == len && __builtin_memcmp(slot.name, name, bounded_len.to_u64()) == 0)
+                return slot.kind == kind ? &slot : nullptr;
+            if (catalog == nullptr &&
+                has_histogram_collision(slot.name, slot_len, slot.kind, name, len, kind))
+                return nullptr;
+        }
+        if (!cur.try_set((cur + range_constant<1>()).value())) break;
+    }
+    if (catalog != nullptr) {
+        SlotIndex slot_idx;
+        if (!catalog->find_or_register(name, len, kind, &slot_idx)) return nullptr;
+        auto& slot = slot_idx.at(slots);
+        if (slot.kind == Kind::None) {
+            __builtin_memcpy(slot.name, name, bounded_len.to_u64());
+            slot.name_len = bounded_len.to<u8>();
+            slot.kind = kind;
+            slot.counter_val = 0;
+            slot.gauge_val = 0;
+            slot.hist.init();
+        }
+        SlotCount next_end;
+        if (next_end.try_set((slot_idx + range_constant<1>()).value()) &&
+            next_end.value() > count.value())
+            count = next_end;
+        return slot.kind == kind ? &slot : nullptr;
+    }
+    if (count.value() >= kMaxCustomMetrics) return nullptr;
+    SlotIndex new_idx;
+    SlotCount next_count;
+    if (!new_idx.try_set(count.value()) ||
+        !next_count.try_set((count + range_constant<1>()).value()))
+        return nullptr;
+    count = next_count;
+    auto& slot = new_idx.at(slots);
+    __builtin_memcpy(slot.name, name, bounded_len.to_u64());
+    slot.name_len = bounded_len.to<u8>();
+    slot.kind = kind;
+    slot.counter_val = 0;
+    slot.gauge_val = 0;
+    slot.hist.init();
+    return &slot;
+}
+
+[[nodiscard]] inline CustomMetricCatalog* shared_custom_metrics_catalog() {
+    static CustomMetricCatalog catalog{};
+    return &catalog;
+}
+
+[[nodiscard]] inline CustomMetricsTable* shard_custom_metrics_storage(i64 shard_id) {
     static CustomMetricsTable tables[kMaxShards]{};
-    return shard_id < kMaxShards ? &tables[shard_id] : nullptr;
+    range_int<0, kMaxShards> idx;
+    return idx.try_set(shard_id) ? &idx.at(tables) : nullptr;
 }
 
 // Per-shard metrics are written by their owning shard thread only.
@@ -232,20 +427,25 @@ struct ShardMetrics {
         custom_logs_dropped = 0;
     }
 
-    void attach_custom(u32 shard_id) {
+    void attach_custom(i64 shard_id, CustomMetricCatalog* catalog = nullptr) {
+        if (catalog == nullptr) {
+            catalog = shared_custom_metrics_catalog();
+            if (shard_id == 0) catalog->init();
+        }
         custom = shard_custom_metrics_storage(shard_id);
-        if (custom) custom->init();
+        if (custom) custom->init(catalog);
     }
 
-    bool inc_custom_counter(const char* name, i64 len, i64 delta) {
-        if (delta < 0 || !custom) return false;
+    [[nodiscard]] bool inc_custom_counter(const char* name, i64 len, i64 delta) {
+        range_int<0, __int128_t{INT64_MAX} + 1> bounded_delta;
+        if (!custom || !bounded_delta.try_set(delta)) return false;
         auto* slot = custom->find_or_add(name, len, CustomMetricsTable::Kind::Counter);
         if (!slot) return false;
-        TelemetryCounter<u64>::increment(&slot->counter_val, static_cast<u64>(delta));
+        TelemetryCounter<u64>::increment(&slot->counter_val, bounded_delta.to_u64());
         return true;
     }
 
-    bool set_custom_gauge(const char* name, i64 len, i64 value) {
+    [[nodiscard]] bool set_custom_gauge(const char* name, i64 len, i64 value) {
         if (!custom) return false;
         auto* slot = custom->find_or_add(name, len, CustomMetricsTable::Kind::Gauge);
         if (!slot) return false;
@@ -253,11 +453,12 @@ struct ShardMetrics {
         return true;
     }
 
-    bool observe_custom_histogram(const char* name, i64 len, i64 value_us) {
-        if (value_us < 0 || !custom) return false;
+    [[nodiscard]] bool observe_custom_histogram(const char* name, i64 len, i64 value_us) {
+        range_int<0, __int128_t{INT64_MAX} + 1> bounded_us;
+        if (!custom || !bounded_us.try_set(value_us)) return false;
         auto* slot = custom->find_or_add(name, len, CustomMetricsTable::Kind::Histogram);
         if (!slot) return false;
-        slot->hist.record(static_cast<u64>(value_us));
+        slot->hist.record(bounded_us.to_u64());
         return true;
     }
 
@@ -344,12 +545,18 @@ struct ShardMetrics {
     }
 };
 
+[[nodiscard]] inline i64 saturating_add_i64(i64 a, i64 b) {
+    i64 sum = 0;
+    if (add_overflow(a, b, &sum)) return b < 0 ? INT64_MIN : INT64_MAX;
+    return sum;
+}
+
 // Aggregate metrics across all shards (for Prometheus endpoint).
 // Caller provides array of ShardMetrics pointers and count.
 // Result is a single ShardMetrics with summed counters and merged histograms.
-inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards,
-                                      u32 count,
-                                      CustomMetricsTable* custom_out = nullptr) {
+[[nodiscard]] inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards,
+                                                    i64 count,
+                                                    CustomMetricsTable* custom_out = nullptr) {
     ShardMetrics agg;
     agg.init();
     if (custom_out) {
@@ -357,8 +564,11 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards,
         agg.custom = custom_out;
     }
 
-    for (u32 i = 0; i < count; i++) {
-        const auto& s = *shards[i];
+    range_int<0, __int128_t{UINT32_MAX} + 1> shard_count;
+    if (!shards || count <= 0 || !shard_count.try_set(count)) return agg;
+
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> i{}; i.value() < shard_count.value();) {
+        const auto& s = *shards[i.index()];
         TelemetryCounter<u64>::increment(&agg.requests_total, s.requests_total);
         TelemetryCounter<u64>::increment(&agg.requests_active, s.requests_active);
         TelemetryCounter<u64>::increment(&agg.rate_limit_attempts_total,
@@ -409,28 +619,55 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards,
         TelemetryCounter<u64>::increment(&agg.custom_logs_emitted, s.custom_logs_emitted);
         TelemetryCounter<u64>::increment(&agg.custom_logs_dropped, s.custom_logs_dropped);
         if (custom_out && s.custom) {
-            for (u32 cm = 0; cm < s.custom->count && cm < CustomMetricsTable::kMaxCustomMetrics;
-                 ++cm) {
-                const auto& src = s.custom->slots[cm];
-                auto* dst = custom_out->find_or_add(src.name, src.name_len, src.kind);
-                if (!dst) continue;
-                if (src.kind == CustomMetricsTable::Kind::Counter) {
-                    TelemetryCounter<u64>::increment(&dst->counter_val, src.counter_val);
-                } else if (src.kind == CustomMetricsTable::Kind::Gauge) {
-                    i64 sum = 0;
-                    dst->gauge_val =
-                        add_overflow(dst->gauge_val, src.gauge_val, &sum) ? INT64_MAX : sum;
-                } else if (src.kind == CustomMetricsTable::Kind::Histogram) {
-                    for (u32 b = 0; b < LatencyHistogram::kBucketCount; ++b)
-                        TelemetryCounter<u64>::increment(&dst->hist.buckets[b],
-                                                         src.hist.buckets[b]);
-                    TelemetryCounter<u64>::increment(&dst->hist.sum_us, src.hist.sum_us);
-                    TelemetryCounter<u64>::increment(&dst->hist.count, src.hist.count);
+            CustomMetricsTable::SlotCount cm{};
+            while (cm.value() < s.custom->count.value()) {
+                CustomMetricsTable::SlotIndex idx;
+                if (!idx.try_set(cm.value())) break;
+                const auto& src = idx.at(s.custom->slots);
+                if (src.kind != CustomMetricsTable::Kind::None) {
+                    auto* dst = custom_out->find_or_add(
+                        src.name, range_int{src.name_len}.value(), src.kind);
+                    if (dst != nullptr) {
+                        if (src.kind == CustomMetricsTable::Kind::Counter) {
+                            TelemetryCounter<u64>::increment(&dst->counter_val, src.counter_val);
+                        } else if (src.kind == CustomMetricsTable::Kind::Gauge) {
+                            dst->gauge_val = saturating_add_i64(dst->gauge_val, src.gauge_val);
+                        } else if (src.kind == CustomMetricsTable::Kind::Histogram) {
+                            checked_index_range<LatencyHistogram::kBucketCount> buckets;
+                            if (decltype(buckets)::try_make(LatencyHistogram::kBucketCount,
+                                                            &buckets)) {
+                                for (const auto b : buckets)
+                                    TelemetryCounter<u64>::increment(&b.at(dst->hist.buckets),
+                                                                     b.at(src.hist.buckets));
+                            }
+                            TelemetryCounter<u64>::increment(&dst->hist.sum_us, src.hist.sum_us);
+                            TelemetryCounter<u64>::increment(&dst->hist.count, src.hist.count);
+                        }
+                    }
                 }
+                if (!cm.try_set((cm + range_constant<1>()).value())) break;
             }
         }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return agg;
 }
+
+// Thread-local active shard metrics for background timer callbacks (which run
+// without a Connection*). HTTP/WS handlers pass ConnectionBase::shard_metrics.
+[[nodiscard]] inline ShardMetrics*& current_thread_shard_metrics() {
+    thread_local ShardMetrics* active = nullptr;
+    return active;
+}
+
+struct ScopedShardMetrics {
+    ShardMetrics* prev = nullptr;
+    explicit ScopedShardMetrics(ShardMetrics* m) : prev(current_thread_shard_metrics()) {
+        current_thread_shard_metrics() = m;
+    }
+    ~ScopedShardMetrics() { current_thread_shard_metrics() = prev; }
+    ScopedShardMetrics(const ScopedShardMetrics&) = delete;
+    [[nodiscard]] ScopedShardMetrics& operator=(const ScopedShardMetrics&) = delete;
+};
 
 }  // namespace rut

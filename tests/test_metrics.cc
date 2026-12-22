@@ -728,6 +728,112 @@ TEST(grpc_metrics, aggregation_and_exposition) {
     CHECK_EQ(format_prometheus(total, buf, 32), 0u);
 }
 
+TEST(custom_metrics, reserved_names_and_histogram_suffix_collisions) {
+    CustomMetricCatalog catalog;
+    catalog.init();
+    ShardMetrics s;
+    s.init();
+    s.attach_custom(0, &catalog);
+
+    // Built-in rut_custom_logs_* names are reserved.
+    CHECK_FALSE(s.inc_custom_counter("logs_emitted_total", 18, 1));
+    CHECK_FALSE(s.inc_custom_counter("logs_dropped_total", 18, 1));
+    CHECK_FALSE(s.set_custom_gauge("logs_emitted_total", 18, 5));
+    CHECK_FALSE(s.observe_custom_histogram("logs_dropped_total", 18, 10));
+
+    // Order 1: histogram first, then _sum / _count / _bucket must fail.
+    CHECK(s.observe_custom_histogram("req_lat", 7, 100));
+    CHECK_FALSE(s.inc_custom_counter("req_lat_sum", 11, 1));
+    CHECK_FALSE(s.inc_custom_counter("req_lat_count", 13, 1));
+    CHECK_FALSE(s.inc_custom_counter("req_lat_bucket", 14, 1));
+    CHECK_FALSE(s.set_custom_gauge("req_lat_sum", 11, 1));
+    CHECK_FALSE(s.observe_custom_histogram("req_lat_bucket", 14, 1));
+
+    // Order 2: _sum / _count / _bucket first, then histogram must fail.
+    CHECK(s.inc_custom_counter("db_a_sum", 8, 1));
+    CHECK_FALSE(s.observe_custom_histogram("db_a", 4, 50));
+    CHECK(s.set_custom_gauge("db_b_count", 10, 2));
+    CHECK_FALSE(s.observe_custom_histogram("db_b", 4, 50));
+    CHECK(s.inc_custom_counter("db_c_bucket", 11, 3));
+    CHECK_FALSE(s.observe_custom_histogram("db_c", 4, 50));
+
+    // Non-histogram names with _sum/_count/_bucket do not collide with each other.
+    CHECK(s.inc_custom_counter("plain", 5, 1));
+    CHECK(s.inc_custom_counter("plain_sum", 9, 2));
+}
+
+TEST(custom_metrics, gauge_aggregation_saturates_both_overflow_and_underflow) {
+    CustomMetricCatalog catalog;
+    catalog.init();
+    ShardMetrics s0, s1;
+    s0.init();
+    s1.init();
+    s0.attach_custom(0, &catalog);
+    s1.attach_custom(1, &catalog);
+
+    CHECK(s0.set_custom_gauge("underflow_g", 11, INT64_MIN));
+    CHECK(s1.set_custom_gauge("underflow_g", 11, -1));
+    CHECK(s0.set_custom_gauge("overflow_g", 10, INT64_MAX));
+    CHECK(s1.set_custom_gauge("overflow_g", 10, 1));
+    CHECK(s0.set_custom_gauge("normal_g", 8, -10));
+    CHECK(s1.set_custom_gauge("normal_g", 8, 3));
+
+    ShardMetrics* const shards[] = {&s0, &s1};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 2, &agg_custom);
+
+    static char buf[16384];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "rut_custom_underflow_g -9223372036854775808\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_overflow_g 9223372036854775807\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_normal_g -7\n"));
+}
+
+TEST(custom_metrics, cross_shard_catalog_enforces_cap_and_preserves_all_accepted_series) {
+    CustomMetricCatalog catalog;
+    catalog.init();
+    ShardMetrics s0, s1;
+    s0.init();
+    s1.init();
+    s0.attach_custom(0, &catalog);
+    s1.attach_custom(1, &catalog);
+
+    static constexpr char kDigits[] = "0123456789";
+    // Shard 0 registers 20 distinct histograms; Shard 1 registers 12 distinct histograms (total
+    // 32).
+    for (range_int<0, 21> idx{}; idx.value() < 20;) {
+        char name[] = "s0_hist_00_xx";
+        name[8] = kDigits[idx.divided_by<10>().index()];
+        name[9] = kDigits[bounded_remainder<10>(idx.to_u64()).index()];
+        CHECK(s0.observe_custom_histogram(name, 13, 1234));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+    }
+    for (range_int<0, 13> idx{}; idx.value() < 12;) {
+        char name[] = "s1_hist_00_xx";
+        name[8] = kDigits[idx.divided_by<10>().index()];
+        name[9] = kDigits[bounded_remainder<10>(idx.to_u64()).index()];
+        CHECK(s1.observe_custom_histogram(name, 13, 5678));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+    }
+    // 33rd distinct name across shards fails closed instead of silently dropping at scrape time.
+    CHECK_FALSE(s1.inc_custom_counter("overflow_metric_33", 18, 1));
+    // Existing metric registered on shard 0 can still be updated on shard 1.
+    CHECK(s1.observe_custom_histogram("s0_hist_00_xx", 13, 2000));
+
+    ShardMetrics* const shards[] = {&s0, &s1};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 2, &agg_custom);
+
+    // 32 histograms exceed 16 KiB and must format cleanly into the 64 KiB exposition buffer.
+    static char buf[65536];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 16384);
+    CHECK(prom_contains(buf, len, "rut_custom_s0_hist_00_xx_count 2\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_s0_hist_19_xx_count 1\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_s1_hist_11_xx_count 1\n"));
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
