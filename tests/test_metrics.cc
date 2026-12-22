@@ -887,6 +887,49 @@ TEST(custom_metrics, structured_log_queue_drops_without_blocking_on_stalled_pipe
     CHECK_GT(drainer.total_bytes, 0);
 }
 
+TEST(custom_metrics, structured_log_queue_stop_returns_promptly_on_stalled_pipe) {
+    int fds[2]{-1, -1};
+    REQUIRE_EQ(::pipe(fds), 0);
+
+    // Fill the blocking pipe to capacity while keeping fds[0] open and unread.
+    char filler[512];
+    __builtin_memset(filler, 'z', sizeof(filler));
+    for (range_int<0, 4097> i{}; i.value() < 4096;) {
+        pollfd pfd{fds[1], POLLOUT, 0};
+        if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & POLLOUT) == 0) break;
+        if (::write(fds[1], filler, sizeof(filler)) <= 0) break;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+
+    static StructuredLogQueue stalled_queue;
+    stalled_queue.out_fd = fds[1];
+    char payload[StructuredLogQueue::kMaxRecordBytes];
+    __builtin_memset(payload, 'b', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\n';
+
+    REQUIRE(stalled_queue.enqueue(payload, sizeof(payload)));
+    REQUIRE(stalled_queue.enqueue(payload, sizeof(payload)));
+
+    timespec t0{};
+    timespec t1{};
+    REQUIRE_EQ(clock_gettime(CLOCK_MONOTONIC, &t0), 0);
+    stalled_queue.stop();
+    REQUIRE_EQ(clock_gettime(CLOCK_MONOTONIC, &t1), 0);
+
+    ::close(fds[1]);
+    ::close(fds[0]);
+
+    range_int<0, 1'000'000'000'000LL> s0;
+    range_int<0, 1'000'000'000'000LL> s1;
+    range_int<0, 1'000'000'000> ns0;
+    range_int<0, 1'000'000'000> ns1;
+    REQUIRE(s0.try_set(t0.tv_sec) && s1.try_set(t1.tv_sec) && ns0.try_set(t0.tv_nsec) &&
+            ns1.try_set(t1.tv_nsec));
+    const auto ms0 = s0.scaled_by<1000>() + ns0.divided_by<1'000'000>();
+    const auto ms1 = s1.scaled_by<1000>() + ns1.divided_by<1'000'000>();
+    CHECK_LT((ms1 - ms0).value(), 1000);
+}
+
 TEST_F(MetricsLoopF, ws_open_and_close_callbacks_bind_shard_metrics) {
     REQUIRE(self.wire_proxy());
     CustomMetricCatalog catalog;

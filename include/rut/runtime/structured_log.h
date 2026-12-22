@@ -4,6 +4,8 @@
 #include "rut/common/types.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -14,12 +16,18 @@ namespace rut {
 // invoking blocking write() on the event loop; when the queue is full (e.g.
 // stderr is a stalled blocking pipe), enqueue() drops immediately and returns
 // false so the caller can account logs_dropped_total without stalling the shard.
+// On shutdown, the writer polls in short slices and bounds total drain wait so
+// a stalled pipe cannot hang process exit.
 struct StructuredLogQueue {
     static constexpr i64 kCapacity = 64;
     static constexpr i64 kMaxRecordBytes = 4096;
+    static constexpr i64 kMaxPollChunkBytes = 512;  // <= POSIX PIPE_BUF on Linux & macOS
+    static constexpr i64 kPollSliceMs = 50;
+    static constexpr i64 kMaxStopWaitSlices = 4;  // 4 * 50ms = 200ms bounded shutdown drain
     using SlotIndex = range_int<0, kCapacity>;
     using SlotCount = range_int<0, kCapacity + 1>;
     using RecordLen = range_int<0, kMaxRecordBytes + 1>;
+    using StopWaitCount = range_int<0, kMaxStopWaitSlices + 1>;
 
     struct Record {
         char data[kMaxRecordBytes]{};
@@ -30,9 +38,9 @@ struct StructuredLogQueue {
     SlotIndex head{};
     SlotIndex tail{};
     SlotCount count{};
-    int out_fd = STDERR_FILENO;
+    i64 out_fd = STDERR_FILENO;
     bool started = false;
-    bool stopping = false;
+    u8 stopping = 0;
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
     pthread_t worker{};
@@ -47,7 +55,7 @@ struct StructuredLogQueue {
         if (!data || len <= 0 || !bounded_len.try_set(len)) return false;
 
         pthread_mutex_lock(&mu);
-        if (stopping) {
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) != 0) {
             pthread_mutex_unlock(&mu);
             return false;
         }
@@ -83,7 +91,7 @@ struct StructuredLogQueue {
             pthread_mutex_unlock(&mu);
             return;
         }
-        stopping = true;
+        __atomic_store_n(&stopping, u8{1}, __ATOMIC_RELEASE);
         pthread_cond_broadcast(&cv);
         pthread_mutex_unlock(&mu);
 
@@ -92,7 +100,7 @@ struct StructuredLogQueue {
 
         pthread_mutex_lock(&mu);
         started = false;
-        stopping = false;
+        __atomic_store_n(&stopping, u8{0}, __ATOMIC_RELEASE);
         head = {};
         tail = {};
         count = {};
@@ -105,14 +113,56 @@ private:
         return nullptr;
     }
 
+    [[nodiscard]] bool write_record_interruptible(int fd,
+                                                  const char* buf,
+                                                  RecordLen len,
+                                                  StopWaitCount* stop_waits) {
+        RecordLen off{};
+        while (off.value() < len.value()) {
+            pollfd pfd{fd, POLLOUT, 0};
+            const int prc = ::poll(&pfd, 1, range_constant<kPollSliceMs>().to<int>());
+            if (prc < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (prc == 0) {
+                if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) != 0) {
+                    StopWaitCount next_waits;
+                    if (!next_waits.try_set((*stop_waits + range_constant<1>()).value()) ||
+                        next_waits.value() >= kMaxStopWaitSlices) {
+                        *stop_waits = range_constant<kMaxStopWaitSlices>();
+                        return false;
+                    }
+                    *stop_waits = next_waits;
+                }
+                continue;
+            }
+            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) return false;
+            if ((pfd.revents & POLLOUT) == 0) continue;
+
+            const auto rem = (len - off).max(range_constant<0>());
+            const auto chunk = rem.min(range_constant<kMaxPollChunkBytes>());
+            const ssize_t n = ::write(fd, buf + off.index(), chunk.to_u64());
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (n == 0) return false;
+            RecordLen step;
+            if (!step.try_set(n) || !off.try_set((off + step).value())) return false;
+        }
+        return true;
+    }
+
     void run() {
         char local_buf[kMaxRecordBytes];
+        StopWaitCount stop_waits{};
         for (;;) {
             pthread_mutex_lock(&mu);
-            while (count.value() == 0 && !stopping) {
+            while (count.value() == 0 && __atomic_load_n(&stopping, __ATOMIC_ACQUIRE) == 0) {
                 pthread_cond_wait(&cv, &mu);
             }
-            if (count.value() == 0 && stopping) {
+            if (count.value() == 0 && __atomic_load_n(&stopping, __ATOMIC_ACQUIRE) != 0) {
                 pthread_mutex_unlock(&mu);
                 break;
             }
@@ -126,20 +176,13 @@ private:
             SlotCount next_count;
             if (next_count.try_set((count - range_constant<1>()).value())) count = next_count;
 
-            const int fd = out_fd;
+            range_int<0, __int128_t{INT_MAX} + 1> bounded_fd;
+            const bool fd_ok = bounded_fd.try_set(out_fd);
             pthread_mutex_unlock(&mu);
 
-            RecordLen off{};
-            while (off.value() < local_len.value()) {
-                const auto rem = (local_len - off).max(range_constant<0>());
-                const ssize_t n = ::write(fd, local_buf + off.index(), rem.to_u64());
-                if (n < 0) {
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                if (n == 0) break;
-                RecordLen step;
-                if (!step.try_set(n) || !off.try_set((off + step).value())) break;
+            if (!fd_ok || !write_record_interruptible(
+                              bounded_fd.to<int>(), local_buf, local_len, &stop_waits)) {
+                if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) != 0) break;
             }
         }
     }
