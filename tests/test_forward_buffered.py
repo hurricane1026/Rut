@@ -69,6 +69,12 @@ def main():
                 self.send_header('Content-Length', str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
+            elif self.path == '/early-hints':
+                self.wfile.write(
+                    b'HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n'
+                    b'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhints'
+                )
+                self.wfile.flush()
             else:
                 self.send_response(404)
                 self.send_header('Content-Length', '0')
@@ -299,6 +305,16 @@ route GET "/status-i128" {{
         return response(code)
     }}
 }}
+
+route GET "/early-hints" {{
+    let upOpt = forward(backend, buffered: true)
+    guard let up = upOpt else {{ return 502 }}
+    guard let statusNode = json.get(up, "/status") else {{ return 502 }}
+    let status = json.int(statusNode).or(502)
+    guard let bodyNode = json.get(up, "/body") else {{ return 500 }}
+    guard let body = json.string(bodyNode) else {{ return 500 }}
+    return response(status, body: body)
+}}
 ''')
             with log.open('wb') as stream:
                 process = subprocess.Popen(
@@ -397,6 +413,13 @@ route GET "/status-i128" {{
                     r = conn.getresponse()
                     r.read()
                     assert r.status == expected, (flag, r.status, expected)
+
+                # 7f. Informational 103 Early Hints before final 200 OK is discarded cleanly
+                conn.request('GET', '/early-hints')
+                r = conn.getresponse()
+                data = r.read()
+                assert r.status == 200, (r.status, data)
+                assert data == b'hints', data
             finally:
                 conn.close()
 

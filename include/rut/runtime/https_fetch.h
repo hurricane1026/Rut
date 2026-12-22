@@ -27,6 +27,7 @@ public:
     enum class Result : u8 { More, Complete, Error };
     static constexpr u32 kMaxBody = 8192;
     static constexpr u32 kMaxWire = 16384;
+    static constexpr u8 kMaxInterimResponses = 8;
     void reset(bool authorization = false);
     void reset_callout(bool head_request = false);
     void reset_jwks(bool conditional, bool retry_after = false);
@@ -56,6 +57,7 @@ private:
     bool headers_ = false;
     bool chunked_ = false;
     bool sized_ = false;
+    u8 interim_count_ = 0;
     ChunkedParser chunks_{};
     Result result_ = Result::More;
     Result consume();

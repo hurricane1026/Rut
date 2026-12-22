@@ -1191,6 +1191,37 @@ TEST(https_fetch, callout_profile_admits_http_errors_but_not_ambiguous_or_partia
     response.reset_callout(true);
     CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\nx")) ==
           BoundedJsonResponse::Result::Error);
+    // Callout profile discards bounded 1xx interim responses (excluding 101).
+    response.reset_callout();
+    CHECK(response.append(lit_str("HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n"
+                                  "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")) ==
+          BoundedJsonResponse::Result::Complete);
+    CHECK_EQ(response.status(), 200u);
+    CHECK(response.body().eq(lit_str("ok")));
+    response.reset_callout();
+    CHECK(response.append(lit_str("HTTP/1.1 100 Continue\r\n\r\n")) ==
+          BoundedJsonResponse::Result::More);
+    CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")) ==
+          BoundedJsonResponse::Result::Complete);
+    CHECK_EQ(response.status(), 200u);
+    CHECK(response.body().eq(lit_str("hi")));
+    response.reset_callout();
+    for (range_int<0, BoundedJsonResponse::kMaxInterimResponses> i;
+         i.value() < BoundedJsonResponse::kMaxInterimResponses;) {
+        CHECK(response.append(lit_str("HTTP/1.1 103 Early Hints\r\n\r\n")) ==
+              BoundedJsonResponse::Result::More);
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK(response.append(lit_str("HTTP/1.1 103 Early Hints\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Error);
+    response.reset_callout();
+    CHECK(response.append(lit_str("HTTP/1.1 103 Early Hints\r\nContent-Length: 1\r\n\r\n"
+                                  "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Error);
+    response.reset_callout();
+    CHECK(response.append(lit_str("HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                  "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")) ==
+          BoundedJsonResponse::Result::Error);
     response.reset_callout();
     CHECK(response.append(lit_str("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")) ==
           BoundedJsonResponse::Result::Error);

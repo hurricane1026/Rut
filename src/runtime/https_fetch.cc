@@ -77,6 +77,7 @@ void BoundedJsonResponse::reset(bool authorization) {
     status_ = 0;
     wire_len_ = body_len_ = offset_ = expected_ = 0;
     headers_ = chunked_ = sized_ = false;
+    interim_count_ = 0;
     chunks_.reset();
     result_ = Result::More;
 }
@@ -126,7 +127,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::append(Str bytes) {
 
 BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     const auto body_limit = range_int{dns_ ? kJwksDnsMessageLimit : kMaxBody};
-    if (!headers_) {
+    while (!headers_) {
         HttpResponseParser parser{};
         ParsedResponse response{};
         response.reset();
@@ -134,6 +135,33 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
         if (kStatus == ParseStatus::Error) return Result::Error;
         if (kStatus == ParseStatus::Incomplete)
             return wire_len_ >= 8192 ? Result::Error : Result::More;
+        if (callout_ && response.status_code >= 100 && response.status_code <= 199 &&
+            response.status_code != 101) {
+            range_int<0, kMaxInterimResponses> count;
+            range_int<1, 8193> header_len;
+            range_int<0, __int128_t{kMaxWire} + 1> wire_total;
+            if (parser.header_end > 8192 || response.headers_truncated ||
+                response.has_content_length || !count.try_set(interim_count_) ||
+                !header_len.try_set(parser.header_end) || !wire_total.try_set(wire_len_) ||
+                header_len.value() > wire_total.value())
+                return Result::Error;
+            range_int<0, __int128_t{kMaxHeaders} + 1> hdr_count;
+            if (!hdr_count.try_set(response.header_count)) return Result::Error;
+            for (range_int<0, kMaxHeaders> i; i.value() < hdr_count.value();) {
+                if (equal_ci(i.at(response.headers).name, lit_str("Transfer-Encoding")))
+                    return Result::Error;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            range_int<0, __int128_t{kMaxWire} + 1> tail;
+            if (!tail.try_set((wire_total - header_len).value())) return Result::Error;
+            if (tail.value() > 0) {
+                constexpr auto last_byte = range_constant<__int128_t{kMaxWire} - 1>();
+                __builtin_memmove(wire_, wire_ + header_len.min(last_byte).index(), tail.to_u64());
+            }
+            wire_len_ = tail.to<decltype(wire_len_)>();
+            interim_count_ = (count + range_constant<1>()).to<u8>();
+            continue;
+        }
         const bool kNotModified = conditional_jwks_ && response.status_code == 304;
         const bool kThrottled =
             retry_after_jwks_ && (response.status_code == 429 || response.status_code == 503);
