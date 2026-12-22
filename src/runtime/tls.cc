@@ -330,6 +330,119 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     return true;
 }
 
+static void capture_x509_name_rfc2253(X509_NAME* name, char out[256], u16* out_len) {
+    if (out_len) *out_len = 0;
+    if (!name || !out || !out_len) return;
+    BIO* bio = BIO_new(BIO_s_mem());
+    if (!bio) return;
+    if (X509_NAME_print_ex(bio, name, 0, XN_FLAG_RFC2253) >= 0) {
+        const char* data = nullptr;
+        const long len = BIO_get_mem_data(bio, &data);
+        range_int<1, 257> checked;
+        if (data && checked.try_set(len)) {
+            __builtin_memcpy(out, data, checked.to_u64());
+            *out_len = checked.to<u16>();
+        }
+    }
+    BIO_free(bio);
+}
+
+void tls_capture_verified_client_identity(SSL* ssl,
+                                          char subject[256],
+                                          u16* subject_len,
+                                          char issuer[256],
+                                          u16* issuer_len,
+                                          char san[512],
+                                          u16* san_len) {
+    if (subject_len) *subject_len = 0;
+    if (issuer_len) *issuer_len = 0;
+    if (san_len) *san_len = 0;
+    if (subject) __builtin_memset(subject, 0, 256);
+    if (issuer) __builtin_memset(issuer, 0, 256);
+    if (san) __builtin_memset(san, 0, 512);
+    if (!ssl) return;
+    range_int<0, __int128_t{INT32_MAX} + 1> verify_mode;
+    if (!verify_mode.try_set(SSL_get_verify_mode(ssl))) return;
+    if ((verify_mode.to_u64() & range_constant<SSL_VERIFY_FAIL_IF_NO_PEER_CERT>().to_u64()) == 0)
+        return;
+    if (!SSL_is_init_finished(ssl) || SSL_get_verify_result(ssl) != X509_V_OK) return;
+    X509* peer = SSL_get1_peer_certificate(ssl);
+    if (!peer) return;
+    capture_x509_name_rfc2253(X509_get_subject_name(peer), subject, subject_len);
+    capture_x509_name_rfc2253(X509_get_issuer_name(peer), issuer, issuer_len);
+    if (san) {
+        auto* sans = reinterpret_cast<GENERAL_NAMES*>(
+            X509_get_ext_d2i(peer, NID_subject_alt_name, nullptr, nullptr));
+        if (sans) {
+            range_int<0, 513> pos;
+            range_int<0, __int128_t{INT32_MAX} + 1> count;
+            if (count.try_set(sk_GENERAL_NAME_num(sans))) {
+                for (range_int<0, __int128_t{INT32_MAX} + 1> i; i.value() < count.value();) {
+                    const GENERAL_NAME* gn = sk_GENERAL_NAME_value(sans, i.to_u64());
+                    if (gn) {
+                        const char* prefix = nullptr;
+                        range_int<0, 16> prefix_len;
+                        const char* val = nullptr;
+                        range_int<1, __int128_t{INT32_MAX} + 1> val_len;
+                        bool has_entry = false;
+                        char ip_buf[INET6_ADDRSTRLEN]{};
+                        if (gn->type == GEN_DNS && gn->d.dNSName) {
+                            prefix = "DNS:";
+                            val =
+                                reinterpret_cast<const char*>(ASN1_STRING_get0_data(gn->d.dNSName));
+                            has_entry = val && prefix_len.try_set(4) &&
+                                        val_len.try_set(ASN1_STRING_length(gn->d.dNSName));
+                        } else if (gn->type == GEN_URI && gn->d.uniformResourceIdentifier) {
+                            prefix = "URI:";
+                            val = reinterpret_cast<const char*>(
+                                ASN1_STRING_get0_data(gn->d.uniformResourceIdentifier));
+                            has_entry = val && prefix_len.try_set(4) &&
+                                        val_len.try_set(
+                                            ASN1_STRING_length(gn->d.uniformResourceIdentifier));
+                        } else if (gn->type == GEN_EMAIL && gn->d.rfc822Name) {
+                            prefix = "email:";
+                            val = reinterpret_cast<const char*>(
+                                ASN1_STRING_get0_data(gn->d.rfc822Name));
+                            has_entry = val && prefix_len.try_set(6) &&
+                                        val_len.try_set(ASN1_STRING_length(gn->d.rfc822Name));
+                        } else if (gn->type == GEN_IPADD && gn->d.iPAddress) {
+                            const unsigned char* raw = ASN1_STRING_get0_data(gn->d.iPAddress);
+                            const int n = ASN1_STRING_length(gn->d.iPAddress);
+                            if (raw && (n == 4 || n == 16) &&
+                                inet_ntop(
+                                    n == 4 ? AF_INET : AF_INET6, raw, ip_buf, sizeof(ip_buf))) {
+                                prefix = "IP:";
+                                val = ip_buf;
+                                has_entry =
+                                    prefix_len.try_set(3) && val_len.try_set(__builtin_strlen(val));
+                            }
+                        }
+                        if (has_entry) {
+                            range_int<0, 2> sep_len;
+                            if (pos.value() > 0 && !sep_len.try_set(1)) break;
+                            range_int<0, 513> next_pos;
+                            if (!next_pos.try_set((pos + sep_len + prefix_len + val_len).value()))
+                                break;
+                            if (sep_len.value() != 0) {
+                                san[pos.index()] = ',';
+                                if (!pos.try_set((pos + sep_len).value())) break;
+                            }
+                            __builtin_memcpy(san + pos.index(), prefix, prefix_len.to_u64());
+                            if (!pos.try_set((pos + prefix_len).value())) break;
+                            __builtin_memcpy(san + pos.index(), val, val_len.to_u64());
+                            pos = next_pos;
+                        }
+                    }
+                    if (!i.try_set((i + range_constant<1>()).value())) break;
+                }
+            }
+            if (san_len) *san_len = pos.to<u16>();
+            GENERAL_NAMES_free(sans);
+        }
+    }
+    X509_free(peer);
+}
+
 void TlsServerContext::free_method(BIO_METHOD* method) noexcept {
     BIO_meth_free(method);
 }

@@ -10,13 +10,15 @@ enum class LoadBalancePolicy : u8 {
     RoundRobin,
     LeastRequests,
     ConsistentHash,
+    ExplicitBackend,
     Invalid = 255
 };
 inline constexpr u32 kMaxForwardSites = 512;
 inline bool load_balance_policy_valid(LoadBalancePolicy policy) {
     return policy == LoadBalancePolicy::None || policy == LoadBalancePolicy::RoundRobin ||
            policy == LoadBalancePolicy::LeastRequests ||
-           policy == LoadBalancePolicy::ConsistentHash;
+           policy == LoadBalancePolicy::ConsistentHash ||
+           policy == LoadBalancePolicy::ExplicitBackend;
 }
 struct ForwardLoadBalance {
     u16 site;  // 1-based compiled operation identity; zero for native compatibility
@@ -25,6 +27,7 @@ struct ForwardLoadBalance {
     u8 hash_digest[32];
     bool hash_grpc;
     u16 hash_status;  // 0 absent, 1 valid, 400 invalid key, 503 digest/config error
+    u8 backend_index;
 };
 inline bool forward_load_balance_valid(ForwardLoadBalance spec) {
     return spec.policy == LoadBalancePolicy::None

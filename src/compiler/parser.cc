@@ -2701,6 +2701,17 @@ struct Parser {
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   span_from(*value.value()),
                                                   value.value()->text);
+                    } else if (kw_text.eq(lit_str("backend"))) {
+                        if (stmt.forward_load_balance.policy != LoadBalancePolicy::None ||
+                            stmt.forward_hash_key != nullptr)
+                            return frontend_error(
+                                FrontendError::UnexpectedToken, span_from(*kw.value()), kw_text);
+                        stmt.forward_load_balance.policy = LoadBalancePolicy::ExplicitBackend;
+                        auto expr = parse_expr();
+                        if (!expr) return core::make_unexpected(expr.error());
+                        auto owned = alloc_expr(expr.value());
+                        if (!owned) return core::make_unexpected(owned.error());
+                        stmt.forward_hash_key = owned.value();
                     } else if (kw_text.eq({"hash_key", 8}) || kw_text.eq({"hash_seed", 9})) {
                         auto*& slot = kw_text.eq({"hash_key", 8}) ? stmt.forward_hash_key
                                                                   : stmt.forward_hash_seed;
@@ -3498,10 +3509,16 @@ struct Parser {
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(start),
                                           lit_str("forward requires load_balance: .roundRobin, "
-                                                  ".leastRequests or .consistentHash"));
-                if ((stmt.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash)
-                        ? (!stmt.forward_hash_key || !stmt.forward_hash_seed)
-                        : (stmt.forward_hash_key || stmt.forward_hash_seed))
+                                                  ".leastRequests, .consistentHash or backend: N"));
+                if (stmt.forward_load_balance.policy == LoadBalancePolicy::ExplicitBackend) {
+                    if (!stmt.forward_hash_key || stmt.forward_hash_seed)
+                        return frontend_error(FrontendError::UnsupportedSyntax,
+                                              span_from(start),
+                                              lit_str("backend: cannot be combined with hash "
+                                                      "arguments"));
+                } else if ((stmt.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash)
+                               ? (!stmt.forward_hash_key || !stmt.forward_hash_seed)
+                               : (stmt.forward_hash_key || stmt.forward_hash_seed))
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(start),
                                           lit_str("consistentHash requires hash_key and hash_seed; "

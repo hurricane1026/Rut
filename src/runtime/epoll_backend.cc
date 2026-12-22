@@ -59,7 +59,8 @@ EpollTlsHooks default_tls_hooks = {default_ssl_accept,
                                    default_alpn_negotiated,
                                    tls_capture_verified_client_fingerprint,
                                    SSL_shutdown,
-                                   tls_capture_server_name};
+                                   tls_capture_server_name,
+                                   tls_capture_verified_client_identity};
 
 const EpollTlsHooks* get_tls_hooks() {
     if (const EpollTlsHooks* hooks =
@@ -1467,6 +1468,15 @@ void EpollBackend::cancel_accept() {
                             if (get_tls_hooks()->capture_server_name)
                                 get_tls_hooks()->capture_server_name(
                                     ssl, conn.tls_server_name, conn.tls_server_name_length);
+                            if (get_tls_hooks()->capture_client_identity)
+                                get_tls_hooks()->capture_client_identity(
+                                    ssl,
+                                    conn.tls_client_subject,
+                                    &conn.tls_client_subject_len,
+                                    conn.tls_client_issuer,
+                                    &conn.tls_client_issuer_len,
+                                    conn.tls_client_san,
+                                    &conn.tls_client_san_len);
                             conn.tls_handshake_complete = true;
                             if (conn.h1_tls_transport) {
                                 emit_output_event([&](IoEvent& ev) {

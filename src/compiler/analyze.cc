@@ -15656,6 +15656,19 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 out.may_nil = true;
                 return out;
             }
+            if (expr.name.eq(lit_str("tlsServerName")) ||
+                expr.name.eq(lit_str("tlsClientSubject")) ||
+                expr.name.eq(lit_str("tlsClientIssuer")) || expr.name.eq(lit_str("tlsClientSan"))) {
+                out.kind = HirExprKind::JsonOp;
+                out.type = HirTypeKind::Str;
+                out.may_nil = true;
+                out.int_value =
+                    u8(expr.name.eq(lit_str("tlsServerName"))      ? json::Op::ReqTlsServerName
+                       : expr.name.eq(lit_str("tlsClientSubject")) ? json::Op::ReqTlsClientSubject
+                       : expr.name.eq(lit_str("tlsClientIssuer"))  ? json::Op::ReqTlsClientIssuer
+                                                                   : json::Op::ReqTlsClientSan);
+                return out;
+            }
             struct ReqHeaderAlias {
                 Str field;
                 Str header;
@@ -21590,7 +21603,23 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
     if (!upstream_index) return core::make_unexpected(upstream_index.error());
     term.kind = HirTerminatorKind::ForwardUpstream;
     term.forward_load_balance = stmt.forward_load_balance;
-    if (stmt.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash) {
+    if (stmt.forward_load_balance.policy == LoadBalancePolicy::ExplicitBackend) {
+        if (!route || !stmt.forward_hash_key)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.span,
+                                  lit_str("backend: requires a request scope"));
+        auto idx = analyze_expr(*stmt.forward_hash_key, route, mod, locals, local_count, binding);
+        if (!idx) return core::make_unexpected(idx.error());
+        if ((idx->type != HirTypeKind::I32 && idx->type != HirTypeKind::I64 &&
+             idx->type != HirTypeKind::Int) ||
+            idx->may_nil || idx->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  stmt.forward_hash_key->span,
+                                  lit_str("backend: requires an unwrapped integer expression"));
+        term.forward_hash_expr_index = route->exprs.len;
+        if (!route->exprs.push(idx.value()))
+            return frontend_error(FrontendError::OutOfMemory, stmt.span);
+    } else if (stmt.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash) {
         if (!route || !stmt.forward_hash_key || !stmt.forward_hash_seed)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
@@ -35405,6 +35434,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                        term.redirect_policy_id == 0 && !term.has_forward_path() &&
                        !term.has_forward_body() &&
                        term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+                       term.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                        term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
                        !term.commit_response_mutations &&
                        term.forward_response_read_timeout_seconds != 0 &&
@@ -35426,6 +35456,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                        !term.commit_response_mutations && !term.has_forward_path() &&
                        !term.has_forward_body() &&
                        term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+                       term.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                        term.forward_set_headers.len == 0 && term.forward_request_policy_id == 0 &&
                        term.forward_response_policy_id == 0 &&
                        term.forward_failure_policy_id == 0 &&
@@ -35448,6 +35479,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 route.exprs.len == 0 && direct.kind == HirTerminatorKind::ForwardUpstream &&
                 !direct.has_forward_path() && !direct.has_forward_body() &&
                 direct.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+                direct.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                 direct.forward_set_headers.len == 0 && !direct.has_forward_target_transform &&
                 !direct.commit_response_mutations && timeout_request_policy_is_admitted(direct) &&
                 (!complete_buffering ||
@@ -35488,6 +35520,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                        term.redirect_policy_id == 0 && !term.has_forward_path() &&
                        !term.has_forward_body() &&
                        term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+                       term.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                        term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
                        !term.commit_response_mutations &&
                        term.forward_request_policy_id == std::to_underlying(policy) &&

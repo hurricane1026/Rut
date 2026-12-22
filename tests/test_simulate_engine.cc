@@ -518,6 +518,14 @@ TEST(simulate_engine, routes_using_uncaptured_transport_metadata_are_unsupported
         "route GET \"/sni\" { guard let name = req.sni else { return 400 } return 201 }\n"
         "route GET \"/cert\" { guard let cert = req.tlsClientCertSha256 else { return 400 } return "
         "201 }\n"
+        "route GET \"/tls-sni\" { guard let name = req.tlsServerName else { return 400 } return "
+        "201 }\n"
+        "route GET \"/tls-sub\" { guard let sub = req.tlsClientSubject else { return 400 } return "
+        "201 }\n"
+        "route GET \"/tls-iss\" { guard let iss = req.tlsClientIssuer else { return 400 } return "
+        "201 }\n"
+        "route GET \"/tls-san\" { guard let san = req.tlsClientSan else { return 400 } return "
+        "201 }\n"
         "route GET \"/remote\" { guard req.remotePort == 12345 else { return 400 } return 201 }\n"
         "route GET \"/path\" { guard let path = req.normalizedPath else { return 400 } return 201 "
         "}\n";
@@ -526,10 +534,13 @@ TEST(simulate_engine, routes_using_uncaptured_transport_metadata_are_unsupported
 
     Engine engine;
     REQUIRE(engine.init(rir.module, nullptr, 0));
-    REQUIRE_EQ(engine.route_count, 6u);
-    for (u32 i = 0; i < 4; i++) CHECK(engine.routes[i].needs_uncaptured_transport_metadata);
-    CHECK_FALSE(engine.routes[4].needs_uncaptured_transport_metadata);
-    CHECK_FALSE(engine.routes[5].needs_uncaptured_transport_metadata);
+    REQUIRE_EQ(engine.route_count, 10u);
+    for (range_int<0, 9> i; i.value() < 8;) {
+        CHECK(engine.routes[i.index()].needs_uncaptured_transport_metadata);
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK_FALSE(engine.routes[8].needs_uncaptured_transport_metadata);
+    CHECK_FALSE(engine.routes[9].needs_uncaptured_transport_metadata);
 
     const auto check_unsupported = [&](const char* path) {
         char request[96];
@@ -548,6 +559,10 @@ TEST(simulate_engine, routes_using_uncaptured_transport_metadata_are_unsupported
     check_unsupported("/tls");
     check_unsupported("/sni");
     check_unsupported("/cert");
+    check_unsupported("/tls-sni");
+    check_unsupported("/tls-sub");
+    check_unsupported("/tls-iss");
+    check_unsupported("/tls-san");
 
     CaptureEntry remote = make_entry("GET /remote HTTP/1.1\r\nHost: x\r\n\r\n", 201);
     remote.peer_port = 12345;

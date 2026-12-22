@@ -187,6 +187,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
                function.values.len == 0 && function.blocks[0].effects.len == 0 &&
                !preflight_term->has_forward_path() &&
                preflight_term->forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+               preflight_term->forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                preflight_term->forward_set_headers.len == 0 &&
                !preflight_term->has_forward_target_transform &&
                !preflight_term->commit_response_mutations &&
@@ -221,6 +222,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
                    term.response_headers.len == 0 && term.redirect_policy_id == 0 &&
                    term.upstream_index < module.upstreams.len && !term.has_forward_path() &&
                    term.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+                   term.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
                    term.forward_set_headers.len == 0 && !term.has_forward_target_transform &&
                    term.forward_request_policy_id == std::to_underlying(policy) &&
                    response_read_timeout_seconds_valid(
@@ -305,6 +307,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
         !redirect.commit_response_mutations && redirect.response_body.ptr == nullptr &&
         redirect.response_headers.len == 0 && !redirect.has_forward_path() &&
         redirect.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+        redirect.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
         redirect.forward_set_headers.len == 0 && redirect.forward_request_policy_id == 0 &&
         redirect.forward_response_policy_id == 0 && redirect.forward_failure_policy_id == 0 &&
         redirect.forward_timeout_failure_policy_id == 0 &&
@@ -339,6 +342,7 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
         forward.response_headers.len == 0 && forward.redirect_policy_id == 0 &&
         forward.upstream_index < module.upstreams.len && !forward.has_forward_path() &&
         forward.forward_load_balance.policy != LoadBalancePolicy::ConsistentHash &&
+        forward.forward_load_balance.policy != LoadBalancePolicy::ExplicitBackend &&
         forward.forward_set_headers.len == 0 && !forward.has_forward_target_transform &&
         response_read_timeout_seconds_valid(forward.forward_response_read_timeout_seconds) &&
         forward_response_buffering_uses_content_length_machinery(

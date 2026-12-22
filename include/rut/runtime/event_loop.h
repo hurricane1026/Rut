@@ -106,9 +106,13 @@ public:
             return false;
         const auto& spec = c.forward_load_balance;
         if (!forward_load_balance_valid(spec)) return false;
-        if (spec.policy == LoadBalancePolicy::ConsistentHash && spec.hash_status != 1) return false;
+        if ((spec.policy == LoadBalancePolicy::ConsistentHash ||
+             spec.policy == LoadBalancePolicy::ExplicitBackend) &&
+            spec.hash_status != 1)
+            return false;
         if (snapshot.count > 1 && spec.policy != LoadBalancePolicy::RoundRobin &&
-            spec.policy != LoadBalancePolicy::ConsistentHash)
+            spec.policy != LoadBalancePolicy::ConsistentHash &&
+            spec.policy != LoadBalancePolicy::ExplicitBackend)
             return false;
         sockaddr_in addresses[UpstreamTarget::kMaxBackends]{};
         u16 weights[UpstreamTarget::kMaxBackends]{};
@@ -128,6 +132,9 @@ public:
                     spec, addresses, weights, snapshot.count, address_count.at(kMask))))
                 return false;
             selected = chosen.to<decltype(selected)>();
+        } else if (spec.policy == LoadBalancePolicy::ExplicitBackend) {
+            if (spec.backend_index >= snapshot.count) return false;
+            selected = spec.backend_index;
         } else if (snapshot.count > 1) {
             auto& cursor = live_dns_cursor
                 [(range_int{spec.site} - range_constant<1>()).max(range_constant<0>()).index()];

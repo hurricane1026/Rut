@@ -48622,7 +48622,7 @@ route GET "/other" { return forward(api, load_balance: .roundRobin) }
         CHECK_EQ(static_cast<u32>(term->imm.i32_val) & 255, i == 1 ? 2u : 1u);
     }
     auto* term = find_first_op(out.module.functions[0], rir::Opcode::RetForward);
-    term->imm.i32_val = (1 << 8) | 4;
+    term->imm.i32_val = (1 << 8) | 5;
     CHECK_FALSE(rir::verify_module(out.module).ok);
     out.destroy();
 }

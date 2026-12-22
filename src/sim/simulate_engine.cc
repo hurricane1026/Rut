@@ -20,6 +20,7 @@
 #include "rut/runtime/flight_ledger.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
+#include "rut/runtime/json.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/sim_engine.h"
 #include "rut/runtime/traffic_capture.h"
@@ -208,6 +209,14 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
                 return true;
             if (inst.op == rir::Opcode::ReqRoutingString && inst.imm.i32_val == 2) return true;
             if (inst.op == rir::Opcode::ReqTlsClientCertSha256) return true;
+            if (inst.op == rir::Opcode::JsonOp) {
+                const i64 op = range_int{inst.imm.i32_val}.value();
+                if (op == range_int{std::to_underlying(json::Op::ReqTlsServerName)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::ReqTlsClientSubject)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::ReqTlsClientIssuer)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::ReqTlsClientSan)}.value())
+                    return true;
+            }
         }
     }
     return false;
