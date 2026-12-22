@@ -4582,6 +4582,28 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 }
                 break;
             }
+            if (kJsonOp == json::Op::HttpFire) {
+                auto policy = c.get_value(inst.operand(0));
+                auto request = c.get_value(inst.operand(1));
+                auto timeout = c.get_value(inst.operand(2));
+                LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.i64_ty, c.i32_ty};
+                auto type = LLVMFunctionType(c.i8_ty, params, 6, 0);
+                auto helper = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_http_fire");
+                if (!helper) helper = LLVMAddFunction(c.llvm_mod, "rut_helper_http_fire", type);
+                LLVMValueRef args[] = {
+                    c.param_conn,
+                    LLVMBuildExtractValue(c.builder, policy, 0, "fire.policy.ptr"),
+                    LLVMBuildExtractValue(c.builder, policy, 1, "fire.policy.len"),
+                    LLVMBuildExtractValue(c.builder, request, 0, "fire.request.ptr"),
+                    LLVMBuildExtractValue(c.builder, request, 1, "fire.request.len"),
+                    timeout};
+                auto queued = LLVMBuildCall2(c.builder, type, helper, args, 6, "fire.queued");
+                c.set_value(
+                    inst.result,
+                    LLVMBuildICmp(
+                        c.builder, LLVMIntNE, queued, LLVMConstInt(c.i8_ty, 0, 0), "fire.ok"));
+                break;
+            }
             if (kJsonOp == json::Op::HttpCall || kJsonOp == json::Op::JwtIssueRs256Async ||
                 kJsonOp == json::Op::JwtReissueRs256Async) {
                 if (!c.advance_call_state()) break;

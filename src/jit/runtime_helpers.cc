@@ -1089,6 +1089,24 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
     return 0;
 }
 
+extern "C" [[nodiscard]] u8 rut_helper_http_fire(ConnectionBase* connection,
+                                                 const char* policy,
+                                                 i64 policy_len,
+                                                 const char* request,
+                                                 i64 request_len,
+                                                 JitHttpCallTimeoutMs timeout) {
+    if (!connection || policy_len < 0 || request_len < 0 || (policy_len != 0 && !policy) ||
+        (request_len != 0 && !request))
+        return 0;
+    HttpsEndpoint endpoint{};
+    if (!http_call_policy({policy, policy_len}, endpoint)) return 0;
+    HttpFireWorker::TimeoutMs bounded_timeout;
+    if (!bounded_timeout.try_set(timeout)) return 0;
+    return http_fire_for_request(connection, endpoint, {request, request_len}, bounded_timeout)
+               ? u8{1}
+               : u8{0};
+}
+
 [[nodiscard]] u64 rut_helper_forward_auth_header(void* connection,
                                                  const u8* data,
                                                  u32 length,

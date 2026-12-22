@@ -202,4 +202,65 @@ struct HttpFanoutReply {
     u8 count = 0;
     HttpCallReply replies[HttpCallWorker::kMaxBatchArms]{};
 };
+
+// Independent non-blocking sidecar worker for fire-and-forget HTTP callouts
+// (e.g. traffic mirroring, async HTTP logging). Isolated from HttpCallWorker's
+// request-blocking slots; drops immediately with atomic accounting when full.
+class HttpFireWorker {
+public:
+    static constexpr i64 kCapacity = 32;
+    static constexpr i64 kMaxTimeoutMs = 60000;
+    using TimeoutMs = range_int<1, kMaxTimeoutMs + 1>;
+    struct Stats {
+        u64 accepted = 0;
+        u64 dropped = 0;
+        u64 completed = 0;
+        u64 failed = 0;
+        u64 timed_out = 0;
+    };
+    HttpFireWorker() = default;
+    HttpFireWorker(const HttpFireWorker&) = delete;
+    [[nodiscard]] HttpFireWorker& operator=(const HttpFireWorker&) = delete;
+    ~HttpFireWorker() { stop(); }
+    [[nodiscard]] core::Expected<void, Error> start();
+    void stop();
+    [[nodiscard]] bool enqueue(const HttpsEndpoint& endpoint,
+                               Str request,
+                               u64 now_ms,
+                               TimeoutMs timeout_ms);
+    [[nodiscard]] Stats stats() const {
+        return {__atomic_load_n(&accepted_count, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&dropped_count, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&completed_count, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&failed_count, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&timed_out_count, __ATOMIC_ACQUIRE)};
+    }
+
+private:
+    static constexpr i64 kEmpty = 0;
+    static constexpr i64 kClaimed = 1;
+    static constexpr i64 kQueued = 2;
+    static constexpr i64 kRunning = 3;
+    struct Slot {
+        i64 state = kEmpty;
+        u64 started = 0;
+        TimeoutMs timeout_ms;
+        HttpsEndpoint endpoint{};
+        char request[6144]{};
+        i64 length = 0;
+    };
+    MmapArena storage;
+    Slot* slots = nullptr;
+    HttpsFetch* fetches = nullptr;
+    pthread_t thread{};
+    i64 stopping = 0;
+    bool started = false;
+    u64 accepted_count = 0;
+    u64 dropped_count = 0;
+    u64 completed_count = 0;
+    u64 failed_count = 0;
+    u64 timed_out_count = 0;
+    [[nodiscard]] static void* entry(void* self);
+    void run();
+};
 }  // namespace rut

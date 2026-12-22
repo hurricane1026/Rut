@@ -228,6 +228,7 @@ enum class AstExprKind : u8 {
     And,
     Or,
     Pipe,
+    Fire,
     Submit,
     Wait,
     // Exact bytes, currently accepted only by message.forward(b"...").

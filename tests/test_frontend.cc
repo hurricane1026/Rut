@@ -52241,7 +52241,7 @@ route GET "/udp" {
 
 TEST(frontend, tcp_udp_reject_dynamic_destinations_and_wrong_handle_operations) {
     const char* invalid[] = {
-        R"rut(route GET "/" { let c = tcp(req.header("X-Destination").or("{}"), 100) return 200 })rut",
+        R"rut(route GET "/" { let c = tcp(123, 100) return 200 })rut",
         R"rut(route GET "/" { let c = tcp("{\"address\":\"127.0.0.1\",\"port\":1234}", 0) return 200 })rut",
         R"rut(route GET "/" { let c = udp("{\"address\":\"127.0.0.1\",\"port\":1234,\"tls\":true}", 100) return 200 })rut",
         R"rut(route GET "/" { let c = udp("{\"address\":\"127.0.0.1\",\"port\":1234}", 100) guard let s = c else { return 503 } let r = s.readLine(64, 100) return 200 })rut",
@@ -58070,6 +58070,179 @@ route POST "/fanout" {
     }
     CHECK(saw_fanout);
     rir.destroy();
+}
+
+TEST(frontend, http_fire_and_dynamic_tcp_udp_lower_and_verify) {
+    const char* src = R"rut(
+route POST "/fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    let ok = fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    if ok { return 200 } else { return 202 }
+}
+route POST "/dyn" {
+    let target = req.header("X-Target").or("")
+    let c = tcp(target, 500)
+    let u = udp(target, 500)
+    return 200
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, http_fire_conditional_branch_avoids_eager_materialization) {
+    const auto assert_branch_guards_fire = [&](const char* src) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using FireCount = range_int<0, 1024>;
+        const auto block_count = range_int{fn.block_count};
+        FireCount fire_count;
+        i64 fire_block = -1;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto& block = fn.blocks[block_idx.index()];
+            const auto inst_count = range_int{block.inst_count};
+            for (Count ii; ii < inst_count.value();) {
+                Index inst_idx;
+                REQUIRE(inst_idx.try_set(ii.value()));
+                if (rir::is_http_fire(block.insts[inst_idx.index()])) {
+                    REQUIRE(fire_count.try_set((fire_count + range_constant<1>()).value()));
+                    fire_block = block_idx.value();
+                }
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        REQUIRE_EQ(fire_count.value(), 1);
+        CHECK_NE(fire_block, 0);
+        bool guarded_by_br = false;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto* term = fn.blocks[block_idx.index()].terminator();
+            if (term && term->op == rir::Opcode::Br) {
+                const i64 then_bb = range_int{term->imm.block_targets[0].id}.value();
+                const i64 else_bb = range_int{term->imm.block_targets[1].id}.value();
+                if (then_bb != else_bb && (then_bb == fire_block || else_bb == fire_block))
+                    guarded_by_br = true;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        CHECK(guarded_by_br);
+        rir.destroy();
+    };
+
+    assert_branch_guards_fire(R"rut(
+func maybeMirror(_ enabled: bool, _ request: Json) -> bool {
+    if enabled {
+        fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    } else {
+        false
+    }
+}
+route POST "/helper-cond-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let enabled = req.header("X-Mirror").or("") == "1"
+    let ok = maybeMirror(enabled, request)
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+
+    assert_branch_guards_fire(R"rut(
+func maybeMirrorElse(_ skip: bool, _ request: Json) -> bool {
+    if skip {
+        false
+    } else {
+        fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500)
+    }
+}
+route POST "/helper-else-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let skip = req.header("X-Skip").or("") == "1"
+    let ok = maybeMirrorElse(skip, request)
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+}
+
+TEST(frontend, http_fire_preserved_in_eager_any_and_all_folds) {
+    const auto assert_preserves_fire = [&](const char* src) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        REQUIRE(rir::verify_module(rir.module).ok);
+        REQUIRE(rir.module.func_count >= 1);
+        const auto& fn = rir.module.functions[0];
+        using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using FireCount = range_int<0, 1024>;
+        const auto block_count = range_int{fn.block_count};
+        FireCount fire_count;
+        for (Count bi; bi < block_count.value();) {
+            Index block_idx;
+            REQUIRE(block_idx.try_set(bi.value()));
+            const auto& block = fn.blocks[block_idx.index()];
+            const auto inst_count = range_int{block.inst_count};
+            for (Count ii; ii < inst_count.value();) {
+                Index inst_idx;
+                REQUIRE(inst_idx.try_set(ii.value()));
+                if (rir::is_http_fire(block.insts[inst_idx.index()]))
+                    REQUIRE(fire_count.try_set((fire_count + range_constant<1>()).value()));
+                if (!ii.try_set((ii + range_constant<1>()).value())) break;
+            }
+            if (!bi.try_set((bi + range_constant<1>()).value())) break;
+        }
+        CHECK_EQ(fire_count.value(), 1);
+        rir.destroy();
+    };
+
+    assert_preserves_fire(R"rut(
+route POST "/any-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let ok = any(true, fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500))
+    if ok { return 200 } else { return 202 }
+}
+)rut");
+
+    assert_preserves_fire(R"rut(
+route POST "/all-fire" {
+    guard let request = json.parse(req.body) else { return 400 }
+    let ok = all(fire httpCall("{\"address\":\"127.0.0.1\",\"port\":8443,\"serverName\":\"localhost\",\"caFile\":\"/tmp/ca.pem\",\"path\":\"/m\"}", request, 500), true)
+    if ok { return 200 } else { return 202 }
+}
+)rut");
 }
 
 TEST(frontend, http_fanout_rejects_unawaited_duplicate_double_and_arity_mismatch) {

@@ -809,4 +809,151 @@ void HttpCallWorker::run() {
         nanosleep(&idle, nullptr);
     }
 }
+
+[[nodiscard]] core::Expected<void, Error> HttpFireWorker::start() {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
+    if (started) return core::make_unexpected(Error::make(EALREADY, Error::Source::Thread));
+    constexpr auto kStorageSize =
+        range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>() +
+        range_int<sizeof(HttpsFetch), sizeof(HttpsFetch) + 1>{}.scaled_by<kCapacity>() +
+        range_int<128, 129>{};
+    auto allocated = storage.init(kStorageSize.to_u64());
+    if (!allocated) return allocated;
+    slots = storage.alloc_array<Slot>(kCapacity);
+    fetches = storage.alloc_array<HttpsFetch>(kCapacity);
+    if (!slots || !fetches) {
+        storage.destroy();
+        slots = nullptr;
+        fetches = nullptr;
+        return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
+    }
+    {
+        SlotIndex i;
+        do {
+            ::new (&slots[i.index()]) Slot();
+            ::new (&fetches[i.index()]) HttpsFetch();
+        } while (i.try_set((i + range_constant<1>()).value()));
+    }
+    constexpr i64 kStopClear = 0;
+    __atomic_store_n(&stopping, kStopClear, __ATOMIC_RELEASE);
+    const int code = pthread_create(&thread, nullptr, entry, this);
+    if (code) {
+        SlotIndex i;
+        do {
+            fetches[i.index()].~HttpsFetch();
+        } while (i.try_set((i + range_constant<1>()).value()));
+        storage.destroy();
+        slots = nullptr;
+        fetches = nullptr;
+        return core::make_unexpected(Error::make(code, Error::Source::Thread));
+    }
+    started = true;
+    return {};
+}
+void HttpFireWorker::stop() {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
+    if (!started) return;
+    constexpr i64 kStopRequested = 1;
+    __atomic_store_n(&stopping, kStopRequested, __ATOMIC_RELEASE);
+    if (const int error = pthread_join(thread, nullptr); error != 0)
+        RUT_TRAP("HttpFireWorker::stop: pthread_join failed (error=%d)", error);
+    started = false;
+    SlotIndex i;
+    do {
+        fetches[i.index()].~HttpsFetch();
+    } while (i.try_set((i + range_constant<1>()).value()));
+    OPENSSL_cleanse(slots, sizeof(Slot) * kCapacity);
+    storage.destroy();
+    slots = nullptr;
+    fetches = nullptr;
+}
+bool HttpFireWorker::enqueue(const HttpsEndpoint& endpoint,
+                             Str request,
+                             u64 now_ms,
+                             TimeoutMs timeout_ms) {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
+    if (!started || !now_ms) {
+        __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
+        return false;
+    }
+    SlotIndex i;
+    do {
+        auto& slot = slots[i.index()];
+        i64 expected = kEmpty;
+        if (!__atomic_compare_exchange_n(
+                &slot.state, &expected, kClaimed, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            continue;
+        decltype(HttpCallReply::length) request_length = 0;
+        if (!http_call_request(
+                endpoint, request, slot.request, sizeof(slot.request), request_length)) {
+            OPENSSL_cleanse(slot.request, sizeof(slot.request));
+            __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
+            return false;
+        }
+        slot.length = request_length;
+        slot.endpoint = endpoint;
+        slot.started = now_ms;
+        slot.timeout_ms = timeout_ms;
+        __atomic_store_n(&slot.state, kQueued, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&accepted_count, 1u, __ATOMIC_RELAXED);
+        return true;
+    } while (i.try_set((i + range_constant<1>()).value()));
+    __atomic_add_fetch(&dropped_count, 1u, __ATOMIC_RELAXED);
+    return false;
+}
+[[nodiscard]] void* HttpFireWorker::entry(void* self) {
+    reinterpret_cast<HttpFireWorker*>(self)->run();
+    return nullptr;
+}
+void HttpFireWorker::run() {
+    static_assert(kCapacity > 0);
+    using SlotIndex = range_int<0, kCapacity>;
+    const timespec idle{0, 1000000};
+    while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+        SlotIndex i;
+        do {
+            auto& slot = slots[i.index()];
+            auto& fetch = fetches[i.index()];
+            const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+            if (state == kEmpty || state == kClaimed) continue;
+            if (state == kQueued) {
+                i64 expected = kQueued;
+                if (!__atomic_compare_exchange_n(&slot.state,
+                                                 &expected,
+                                                 kRunning,
+                                                 false,
+                                                 __ATOMIC_ACQ_REL,
+                                                 __ATOMIC_ACQUIRE))
+                    continue;
+                fetch.~HttpsFetch();
+                ::new (&fetch) HttpsFetch();
+                if (!fetch.init_callout(slot.endpoint, {slot.request, slot.length}) ||
+                    !fetch.start(slot.started, slot.timeout_ms.value()))
+                    fetch.cancel();
+            }
+            const u64 now = jwt_monotonic_ms();
+            fetch.advance(now);
+            if (fetch.state() == HttpsFetch::State::Busy) {
+                if (slot_within_timeout(now, slot.started, slot.timeout_ms)) continue;
+                fetch.cancel();
+                __atomic_add_fetch(&timed_out_count, 1u, __ATOMIC_RELAXED);
+            } else if (fetch.state() == HttpsFetch::State::Done) {
+                __atomic_add_fetch(&completed_count, 1u, __ATOMIC_RELAXED);
+            } else if (!slot_within_timeout(now, slot.started, slot.timeout_ms)) {
+                __atomic_add_fetch(&timed_out_count, 1u, __ATOMIC_RELAXED);
+            } else {
+                __atomic_add_fetch(&failed_count, 1u, __ATOMIC_RELAXED);
+            }
+            OPENSSL_cleanse(slot.request, sizeof(slot.request));
+            fetch.~HttpsFetch();
+            ::new (&fetch) HttpsFetch();
+            __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
+        } while (i.try_set((i + range_constant<1>()).value()));
+        nanosleep(&idle, nullptr);
+    }
+}
 }  // namespace rut

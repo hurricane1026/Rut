@@ -4166,6 +4166,14 @@ route POST "/race" {
   disconnect or HTTP/2 `RST_STREAM` cancels all pending arms. Fanout routes
   compose with sequential `httpCall`, `Cache`, `uuid()`, `sha256()`/`hash`, and
   `chain after` response-header effects.
+- **Non-blocking sidecar (`fire`):** `fire httpCall(policy, request, timeoutMs)`
+  (bare statement or `let queued = fire httpCall(...) -> bool`) enqueues an
+  outbound HTTPS call onto an isolated 32-slot `HttpFireWorker` without yielding
+  or blocking the main request. When the fire queue is full or policy/request is
+  invalid, it drops immediately (`false`) and increments drop counters; slow or
+  blackhole targets never block the caller or starve synchronous `httpCall`
+  slots. Contextual `fire` adds no lexer keyword and composes with `forward(...)`
+  (Traffic Mirror / async HTTP logging).
 - **Race admission limits:** `wait any` with `httpCall` requires exactly 2 arms,
   no `where` arm guards, literal `httpCall` timeouts and `timer(ms)` literals in
   `1..60000` ms (no timer binding), optional `name = httpCall(...)` binding

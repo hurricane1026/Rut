@@ -704,7 +704,8 @@ struct HirExpr {
         return true;
     if (value.kind == HirExprKind::JsonOp &&
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
-         value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
+         value.int_value == range_int{u8(json::Op::FormatInt)}.value() ||
+         value.int_value == range_int{u8(json::Op::HttpFire)}.value()))
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
