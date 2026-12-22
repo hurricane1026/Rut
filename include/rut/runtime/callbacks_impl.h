@@ -2913,7 +2913,7 @@ template <typename Loop>
 
 template <typename Loop>
 void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
-    auto* loop = static_cast<Loop*>(lp);
+    auto* loop = reinterpret_cast<Loop*>(lp);
     if (ev.result <= 0) {
         if constexpr (loop_backend_async_io<Loop>()) {
             if (ev.result == -ENOBUFS && !ev.provided_ring_empty) {
@@ -2929,7 +2929,7 @@ void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     RouteParam route_params[kMaxRouteParams]{};
     decltype(jit::HandlerCtx::route_param_count) route_param_count = 0;
     if (config) {
-        const u8 request_method_key = route_method_key(static_cast<LogHttpMethod>(conn.req_method));
+        const u8 request_method_key = route_method_key(LogHttpMethod{conn.req_method});
         route = config->match_canonical(conn.req_path_canon,
                                         request_method_key,
                                         route_params,

@@ -55158,10 +55158,19 @@ TEST(frontend, forward_buffered_preserves_mtls_client_cert_and_key) {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     bool found_policy = false;
-    for (i64 bi = 0; bi < range_int{rir.module.functions[0].block_count}.value(); ++bi) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (i64 ii = 0; ii < range_int{block.inst_count}.value(); ++ii) {
-            const auto& inst = block.insts[ii];
+    using Count = range_int<0, __int128_t{UINT32_MAX} + 2>;
+    using Index = range_int<0, __int128_t{UINT32_MAX} + 1>;
+    const auto& fn = rir.module.functions[0];
+    const auto block_count = range_int{fn.block_count};
+    for (Count bi; bi < block_count.value();) {
+        Index block_idx;
+        REQUIRE(block_idx.try_set(bi.value()));
+        const auto& block = fn.blocks[block_idx.index()];
+        const auto inst_count = range_int{block.inst_count};
+        for (Count ii; ii < inst_count.value();) {
+            Index inst_idx;
+            REQUIRE(inst_idx.try_set(ii.value()));
+            const auto& inst = block.insts[inst_idx.index()];
             if (inst.op == rir::Opcode::ConstStr && inst.imm.str_val.ptr != nullptr) {
                 const std::string text(inst.imm.str_val.ptr, inst.imm.str_val.len.to_u64());
                 if (rut::test::str_contains(text.c_str(), "\"certFile\":\"c.pem\"") &&
@@ -55169,7 +55178,9 @@ TEST(frontend, forward_buffered_preserves_mtls_client_cert_and_key) {
                     found_policy = true;
                 }
             }
+            if (!ii.try_set((ii + range_constant<1>()).value())) break;
         }
+        if (!bi.try_set((bi + range_constant<1>()).value())) break;
     }
     CHECK(found_policy);
     rir.destroy();
