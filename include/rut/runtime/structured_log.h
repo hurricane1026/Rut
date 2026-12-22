@@ -33,7 +33,8 @@ struct StructuredLogQueue {
     static constexpr i64 kMaxPollChunkBytes = 512;  // <= POSIX PIPE_BUF on Linux & macOS
     static constexpr i64 kPollSliceMs = 50;
     static constexpr i64 kIdleWakeMs = 10;
-    static constexpr i64 kMaxStopWaitSlices = 4;  // 4 * 50ms = 200ms bounded shutdown drain
+    static constexpr i64 kShutdownDrainMs = 200;  // bounded monotonic shutdown drain deadline
+    static constexpr i64 kMaxMonotonicSec = 1'000'000'000'000LL;
 
     static constexpr u8 kStateStopped = 0;
     static constexpr u8 kStateStarting = 1;
@@ -42,7 +43,7 @@ struct StructuredLogQueue {
 
     using ShardIndex = range_int<0, kMaxShards>;
     using RecordLen = range_int<0, kMaxRecordBytes + 1>;
-    using StopWaitCount = range_int<0, kMaxStopWaitSlices + 1>;
+    using MonotonicMs = range_int<0, kMaxMonotonicSec * 1000LL + 1'000LL>;
 
     struct Record {
         char data[kMaxRecordBytes]{};
@@ -181,32 +182,64 @@ private:
         return nullptr;
     }
 
+    [[nodiscard]] static MonotonicMs monotonic_now_ms() {
+        timespec ts{};
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return {};
+        range_int<0, kMaxMonotonicSec> sec;
+        range_int<0, 1'000'000'000> nsec;
+        if (!sec.try_set(ts.tv_sec) || !nsec.try_set(ts.tv_nsec)) return {};
+        MonotonicMs out;
+        if (!out.try_set((sec.scaled_by<1000>() + nsec.divided_by<1'000'000>()).value())) return {};
+        return out;
+    }
+
+    struct ShutdownDeadline {
+        bool armed = false;
+        MonotonicMs deadline_ms{};
+
+        // Returns the poll timeout in [0, kPollSliceMs]; 0 means the monotonic
+        // shutdown drain deadline has expired and draining must stop immediately.
+        [[nodiscard]] range_int<0, kPollSliceMs + 1> poll_timeout_ms(bool stopping) {
+            if (!stopping) return range_constant<kPollSliceMs>();
+            const MonotonicMs now = monotonic_now_ms();
+            if (!armed) {
+                armed = true;
+                if (!deadline_ms.try_set((now + range_constant<kShutdownDrainMs>()).value()))
+                    deadline_ms = now;
+            }
+            if (now.value() >= deadline_ms.value()) return range_constant<0>();
+            const auto rem =
+                (deadline_ms - now).max(range_constant<1>()).min(range_constant<kPollSliceMs>());
+            range_int<0, kPollSliceMs + 1> out;
+            if (!out.try_set(rem.value())) return range_constant<0>();
+            return out;
+        }
+
+        [[nodiscard]] bool expired(bool stopping) {
+            return stopping && poll_timeout_ms(true).value() == 0;
+        }
+    };
+
     [[nodiscard]] bool write_record_interruptible(int fd,
                                                   const char* buf,
                                                   RecordLen len,
-                                                  StopWaitCount* stop_waits) {
+                                                  ShutdownDeadline* deadline) {
         // Serialize multi-chunk structured records with platform::write_diagnostic()
         // when writing to shared STDERR_FILENO so diagnostics cannot interleave
         // inside a >512-byte JSON line.
         platform::ScopedStderrLock stderr_lock(fd == STDERR_FILENO);
         RecordLen off{};
         while (off.value() < len.value()) {
+            const auto timeout_ms = deadline->poll_timeout_ms(is_stopping());
+            if (timeout_ms.value() <= 0) return false;
             pollfd pfd{fd, POLLOUT, 0};
-            const int prc = ::poll(&pfd, 1, range_constant<kPollSliceMs>().to<int>());
+            const int prc = ::poll(&pfd, 1, timeout_ms.to<int>());
             if (prc < 0) {
                 if (errno == EINTR) continue;
                 return false;
             }
             if (prc == 0) {
-                if (is_stopping()) {
-                    StopWaitCount next_waits;
-                    if (!next_waits.try_set((*stop_waits + range_constant<1>()).value()) ||
-                        next_waits.value() >= kMaxStopWaitSlices) {
-                        *stop_waits = range_constant<kMaxStopWaitSlices>();
-                        return false;
-                    }
-                    *stop_waits = next_waits;
-                }
+                if (deadline->expired(is_stopping())) return false;
                 continue;
             }
             constexpr u64 kPollErrorMask = range_constant<POLLERR>().to_u64() |
@@ -216,6 +249,7 @@ private:
             if (!revents.try_set(pfd.revents) || (revents.to_u64() & kPollErrorMask) != 0u)
                 return false;
             if ((revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u) continue;
+            if (deadline->expired(is_stopping())) return false;
 
             const auto rem = (len - off).max(range_constant<0>());
             const auto chunk = rem.min(range_constant<kMaxPollChunkBytes>());
@@ -223,15 +257,7 @@ private:
             if (n < 0) {
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                    if (is_stopping()) {
-                        StopWaitCount next_waits;
-                        if (!next_waits.try_set((*stop_waits + range_constant<1>()).value()) ||
-                            next_waits.value() >= kMaxStopWaitSlices) {
-                            *stop_waits = range_constant<kMaxStopWaitSlices>();
-                            return false;
-                        }
-                        *stop_waits = next_waits;
-                    }
+                    if (deadline->expired(is_stopping())) return false;
                     continue;
                 }
                 return false;
@@ -245,10 +271,11 @@ private:
 
     void run() {
         char local_buf[kMaxRecordBytes];
-        StopWaitCount stop_waits{};
+        ShutdownDeadline shutdown_deadline{};
         for (;;) {
             bool drained_any = false;
             for (range_int<0, kShardCount + 1> i{}; i.value() < kShardCount;) {
+                if (shutdown_deadline.expired(is_stopping())) return;
                 ShardIndex idx;
                 if (idx.try_set(i.value())) {
                     auto& ring = idx.at(rings);
@@ -270,7 +297,7 @@ private:
                             bounded_fd.try_set(__atomic_load_n(&out_fd, __ATOMIC_ACQUIRE));
                         if (!fd_ok ||
                             !write_record_interruptible(
-                                bounded_fd.to<int>(), local_buf, local_len, &stop_waits)) {
+                                bounded_fd.to<int>(), local_buf, local_len, &shutdown_deadline)) {
                             if (is_stopping()) return;
                         }
                     }
