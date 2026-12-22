@@ -335,11 +335,27 @@ route POST "/strict" {{ return 204 }}
 
             # Verify delayed chunked /local uploads account for exact framing+body bytes
             # and exclude pipelined successor bytes.
+            expected_proxy_head = (
+                b'POST /proxy HTTP/1.1\r\n'
+                b'Host: test\r\n'
+                b'Transfer-Encoding: chunked\r\n'
+                b'Connection: close\r\n\r\n'
+            )
+            expected_proxy_single = (
+                len(expected_proxy_head) + len(b'2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n')
+            )
+            expected_proxy_split = (
+                len(expected_proxy_head) + len(b'1\r\na\r\n2\r\nbc\r\n1\r\nd\r\n0\r\n\r\n')
+            )
+            expected_proxy_ext = (
+                len(expected_proxy_head) + len(b'2;' + b'e' * (32 * 1024) + b'\r\nab\r\n0\r\n\r\n')
+            )
             expected_ext_req_size = (
                 len(expected_local_head) + len(b'2;' + b'e' * (300 * 1024) + b'\r\nab\r\n0\r\n\r\n')
             )
             deadline = time.monotonic() + 5
             local_sizes = []
+            proxy_sizes = []
             while time.monotonic() < deadline:
                 if access_log.exists():
                     lines = access_log.read_text(errors='replace').splitlines()
@@ -348,7 +364,12 @@ route POST "/strict" {{ return 204 }}
                         for line in lines
                         if (m := re.search(r' POST /local 204 \d+us (\d+) ', line))
                     ]
-                    if len(local_sizes) >= 3:
+                    proxy_sizes = [
+                        int(m.group(1))
+                        for line in lines
+                        if (m := re.search(r' POST /proxy 200 \d+us (\d+) ', line))
+                    ]
+                    if len(local_sizes) >= 3 and len(proxy_sizes) >= 3:
                         break
                 time.sleep(0.025)
             assert local_sizes == [
@@ -356,6 +377,11 @@ route POST "/strict" {{ return 204 }}
                 expected_local_req_size,
                 expected_ext_req_size,
             ], local_sizes
+            assert proxy_sizes == [
+                expected_proxy_single,
+                expected_proxy_split,
+                expected_proxy_ext,
+            ], proxy_sizes
 
             # Verify origin NEVER received any >4 byte payload on /proxy and received full 32 KiB on /proxy64
             with lock:

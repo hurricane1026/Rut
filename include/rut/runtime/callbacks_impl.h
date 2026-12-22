@@ -2952,14 +2952,27 @@ void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     const ChunkLimitResult res = scan_chunked_limit_step(conn);
     if (res == ChunkLimitResult::Done) {
         Http1BufferExtent scan_end;
-        if (scan_end.try_set(conn.req_chunk_scan_offset) &&
-            scan_end.value() > prev_buf_len.value()) {
-            Http1BufferExtent consumed;
-            if (!consumed.try_set((scan_end - prev_buf_len).value()) ||
-                !account_request_bytes(conn, consumed)) {
-                respond_chunked_limit_status<Loop>(loop, conn, 503);
-                return;
+        if (!scan_end.try_set(conn.req_chunk_scan_offset)) {
+            respond_chunked_limit_status<Loop>(loop, conn, 503);
+            return;
+        }
+        if (conn.req_chunk_limit_discarded) {
+            if (scan_end.value() > prev_buf_len.value()) {
+                Http1BufferExtent consumed;
+                if (!consumed.try_set((scan_end - prev_buf_len).value()) ||
+                    !account_request_bytes(conn, consumed)) {
+                    respond_chunked_limit_status<Loop>(loop, conn, 503);
+                    return;
+                }
             }
+            conn.keep_alive = false;
+        } else {
+            // Retain the full verified chunked prefix for dispatch/forwarding so
+            // continue_request_body does not re-scan or recount these bytes.
+            conn.req_chunk_parser = conn.req_chunk_limit_parser;
+            conn.req_initial_send_len = scan_end.value();
+            conn.downstream_req_size = scan_end.value();
+            conn.req_size = scan_end.value();
         }
     } else if (!account_request_bytes(conn, received)) {
         respond_chunked_limit_status<Loop>(loop, conn, 503);
@@ -2986,7 +2999,6 @@ void on_chunked_limit_body_recvd(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
-    if (conn.req_chunk_limit_discarded) conn.keep_alive = false;
     dispatch_matched_request<Loop>(
         loop, conn, config, route, route_params, route_param_count, conn.keep_alive);
 }
