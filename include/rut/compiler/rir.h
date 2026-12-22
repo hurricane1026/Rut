@@ -631,6 +631,9 @@ struct Function {
     u32 state_zero_entry_block;
     u32 resume_terminal_block;
     bool has_explicit_resume_blocks;
+    // Event results occupy slots [0, kPersistentLocalSlotBase). The next
+    // slot points to the request-owned SSA frame instead of scalar locals.
+    bool uses_event_frame = false;
     static constexpr u32 kMaxResumeBlocks = 8;
     u32 resume_blocks[kMaxResumeBlocks];
 

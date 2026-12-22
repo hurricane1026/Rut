@@ -104,7 +104,7 @@
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K057 | 按 API、Consumer、IP 等维度限流 | 部分支持 | `@rateLimit`（最多 4 条）、`examples/ratelimit.rut` | 缺按动态验证后 Consumer ID 精确限流（`P4`） | S3.1 |
-| K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表） | 缺精确不丢失配额表（`P4`） | S3.1 |
+| K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表）。S2.1e 支持[等待前写入与恢复后查询](../examples/wait-cache.rut)（待合并） | 缺精确不丢失配额表（`P4`） | S3.1 |
 | K059 | 跨实例共享计数 | 部分支持 | `examples/clients/redis-client.rut` 已提供 bounded Redis `redisIncr`/`redisDecr`，含 signed-i64 结果与 Redis overflow/error 传播；配置的 shared Redis endpoint 可跨 gateway instance 使用 | 缺 middleware/gateway integration、明确的故障降级与 retry/fencing 保证；动态 `tcp` 不是该 Redis client 的前置条件 | S3.1 |
 | K060 | 滑动窗口与高级分布式限流 | 缺失 | 无 | `P4`（精确状态）+ Redis `.rut` 模块 | S3.1 |
 | K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例 | 缺延迟排队的真漏桶阻塞能力（`P1` `wait` 结合 `P4`） | S3.1 |
@@ -119,14 +119,14 @@
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；`set_path` 可替换完整 origin-form target（含 query） | 缺结构化 query helpers 与 `req.setMethod` | S1.2 |
-| K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写 | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
+| K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写。S2.1f 支持[等待后按选中分支改写响应头](../examples/wait-chain-after.rut)，S2.1g 支持[循环内提前返回及循环结束后改写响应头](../examples/loop-chain-after.rut)（待合并） | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
 | K069 | JSON/XML 等结构转换 | 部分支持 | JSON 读写与可配置边界已支持 | 缺 `P2`（响应体读写）+ XML（`P3`） | S2.3 |
 | K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
 | K071 | 自定义网关错误、维护页、固定响应 | 部分支持 | `response(status, body:)` 与严格本地响应策略 | 缺拦截上游 4xx/5xx 并替换为自定义体（`P2`） | S2.3 |
 | K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | H1 cleartext `return redirect({...})` serialization 支持 `authority: .requestHost`、`port: .actualListener`、`query: .preserveRaw`，并有 inline/forward sibling 覆盖 | 缺任意表达式目标、HTTPS upgrade policy 与 H2 redirect coverage（`P2`） | S2.3 |
 | K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
-| K074 | 批量 HTTP 请求及响应汇总 | 缺失 | 当前仅有固定端点、顺序 `httpCall`；parallel fanout/handles 未实现 | `P1`（`submit`/`wait` 扇出）+ `.rut` 模块 | S2.1 |
-| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall` 与 S2.1a 有界循环组合（[#1395](https://github.com/hurricane1026/Rut/pull/1395)）、S2.1b 两臂 `wait any` HTTP callout 竞态（[#1396](https://github.com/hurricane1026/Rut/pull/1396)）已合并。S2.1c 增加跨竞态保留请求 ID、摘要与 HMAC 的能力（待合并） | 缺通用多句柄 `submit`/并行 fanout、取消与独立配额 `fire` 组合 | S2.1 |
+| K074 | 批量 HTTP 请求及响应汇总 | 部分支持 | 有界多句柄 `submit httpCall(...)` + `wait(h1, ...)` 并行 fanout（1–4 句柄，共享 16 次预算、独立超时与取消回收）已接入 | 缺 Batch/Workflow 模块与更广泛编排 | S2.1 |
+| K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall`、S2.1a 有界循环组合（[#1395](https://github.com/hurricane1026/Rut/pull/1395)）、S2.1b 两臂 `wait any` 竞态（[#1396](https://github.com/hurricane1026/Rut/pull/1396)）及有界 fanout 已合并。S2.1c 保留请求 ID、摘要与 HMAC，S2.1f 和 S2.1g 在竞态或循环选中响应路径后执行一次响应头操作（待合并） | 缺独立配额 `fire` 组合与更广泛 response 编排 | S2.1 |
 | K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`、局部 `var`/有界范围循环及已合并顺序 callout 组合 | 并行/回调工作流、通用 handles 与更广泛 response 编排不支持 | S2.1 / S2.3 |
 | K077 | API Mock | 部分支持 | 可直接 `return response(200, body: ...)` | 结合 `P3`/`P4`（动态 JSON 生成） | S1.2 |
 | K078 | 故障、延迟注入 | 部分支持 | 已有 `wait(ms)` 与 `return status` | 解除 `wait` 路由限制（`P1`）+ 百分比随机（`P3`） | S1.2 / S2.1 |
@@ -149,7 +149,7 @@
 |---|---|---|---|---|---|
 | K086 | 请求量、延迟、错误率（Prometheus/Datadog/StatsD） | 部分支持 | 内置 `/metrics`（固定基数指标） | 缺预声明自定义 `metric.*`（`P5`）与 Datadog/StatsD 导出（`.rut`） | S3.3 |
 | K087 | 分布式追踪（OTLP/Zipkin/SkyWalking） | 缺失 | 无 | W3C/B3 上下文读写 + 批量异步导出（`P1`/`P5`） | S3.3 |
-| K088 | 请求 ID 与上下游日志关联 | 部分支持 | `uuid()` + `req.set`/`req.add` 已可用。S2.1c 允许[两臂 HTTP 竞态](../examples/http-race-id.rut)复用同一请求 ID（待合并） | 缺结构化日志关联（`P5`） | S3.3 |
+| K088 | 请求 ID 与上下游日志关联 | 部分支持 | `uuid()` + `req.set`/`req.add` 已可用。S2.1c/d 允许[两臂 HTTP 竞态](../examples/http-race-id.rut)与[普通事件等待](../examples/wait-request-id.rut)复用同一请求 ID（待合并） | 缺结构化日志关联（`P5`） | S3.3 |
 | K089 | 文件、HTTP、TCP、UDP、Syslog 日志 | 部分支持 | 固定格式文件 `accessLog`；固定端点 [net-clients.md](net-clients.md) | `P5`（`log.emit`）+ `P1`（`fire`）+ `.rut` 格式化 | S2.2 / S3.3 |
 | K090 | Kafka 日志 | 缺失 | 无 | 依赖 K099 Kafka `.rut` 协议模块 | S4.2 |
 | K091 | RocketMQ/ClickHouse/ES/Loki/Splunk/Loggly 等 | 缺失 | 无 | HTTP 类依赖 `P1` `fire`（S3.3）；TCP 协议类依赖 S4.2 | S3.3 / S4.2 |

@@ -1,0 +1,10 @@
+// Best-effort per-shard observation. Eviction can make a repeat look new.
+let observed = Cache<IP, i64>(capacity: 1024)
+
+route POST "/wait-cache" {
+    let previous = observed.get(req.remoteAddr).or(0)
+    observed.set(req.remoteAddr, 1)
+    wait(1ms)
+    // Use the snapshot to distinguish a first observation from a repeat.
+    if previous == 0 { return 200 } else { return 204 }
+}

@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 
+from auth_h2_fixture import request as h2_request
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -86,8 +88,29 @@ def main():
     bad_policy = dict(policy0, port=refused_port, path='/arm0')
 
     source = '''
+let marks = Cache<IP, i64>(capacity: 64)
 route GET "/ready" { return 204 }
-route POST "/race-two" {
+route POST "/mark" {
+    let previous = marks.get(req.remoteAddr).or(0)
+    marks.set(req.remoteAddr, 22)
+    if previous == 11 { return 204 } else { return 409 }
+}
+route POST "/race-cache" {
+    let previous = marks.get(req.remoteAddr).or(0)
+    marks.set(req.remoteAddr, 11)
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        a = httpCall(env("RACE_ARM0"), request, 2000) => {
+            guard let reply = a else { return 502 }
+            guard let status = json.get(reply, "/status") else { return 502 }
+            guard json.int(status).or(0) == 200 else { return 502 }
+            guard previous == 0 else { return 409 }
+            if marks.get(req.remoteAddr).or(0) == 22 { return 204 } else { return 412 }
+        }
+        timer(2000) => { return 504 }
+    }
+}
+route POST "/race-two" use chain trace {
     let tag = req.header("X-Tag").or("none")
     guard let request = json.parse(req.body) else { return 400 }
     wait any {
@@ -157,7 +180,7 @@ route POST "/race-transport" {
         }
     }
 }
-route POST "/race-http-timer" {
+route POST "/race-http-timer" use chain trace {
     let tag = req.header("X-Tag").or("none")
     let pending = uuid()
     guard let id = pending else { return 503 }
@@ -212,12 +235,26 @@ route POST "/race-timer-http" {
         }
     }
 }
+
+func waitDigest(_ data: str) => sha256(data)
+route GET "/wait-any-id" use chain trace {
+    let signature = waitDigest(req.header("X-Tag").or(""))
+    wait any {
+        downstream.recv() => { return 408 }
+        timer(5) => {
+            if signature.or("") == sha256("fixture").or("") { return 204 } else { return 403 }
+        }
+    }
+}
 '''
 
     with tempfile.TemporaryDirectory(prefix='rut_http_race_') as tmp:
         script = Path(tmp) / 'race.rut'
-        example = Path(__file__).resolve().parents[1] / 'examples/http-race-id.rut'
-        script.write_text(source + example.read_text(encoding='utf-8'), encoding='utf-8')
+        examples = Path(__file__).resolve().parents[1] / 'examples'
+        for name in ('http-race-id.rut', 'wait-request-id.rut', 'wait-cache.rut',
+                     'wait-chain-after.rut'):
+            source += (examples / name).read_text(encoding='utf-8')
+        script.write_text(source, encoding='utf-8')
         log = Path(tmp) / 'rut.log'
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         probe.bind(('127.0.0.1', 0))
@@ -254,6 +291,11 @@ route POST "/race-timer-http" {
                         time.sleep(0.05)
                 assert ready, log.read_text(errors='replace')
 
+                def check_trace(response, tag):
+                    assert response.getheader('X-Trace') == tag, response.getheaders()
+                    assert response.headers.get_all('X-Stage') == ['after'], response.getheaders()
+                    assert response.getheader('Server') is None, response.getheaders()
+
                 def req(path, mode='', body='hello', tag='t1'):
                     payload = json.dumps({
                         'method': 'POST',
@@ -264,8 +306,53 @@ route POST "/race-timer-http" {
                     conn.request('POST', path, body=payload, headers={'X-Tag': tag})
                     resp = conn.getresponse()
                     data = resp.read()
+                    if path in ('/race-two', '/race-http-timer'):
+                        check_trace(resp, tag)
                     conn.close()
                     return resp.status, data
+
+                # The connection is reused, but each request has its own event frame.
+                client = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                try:
+                    for path, tag, expected in [('/wait-trace', 'one', 204),
+                                                ('/wait-trace', None, 400),
+                                                ('/wait-trace', 'deny', 403),
+                                                ('/wait-trace', 'two', 204),
+                                                ('/wait-id', '', 204),
+                                                ('/wait-any-id', 'other', 403),
+                                                ('/wait-any-id', 'fixture', 204),
+                                                ('/wait-id', '', 204)]:
+                        client.request('GET', path, headers={'X-Tag': tag} if tag else {})
+                        response = client.getresponse()
+                        response.read()
+                        assert response.status == expected, (path, response.status)
+                        if path == '/wait-id':
+                            assert response.getheader('X-Stage') is None
+                            assert response.getheader('X-Trace') is None
+                        else:
+                            check_trace(response, tag)
+                        assert not response.will_close
+                finally:
+                    client.close()
+                assert h2_request(port, '/wait-id', [])[0] == 204
+
+                # A pre-wait miss survives the write. A second request sees the hit.
+                assert req('/wait-cache')[0] == 200
+                assert req('/wait-cache')[0] == 204
+                assert h2_request(port, '/wait-cache', [], method='POST')[0] == 204
+
+                # Hold the HTTPS origin until a second request has observed and
+                # updated the same key on this shard. Resume must not replay the set.
+                entered_a.clear()
+                release_a.clear()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(req, '/race-cache', mode='slow0')
+                    try:
+                        assert entered_a.wait(2)
+                        assert req('/mark')[0] == 204
+                    finally:
+                        release_a.set()
+                    assert pending.result(timeout=4)[0] == 204
 
                 # The example sends identical bytes to both replicas and checks
                 # the original values after resuming. Verify each request independently.
@@ -404,8 +491,10 @@ route POST "/race-timer-http" {
 
                 with h2_open() as h2s:
                     entered_b.clear(); release_b.clear()
-                    h2_send(h2s, 1, '/race-two', mode='slow1', body='h2a', tag='h2a')
+                    h2_send(h2s, 1, '/race-two', mode='slow1', body='ZZZZZZ', tag='ZZZZZZ')
                     hdr = h2_wait_end(h2s, 1)
+                    # These uppercase tags are shorter as raw HPACK strings.
+                    assert hdr.count(b'ZZZZZZ') == 1, hdr
                     assert b'\x88' in hdr or b'200' in hdr, hdr
                     release_b.set()
 
@@ -418,8 +507,9 @@ route POST "/race-timer-http" {
                     release_a.set(); release_b.set()
 
                     entered_a.clear(); release_a.clear()
-                    h2_send(h2s, 5, '/race-two', mode='slow0', body='h2b', tag='h2b')
+                    h2_send(h2s, 5, '/race-two', mode='slow0', body='YYYYYY', tag='YYYYYY')
                     hdr5 = h2_wait_end(h2s, 5)
+                    assert hdr5.count(b'YYYYYY') == 1 and b'ZZZZZZ' not in hdr5, hdr5
                     # HPACK :status 201 (indexed name 8 + Huffman "201" = 0x48 0x82 0x10 0x03)
                     assert b'201' in hdr5 or hdr5.startswith(b'\x48\x82\x10\x03'), hdr5
                     release_a.set()

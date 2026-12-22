@@ -251,7 +251,7 @@ exceptions, no try/catch. `!` is logical not only.
   `respond resp`.
   A helper-local Response may carry ordered literal `set`/`add`/`remove`
   mutations. A `chain after` helper may receive the runtime `Response` and add
-  ordered header effects to a successful handler response.
+  ordered header effects to the selected response, including an explicit guard rejection.
 
 ```swift
 struct Claims { sub: str role: str }
@@ -686,11 +686,26 @@ Dynamic handler-local Response mutations require a direct route with no guards,
 decorators, `wait`, or `for`, exactly one builder, and that builder must be
 returned directly. A `chain after` helper must have exactly one `Response`
 parameter and may use `set`/`add`/`remove` with literal names and runtime string
-values (`set` also accepts an optional string, with nil meaning removal); its effects apply to successful direct and forwarded responses on routes
-without `wait` or `for`. Pending mutations are published only by the selected
-success terminator, so guard and pre-middleware short circuits cannot inherit
-them. Reading or changing a buffered response body/status remains ⏳ and needs a
-resumable, stream-owned runtime Response object.
+values. For `set`, an optional string with value nil removes the header.
+The selected direct response, forward or explicit guard status return commits
+the mutations. A guard that forwards or redirects does not commit them.
+
+[wait-chain-after.rut](../examples/wait-chain-after.rut) shows a chain with
+two waits and early returns. Ordinary event waits and terminal two-arm HTTP
+races evaluate the chain's header values once on the selected response path.
+A suspended or cancelled request has no pending chain headers.
+
+[loop-chain-after.rut](../examples/loop-chain-after.rut) applies the same
+rule to `for`. Static array loops and bounded range loops run the chain once
+when the route returns or forwards. This includes an explicit guard status
+inside a loop and the response after a loop with zero iterations. A `break`,
+`continue` or suspended `httpCall` does not run the chain.
+
+On wait and loop routes, use literals or request reads such as `req.path` and
+`req.header("X-Tag")`. Header values that require ordered evaluation (including
+string concatenation) or another suspension remain unsupported. Redirects,
+clean-prefix rewrites and explicit forward request/response policies keep
+their existing restrictions. Buffered response body/status access remains ⏳.
 
 After existing strict inventory and pre-route fail-closed fences, HTTP/1
 request admission rejects unsupported or ambiguous `Transfer-Encoding` and
@@ -2352,9 +2367,11 @@ let buckets = Cache<IP, i64>(capacity: 100000)   // top-level; per-shard lossy s
 
 route GET "/api" {
     let prev = buckets.get(req.remoteAddr).or(0) // i64? — a MISS IS NORMAL
-    buckets.set(req.remoteAddr, prev + 1)        // bare set: before guards/for;
-                                                 // ALL cache ops reject wait routes
-    if prev + 1 > 100 { return 429 } else { return 200 }
+    let next = prev + 1
+    if next.overflow { return 429 } else {
+        buckets.set(req.remoteAddr, next.value)
+        if next.value > 100 { return 429 } else { return 200 }
+    }
 }
 ```
 
@@ -2363,12 +2380,16 @@ route GET "/api" {
 - Entries may be evicted by colliding writes at any occupancy: never store
   anything whose absence gives a wrong answer. Capacity = slot count (rounded
   up to a power of two); provision ~2× your expected key count.
-- A leading state write runs at handler entry and must precede guards/for. A
-  write inside a selected `if`/`match` branch runs only on that branch, after
-  its local prelude guards and before its terminator. Routes containing
-  `wait`/`wait any` reject every cache op, including ops textually before the
-  wait; branch writes in static-for routes remain unsupported. Per-shard state:
-  effective limits ≈ limit × shard count.
+- A leading `set` must precede guards, waits and loops. Branch writes in
+  `if`/`match` run only on the selected branch after its guards. They require
+  a route without explicit waits or static loops. Each shard has its own state.
+- [wait-cache.rut](../examples/wait-cache.rut) reads and marks an IP before
+  suspending. A leading write runs once and is visible to other requests
+  during suspension. Cancellation does not roll it back. A bound read keeps
+  the original value or miss. A new `get` after resumption reads the current
+  shard table, including any intervening writes, eviction or registry reload.
+  This applies to ordinary event waits and two-arm HTTP races. Writes after
+  suspension and cross-shard `notify` in wait routes remain unsupported.
 - Synchronous WebSocket callbacks share this Cache API, including pure read
   predicates accepting `IP`. Counter values have type `i64`. Bare writes execute at their reached source
   position, after successful guards and only on selected branches. Cache remains
@@ -2419,7 +2440,7 @@ route GET "/id" {
 
 Linux makes one nonblocking `getrandom` call; macOS uses `getentropy`. Failures, including short reads, return nil without fallback or retry. Each call is fresh; reusing a bound local preserves its value. Results use the existing request-owned JSON arena and share its 256 KiB used-byte budget (40 bytes per UUID after alignment). Views remain valid until request retirement/reset, and HTTP/2 local responses copy their body into stream-owned storage before that reset.
 
-The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. A route with a single terminal two-arm HTTP `wait any` may generate an ID before the race and reuse it in either arm. Other explicit waits still exclude UUID calls. Timers and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
+The call must directly initialize a top-level route `let`, as above. Calls in `guard let`/`if let` expressions, inside helpers, and nested in larger expressions are rejected until single evaluation of fresh values is supported there. ID values already generated may be passed to ordinary helpers or forwarded using `req.set` or `req.add` after unwrapping. No arguments or implicit pipe stage are accepted. User functions/bindings named `uuid` shadow it. Generate the ID before the first wait. It keeps its value across up to four ordinary event waits or a terminal two-arm HTTP race. Dynamic timer handles use a separate scalar-only wait profile. Timer callbacks and randomness inside `chain after` header effects are unsupported. Random UUIDs do not promise absolute uniqueness or ordered IDs. `randomBytes(n)` is implemented separately with its own bounded byte-string contract.
 
 ## Math library (implemented)
 
@@ -2548,6 +2569,22 @@ struct User {
     role: str
 }
 ```
+
+## Request values across event waits
+
+[wait-request-id.rut](../examples/wait-request-id.rut) generates an ID and
+computes its SHA-256 digest before two timer waits. A route can also retain
+these values across I/O waits and `wait any` on downstream receive versus a
+timer. The initializers run once when reached. Optional results keep their
+original success or failure. Bind a new UUID only before the first wait.
+
+Routes combining ordinary event waits with UUID, digest, HMAC or Cache
+operations store live values and an immutable request snapshot in the shared 256 KiB
+request arena. The frame and snapshot are each limited to 8192 bytes.
+Insufficient frame or snapshot storage returns 503 before the first wait.
+Routes without these operations keep their existing storage rules.
+The four-wait limit, dynamic timer handle restrictions and prohibition on
+dynamic response bodies across waits still apply.
 
 ## Builtin test workload responses
 
@@ -3191,9 +3228,9 @@ independent. No new dependency or language keyword is added.
 
 Calls may appear in ordinary request helpers, nested expressions after optional
 unwrapping, and route local bindings. User functions/bindings shadow builtin
-names. A terminal two-arm HTTP `wait any` preserves digest and HMAC results
-across suspension. Hashing in `const`, timer callbacks and routes with other
-explicit waits fails at compilation. SHA-3, SHA-512/224, SHA-512/256 and arbitrary digest
+names. Ordinary event waits and a terminal two-arm HTTP `wait any` preserve
+precomputed digest and HMAC results across suspension. Hashing in `const`
+and timer callbacks fails at compilation. SHA-3, SHA-512/224, SHA-512/256 and arbitrary digest
 selection are not part of this implemented set. MD5/SHA-1 remain compatibility
 algorithms; authentication modules select their permitted algorithms explicitly.
 See [hashing.rut](../examples/hashing.rut).
@@ -4169,8 +4206,9 @@ route POST "/race" {
 - **Race admission limits:** `wait any` with `httpCall` requires exactly 2 arms,
   no `where` arm guards, literal `httpCall` timeouts and `timer(ms)` literals in
   `1..60000` ms (no timer binding), optional `name = httpCall(...)` binding
-  (optional `Json`), and one race at route tail with no preceding/nested sequential calls, loops, other waits, cache ops, or
-  specialized password/forward-auth prefix, outside helpers and timer/WebSocket
+  (optional `Json`), and one race at route tail with no preceding/nested
+  sequential calls, loops, other waits, cache writes in arms or specialized
+  password/forward-auth prefix, outside helpers and timer/WebSocket
   callbacks. Each arm body admits bounded `let`, `guard`, `if`, `if let`, and
   nested `match` (decision depth <= 4, <= 16 leaf arms per subtree, <= 8 route
   decisions) ending in terminal `return`, `forward`, or `redirect`. Dynamic

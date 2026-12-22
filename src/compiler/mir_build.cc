@@ -2264,6 +2264,23 @@ struct BlockPlan {
                 return frontend_error(FrontendError::TooManyItems, fn.span);
         }
 
+        using ResponseEffects = checked_index_range<HirTerminator::kMaxHeaders>;
+        ResponseEffects response_effects;
+        if (!ResponseEffects::try_make(source_route.response_commit_effects.len, &response_effects))
+            return frontend_error(FrontendError::TooManyItems, source_route.span);
+        for (const auto slot : response_effects) {
+            const i64 index = source_route.response_commit_effects[slot.index()];
+            if (index < 0 || index >= range_int{source_route.exprs.len}.value())
+                return frontend_error(FrontendError::UnsupportedSyntax, source_route.span);
+            const auto& source = source_route.exprs[index];
+            auto effect = mir_value(source, module, &fn);
+            if (!effect) return core::make_unexpected(effect.error());
+            if (!fn.values.push(effect.value()))
+                return frontend_error(FrontendError::OutOfMemory, source.span);
+            if (!fn.response_commit_effects.push(fn.values.last_index()))
+                return frontend_error(FrontendError::TooManyItems, source.span);
+        }
+
         auto set_term_from_hir = [&](MirTerminator* out,
                                      const HirTerminator& term,
                                      const ForLoopCtx* ctx = nullptr) {
@@ -2976,6 +2993,11 @@ struct BlockPlan {
                             failure.label = fail_label();
                             failure.term.kind = MirTerminatorKind::ReturnStatus;
                             failure.term.span = local.span;
+                            // This explicit guard return has no HIR terminator.
+                            // Apply the route's deferred chain just as for a
+                            // guard written directly in the loop body.
+                            failure.term.commit_response_mutations =
+                                !fn.response_commit_effects.empty();
                             if (!status.try_to_signed(&failure.term.status_code))
                                 return frontend_error(FrontendError::UnsupportedSyntax, local.span);
                             if (!fn.blocks.push(failure))

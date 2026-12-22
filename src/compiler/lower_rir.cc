@@ -4873,6 +4873,37 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                                       rir::ValueId* race_aggregate_out) {
     if (local_count < 0 || local_count > range_constant<MirFunction::kMaxLocals>().value())
         return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+    if (term.commit_response_mutations) {
+        using Effects = checked_index_range<MirTerminator::kMaxHeaders>;
+        Effects effects;
+        if (!Effects::try_make(function.response_commit_effects.len, &effects))
+            return frontend_error(FrontendError::TooManyItems, term.span);
+        for (const auto slot : effects) {
+            const i64 index = function.response_commit_effects[slot.index()];
+            if (index < 0 || index >= range_int{function.values.len}.value())
+                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+            const auto& effect = function.values[index];
+            if (effect.kind != MirValueKind::RespSetHeader &&
+                effect.kind != MirValueKind::RespAddHeader &&
+                effect.kind != MirValueKind::RespRemoveHeader)
+                return frontend_error(FrontendError::UnsupportedSyntax, term.span);
+            auto emitted = materialize_value(effect,
+                                             mir,
+                                             variant_infos,
+                                             tuple_infos,
+                                             tuple_info_count,
+                                             error_scalar_infos,
+                                             error_variant_infos,
+                                             error_struct_infos,
+                                             user_struct_defs,
+                                             b,
+                                             locals,
+                                             local_count,
+                                             term.span,
+                                             race_ctx);
+            if (!emitted) return core::make_unexpected(emitted.error());
+        }
+    }
     if (term.kind == MirTerminatorKind::Jump) {
         if (term.then_block >= fn->block_count)
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
@@ -7375,11 +7406,41 @@ template <typename Predicate>
             }
         }
         bool checked_locals = false;
-        for (i64 j = 0; j < range_int{mir.functions[i].locals.len}.value(); ++j)
-            checked_locals |= mir_has_checked_arithmetic(mir.functions[i].locals[j].init);
+        const bool kEventWait =
+            mir.functions[i].waits.len != 0 && mir.functions[i].waits[0].kind == WaitKind::Event;
+        // A cache read captures the value at its source position. Preserve
+        // it across suspension, and never replay a leading write. HTTP races
+        // have their own frame but need the same lexical ordering for cache ops.
+        const auto needs_frame = [kEventWait](const MirValue& node) {
+            return node.kind == MirValueKind::CacheGet || node.kind == MirValueKind::CacheSet ||
+                   (kEventWait &&
+                    (node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest));
+        };
+        bool needs_wait_frame = false;
+        for (const auto kSlot : error_local_slots) {
+            const auto& init = mir.functions[i].locals.data[kSlot.index()].init;
+            checked_locals |= mir_has_checked_arithmetic(init);
+            if (wait_slots.size() != 0 && !needs_wait_frame)
+                needs_wait_frame = mir_has_operation(init, needs_frame);
+        }
+        // A guard or terminal expression can perform the first lookup after
+        // a wait and still depend on a key computed before the wait.
+        if (wait_slots.size() != 0 && !needs_wait_frame) {
+            using Values = checked_index_range<UINT32_MAX>;
+            Values values;
+            if (!Values::try_make(mir.functions[i].values.len, &values))
+                return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
+            for (const auto kValue : values) {
+                if (needs_frame(mir.functions[i].values[kValue.index()])) {
+                    needs_wait_frame = true;
+                    break;
+                }
+            }
+        }
+        const bool kEventFrame = kEventWait && needs_wait_frame;
+        fn.value()->uses_event_frame = kEventFrame;
         const bool checked_wait_locals = checked_locals && mir.functions[i].waits.len != 0;
-        const bool lexical_checks =
-            checked_locals && (mir.functions[i].waits.len == 0 || checked_wait_locals);
+        const bool lexical_checks = checked_locals || needs_wait_frame;
         const bool has_error_prelude = error_local_count != 0 && !lexical_checks;
         bool has_action_managed_local = false;
         bool action_managed_local_ref[MirFunction::kMaxLocals]{};
@@ -7418,8 +7479,13 @@ template <typename Predicate>
                                   mir.functions[i].span,
                                   lit_str("timer operations require explicit error recovery "
                                           "outside WebSocket callbacks"));
-        const bool persistent_frame_locals =
-            (timer_locals || checked_wait_locals) && mir.functions[i].waits.len != 0;
+        if (kEventFrame && timer_locals)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  mir.functions[i].span,
+                                  lit_str("dynamic timer handles require scalar wait locals"));
+        const bool persistent_frame_locals = !kEventFrame &&
+                                             (timer_locals || checked_wait_locals) &&
+                                             mir.functions[i].waits.len != 0;
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
         i64 frame_slots[MirFunction::kMaxLocals]{};
         i64 frame_overflow_slots[MirFunction::kMaxLocals]{};

@@ -1,0 +1,16 @@
+// Apply the headers once, on the selected status or forwarded response.
+func traceResponse(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Trace", req.header("X-Tag"))
+    resp.add("X-Stage", "after")
+    resp.remove("Server")
+    0
+}
+chain trace { after traceResponse(req, resp) }
+
+route GET "/wait-trace" use chain trace {
+    guard req.header("X-Tag").or("") != "" else { return 400 }
+    wait(1ms)
+    guard req.header("X-Tag").or("") != "deny" else { return 403 }
+    wait(1ms)
+    return 204
+}

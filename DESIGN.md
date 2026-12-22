@@ -1954,9 +1954,16 @@ let buckets = Cache<IP, i64>(capacity: 100000)
 buckets.get(key)      // i64? — nil means "never seen OR evicted"; the two
                       // are indistinguishable by design — always handle it
                       // (blessed idiom: .or(0))
-buckets.set(key, v)   // bare statement, before any guard/for; a colliding set
-                      // may evict a neighbor; wait routes reject all cache ops
+buckets.set(key, v)   // leading write before guards, waits and loops
+                      // a colliding set may evict a neighbor
 ```
+
+A route with explicit waits may read the cache before and after suspension.
+A saved optional result retains its value or miss. Each fresh lookup resolves
+the cache by declaration identity against the current shard registry. Leading
+writes run once before the first yield and remain visible on cancellation.
+Reject writes in resumed branches so a stale read cannot overwrite an
+intervening update. See [wait-cache.rut](examples/wait-cache.rut).
 
 Under fixed capacity there is no third option: when capacity or a collision
 budget is exceeded, either the write fails visibly or old data dies (eBPF's
@@ -5789,6 +5796,19 @@ Concrete boundary and C++ mutation tests bridge the contract to the runtime;
 see [scheduler verification](docs/user-code-formal-verification.md#runtime-continuation-scheduling)
 for bounds and the remaining implementation-refinement gap.
 
+For event waits with UUID, digest, HMAC or Cache operations, lowering binds
+locals in source order. Liveness follows each yield to its explicit resume
+block. Generated code saves only values needed after suspension and retains
+an immutable request snapshot so views survive receive-buffer reuse. The
+frame and snapshot each have an 8192-byte limit within the shared 256 KiB
+request arena. The first eight handler slots still hold four event results.
+Slot 8 holds the frame pointer. Verification excludes scalar spills and
+event-result access to the private slot in this profile. The event loop
+continues to dispatch via `HandlerCtx::state`. Each yield records the next
+state in the frame, and a matching resume consumes it. Missing storage or a
+mismatched continuation returns 503. Plain waits and dynamic timer handles
+retain their existing storage model.
+
 For dynamic-length fan-out, use `for` + `submit`:
 ```swift
 for host in healthCheckHosts {
@@ -6247,9 +6267,9 @@ uuid()                        // implemented: str? — RFC 9562 UUID v4
 // The builtin must directly initialize a top-level route let. Bind that optional
 // local with guard let/if let before use; generation inside a guard-let/if-let
 // expression or helper is rejected to avoid re-materializing fresh values.
-// A top-level let before a terminal two-arm HTTP wait any retains the same
-// ID in either arm. Other explicit waits, timer callbacks and chain-after
-// random effects remain unsupported. A direct route can set or append an unwrapped ID
+// A top-level let before the first wait retains the ID through ordinary
+// event waits or either arm of a two-arm HTTP race. Timer callbacks and
+// chain-after random effects remain unsupported. A direct route can send the ID
 // to an upstream request header.
 
 // --- Encoding / Decoding ---
@@ -6643,7 +6663,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 
 | Feature | Current Boundary / Remaining Gap |
 |---|---|
-| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body and streaming response compression is implemented (`#1467`); generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, request/response decompression, and `chain after` on `wait`/`for` routes remain pending (`S2.1`–`S2.3`) |
+| Buffered response / body rewrite | Existing `httpCall` binds status/headers/body and streaming response compression is implemented (`#1467`); generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, and request/response decompression remain pending (`S2.3`) |
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
@@ -11532,9 +11552,9 @@ helper copies each output into the request arena with a shared 256 KiB budget,
 so multiple results stay independent. Missing storage or exceeding limits
 returns nil rather than exposing stack or thread-local views.
 
-HTTP races preserve request-owned hashes across suspension. Hashing in
-constants, ordinary event waits and timer callbacks remains unsupported,
-as do additional SHA families. Existing SHA-256 HMAC verification and JWT identity
+Event waits and HTTP races preserve request-owned hashes across suspension.
+Hashing in constants and timer callbacks remains unsupported, as do
+additional SHA families. Existing SHA-256 HMAC verification and JWT identity
 policies do not acquire an algorithm downgrade fallback when weak compatibility
 digests are made available as general-purpose functions.
 
@@ -11774,6 +11794,26 @@ failures still do not commit them. The policy-free legacy upstream-connect 502
 may serialize already-committed mutations without changing mutation commit state.
 `add` still requires a non-optional string. This general primitive lets the CORS module omit
 credentials/preflight/exposure headers without adding conditional effect syntax.
+
+On routes with explicit event waits, a two-arm HTTP race or a `for` loop,
+HIR and MIR store up to 16 ordered chain-after header effects by expression
+index. Keeping these indices separate from route locals preserves the
+bindings of race arms and loop iterations.
+Lowering emits the effects at each marked response terminator, including
+nested decision leaves and explicit guard status returns. Only the selected
+path evaluates the request-derived values. A yield leaves no pending header
+mutations or borrowed header pointers in the continuation. Cancellation before
+that terminator discards the request without running the effects.
+Expressions that require ordered evaluation or another suspension remain
+unsupported. See [wait-chain-after.rut](examples/wait-chain-after.rut).
+
+For static array and bounded range loops, only a response exit runs the
+chain. An early return or forward inside a nested loop selects that exit.
+An explicit status rejection inside a timer branch also commits the headers,
+even when MIR constructs the guard failure block directly. A back edge,
+`break`, `continue` or suspended `httpCall` leaves the header log untouched.
+If the loop finishes normally or has no iterations, the later route exit
+runs the chain once. See [loop-chain-after.rut](examples/loop-chain-after.rut).
 
 An HTTP route with guards may mutate a local Response's headers dynamically
 in the final mutation sequence immediately before returning the builder.
@@ -12514,7 +12554,8 @@ guards, forbids bindings on `timer` arms, requires HTTP `timeoutMs` in `1..60000
 exposes an optional-Json binding on HTTP arms, caps arm decision trees at
 depth 4 / 16 leaf arms per subtree / 8 route decisions ending in terminal
 `return`/`forward`/`redirect`, and excludes `wait`/loop/sequential-callout,
-cache/time/req-mutation-wait, helper, callback, and specialized auth prefixes.
+time sampling, request mutation, helper, callback, and specialized auth
+prefixes. Cache reads and leading writes follow §3.3.6.
 
 Each request has at most 16 semantic dynamic HTTP invocations: sequential calls
 and HTTP/`timer` races require 1 remaining invocation, two-HTTP `wait any` races

@@ -706,6 +706,10 @@ struct HirExpr {
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
          value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
         return true;
+    // Cache reads observe mutable per-shard state.  They must be evaluated at
+    // their source position rather than duplicated when a tuple/record local
+    // is substituted after a wait.
+    if (value.kind == HirExprKind::CacheGet) return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
@@ -1605,13 +1609,11 @@ struct HirRoute {
     // concrete attached route. NOT the same as a concrete route whose path
     // happens to be empty (PR #164 round 7).
     bool is_helper_scratch = false;
-    // Analysis-only flags (never serialized). cache_ops_blocked: the route
-    // body contains a wait, so CacheGet/CacheSet are rejected (locals
-    // re-materialize on resume — the op would run after the wait).
+    // Set by the route pre-scan, including waits after the current expression.
+    bool has_explicit_wait = false;
     // cache_set_stmt_ok: one-shot permission set by a supported bare-statement
     // path and consumed by the cache.set receiver. A set remains illegal in
     // value position, where eager lowering could run it on non-taken paths.
-    bool cache_ops_blocked = false;
     bool cache_set_stmt_ok = false;
     const AstExpr* timer_operation_expr = nullptr;
     bool timer_in_static_loop = false;
@@ -1619,10 +1621,6 @@ struct HirRoute {
     // One-shot permission for a bare `req.set(...)` statement. Like Cache.set,
     // request mutation cannot escape into an eager/lazy value expression.
     bool req_header_mutation_stmt_ok = false;
-    // Analysis-only (never serialized): the route body contains a wait, so
-    // time.nowMicros() is rejected — locals re-materialize on resume, and a
-    // pre-wait timestamp binding would sample after the wait.
-    bool time_ops_blocked = false;
     // UUID generation is only supported in a direct route-let initializer.
     // A raw guard-let expression is currently materialized twice.
     bool uuid_init_ok = false;
@@ -1698,6 +1696,9 @@ struct HirRoute {
     FixedVec<HirForLoop, kMaxForLoops> for_loops;
     static constexpr i64 kMaxTerminalDecisions = 8;
     NodePool<HirTerminalDecision, 1> terminal_decisions;
+    // Wait and loop routes keep header expressions separate from locals.
+    // Scoped bindings already own their references when chains are applied.
+    FixedVec<i64, HirTerminator::kMaxHeaders> response_commit_effects;
     HirControl control{};
     bool allow_respond_effects = false;
     u32 error_variant_index = 0xffffffffu;
@@ -1750,6 +1751,7 @@ struct HirRoute {
           waits(other.waits),
           for_loops(other.for_loops),
           terminal_decisions(other.terminal_decisions),
+          response_commit_effects(other.response_commit_effects),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1787,6 +1789,7 @@ struct HirRoute {
         waits = other.waits;
         for_loops = other.for_loops;
         terminal_decisions = other.terminal_decisions;
+        response_commit_effects = other.response_commit_effects;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;
@@ -1824,6 +1827,7 @@ struct HirRoute {
           waits(other.waits),
           for_loops(other.for_loops),
           terminal_decisions(other.terminal_decisions),
+          response_commit_effects(other.response_commit_effects),
           control(other.control),
           allow_respond_effects(other.allow_respond_effects),
           error_variant_index(other.error_variant_index),
@@ -1861,6 +1865,7 @@ struct HirRoute {
         waits = other.waits;
         for_loops = other.for_loops;
         terminal_decisions = other.terminal_decisions;
+        response_commit_effects = other.response_commit_effects;
         control = other.control;
         allow_respond_effects = other.allow_respond_effects;
         error_variant_index = other.error_variant_index;

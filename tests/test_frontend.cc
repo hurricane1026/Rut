@@ -4827,86 +4827,115 @@ TEST(frontend, cache_set_is_statement_only_no_expression_escape) {
     REQUIRE_FALSE(hir.has_value());
 }
 
-TEST(frontend, cache_ops_rejected_in_wait_routes) {
-    // Wait routes re-materialize locals on resume — a pre-wait get would
-    // read post-wait state, and a pre-wait bare set would write after the
-    // wait. Both rejected while the route contains any wait.
-    const char* get_before_wait =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { let p = b.get(req.remoteAddr).or(0) wait(1000) "
-        "if p > 0 { return 200 } else { return 204 } }\n";
-    auto lexed = lex(lit(get_before_wait));
-    REQUIRE(lexed);
-    auto ast = parse_file_heap(lexed.value());
+TEST(frontend, cache_wait_supports_snapshot_reads_and_leading_writes) {
+    const auto source = R"rut(
+let b = Cache<IP, i64>(capacity: 64)
+func peek(_ k: IP) => b.get(k).or(0)
+route GET "/get" {
+    let p = b.get(req.remoteAddr).or(0)
+    wait(1ms)
+    if p > 0 { return 200 } else { return 204 }
+}
+route GET "/set" {
+    b.set(req.remoteAddr, 1)
+    wait(1ms)
+    return 200
+}
+route GET "/helper" {
+    let p = peek(req.remoteAddr)
+    wait any {
+        downstream.recv() => { if p > 0 { return 200 } else { return 204 } }
+        timer(1000) => { return 408 }
+    }
+}
+route GET "/arm" {
+    wait(1ms)
+    match req.http11 {
+        true => {
+            let p = peek(req.remoteAddr)
+            if p > 0 { return 200 } else { return 204 }
+        }
+        _ => return 404
+    }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len.value() != 0);
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 
-    const char* branch_set_after_wait =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { wait(1000) if req.http11 { b.set(req.remoteAddr, 1) return "
-        "200 } else { return 505 } }\n";
-    lexed = lex(lit(branch_set_after_wait));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
+TEST(frontend, cache_get_in_tuple_is_snapshotted_before_wait) {
+    const auto source = R"rut(
+let b = Cache<IP, i64>(capacity: 64)
+route GET "/tuple" {
+    let saved = (b.get(req.remoteAddr).or(0), true)
+    wait(1ms)
+    if saved.0 > 0 { return 200 } else { return 204 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
     REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len.value() != 0);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
 
-    const char* set_before_wait =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { b.set(req.remoteAddr, 1) wait(1000) return 200 }\n";
-    lexed = lex(lit(set_before_wait));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
+    auto& fn = mir->functions[0];
+    MirLocal* saved = nullptr;
+    for (auto& local : fn.locals) {
+        if (local.name.eq(lit("saved"))) saved = &local;
+    }
+    REQUIRE(saved != nullptr);
+    REQUIRE_EQ(saved->init.kind, MirValueKind::Tuple);
+    REQUIRE_EQ(saved->init.args.len, 2u);
+    REQUIRE_EQ(saved->init.args[0]->kind, MirValueKind::Or);
+    REQUIRE(saved->init.args[0]->lhs != nullptr);
+    CHECK_EQ(saved->init.args[0]->lhs->kind, MirValueKind::CacheGet);
 
-    // A helper body is analyzed against a scratch route (flag off) and
-    // inlined as an already-built CacheGet tree — the post-analysis scan
-    // must still reject it in a wait route.
-    const char* via_helper =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "func peek(_ k: IP) => b.get(k).or(0)\n"
-        "route GET \"/x\" { let p = peek(req.remoteAddr) wait(1000) "
-        "if p > 0 { return 200 } else { return 204 } }\n";
-    lexed = lex(lit(via_helper));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
 
-    // wait any populates route.waits like a plain wait — also rejected.
-    const char* wait_any =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "route GET \"/x\" { let p = b.get(req.remoteAddr).or(0) "
-        "wait any { timer(1000) => { return 200 } } }\n";
-    lexed = lex(lit(wait_any));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-
-    // Match-arm block lets are stored in route.locals, so the same scan must
-    // catch helper-inlined cache reads there too.
-    const char* arm_helper =
-        "let b = Cache<IP, i64>(capacity: 64)\n"
-        "func peek(_ k: IP) => b.get(k).or(0)\n"
-        "route GET \"/x\" { wait(1000) match req.http11 { true => { let p = "
-        "peek(req.remoteAddr) if p > 0 { return 200 } else { return 204 } } "
-        "_ => return 404 } }\n";
-    lexed = lex(lit(arm_helper));
-    REQUIRE(lexed);
-    ast = parse_file_heap(lexed.value());
-    REQUIRE(ast);
-    hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.len.value() != 0);
+TEST(frontend, cache_wait_rejects_writes_after_suspension) {
+    const char* invalid[] = {
+        R"rut(let b = Cache<IP, i64>(capacity: 64)
+        route GET "/x" { wait(1ms) b.set(req.remoteAddr, 1) return 200 })rut",
+        R"rut(let b = Cache<IP, i64>(capacity: 64)
+        route GET "/x" {
+            let p = b.get(req.remoteAddr).or(0)
+            wait(1ms)
+            if req.http11 { b.set(req.remoteAddr, p) return 200 } else { return 505 }
+        })rut",
+        R"rut(let b = Cache<IP, i64>(capacity: 64)
+        route GET "/x" {
+            wait any {
+                downstream.recv() => { b.set(req.remoteAddr, 1) return 200 }
+                timer(1000) => { return 408 }
+            }
+        })rut",
+    };
+    for (const char* source : invalid) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir);
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+    }
 }
 
 TEST(frontend, cache_bare_set_rejected_on_pre_guarded_routes) {
@@ -15126,16 +15155,101 @@ route GET "/users" use chain access { return 200 }
     }
 }
 
-TEST(frontend, chain_after_rejects_wait_routes_until_effects_are_resumable) {
-    const char* src = R"rut(
-func mutate(_ resp: Response) -> i32 {
-    resp.set("X-Test", "yes")
+TEST(frontend, chain_after_wait_and_loop_reject_ordered_values_and_redirects) {
+    struct Case {
+        const char* source;
+        const char* detail;
+    };
+    const Case cases[] = {
+        {R"rut(
+func mutate(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Test", req.path + "!")
     0
 }
+chain access { after mutate(req, resp) }
+route GET "/users" use chain access {
+    for i in [1, 2] { let x = i }
+    return 200
+}
+)rut",
+         "chain after on wait or for routes requires header values without "
+         "ordered effects or suspension"},
+        {R"rut(
+func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
 chain access { after mutate(resp) }
 route GET "/users" use chain access {
-    wait(1)
+    for i in [1, 2] {
+        if i == 1 { continue } else {
+            return redirect({scheme: .http, authority: .requestHost, port: .actualListener,
+                path: .static, query: .preserveRaw, date: .current, connection: .close,
+                status: 301, reason: "Moved Permanently", server: "nginx/1.29.7",
+                content_type: "text/html", target_path: "/api/", body: b"OK"})
+        }
+    }
     return 200
+}
+)rut",
+         "redirect cannot be combined with response header mutations"},
+        {R"rut(
+func mutate(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Test", req.path + "!")
+    0
+}
+chain access { after mutate(req, resp) }
+route GET "/users" use chain access { wait(1) return 200 }
+)rut",
+         "chain after on wait or for routes requires header values without "
+         "ordered effects or suspension"},
+        {R"rut(
+func mutate(_ resp: Response) -> i32 { resp.set("X-Test", "yes") 0 }
+chain access { after mutate(resp) }
+route POST "/users" use chain access {
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+            if let reply = a {
+                return redirect({scheme: .http, authority: .requestHost, port: .actualListener,
+                    path: .static, query: .preserveRaw, date: .current,
+                    connection: .close, status: 301, reason: "Moved Permanently",
+                    server: "nginx/1.29.7", content_type: "text/html", target_path: "/api/",
+                    body: b"OK"})
+            } else { return 502 }
+        }
+        timer(50) => { return 504 }
+    }
+}
+)rut",
+         "redirect cannot be combined with response header mutations"},
+    };
+    for (const auto& test : cases) {
+        auto lexed = lex(lit(test.source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+        CHECK(hir.error().detail.eq(lit(test.detail)));
+    }
+}
+
+TEST(frontend, chain_after_loop_marks_timer_guard_failures_and_terminal_branches) {
+    const char* src = R"rut(
+timer tick { return 204 }
+func mutate(_ resp: Response) -> i32 { resp.add("X-Stage", "checked") 0 }
+chain access { after mutate(resp) }
+route POST "/users" use chain access {
+    for n in [1] {
+        match n {
+            1 => {
+                let h = tick.schedule(after: 100)
+                guard h.scheduled else { return 503 }
+                h.cancel()
+                return 204
+            }
+            _ => return 403
+        }
+    }
+    return 500
 }
 )rut";
     auto lexed = lex(lit(src));
@@ -15143,9 +15257,100 @@ route GET "/users" use chain access {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     auto hir = analyze_file_heap(ast.value());
-    REQUIRE_FALSE(hir.has_value());
-    CHECK(hir.error().detail.eq(
-        lit("chain after Response effects cannot be combined with wait/for yet")));
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions.len, 2u);
+    auto& fn = mir->functions[1];
+    REQUIRE_FALSE(fn.is_timer);
+    REQUIRE_EQ(fn.response_commit_effects.len, 1u);
+    bool saw_guard = false;
+    bool saw_success = false;
+    bool saw_fallback = false;
+    for (const auto& block : fn.blocks) {
+        const auto& term = block.term;
+        if (term.kind != MirTerminatorKind::ReturnStatus) {
+            CHECK_FALSE(term.commit_response_mutations);
+            continue;
+        }
+        if (term.status_code == 503) saw_guard = true;
+        if (term.status_code == 204) saw_success = true;
+        if (term.status_code == 403) saw_fallback = true;
+        CHECK(term.commit_response_mutations);
+    }
+    CHECK(saw_guard);
+    CHECK(saw_success);
+    CHECK(saw_fallback);
+}
+
+TEST(frontend, chain_after_wait_decorates_nested_race_leaves_and_guard_rejections) {
+    const char* src = R"rut(
+func mutate(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Tag", req.header("X-Tag"))
+    resp.add("X-Stage", "after")
+    resp.remove("Server")
+    0
+}
+chain access { after mutate(req, resp) }
+route POST "/users" use chain access {
+    guard let request = json.parse(req.body) else { return 400 }
+    wait any {
+        a = httpCall("{\"address\":\"127.0.0.1\",\"serverName\":\"localhost\",\"caFile\":\"/ca.pem\",\"path\":\"/auth\"}", request, 100) => {
+            if let reply = a {
+                guard let text = json.stringify(reply) else { return 503 }
+                match req.http11 {
+                    true => { return 204 }
+                    false => { return 205 }
+                }
+            } else { return 502 }
+        }
+        timer(50) => { return 504 }
+    }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes[0].response_commit_effects.len, 3u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    const auto& fn = mir->functions[0];
+    REQUIRE_EQ(fn.response_commit_effects.len, 3u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
+    CHECK(rir::verify_module_for_internal_propagation(rir.module).ok);
+    const auto& lowered = rir.module.functions[0];
+    range_int<0, 7> commits;
+    checked_index_range<UINT32_MAX> blocks;
+    REQUIRE(checked_index_range<UINT32_MAX>::try_make(lowered.block_count, &blocks));
+    for (const auto bi : blocks) {
+        const auto& block = lowered.blocks[bi.index()];
+        range_int<0, 5> operations;
+        checked_index_range<UINT32_MAX> instructions;
+        REQUIRE(checked_index_range<UINT32_MAX>::try_make(block.inst_count, &instructions));
+        for (const auto ii : instructions) {
+            const auto& inst = block.insts[ii.index()];
+            if (inst.op == rir::Opcode::RespSetHeader) {
+                CHECK_EQ(operations.value(), 0);
+            } else if (inst.op == rir::Opcode::RespAddHeader) {
+                CHECK_EQ(operations.value(), 1);
+            } else if (inst.op == rir::Opcode::RespRemoveHeader) {
+                CHECK_EQ(operations.value(), 2);
+            } else if (inst.op == rir::Opcode::RespCommitHeaders) {
+                CHECK_EQ(operations.value(), 3);
+                REQUIRE(commits.try_increment());
+            } else {
+                continue;
+            }
+            REQUIRE(operations.try_increment());
+        }
+        CHECK(operations == 0 || operations == 4);
+    }
+    CHECK_EQ(commits.value(), 6);
+    rir.destroy();
 }
 
 TEST(frontend, chain_after_rejects_nested_helper_with_non_response_statement_effect) {
@@ -48023,13 +48228,12 @@ route GET "/" {
     }
 }
 
-TEST(frontend, uuid_rejects_arguments_waits_and_unsafely_rematerialized_positions) {
+TEST(frontend, uuid_rejects_arguments_post_wait_calls_and_unsafe_positions) {
     const char* invalid[] = {
         "route GET \"/\" { let id = uuid(1) return 200 }",
         "route GET \"/\" { guard let id = uuid() else { return 503 } return 200 }",
         "route GET \"/\" { if let id = uuid() { return 200 } else { return 503 } }",
         "route GET \"/\" { let id = uuid().or(\"\") return 200 }",
-        "route GET \"/\" { let id = uuid() wait(1ms) return 200 }",
         "func makeId() => uuid()\nroute GET \"/\" { let id = makeId() wait(1ms) return 200 }",
         "route GET \"/\" { wait(1ms) let id = uuid() return 200 }",
         "timer tick, every: 1s { let id = uuid() }",
@@ -48901,7 +49105,6 @@ TEST(frontend, hash_builtins_reject_wrong_types_arity_and_unwrapped_optional_inp
         R"rut(route GET "/" { let x = hmacMd5(1, "data") return 200 })rut",
         R"rut(route GET "/" { let x = hmacSha1("key", "data", "extra") return 200 })rut",
         R"rut(route GET "/" { let x = sha256(sha256("data")) return 200 })rut",
-        R"rut(route GET "/" { let x = sha256("data") wait(1s) return 200 })rut",
         R"rut(timer tick, every: 1s { let x = sha256("data") })rut",
     };
     for (const char* source : invalid) {
@@ -50424,22 +50627,23 @@ TEST(frontend, forward_auth_prefix_is_verified_and_rejects_replay_effects) {
     }
 }
 
-TEST(frontend, http_race_owned_values_do_not_relax_other_wait_restrictions) {
+TEST(frontend, owned_values_do_not_relax_other_wait_restrictions) {
     const struct {
         const char* source;
         Str reason;
     } invalid[] = {
         {R"rut(route GET "/" {
+            let pending = randomBytes(16)
+            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
+        })rut",
+         lit("randomBytes() in routes containing wait")},
+        {R"rut(route GET "/" {
             let pending = uuid()
-            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
+            let t = time.nowMicros()
+            wait(1ms)
+            return 204
         })rut",
-         lit("uuid() requires a route without waits")},
-        {R"rut(func digest(_ data: str) => sha256(data)
-        route GET "/" {
-            let signature = digest(req.path)
-            wait any { downstream.recv() => { return 204 } timer(50) => { return 408 } }
-        })rut",
-         lit("hash results require a route without waits")},
+         lit("time.nowMicros()")},
         {R"rut(route POST "/" {
             let entropy = randomBytes(16)
             guard let request = json.parse(req.body) else { return 400 }

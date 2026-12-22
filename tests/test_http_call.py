@@ -134,7 +134,7 @@ route POST "/one" {
     guard let body = json(reply) else { return 503 }
     return response(200, body: body)
 }
-route POST "/budget" {
+route POST "/budget" use chain checked {
     guard let request = json.parse(req.body) else { return 400 }
     for i in 0..<17 {
         let result = httpCall(env("CALLOUT_FIRST"), request, 300)
@@ -142,7 +142,7 @@ route POST "/budget" {
     }
     return 204
 }
-route POST "/zero" {
+route POST "/zero" use chain checked {
     guard let request = json.parse(req.body) else { return 400 }
     for i in 0..<0 {
         let result = httpCall(env("CALLOUT_FIRST"), request, 300)
@@ -150,7 +150,7 @@ route POST "/zero" {
     }
     return 204
 }
-route POST "/control" {
+route POST "/control" use chain checked {
     guard let request = json.parse(req.body) else { return 400 }
     for i in 0..<3 {
         let result = httpCall(env("CALLOUT_FIRST"), request, 300)
@@ -159,7 +159,7 @@ route POST "/control" {
     }
     return 204
 }
-route POST "/break" {
+route POST "/break" use chain checked {
     guard let request = json.parse(req.body) else { return 400 }
     for i in 0..<3 {
         let result = httpCall(env("CALLOUT_FIRST"), request, 300)
@@ -168,7 +168,7 @@ route POST "/break" {
     }
     return 204
 }
-route POST "/failure" {
+route POST "/failure" use chain checked {
     guard let request = json.parse(req.body) else { return 400 }
     for i in 0..<3 {
         let result = httpCall(env("CALLOUT_FIRST"), request, 300)
@@ -177,7 +177,7 @@ route POST "/failure" {
     }
     return 204
 }
-route POST "/two-sites" {
+route POST "/two-sites" use chain checked {
     guard let request = json.parse(req.body) else { return 400 }
     let first = httpCall(env("CALLOUT_FIRST"), request, 300)
     guard let firstReply = first else { return 503 }
@@ -242,7 +242,9 @@ route POST "/param/:id" {
 """
     source += ('upstream backend { host: "127.0.0.1", port: ' + str(origin.server_port) +
                ', tls: { ca: ' + json.dumps(policy['caFile']) + ', server_name: "localhost" } }\n')
-    source += (Path(__file__).resolve().parent.parent / 'examples/http-call.rut').read_text()
+    examples = Path(__file__).resolve().parent.parent / 'examples'
+    for name in ('http-call.rut', 'loop-chain-after.rut'):
+        source += (examples / name).read_text()
     # Keep the test independent of implicit credential/identity propagation.
     with tempfile.TemporaryDirectory(prefix='rut-http-call-') as directory:
         root = Path(directory)
@@ -287,6 +289,22 @@ route POST "/param/:id" {
                     finally:
                         conn.close()
 
+                def check_loop(path, response, expected):
+                    status, headers, data = response
+                    assert status == expected, (path, status, data)
+                    assert headers.get_all('X-Route') == [path], headers
+                    assert headers.get_all('X-Stage') == ['checked'], headers
+                    assert 'Server' not in headers, headers
+
+                for mode, expected in [('debug', 403), ('internal', 403), ('public', 204)]:
+                    client = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+                    try:
+                        client.request('POST', '/loop-check', headers={'X-Mode': mode})
+                        reply = client.getresponse()
+                        check_loop('/loop-check', (reply.status, reply.headers, reply.read()), expected)
+                    finally:
+                        client.close()
+
                 def budget_keepalive():
                     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
                     try:
@@ -295,7 +313,9 @@ route POST "/param/:id" {
                             message = json.dumps(dict(method='POST', headers={}, body='input'))
                             conn.request('POST', '/budget', message, {'Connection': 'keep-alive'})
                             reply = conn.getresponse()
-                            statuses.append((reply.status, reply.read()))
+                            body = reply.read()
+                            check_loop('/budget', (reply.status, reply.headers, body), 204)
+                            statuses.append((reply.status, body))
                         return statuses
                     finally:
                         conn.close()
@@ -381,10 +401,10 @@ route POST "/param/:id" {
                 assert received[-2][2] == b'input', received[-2]
                 assert received[-1][2] == b'accepted:input', received[-1]
                 before = len(received)
-                assert request('/budget')[0] == 204
+                check_loop('/budget', request('/budget'), 204)
                 assert len(received) == before + 16, received
                 before = len(received)
-                assert request('/budget')[0] == 204
+                check_loop('/budget', request('/budget'), 204)
                 assert len(received) == before + 16, received
                 before = len(received)
                 assert budget_keepalive() == [(204, b''), (204, b'')]
@@ -397,19 +417,19 @@ route POST "/param/:id" {
                     assert h2_body(sock, 3) == b''
                 assert len(received) == before + 32, received
                 before = len(received)
-                assert request('/zero')[0] == 204
+                check_loop('/zero', request('/zero'), 204)
                 assert len(received) == before, received
                 before = len(received)
-                assert request('/control')[0] == 204
+                check_loop('/control', request('/control'), 204)
                 assert len(received) == before + 3, received
                 before = len(received)
-                assert request('/break')[0] == 204
+                check_loop('/break', request('/break'), 204)
                 assert len(received) == before + 1, received
                 before = len(received)
-                assert request('/failure', mode='deny')[0] == 403
+                check_loop('/failure', request('/failure', mode='deny'), 403)
                 assert len(received) == before + 1, received
                 before = len(received)
-                assert request('/two-sites')[0] == 204
+                check_loop('/two-sites', request('/two-sites'), 204)
                 assert len(received) == before + 16, received
                 assert [entry[0] for entry in received[before:]] == ['/first'] + ['/second'] * 15
                 for choice, path in [('first', '/first'), ('second', '/second')]:

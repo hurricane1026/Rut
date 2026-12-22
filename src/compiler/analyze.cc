@@ -277,8 +277,6 @@ constexpr Str kTimeWaitDetail = lit_str(
     "time.nowMicros() and time.nowUnix() in routes containing wait are not supported yet — "
     "locals re-materialize on resume, so a pre-wait timestamp would be "
     "sampled after the wait");
-constexpr Str kUuidWaitDetail =
-    lit_str("uuid() requires a route without waits or a single HTTP wait any race");
 constexpr Str kHeaderAllWaitDetail = lit_str("req.getAll() requires a route without explicit wait");
 constexpr Str kQueryAllWaitDetail =
     lit_str("req.queryAll() requires a route without explicit wait");
@@ -317,10 +315,6 @@ constexpr Str kCacheSetStmtOnlyDetail = lit_str(
     "cache.set is a statement, not an expression — its result cannot be "
     "consumed (a set inside .or()/if arms/let would also run on the "
     "non-taken path)");
-constexpr Str kCacheWaitDetail = lit_str(
-    "cache ops in routes containing wait are not supported yet — locals "
-    "re-materialize on resume, so the op would run after the wait instead "
-    "of at its source position");
 constexpr Str kCacheNameCollisionDetail = lit_str(
     "Cache declaration name collides with another binding or a builtin "
     "receiver (req/resp/time/bitwise) — the cache would be unreachable");
@@ -7125,7 +7119,7 @@ static FrontendResult<HirExpr> make_string_transform(const HirExpr& text,
                                                      Str pattern,
                                                      Span span,
                                                      HirRoute* route) {
-    if (!route || route->is_timer || route->is_ws_callback || route->time_ops_blocked)
+    if (!route || route->is_timer || route->is_ws_callback || route->has_explicit_wait)
         return frontend_error(FrontendError::UnsupportedSyntax, span, kStringOwnedWaitDetail);
     for (const auto* value : {&text, &needle, &replacement})
         if (value->type != HirTypeKind::Str || value->may_nil || value->may_error)
@@ -7153,7 +7147,7 @@ static FrontendResult<HirExpr> make_string_split(const HirExpr& text,
                                                  Span span,
                                                  HirRoute* route,
                                                  const HirModule& mod) {
-    if (!route || route->is_timer || route->is_ws_callback || route->time_ops_blocked)
+    if (!route || route->is_timer || route->is_ws_callback || route->has_explicit_wait)
         return frontend_error(FrontendError::UnsupportedSyntax, span, kStringSplitWaitDetail);
     if (text.type != HirTypeKind::Str || text.may_nil || text.may_error ||
         separator.type != HirTypeKind::Str || separator.may_nil || separator.may_error)
@@ -7439,12 +7433,6 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             const bool is_set = expr.name.eq({"set", 3});
             if (!is_get && !is_set)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kCacheGetDetail);
-            // Wait routes re-materialize locals on resume: the op would run
-            // after the wait, not at its source position — reject until
-            // state ops persist in handler slots.
-            if (route->cache_ops_blocked)
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, expr.span, kCacheWaitDetail);
             if (is_set) {
                 // One-shot permission from the bare-statement path; consumed
                 // here so a nested set (inside this set's own arguments, an
@@ -7513,12 +7501,9 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
         const bool is_unix = expr.name.eq({"nowUnix", 7});
         if ((!is_micros && !is_unix) || expr.args.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kTimeMemberDetail);
-        // Wait routes re-materialize locals on resume: a pre-wait
-        // `let start = time.nowMicros()` would sample AFTER the wait — the
-        // one shape where a non-idempotent initializer breaks the pure
-        // re-materialization model. Rejected until state ops persist in
-        // handler slots.
-        if (route->time_ops_blocked)
+        // The time latch is per invocation. Keep timestamps out of wait
+        // routes until both initial and resumed sampling have defined semantics.
+        if (route->has_explicit_wait)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kTimeWaitDetail);
         HirExpr out{};
         out.kind = is_unix ? HirExprKind::TimeNowUnix : HirExprKind::TimeNowMicros;
@@ -7963,7 +7948,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                                 FrontendError::UnsupportedSyntax, expr.span, expr.name);
                 }
                 if (expr.name.eq({"getAll", 6}) || kQuery) {
-                    if (route && route->time_ops_blocked)
+                    if (route && route->has_explicit_wait)
                         return frontend_error(FrontendError::UnsupportedSyntax,
                                               expr.span,
                                               kQuery ? kQueryAllWaitDetail : kHeaderAllWaitDetail);
@@ -18012,8 +17997,6 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   expr.span,
                                   lit_str("uuid() expects no arguments; use it directly"));
-        // Only the completed wait list distinguishes HTTP races from ordinary waits.
-        // Check that distinction in the route-wide validation below.
         if (!route->uuid_init_ok)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
@@ -18033,7 +18016,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (pipe_lhs != nullptr || first_arg_override != nullptr || expr.args.len != 1 ||
             expr.args[0] == nullptr)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kDetail);
-        if (route->time_ops_blocked)
+        if (route->has_explicit_wait)
             return frontend_error(
                 FrontendError::UnsupportedSyntax,
                 expr.span,
@@ -22758,10 +22741,9 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (is_last) return frontend_error(FrontendError::UnsupportedSyntax, inner.span);
                 // Unlike route-entry synthetic effect carriers, arm effects are kept
                 // on the selected control-flow block and materialized there.
-                // Wait routes still reject Cache operations because resume
-                // rematerialization has no per-state effect model yet; static
-                // for routes use a separate unrolled step graph and are kept
-                // out of this first branch-effect slice as well.
+                // A write after suspension could overwrite a newer shard value
+                // with one derived from a pre-wait read. Keep writes in the
+                // leading region for wait routes. Static loops use a separate CFG.
                 const bool req_mutation_syntax =
                     inner.expr.kind == AstExprKind::MethodCall && inner.expr.lhs != nullptr &&
                     inner.expr.lhs->kind == AstExprKind::Ident &&
@@ -22772,7 +22754,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                           (inner.expr.name.eq(lit_str("schedule")) ||
                                            inner.expr.name.eq(lit_str("cancel")) ||
                                            inner.expr.name.eq(lit_str("reschedule")));
-                if ((route->cache_ops_blocked && !timer_syntax) || route->for_loops.len != 0)
+                if ((route->has_explicit_wait && !timer_syntax) || route->for_loops.len != 0)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         inner.span,
@@ -22791,7 +22773,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 const bool timer_effect = value->kind == HirExprKind::TimerSchedule ||
                                           value->kind == HirExprKind::TimerHandleCancel ||
                                           value->kind == HirExprKind::TimerHandleReschedule;
-                if (route->cache_ops_blocked && !timer_effect)
+                if (route->has_explicit_wait && !timer_effect)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
                         inner.span,
@@ -29202,11 +29184,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             FrontendError::UnsupportedSyntax,
             use_span,
             lit_str("chain after helpers may contain only Response header effects"));
-    if (route->waits.len != 0 || route->for_loops.len != 0)
-        return frontend_error(
-            FrontendError::UnsupportedSyntax,
-            use_span,
-            lit_str("chain after Response effects cannot be combined with wait/for yet"));
+    const bool defer_to_exit = !route->waits.empty() || !route->for_loops.empty();
 
     const auto reads_response_time_state = [&](auto&& self, const HirExpr& expr) -> bool {
         if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
@@ -29273,6 +29251,21 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   lit_str("chain after Response header values cannot read time, "
                                           "randomness, cache, or response "
                                           "state until effects execute at response time"));
+        // Waits and loops evaluate headers only on a selected response
+        // edge. A header expression cannot create another continuation or
+        // depend on the order of a potentially failing initializer.
+        if (defer_to_exit) {
+            if (effect->lhs && hir_needs_guard_ordering(*effect->lhs))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      effect->lhs->span,
+                                      lit_str("chain after on wait or for routes requires header "
+                                              "values without ordered effects or suspension"));
+            if (!route->exprs.push(effect.value()))
+                return frontend_error(FrontendError::OutOfMemory, step.span);
+            if (!route->response_commit_effects.push(route->exprs.last_index()))
+                return frontend_error(FrontendError::TooManyItems, step.span);
+            continue;
+        }
         HirLocal carrier{};
         carrier.span = step.span;
         carrier.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
@@ -33452,24 +33445,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         // way any other non-let non-wait does, but are called out
         // separately because they're common pre-terminal filters.
         //
-        // Mechanism (slice 1, pure-expression surface): codegen routes
-        // states 0..N-1 to dead-end yield blocks that emit the packed
-        // Yield; state N (terminal) runs the original entry block,
-        // which re-materializes every local fresh via
-        // materialize_local_init. For pure initializers that's
-        // idempotent, so pre-wait locals reach the post-wait terminal
-        // with the right value. The HandlerCtx slot helpers
-        // (load_slot/store_slot in include/rut/jit/handler_abi.h) are
-        // NOT used today — they stay parked until impure initializers
-        // (I/O expressions) arrive and re-materialization becomes
-        // incorrect.
-        //
-        // `let` after the first `wait` is rejected: it would still
-        // execute in the terminal block (so pure inits would work in
-        // principle), but the source order would misrepresent when
-        // the initializer actually runs, and the mechanism extends
-        // awkwardly once impure inits land. Deferring until the
-        // state-machine has real per-state code gen.
+        // Ordinary waits with request-owned UUID or digest locals use a
+        // continuation frame. Dynamic timer operations have their own scalar
+        // slot profile. Keep the existing placement rules for post-wait lets.
         //
         // wait(0) is rejected: it has no meaning for a sleep primitive
         // and would stall 1s under the wheel fallback.
@@ -33496,13 +33474,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             }
         }
         bool seen_guard = route.guards.len > 0 || has_guarding_decorator;
-        // Wait routes re-materialize locals on resume (the initial call
-        // yields without running the entry block), so any cache op would
-        // execute after the wait regardless of source position. Pre-scan so
-        // ops BEFORE the first wait are rejected too.
-        // Pre-scan for waits: time.nowMicros() anywhere in a wait route is
-        // rejected (see kTimeWaitDetail) — the flag must be set before any
-        // statement is analyzed so pre-wait bindings are caught too.
+        // Apply wait restrictions to the whole route, including pre-wait
+        // timestamps and request mutations in selected branches.
         bool response_runtime_mutation_blocked = false;
         bool guarded_response_mutations = false;
         u32 last_explicit_guard = 0;
@@ -33529,8 +33502,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             if ((s.kind == AstStmtKind::Wait || s.kind == AstStmtKind::WaitAny ||
                  (s.kind == AstStmtKind::Let && s.expr.kind == AstExprKind::Wait)) &&
                 !stmt_is_http_handle_wait(s)) {
-                route.cache_ops_blocked = true;
-                route.time_ops_blocked = true;
+                route.has_explicit_wait = true;
             }
             if (s.kind == AstStmtKind::Guard)
                 last_explicit_guard = position.to<decltype(last_explicit_guard)>();
@@ -33898,12 +33870,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         return frontend_error(FrontendError::TooManyItems, stmt.span);
                     continue;
                 }
-                // Bare `cache.set(k, v)` statement — the only standalone
-                // expression form. Locals (which carry the write) all
-                // materialize in the entry block, so a set after any
-                // guard/wait/for would still run on rejected paths; restrict
-                // it to the leading let-region ("state writes run at handler
-                // entry", DESIGN.md §3.3.6).
+                // Keep bare cache.set in the leading region. A wait may
+                // interleave another request between a read and a later write.
                 // route.guards is consulted LIVE (not just seen_guard):
                 // respond-capable helper calls in preceding lets append
                 // guards during their analysis, after seen_guard was
@@ -34815,33 +34783,45 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         chain_use.span,
                         lit_str("guarded dynamic response headers cannot be combined with "
                                 "chain-after response effects"));
-                const u32 before_count = route.locals.len;
                 auto after = analyze_chain_after_response_step(step, chain_use.span, &route, mod);
                 if (!after) return core::make_unexpected(after.error());
-                if (route.locals.len != before_count) has_chain_after_response_effects = true;
+                has_chain_after_response_effects = true;
             }
         }
         if (has_chain_after_response_effects) {
-            auto mark_commit = [](HirTerminator& term) { term.commit_response_mutations = true; };
-            // Explicit status returns in guard failure bodies are response
-            // terminators too. Chain-after values are request-derived and are
-            // already materialized before guard dispatch; publish them on the
-            // selected rejection path without running later route statements.
-            auto mark_guard_status = [](HirTerminator& term) {
-                if (term.kind == HirTerminatorKind::ReturnStatus)
-                    term.commit_response_mutations = true;
+            // Mark the selected response, including explicit status rejections.
+            // Keep redirect and policies that rewrite the request before the
+            // mutation snapshot out of every leaf, including nested race arms.
+            const HirTerminator* conflict = nullptr;
+            auto mark_commit = [&](HirTerminator& term) {
+                term.commit_response_mutations = true;
+                if (conflict != nullptr) return;
+                if (term.kind == HirTerminatorKind::Redirect ||
+                    (term.kind == HirTerminatorKind::ForwardUpstream &&
+                     ((term.has_forward_target_transform &&
+                       term.forward_target_transform.mode ==
+                           ForwardTargetTransformMode::CleanPrefix) ||
+                      term.forward_request_policy_id != 0 || term.forward_response_policy_id != 0)))
+                    conflict = &term;
+            };
+            auto mark_guard_status = [&](HirTerminator& term) {
+                if (term.kind == HirTerminatorKind::ReturnStatus) mark_commit(term);
+            };
+            auto mark_body = [](auto& body, const auto& mark) {
+                using Kind = decltype(body.body_kind);
+                if (body.body_kind == Kind::Direct) {
+                    mark(body.direct_term);
+                } else if (body.body_kind == Kind::If) {
+                    mark(body.then_term);
+                    mark(body.else_term);
+                }
             };
             auto mark_guard = [&](HirGuard& guard) {
                 if (guard.fail_kind == HirGuard::FailKind::Term) {
                     mark_guard_status(guard.fail_term);
                 } else if (guard.fail_kind == HirGuard::FailKind::Body) {
-                    if (guard.fail_body.body_kind == HirGuardBody::BodyKind::If) {
-                        mark_guard_status(guard.fail_body.then_term);
-                        mark_guard_status(guard.fail_body.else_term);
-                    } else {
-                        mark_guard_status(guard.fail_body.direct_term);
-                    }
-                } else {
+                    mark_body(guard.fail_body, mark_guard_status);
+                } else if (guard.fail_kind == HirGuard::FailKind::Match) {
                     for (decltype(guard.fail_match_count) ai = 0; ai < guard.fail_match_count;
                          ++ai) {
                         range_int<0, HirModule::kMaxGuardMatchArms> slot;
@@ -34852,10 +34832,56 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     }
                 }
             };
-            for (u32 gi = 0; gi < route.guards.len; ++gi) mark_guard(route.guards[gi]);
-            for (u32 ai = 0; ai < route.control.match_arms.len; ++ai) {
-                auto& arm = route.control.match_arms[ai];
-                for (u32 gi = 0; gi < arm.guards.len; ++gi) mark_guard(arm.guards[gi]);
+            for (auto& guard : route.guards) mark_guard(guard);
+            auto mark_arms = [&](auto& arms) {
+                for (auto& arm : arms) {
+                    for (auto& guard : arm.guards) mark_guard(guard);
+                    mark_body(arm, mark_commit);
+                }
+            };
+            // Nested static loops are separate entries in this route's pool.
+            // Only actual exits commit. Assignments and loop control can run
+            // many times before the first response is selected.
+            for (auto& loop : route.for_loops) {
+                auto& body = loop.body;
+                // has_term also covers an exhaustive if or match. Only a
+                // Term step uses body.term. Guard storage is likewise shared
+                // with timer branches that are not guard failures.
+                for (const auto& step : body.steps) {
+                    using Kind = HirForLoopBody::Step::Kind;
+                    if (step.kind == Kind::Term) mark_commit(body.term);
+                    if (step.kind == Kind::Guard) mark_guard(body.guards[step.index]);
+                }
+                for (auto& branch : body.ifs) {
+                    auto mark_branch =
+                        [&](HirForLoopIf::BranchKind kind, i64 body_index, HirTerminator& term) {
+                            if (kind != HirForLoopIf::BranchKind::Term) return;
+                            // Compound timer branches store their body in a
+                            // guard slot, but they are ordinary route exits.
+                            range_int<0, HirForLoopBody::kMaxGuards> checked_body_index;
+                            if (checked_body_index.try_set(body_index) &&
+                                checked_body_index < body.guards.len)
+                                mark_body(body.guards[checked_body_index.index()].fail_body,
+                                          mark_commit);
+                            else
+                                mark_commit(term);
+                        };
+                    mark_branch(branch.then_kind, branch.then_body_index, branch.then_term);
+                    mark_branch(branch.else_kind, branch.else_body_index, branch.else_term);
+                }
+                for (auto& match : body.matches) {
+                    for (auto& arm : match.arms) {
+                        using Guards = checked_index_range<HirForLoopMatchArm::kMaxPreludeGuards>;
+                        Guards guards;
+                        if (!Guards::try_make(arm.prelude_guard_count(), &guards))
+                            return frontend_error(FrontendError::TooManyItems, arm.span);
+                        for (const auto slot : guards) mark_guard(slot.at(arm.guards.data));
+                        if (arm.timer_body_index < arm.guards.len)
+                            mark_body(arm.guards[arm.timer_body_index].fail_body, mark_commit);
+                        else
+                            mark_body(arm, mark_commit);
+                    }
+                }
             }
             if (route.control.kind == HirControlKind::Direct) {
                 mark_commit(route.control.direct_term);
@@ -34863,57 +34889,14 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 mark_commit(route.control.then_term);
                 mark_commit(route.control.else_term);
             } else {
-                for (u32 ai = 0; ai < route.control.match_arms.len; ai++) {
-                    auto& arm = route.control.match_arms[ai];
-                    if (arm.body_kind == HirMatchArm::BodyKind::Direct) {
-                        mark_commit(arm.direct_term);
-                    } else {
-                        mark_commit(arm.then_term);
-                        mark_commit(arm.else_term);
-                    }
-                }
+                mark_arms(route.control.match_arms);
             }
-            // Request-policy rewriting changes recv_buf before response-header
-            // mutation pointers are snapshotted.  Keep this unsupported at the
-            // source boundary; the runtime has a matching fail-closed guard for
-            // direct-RIR callers.
-            auto policy_mutation_conflict = [](const HirTerminator& term) {
-                if (term.kind == HirTerminatorKind::Redirect && term.commit_response_mutations)
-                    return true;
-                return term.kind == HirTerminatorKind::ForwardUpstream &&
-                       ((term.has_forward_target_transform &&
-                         term.forward_target_transform.mode ==
-                             ForwardTargetTransformMode::CleanPrefix &&
-                         term.commit_response_mutations) ||
-                        (term.forward_request_policy_id != 0 && term.commit_response_mutations) ||
-                        (term.forward_response_policy_id != 0 && term.commit_response_mutations));
-            };
-            const HirTerminator* conflict = nullptr;
-            if (route.control.kind == HirControlKind::Direct) {
-                if (policy_mutation_conflict(route.control.direct_term))
-                    conflict = &route.control.direct_term;
-            } else if (route.control.kind == HirControlKind::If) {
-                if (policy_mutation_conflict(route.control.then_term))
-                    conflict = &route.control.then_term;
-                else if (policy_mutation_conflict(route.control.else_term))
-                    conflict = &route.control.else_term;
-            } else {
-                for (u32 ai = 0; ai < route.control.match_arms.len; ai++) {
-                    const auto& arm = route.control.match_arms[ai];
-                    if (policy_mutation_conflict(arm.direct_term)) {
-                        conflict = &arm.direct_term;
-                        break;
-                    }
-                    if (policy_mutation_conflict(arm.then_term)) {
-                        conflict = &arm.then_term;
-                        break;
-                    }
-                    if (policy_mutation_conflict(arm.else_term)) {
-                        conflict = &arm.else_term;
-                        break;
-                    }
-                }
-            }
+            using Decisions = checked_index_range<HirRoute::kMaxTerminalDecisions>;
+            Decisions decisions;
+            if (!Decisions::try_make(route.terminal_decisions.len, &decisions))
+                return frontend_error(FrontendError::TooManyItems, route.span);
+            for (const auto slot : decisions)
+                mark_arms(route.terminal_decisions[slot.index()].arms);
             if (conflict != nullptr)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax,
@@ -35222,26 +35205,13 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   route.span,
                                   lit_str("asynchronous auth routes cannot contain explicit wait"));
-        // Wait-route backstop: the creation-time gates (kTimeWaitDetail /
-        // kCacheWaitDetail above) catch direct spellings, but not
-        // TimeNowMicros or CacheGet/CacheSet trees inlined from helper
-        // bodies (analyzed against a scratch route where the flags are
-        // off). route.waits is complete here — including wait-any arms —
-        // so scan every analyzed node: children live in the route.exprs
+        // Check helper bodies inlined from scratch routes too. The complete
+        // wait list includes wait-any arms. Children live in the route.exprs
         // arena; by-value roots are the local inits. Match-arm block lets
         // are assigned route-wide ref indices and appended to route.locals
         // by analyze_match_arm_body(); guard fail-body locals are separate.
         if (route.waits.len > 0) {
-            // HTTP races save live values in the request-owned callout frame.
-            // Ordinary event waits can re-evaluate non-scalar local initializers.
-            const bool kHttpRace =
-                route.waits.len == 1 && route.waits[0].kind == WaitKind::HttpRace;
-            auto blocked_kind = [kHttpRace](const HirExpr& e) -> Str {
-                if (!kHttpRace && e.kind == HirExprKind::HashDigest)
-                    return lit_str(
-                        "hash results require a route without waits or a single "
-                        "HTTP wait any race");
-                if (!kHttpRace && e.kind == HirExprKind::Uuid) return kUuidWaitDetail;
+            auto blocked_kind = [](const HirExpr& e) -> Str {
                 if (e.kind == HirExprKind::RandomBytes)
                     return lit_str(
                         "randomBytes() in routes containing wait is not supported yet; locals "
@@ -35253,8 +35223,6 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (e.kind == HirExprKind::StringSplit) return kStringSplitWaitDetail;
                 if (e.kind == HirExprKind::TimeNowMicros || e.kind == HirExprKind::TimeNowUnix)
                     return kTimeWaitDetail;
-                if (e.kind == HirExprKind::CacheGet || e.kind == HirExprKind::CacheSet)
-                    return kCacheWaitDetail;
                 return Str{};
             };
             const HirExpr* found = nullptr;
@@ -35769,8 +35737,6 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (e.kind == HirExprKind::StringTransform || e.kind == HirExprKind::RegexReplace)
                     return kStringOwnedWaitDetail;
                 if (e.kind == HirExprKind::StringSplit) return kStringSplitWaitDetail;
-                if (e.kind == HirExprKind::CacheGet || e.kind == HirExprKind::CacheSet)
-                    return kCacheWaitDetail;
                 return {};
             };
             const HirExpr* found = nullptr;

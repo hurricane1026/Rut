@@ -141,7 +141,7 @@ route "/raw" {
     return forward(backend, load_balance: .roundRobin,
         target_transform: { strip_prefix: "/raw/", replace_prefix: "/v1/", mode: .rawPrefix })
 }
-route POST "/wait" {
+route POST "/wait" use chain audit {
     wait(1ms)
     return forward(backend, load_balance: .roundRobin,
         target_transform: { strip_prefix: "/wait/", replace_prefix: "/v1/", mode: .rawPrefix })
@@ -149,6 +149,16 @@ route POST "/wait" {
 route GET "/norm" {
     return forward(backend, load_balance: .roundRobin,
         target_transform: { strip_prefix: "/norm/", replace_prefix: "/v1/", mode: .normalizedPrefix })
+}
+route GET "/loop" use chain audit {
+    for n in [1] {
+        if req.http11 {
+            return forward(backend, load_balance: .roundRobin)
+        } else {
+            return 403
+        }
+    }
+    return 500
 }
 route GET "/audit" use chain audit {
     return forward(backend, load_balance: .roundRobin,
@@ -375,8 +385,10 @@ route "/" {
                         ('GET', '/catalogue', None, {}, b'/ue|'),
                         ('GET', '/raw/%75sers?x=%2f&x=1', None, {}, b'/v1/%75sers?x=%2f&x=1|'),
                         ('POST', '/raw/users', b'payload', {}, b'/v1/users|payload'),
+                        ('POST', '/wait/users', b'payload', {}, b'/v1/users|payload'),
                         ('GET', '/raw/users', None, {'Content-Length': '0'}, b'/v1/users|'),
                         ('GET', '/norm//a/../%75sers?x=%2f', None, {}, b'/v1/users?x=%2f|'),
+                        ('GET', '/loop/users?x=1', None, {}, b'/loop/users?x=1|'),
                         ('GET', '/audit/users?x=1', None, {}, b'/v1/users?x=1|'),
                         ('GET', '/preserve/users', None, {'Host': 'client.example:8000'}, b'/v1/users|'),
                     ]
@@ -389,7 +401,7 @@ route "/" {
                         reply = client.getresponse()
                         received = reply.read()
                         assert (reply.status, received) == (200, expected), (path, reply.status, received)
-                        if path.startswith('/audit/'):
+                        if path.startswith(('/audit/', '/wait/', '/loop/')):
                             assert reply.getheader('X-Original-Path') == path, reply.getheaders()
                         if path.startswith('/preserve/'):
                             with lock:

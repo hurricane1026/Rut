@@ -1,0 +1,11 @@
+// Keep a single request ID and its digest across two timer waits.
+route GET "/wait-id" {
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    guard let digest = sha256(id) else { return 503 }
+    wait(1ms)
+    guard id.len == 36 else { return 500 }
+    wait(1ms)
+    guard digest == sha256(id).or("") else { return 500 }
+    return 204
+}

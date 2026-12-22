@@ -531,6 +531,9 @@ struct MirFunction {
     NodePool<MirValue> values;
     NodePool<MirRespondMetadata> respond_metadata;
     FixedVec<MirLocal, kMaxLocals> locals;
+    // Shared indices in values. Emit these in order only at a marked
+    // response terminator, never in a wait prelude or a resume frame.
+    FixedVec<i64, MirTerminator::kMaxHeaders> response_commit_effects;
     FixedVec<MirBlock, kMaxBlocks> blocks;
     struct HttpFanoutSpec {
         static constexpr u8 kMaxArms = 4;
@@ -576,6 +579,7 @@ struct MirFunction {
           values(other.values),
           respond_metadata(other.respond_metadata),
           locals(other.locals),
+          response_commit_effects(other.response_commit_effects),
           blocks(other.blocks),
           http_fanouts(other.http_fanouts),
           waits(other.waits),
@@ -608,6 +612,7 @@ struct MirFunction {
         values = other.values;
         respond_metadata = other.respond_metadata;
         locals = other.locals;
+        response_commit_effects = other.response_commit_effects;
         blocks = other.blocks;
         http_fanouts = other.http_fanouts;
         waits = other.waits;
@@ -640,6 +645,7 @@ struct MirFunction {
           values(other.values),
           respond_metadata(other.respond_metadata),
           locals(other.locals),
+          response_commit_effects(other.response_commit_effects),
           blocks(other.blocks),
           http_fanouts(other.http_fanouts),
           waits(other.waits),
@@ -672,6 +678,7 @@ struct MirFunction {
         values = other.values;
         respond_metadata = other.respond_metadata;
         locals = other.locals;
+        response_commit_effects = other.response_commit_effects;
         blocks = other.blocks;
         http_fanouts = other.http_fanouts;
         waits = other.waits;

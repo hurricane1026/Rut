@@ -4929,6 +4929,123 @@ route GET "/users" {
     rir.destroy();
 }
 
+TEST(jit, cache_wait_retains_miss_and_reloads_current_declaration_without_replaying_writes) {
+    const auto source = R"rut(
+let counters = Cache<IP, i64>(capacity: 64)
+func peek(_ key: IP) => counters.get(key)
+route GET "/wait-id" {
+    let previous = peek(req.remoteAddr)
+    counters.set(req.remoteAddr, 17)
+    let immediate = counters.get(req.remoteAddr).or(0)
+    let saved = (counters.get(req.remoteAddr).or(0), true)
+    wait(1ms)
+    guard immediate == 17 else { return 400 }
+    guard saved.0 == 17 else { return 401 }
+    guard previous.or(5) == 5 else { return 402 }
+    guard peek(req.remoteAddr).or(0) == 33 else { return 403 }
+    wait(1ms)
+    if counters.get(req.remoteAddr).or(0) == 44 { return 204 } else { return 404 }
+}
+route GET "/read-later" {
+    let key = req.remoteAddr
+    wait(1ms)
+    if counters.get(key).or(0) == 44 { return 204 } else { return 409 }
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    REQUIRE(rir.module.functions[0].uses_event_frame);
+
+    const i64 caps[] = {64, 64};
+    const u64 names[] = {cache_instance_identity("counters", 8),
+                         cache_instance_identity("other", 5)};
+    const u64 reordered[] = {names[1], names[0]};
+    constexpr decltype(ConnectionBase::peer_addr) kKey = 0x0A00002A;
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        rut_helper_cache_reset_local_state();
+        cache_registry_publish(caps, names, 2);
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        conn->reset();
+        conn->peer_addr = kKey;
+        conn->json_arena.backend.pool = &pool;
+        auto* ctx = conn->reset_jit_ctx();
+        auto invoke = [&]() {
+            return HandlerResult::unpack(handler(conn.get(),
+                                                 ctx,
+                                                 reinterpret_cast<const u8*>(kGetApiRequest),
+                                                 sizeof(kGetApiRequest) - 1,
+                                                 nullptr));
+        };
+        u8 hit = 0;
+        i64 value = 0;
+        ctx->slot_count = 0;
+        CHECK_EQ(invoke().status_code, 503u);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(hit, 0);
+        ctx = conn->reset_jit_ctx();
+        auto first = invoke();
+        REQUIRE(first.action == HandlerAction::Yield);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(hit, 1);
+        CHECK_EQ(value, 17);
+
+        // Interleave a different request on this shard. The pre-wait miss and
+        // the value read just after the write must both survive the update.
+        rut_helper_cache_set(0, kKey, 33);
+        ctx->state = first.next_state;
+        ctx->resume_event_kind = std::to_underlying(first.yield_kind);
+        auto second = invoke();
+        REQUIRE(second.action == HandlerAction::Yield);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(value, 33);
+
+        // Old code must resolve the name again after registry publication.
+        cache_registry_publish(caps, reordered, 2);
+        rut_helper_cache_set(0, kKey, 55);
+        rut_helper_cache_set(1, kKey, 44);
+        ctx->state = second.next_state;
+        ctx->resume_event_kind = std::to_underlying(second.yield_kind);
+        CHECK_EQ(invoke().status_code, 204u);
+        rut_helper_cache_get(0, kKey, &hit, &value);
+        CHECK_EQ(value, 55);
+        rut_helper_cache_get(1, kKey, &hit, &value);
+        CHECK_EQ(value, 44);
+        handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+        REQUIRE(handler);
+        ctx = conn->reset_jit_ctx();
+        auto wait = invoke();
+        REQUIRE(wait.action == HandlerAction::Yield);
+        ctx->state = wait.next_state;
+        ctx->resume_event_kind = std::to_underlying(wait.yield_kind);
+        CHECK_EQ(invoke().status_code, 204u);
+        conn->json_arena.destroy();
+        pool.destroy();
+        rut_helper_cache_reset_local_state();
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_branch_write_only_meters_accepted_requests) {
     const auto src = R"rut(
 let buckets = Cache<IP, i64>(capacity: 1024)
@@ -5243,6 +5360,170 @@ route GET "/api/users" use chain access { return 200 }
     CHECK_FALSE(conn.resp_header_mutation_overflow);
 
     engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, chain_after_commits_once_at_nested_and_runtime_loop_exits) {
+    const auto src = R"rut(
+func trace(_ req: i32, _ resp: Response) -> i32 {
+    resp.add("X-Path", req.path)
+    0
+}
+chain access { after trace(req, resp) }
+route GET "/static" use chain access {
+    for outer in [1, 2] {
+        for inner in [1, 2] {
+            guard inner != 1 else { continue }
+            if outer == 2 { return 202 } else { break }
+        }
+    }
+    return 500
+}
+route GET "/range" use chain access {
+    let n = parseInt(req.query("n").or("0")).or(0)
+    var count = 0
+    for i in 0..<n {
+        guard i != 0 else { continue }
+        guard i < 3 else { return 403 }
+        count = count &+ 1
+    }
+    if count == 2 { return 200 } else { return 204 }
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        auto check = [&](const char* symbol, Str request, Str path, i64 status) {
+            auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+            REQUIRE(handler);
+            conn->reset();
+            const auto result =
+                HandlerResult::unpack(handler(conn.get(),
+                                              conn->reset_jit_ctx(),
+                                              reinterpret_cast<const u8*>(request.ptr),
+                                              request.len.value(),
+                                              nullptr));
+            REQUIRE(result.action == HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, status);
+            REQUIRE_EQ(conn->resp_header_mutation_count, 1u);
+            CHECK(conn->resp_header_mutations[0].value.eq(path));
+        };
+        check("handler_route_0",
+              lit("GET /static HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/static"),
+              202);
+        check("handler_route_1",
+              lit("GET /range HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/range"),
+              204);
+        check("handler_route_1",
+              lit("GET /range?n=3 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/range?n=3"),
+              200);
+        check("handler_route_1",
+              lit("GET /range?n=4 HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+              lit("/range?n=4"),
+              403);
+        engine.shutdown();
+    }
+    rir.destroy();
+}
+
+TEST(jit, chain_after_wait_publishes_only_at_the_selected_response) {
+    const auto src = R"rut(
+func trace(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("X-Path", req.path)
+    resp.add("X-Stage", "after")
+    resp.remove("Server")
+    0
+}
+chain access { after trace(req, resp) }
+route GET "/api/users" use chain access {
+    wait(1ms)
+    guard req.http11 else { return 505 }
+    wait(1ms)
+    return 200
+}
+)rut";
+    auto tokens = lex(lit(src));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->functions[0].locals.len, 0u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    CHECK_FALSE(rir.module.functions[0].uses_event_frame);
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        for (bool reject : {false, true}) {
+            conn->reset();
+            auto* ctx = conn->reset_jit_ctx();
+            const auto request = reject ? lit("GET /api/users HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                                        : lit(kGetApiRequest);
+            const auto invoke = [&]() {
+                return HandlerResult::unpack(handler(conn.get(),
+                                                     ctx,
+                                                     reinterpret_cast<const u8*>(request.ptr),
+                                                     request.len.value(),
+                                                     nullptr));
+            };
+            auto result = invoke();
+            auto resume = [&]() {
+                ctx->state = result.next_state;
+                ctx->resume_event_kind = std::to_underlying(result.yield_kind);
+                result = invoke();
+            };
+            REQUIRE(result.action == HandlerAction::Yield);
+            CHECK_EQ(conn->resp_header_mutation_pending_count, 0u);
+            CHECK_EQ(conn->resp_header_mutation_count, 0u);
+            resume();
+            if (!reject) {
+                REQUIRE(result.action == HandlerAction::Yield);
+                CHECK_EQ(conn->resp_header_mutation_pending_count, 0u);
+                CHECK_EQ(conn->resp_header_mutation_count, 0u);
+                resume();
+            }
+            REQUIRE(result.action == HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, reject ? 505u : 200u);
+            REQUIRE_EQ(conn->resp_header_mutation_count, 3u);
+            CHECK(conn->resp_header_mutations[0].value.eq(lit("/api/users")));
+            CHECK(conn->resp_header_mutations[1].value.eq(lit("after")));
+            CHECK(conn->resp_header_mutations[2].mode ==
+                  ConnectionBase::RespHeaderMutationMode::Remove);
+        }
+        engine.shutdown();
+    }
     rir.destroy();
 }
 
@@ -24038,6 +24319,122 @@ route GET "/x" {
     CHECK_EQ(timer_done.status_code, 408);
 
     engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, event_frame_retains_owned_values_and_wait_results_across_four_yields) {
+    const auto source = R"rut(
+route GET "/wait-id" {
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    let signature = hmacSha256("fixture", id)
+    let path = req.path
+    let size = path.len + 1
+    guard !size.overflow else { return 413 }
+    let ev = wait(downstream.recv())
+    wait(1ms)
+    wait(1ms)
+    wait(1ms)
+    guard ev.result == 7 else { return 409 }
+    guard size.value == 9 else { return 411 }
+    guard path == "/wait-id" else { return 412 }
+    guard id.len == 36 else { return 414 }
+    guard signature.or("").len == 64 else { return 415 }
+    return 204
+}
+route GET "/plain" { wait(1ms) return 204 }
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    auto& fn = rir.module.functions[0];
+    REQUIRE(fn.uses_event_frame);
+    CHECK(!rir.module.functions[1].uses_event_frame);
+
+    // A malformed event-result write must not be able to replace the frame pointer.
+    auto& first = fn.blocks[fn.resume_blocks[1]];
+    REQUIRE(first.inst_count >= 2);
+    auto& store = first.insts[1];
+    REQUIRE(store.op == Opcode::CtxStoreSlotI32);
+    const auto kSlot = store.imm.i32_val;
+    store.imm.i32_val = kPersistentLocalSlotBase;
+    CHECK(!rir::verify_module(rir.module).ok);
+    CHECK(!codegen(rir.module).ok);
+    store.imm.i32_val = kSlot;
+
+    for (auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        SlicePool pool;
+        REQUIRE(pool.init(16));
+        auto conn = rut::make_mapped<Connection>();
+        REQUIRE(conn);
+        conn->reset();
+        conn->json_arena.backend.pool = &pool;
+        auto* ctx = conn->reset_jit_ctx();
+        char request[] = "GET /wait-id HTTP/1.1\r\nHost: example\r\n\r\n";
+        auto invoke = [&]() {
+            return HandlerResult::unpack(handler(conn.get(),
+                                                 ctx,
+                                                 reinterpret_cast<const u8*>(request),
+                                                 sizeof(request) - 1,
+                                                 nullptr));
+        };
+        // Both limits are enforced before reserving arena space.
+        u8 oversized[8193]{};
+        CHECK(!rut_helper_event_wait_frame(
+            conn.get(), ctx, sizeof(HttpCallFrameHeader), oversized, sizeof(oversized)));
+        CHECK(!rut_helper_event_wait_frame(
+            conn.get(), ctx, 8193, reinterpret_cast<const u8*>(request), sizeof(request) - 1));
+        ctx->slot_count = kPersistentLocalSlotBase;
+        CHECK_EQ(invoke().status_code, 503u);
+        ctx = conn->reset_jit_ctx();
+        ctx->state = 1;
+        CHECK_EQ(invoke().status_code, 503u);
+        CHECK_EQ(conn->json_arena.space_used(), 0u);
+
+        ctx = conn->reset_jit_ctx();
+        auto result = invoke();
+        REQUIRE(result.action == HandlerAction::Yield);
+        CHECK(result.yield_kind == YieldKind::Recv);
+        const auto kUsed = conn->json_arena.space_used();
+        REQUIRE(kUsed > sizeof(HttpCallFrameHeader));
+        ctx->state = 2;
+        CHECK_EQ(invoke().status_code, 503u);
+        // The receive buffer may change after suspension. Reusing the original
+        // string view or replaying either initializer would be observable.
+        request[5] = 'X';
+        for (const u16 state : {1, 2, 3, 4}) {
+            REQUIRE(result.action == HandlerAction::Yield);
+            REQUIRE_EQ(result.next_state, state);
+            ctx->state = state;
+            ctx->resume_event_kind = std::to_underlying(result.yield_kind);
+            ctx->resume_event_result = state == 1 ? 7 : 0;
+            result = invoke();
+            CHECK_EQ(conn->json_arena.space_used(), kUsed);
+        }
+        CHECK(result.action == HandlerAction::ReturnStatus);
+        CHECK_EQ(result.status_code, 204u);
+        CHECK_EQ(ctx->load_slot<decltype(HandlerCtx::resume_event_result)>(1), 7);
+        CHECK_EQ(invoke().status_code, 503u);
+        conn->json_arena.destroy();
+        pool.destroy();
+        engine.shutdown();
+    }
     rir.destroy();
 }
 
