@@ -7461,8 +7461,31 @@ template <typename Predicate>
                                   mir.functions[i].span,
                                   lit_str("timer operations require explicit error recovery "
                                           "outside WebSocket callbacks"));
+        bool has_http_fire = false;
+        bool has_observability_op = false;
+        using LocalIndex = range_int<0, MirFunction::kMaxLocals>;
+        using LocalCursor = range_int<0, __int128_t{MirFunction::kMaxLocals} + 1>;
+        for (LocalCursor li; li < mir.functions[i].locals.len;) {
+            LocalIndex local_idx;
+            if (!local_idx.try_set(li.value())) break;
+            const auto& local_init = mir.functions[i].locals[local_idx.index()].init;
+            has_http_fire |= mir_has_http_fire(local_init);
+            has_observability_op |= mir_has_observability_op(local_init);
+            if (!li.try_set((li + range_constant<1>()).value())) break;
+        }
+        using ValueIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
+        using ValueCursor = range_int<0, __int128_t{UINT32_MAX} + 2>;
+        for (ValueCursor vi; vi < mir.functions[i].values.len;) {
+            ValueIndex value_idx;
+            if (!value_idx.try_set(vi.value())) break;
+            const auto& val_node = mir.functions[i].values[value_idx.index()];
+            has_http_fire |= mir_has_http_fire(val_node);
+            has_observability_op |= mir_has_observability_op(val_node);
+            if (!vi.try_set((vi + range_constant<1>()).value())) break;
+        }
         const bool persistent_frame_locals =
-            (timer_locals || checked_wait_locals) && mir.functions[i].waits.len != 0;
+            (timer_locals || checked_wait_locals || has_observability_op) &&
+            mir.functions[i].waits.len != 0;
         const bool persistent_timer_locals = timer_locals && mir.functions[i].waits.len != 0;
         i64 frame_slots[MirFunction::kMaxLocals]{};
         i64 frame_overflow_slots[MirFunction::kMaxLocals]{};
@@ -7631,28 +7654,6 @@ template <typename Predicate>
                 }
                 if (!li.try_set((li + range_constant<1>()).value())) break;
             }
-        }
-        bool has_http_fire = false;
-        bool has_observability_op = false;
-        using LocalIndex = range_int<0, MirFunction::kMaxLocals>;
-        using LocalCursor = range_int<0, __int128_t{MirFunction::kMaxLocals} + 1>;
-        for (LocalCursor li; li < mir.functions[i].locals.len;) {
-            LocalIndex local_idx;
-            if (!local_idx.try_set(li.value())) break;
-            const auto& local_init = mir.functions[i].locals[local_idx.index()].init;
-            has_http_fire |= mir_has_http_fire(local_init);
-            has_observability_op |= mir_has_observability_op(local_init);
-            if (!li.try_set((li + range_constant<1>()).value())) break;
-        }
-        using ValueIndex = range_int<0, __int128_t{UINT32_MAX} + 1>;
-        using ValueCursor = range_int<0, __int128_t{UINT32_MAX} + 2>;
-        for (ValueCursor vi; vi < mir.functions[i].values.len;) {
-            ValueIndex value_idx;
-            if (!value_idx.try_set(vi.value())) break;
-            const auto& val_node = mir.functions[i].values[value_idx.index()];
-            has_http_fire |= mir_has_http_fire(val_node);
-            has_observability_op |= mir_has_observability_op(val_node);
-            if (!vi.try_set((vi + range_constant<1>()).value())) break;
         }
         const bool lexical_locals = callout_locals || timer_locals || lexical_checks ||
                                     has_http_fire || has_observability_op;

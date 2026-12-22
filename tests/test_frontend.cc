@@ -58948,3 +58948,49 @@ TEST(frontend, http_fanout_single_wait_validates_declared_type) {
         rir.destroy();
     }
 }
+
+TEST(frontend, custom_metric_catalog_rejects_overflow_kind_conflict_and_suffix_collision) {
+    // 1. Conflicting metric kind for the same name across routes.
+    {
+        const char* src =
+            "route GET \"/a\" { metric.inc(\"shared_x\") return 204 }\n"
+            "route GET \"/b\" { metric.set(\"shared_x\", 1) return 204 }\n";
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+    // 2. Histogram suffix collisions in both orders.
+    const char* collision_cases[] = {
+        "route GET \"/a\" { metric.observe(\"lat\", 10) return 204 }\n"
+        "route GET \"/b\" { metric.inc(\"lat_count\") return 204 }\n",
+        "route GET \"/a\" { metric.inc(\"lat_bucket\") return 204 }\n"
+        "route GET \"/b\" { metric.observe(\"lat\", 10) return 204 }\n",
+    };
+    for (const char* src : collision_cases) {
+        auto tokens = lex(lit(src));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+    // 3. 33 distinct custom metric names across routes exceeds process-wide 32 limit.
+    {
+        std::string src;
+        for (range_int<0, 34> i{}; i.value() < 33;) {
+            const std::string idx_str = std::to_string(i.value());
+            src += "route GET \"/m" + idx_str + "\" { metric.inc(\"m_" + idx_str +
+                   "\") return 204 }\n";
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        auto tokens = lex(lit(src.c_str()));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+    }
+}

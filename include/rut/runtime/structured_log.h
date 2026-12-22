@@ -137,8 +137,13 @@ private:
                 }
                 continue;
             }
-            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) return false;
-            if ((pfd.revents & POLLOUT) == 0) continue;
+            constexpr u64 kPollErrorMask = range_constant<POLLERR>().to_u64() |
+                                           range_constant<POLLHUP>().to_u64() |
+                                           range_constant<POLLNVAL>().to_u64();
+            range_int<0, 0x10000> revents;
+            if (!revents.try_set(pfd.revents) || (revents.to_u64() & kPollErrorMask) != 0u)
+                return false;
+            if ((revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u) continue;
 
             const auto rem = (len - off).max(range_constant<0>());
             const auto chunk = rem.min(range_constant<kMaxPollChunkBytes>());

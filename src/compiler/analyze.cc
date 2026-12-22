@@ -7535,6 +7535,22 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.args[0]->span, detail);
             if (!i.try_set((i + range_constant<1>()).value())) break;
         }
+        const u8 metric_kind = is_inc ? u8{1} : (is_set ? u8{2} : u8{3});
+        const auto reg_res = mod.register_custom_metric(mname, metric_kind);
+        if (reg_res == HirModule::CustomMetricRegisterResult::KindConflict)
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  expr.args[0]->span,
+                                  lit_str("custom metric name used with conflicting metric kinds"));
+        if (reg_res == HirModule::CustomMetricRegisterResult::HistogramSuffixCollision)
+            return frontend_error(
+                FrontendError::UnsupportedSyntax,
+                expr.args[0]->span,
+                lit_str("custom metric name collides with histogram _sum/_count/_bucket"));
+        if (reg_res == HirModule::CustomMetricRegisterResult::TooMany)
+            return frontend_error(
+                FrontendError::TooManyItems,
+                expr.args[0]->span,
+                lit_str("program exceeds process-wide limit of 32 distinct custom metrics"));
         HirExpr val_expr{};
         if (expr.args.len == 2) {
             if (!expr.args[1])

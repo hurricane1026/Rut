@@ -2513,12 +2513,16 @@ time:    time.nowMicros() -> i64 (monotonic µs; latched per invocation — all
 math:    max(a, b) min(a, b) (integer builtins; imported lib/math.rut also
          provides generic math.min/max/clamp)
 misc:    env(k) json(v)
-         log.emit(level, msg[, fieldsJson]) -> bool (structured JSON log line to
-         stderr; level literal in "debug"|"info"|"warn"|"error"; tracks
+         log.emit(level, msg[, fieldsJson]) -> bool (structured compact single-line
+         JSON log record queued asynchronously to stderr without blocking the shard;
+         returns false and increments rut_custom_logs_dropped_total when full;
+         level literal in "debug"|"info"|"warn"|"error"; tracks
          rut_custom_logs_emitted_total / rut_custom_logs_dropped_total on /metrics)
          metric.inc(name[, delta]) / metric.set(name, val) / metric.observe(name, us)
-         -> bool (literal Prometheus metric name, <=32 per-shard slots, aggregated
-         and exposed as rut_custom_<name> on GET /metrics)
+         -> bool (literal Prometheus metric name, <=32 distinct custom metrics
+         process-wide per program enforced at compile time with reserved-name,
+         kind-consistency, and histogram _sum/_count/_bucket collision checks;
+         lock-free per-shard storage aggregated as rut_custom_<name> on GET /metrics)
 admin:   stats() metrics() reload() upstream_status() config_dump() shard_stats()
 ```
 

@@ -4461,6 +4461,10 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                         }
                         sent_ok = true;
                     }
+                } else if (conn.json_arena.backend.pool == nullptr) {
+                    format_response_with_body(
+                        conn, 200, mbuf, body_len, conn.keep_alive, false, resp_ver);
+                    sent_ok = true;
                 } else if (format_response_with_body_and_headers(conn,
                                                                  200,
                                                                  mbuf,

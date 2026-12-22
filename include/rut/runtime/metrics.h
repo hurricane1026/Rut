@@ -74,8 +74,11 @@ enum class BackgroundTimerEvent : u8 {
     Count,
 };
 
-struct CustomMetricCatalog;
-
+// Per-shard lock-free table of custom metrics (up to 32 distinct series).
+// The compiler enforces the 32-series process-wide catalog limit, kind
+// consistency, reserved names, and histogram suffix collisions across the
+// module at compile time, so each shard mutates only its own table without any
+// cross-shard lock and every accepted series is guaranteed to aggregate.
 struct CustomMetricsTable {
     static constexpr i64 kMaxCustomMetrics = 32;
     static constexpr i64 kMaxCustomMetricNameLen = 64;
@@ -94,7 +97,6 @@ struct CustomMetricsTable {
     };
     Slot slots[kMaxCustomMetrics]{};
     SlotCount count{};
-    CustomMetricCatalog* catalog = nullptr;
 
     [[nodiscard]] static bool is_reserved_name(const char* name, i64 len) {
         if (!name) return false;
@@ -162,9 +164,8 @@ struct CustomMetricsTable {
         return false;
     }
 
-    void init(CustomMetricCatalog* cat = nullptr) {
+    void init() {
         count = {};
-        catalog = cat;
         checked_index_range<kMaxCustomMetrics> range;
         if (!decltype(range)::try_make(kMaxCustomMetrics, &range)) return;
         for (const auto slot_idx : range) {
@@ -179,161 +180,45 @@ struct CustomMetricsTable {
         }
     }
 
-    [[nodiscard]] Slot* find_or_add(const char* name, i64 len, Kind kind);
-};
-
-// Process-wide bounded catalog of custom metric names and kinds.
-// Accessed only on the cold first-touch registration path per shard; the hot
-// path reads and mutates the shard-local CustomMetricsTable without locking.
-// Enforcing the 32-slot cap here guarantees every accepted metric across all
-// shards can be aggregated and exported without silent truncation.
-struct CustomMetricCatalog {
-    static constexpr i64 kMaxCustomMetrics = CustomMetricsTable::kMaxCustomMetrics;
-    static constexpr i64 kMaxCustomMetricNameLen = CustomMetricsTable::kMaxCustomMetricNameLen;
-    using SlotCount = CustomMetricsTable::SlotCount;
-    using SlotIndex = CustomMetricsTable::SlotIndex;
-    struct Entry {
-        char name[kMaxCustomMetricNameLen]{};
-        u8 name_len = 0;
-        CustomMetricsTable::Kind kind = CustomMetricsTable::Kind::None;
-    };
-    Entry entries[kMaxCustomMetrics]{};
-    SlotCount count{};
-    u8 lock_state = 0;
-
-    void init() {
-        count = {};
-        lock_state = 0;
-        checked_index_range<kMaxCustomMetrics> range;
-        if (!decltype(range)::try_make(kMaxCustomMetrics, &range)) return;
-        for (const auto idx : range) {
-            auto& e = idx.at(entries);
-            __builtin_memset(e.name, 0, sizeof(e.name));
-            e.name_len = 0;
-            e.kind = CustomMetricsTable::Kind::None;
-        }
-    }
-
-    [[nodiscard]] bool find_or_register(const char* name,
-                                        i64 len,
-                                        CustomMetricsTable::Kind kind,
-                                        SlotIndex* out_slot) {
-        if (!out_slot || !CustomMetricsTable::valid_name(name, len)) return false;
-        CustomMetricsTable::NameCursor bounded_len;
-        if (!bounded_len.try_set(len)) return false;
-        while (__atomic_exchange_n(&lock_state, u8{1}, __ATOMIC_ACQUIRE) != 0) {
-#if defined(__x86_64__) || defined(__i386__)
-            __builtin_ia32_pause();
-#endif
-        }
-        bool ok = false;
-        bool matched = false;
-        bool conflict = false;
+    [[nodiscard]] Slot* find_or_add(const char* name, i64 len, Kind kind) {
+        if (!valid_name(name, len)) return nullptr;
+        NameCursor bounded_len;
+        if (!bounded_len.try_set(len)) return nullptr;
         SlotCount cur{};
         while (cur.value() < count.value()) {
             SlotIndex idx;
             if (!idx.try_set(cur.value())) break;
-            const auto& e = idx.at(entries);
-            const i64 e_len = range_int{e.name_len}.value();
-            if (e_len == len && __builtin_memcmp(e.name, name, bounded_len.to_u64()) == 0) {
-                matched = true;
-                if (e.kind == kind) {
-                    *out_slot = idx;
-                    ok = true;
-                }
-                break;
-            }
-            if (CustomMetricsTable::has_histogram_collision(
-                    e.name, e_len, e.kind, name, len, kind)) {
-                conflict = true;
-                break;
+            auto& slot = idx.at(slots);
+            if (slot.kind != Kind::None) {
+                const i64 slot_len = range_int{slot.name_len}.value();
+                if (slot_len == len && __builtin_memcmp(slot.name, name, bounded_len.to_u64()) == 0)
+                    return slot.kind == kind ? &slot : nullptr;
+                if (has_histogram_collision(slot.name, slot_len, slot.kind, name, len, kind))
+                    return nullptr;
             }
             if (!cur.try_set((cur + range_constant<1>()).value())) break;
         }
-        if (!matched && !conflict && count.value() < kMaxCustomMetrics) {
-            SlotIndex new_idx;
-            SlotCount next_count;
-            if (new_idx.try_set(count.value()) &&
-                next_count.try_set((count + range_constant<1>()).value())) {
-                auto& e = new_idx.at(entries);
-                __builtin_memcpy(e.name, name, bounded_len.to_u64());
-                e.name_len = bounded_len.to<u8>();
-                e.kind = kind;
-                count = next_count;
-                *out_slot = new_idx;
-                ok = true;
-            }
-        }
-        __atomic_store_n(&lock_state, u8{0}, __ATOMIC_RELEASE);
-        return ok;
+        if (count.value() >= kMaxCustomMetrics) return nullptr;
+        SlotIndex new_idx;
+        SlotCount next_count;
+        if (!new_idx.try_set(count.value()) ||
+            !next_count.try_set((count + range_constant<1>()).value()))
+            return nullptr;
+        auto& slot = new_idx.at(slots);
+        __builtin_memcpy(slot.name, name, bounded_len.to_u64());
+        slot.name_len = bounded_len.to<u8>();
+        slot.kind = kind;
+        slot.counter_val = 0;
+        slot.gauge_val = 0;
+        slot.hist.init();
+        // Publish with release ordering after all slot metadata and initial
+        // values are written so cross-shard readers on weakly ordered
+        // architectures (ARM64) never observe a half-initialized slot.
+        __atomic_store_n(&slot.published, u8{1}, __ATOMIC_RELEASE);
+        count = next_count;
+        return &slot;
     }
 };
-
-[[nodiscard]] inline CustomMetricsTable::Slot* CustomMetricsTable::find_or_add(const char* name,
-                                                                               i64 len,
-                                                                               Kind kind) {
-    if (!valid_name(name, len)) return nullptr;
-    NameCursor bounded_len;
-    if (!bounded_len.try_set(len)) return nullptr;
-    SlotCount cur{};
-    while (cur.value() < count.value()) {
-        SlotIndex idx;
-        if (!idx.try_set(cur.value())) break;
-        auto& slot = idx.at(slots);
-        if (slot.kind != Kind::None) {
-            const i64 slot_len = range_int{slot.name_len}.value();
-            if (slot_len == len && __builtin_memcmp(slot.name, name, bounded_len.to_u64()) == 0)
-                return slot.kind == kind ? &slot : nullptr;
-            if (catalog == nullptr &&
-                has_histogram_collision(slot.name, slot_len, slot.kind, name, len, kind))
-                return nullptr;
-        }
-        if (!cur.try_set((cur + range_constant<1>()).value())) break;
-    }
-    if (catalog != nullptr) {
-        SlotIndex slot_idx;
-        if (!catalog->find_or_register(name, len, kind, &slot_idx)) return nullptr;
-        auto& slot = slot_idx.at(slots);
-        if (slot.kind == Kind::None) {
-            __builtin_memcpy(slot.name, name, bounded_len.to_u64());
-            slot.name_len = bounded_len.to<u8>();
-            slot.kind = kind;
-            slot.counter_val = 0;
-            slot.gauge_val = 0;
-            slot.hist.init();
-            // Publish with release ordering after all slot metadata and initial
-            // values are written so cross-shard readers on weakly ordered
-            // architectures (ARM64) never observe a half-initialized slot.
-            __atomic_store_n(&slot.published, u8{1}, __ATOMIC_RELEASE);
-        }
-        SlotCount next_end;
-        if (next_end.try_set((slot_idx + range_constant<1>()).value()) &&
-            next_end.value() > count.value())
-            count = next_end;
-        return slot.kind == kind ? &slot : nullptr;
-    }
-    if (count.value() >= kMaxCustomMetrics) return nullptr;
-    SlotIndex new_idx;
-    SlotCount next_count;
-    if (!new_idx.try_set(count.value()) ||
-        !next_count.try_set((count + range_constant<1>()).value()))
-        return nullptr;
-    auto& slot = new_idx.at(slots);
-    __builtin_memcpy(slot.name, name, bounded_len.to_u64());
-    slot.name_len = bounded_len.to<u8>();
-    slot.kind = kind;
-    slot.counter_val = 0;
-    slot.gauge_val = 0;
-    slot.hist.init();
-    __atomic_store_n(&slot.published, u8{1}, __ATOMIC_RELEASE);
-    count = next_count;
-    return &slot;
-}
-
-[[nodiscard]] inline CustomMetricCatalog* shared_custom_metrics_catalog() {
-    static CustomMetricCatalog catalog{};
-    return &catalog;
-}
 
 [[nodiscard]] inline CustomMetricsTable* shard_custom_metrics_storage(i64 shard_id) {
     static CustomMetricsTable tables[kMaxShards]{};
@@ -434,13 +319,9 @@ struct ShardMetrics {
         custom_logs_dropped = 0;
     }
 
-    void attach_custom(i64 shard_id, CustomMetricCatalog* catalog = nullptr) {
-        if (catalog == nullptr) {
-            catalog = shared_custom_metrics_catalog();
-            if (shard_id == 0) catalog->init();
-        }
+    void attach_custom(i64 shard_id) {
         custom = shard_custom_metrics_storage(shard_id);
-        if (custom) custom->init(catalog);
+        if (custom) custom->init();
     }
 
     [[nodiscard]] bool inc_custom_counter(const char* name, i64 len, i64 delta) {

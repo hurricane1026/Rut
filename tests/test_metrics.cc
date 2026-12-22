@@ -730,11 +730,9 @@ TEST(grpc_metrics, aggregation_and_exposition) {
 }
 
 TEST(custom_metrics, reserved_names_and_histogram_suffix_collisions) {
-    CustomMetricCatalog catalog;
-    catalog.init();
     ShardMetrics s;
     s.init();
-    s.attach_custom(0, &catalog);
+    s.attach_custom(0);
 
     // Built-in rut_custom_logs_* names are reserved.
     CHECK_FALSE(s.inc_custom_counter("logs_emitted_total", 18, 1));
@@ -764,13 +762,11 @@ TEST(custom_metrics, reserved_names_and_histogram_suffix_collisions) {
 }
 
 TEST(custom_metrics, gauge_aggregation_saturates_both_overflow_and_underflow) {
-    CustomMetricCatalog catalog;
-    catalog.init();
     ShardMetrics s0, s1;
     s0.init();
     s1.init();
-    s0.attach_custom(0, &catalog);
-    s1.attach_custom(1, &catalog);
+    s0.attach_custom(0);
+    s1.attach_custom(1);
 
     CHECK(s0.set_custom_gauge("underflow_g", 11, INT64_MIN));
     CHECK(s1.set_custom_gauge("underflow_g", 11, -1));
@@ -791,18 +787,15 @@ TEST(custom_metrics, gauge_aggregation_saturates_both_overflow_and_underflow) {
     CHECK(prom_contains(buf, len, "rut_custom_normal_g -7\n"));
 }
 
-TEST(custom_metrics, cross_shard_catalog_enforces_cap_and_preserves_all_accepted_series) {
-    CustomMetricCatalog catalog;
-    catalog.init();
+TEST(custom_metrics, cross_shard_aggregation_preserves_32_series_and_exceeds_16kib) {
     ShardMetrics s0, s1;
     s0.init();
     s1.init();
-    s0.attach_custom(0, &catalog);
-    s1.attach_custom(1, &catalog);
+    s0.attach_custom(0);
+    s1.attach_custom(1);
 
     static constexpr char kDigits[] = "0123456789";
-    // Shard 0 registers 20 distinct histograms; Shard 1 registers 12 distinct histograms (total
-    // 32).
+    // Shard 0 observes 20 distinct histograms; Shard 1 observes 12 distinct histograms (total 32).
     for (range_int<0, 21> idx{}; idx.value() < 20;) {
         char name[] = "s0_hist_00_xx";
         name[8] = kDigits[idx.divided_by<10>().index()];
@@ -817,9 +810,7 @@ TEST(custom_metrics, cross_shard_catalog_enforces_cap_and_preserves_all_accepted
         CHECK(s1.observe_custom_histogram(name, 13, 5678));
         if (!idx.try_set((idx + range_constant<1>()).value())) break;
     }
-    // 33rd distinct name across shards fails closed instead of silently dropping at scrape time.
-    CHECK_FALSE(s1.inc_custom_counter("overflow_metric_33", 18, 1));
-    // Existing metric registered on shard 0 can still be updated on shard 1.
+    // Existing metric observed on shard 0 can also be observed on shard 1 and aggregated.
     CHECK(s1.observe_custom_histogram("s0_hist_00_xx", 13, 2000));
 
     ShardMetrics* const shards[] = {&s0, &s1};
@@ -896,7 +887,10 @@ TEST(custom_metrics, structured_log_queue_stop_returns_promptly_on_stalled_pipe)
     __builtin_memset(filler, 'z', sizeof(filler));
     for (range_int<0, 4097> i{}; i.value() < 4096;) {
         pollfd pfd{fds[1], POLLOUT, 0};
-        if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & POLLOUT) == 0) break;
+        range_int<0, 0x10000> revents;
+        if (::poll(&pfd, 1, 0) <= 0 || !revents.try_set(pfd.revents) ||
+            (revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u)
+            break;
         if (::write(fds[1], filler, sizeof(filler)) <= 0) break;
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
@@ -932,9 +926,7 @@ TEST(custom_metrics, structured_log_queue_stop_returns_promptly_on_stalled_pipe)
 
 TEST_F(MetricsLoopF, ws_open_and_close_callbacks_bind_shard_metrics) {
     REQUIRE(self.wire_proxy());
-    CustomMetricCatalog catalog;
-    catalog.init();
-    self.m.attach_custom(0, &catalog);
+    self.m.attach_custom(0);
 
     auto open_cb = [](void*, WsOpcode, const u8*, u64, bool) -> WsFrameAction {
         auto* m = current_thread_shard_metrics();

@@ -85,6 +85,13 @@ route GET "/wide-int" {
     guard r5 && r6 else { return 500 }
     return 204
 }
+
+route GET "/wait-metric" {
+    let ok = metric.inc("wait_hits_total")
+    wait(1ms)
+    guard ok else { return 500 }
+    return 204
+}
 '''
 
     with tempfile.TemporaryDirectory(prefix='rut-obs-') as tmp:
@@ -124,6 +131,12 @@ route GET "/wide-int" {
                 r.read()
                 assert r.status == 204, r.status
 
+                # Observability result persisted across ordinary wait(1ms).
+                conn.request('GET', '/wait-metric')
+                r = conn.getresponse()
+                r.read()
+                assert r.status == 204, r.status
+
                 # Compact JSON & pretty-printed multi-line JSON fields.
                 conn.request('POST', '/record-json', body=b'{"user":"alice","retry":2}')
                 r = conn.getresponse()
@@ -158,6 +171,7 @@ route GET "/wide-int" {
                 assert 'rut_custom_wide_counter 42\n' in metrics_body, metrics_body
                 assert 'rut_custom_wide_gauge 42\n' in metrics_body, metrics_body
                 assert 'rut_custom_wide_hist' not in metrics_body, metrics_body
+                assert 'rut_custom_wait_hits_total 1\n' in metrics_body, metrics_body
                 assert 'rut_custom_timer_ticks_total 1\n' in metrics_body, metrics_body
                 # 2 (/record) + 1 (/guarded pass) + 2 (/record-json) + 1 (timer) = 6
                 assert 'rut_custom_logs_emitted_total 6\n' in metrics_body, metrics_body
