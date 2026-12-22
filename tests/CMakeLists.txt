@@ -6012,6 +6012,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --backend ${backend})
         set_tests_properties(test_observability_${backend} PROPERTIES
             LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME test_tls_sni_multicert_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_sni_multicert.py
+                --server $<TARGET_FILE:rut> --backend ${backend})
+        set_tests_properties(test_tls_sni_multicert_${backend} PROPERTIES
+            LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
         add_test(NAME test_forward_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_forward_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
