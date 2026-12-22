@@ -566,7 +566,7 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     return true;
 }
 
-static int sni_select_cb(SSL* ssl, int* /*ad*/, void* arg) {
+[[nodiscard]] static int sni_select_cb(SSL* ssl, int* /*ad*/, void* arg) {
     const auto* ctx = reinterpret_cast<const TlsServerContext*>(arg);
     if (!ctx || ctx->sni_count == 0) return SSL_TLSEXT_ERR_OK;
     const char* raw = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
