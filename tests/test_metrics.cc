@@ -826,6 +826,41 @@ TEST(custom_metrics, cross_shard_aggregation_preserves_32_series_and_exceeds_16k
     CHECK(prom_contains(buf, len, "rut_custom_s1_hist_11_xx_count 1\n"));
 }
 
+TEST(custom_metrics, reload_resets_catalog_for_new_names_and_kinds) {
+    ShardMetrics s;
+    s.init();
+    s.attach_custom(0);
+
+    static constexpr char kDigits[] = "0123456789";
+    CHECK(s.inc_custom_counter("reused_name", 11, 9));
+    for (range_int<0, 32> idx{}; idx.value() < 31;) {
+        char name[] = "gen1_m_00";
+        name[7] = kDigits[idx.divided_by<10>().index()];
+        name[8] = kDigits[bounded_remainder<10>(idx.to_u64()).index()];
+        CHECK(s.inc_custom_counter(name, 9, 1));
+        if (!idx.try_set((idx + range_constant<1>()).value())) break;
+    }
+    // Table is full and "reused_name" is a counter.
+    CHECK_FALSE(s.inc_custom_counter("post_reload_counter", 19, 1));
+    CHECK_FALSE(s.set_custom_gauge("reused_name", 11, -17));
+
+    // Hot reload swaps to the alternate clean bank.
+    s.reset_custom_for_reload();
+    CHECK(s.set_custom_gauge("reused_name", 11, -17));
+    CHECK(s.inc_custom_counter("post_reload_counter", 19, 5));
+
+    ShardMetrics* const shards[] = {&s};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 1, &agg_custom);
+    static char buf[16384];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "# TYPE rut_custom_reused_name gauge\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_reused_name -17\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_post_reload_counter 5\n"));
+    CHECK_FALSE(prom_contains(buf, len, "rut_custom_gen1_m_00"));
+}
+
 TEST(custom_metrics, structured_log_queue_drops_without_blocking_on_stalled_pipe) {
     int fds[2]{-1, -1};
     REQUIRE_EQ(::pipe(fds), 0);

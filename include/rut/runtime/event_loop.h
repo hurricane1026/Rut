@@ -1761,10 +1761,12 @@ public:
             this->password_gateway = passwords;
         if (cfg && config_ptr) {
             const RouteConfig* prev = config_ptr->config_ptr();
-            if (prev && prev != cfg) prev->cancel_jwks(shard_id);
+            const bool config_changed = prev != cfg;
+            if (prev && config_changed) prev->cancel_jwks(shard_id);
             cfg->activate_rs256(shard_id);
             cfg->activate_es256(shard_id);
             config_ptr->set_borrowed(cfg);
+            if (config_changed && metrics) metrics->reset_custom_for_reload();
         }
 
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);

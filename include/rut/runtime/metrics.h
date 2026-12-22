@@ -220,10 +220,19 @@ struct CustomMetricsTable {
     }
 };
 
-[[nodiscard]] inline CustomMetricsTable* shard_custom_metrics_storage(i64 shard_id) {
-    static CustomMetricsTable tables[kMaxShards]{};
+struct CustomMetricsBank {
+    CustomMetricsTable banks[2]{};
+};
+
+[[nodiscard]] inline CustomMetricsBank* shard_custom_metrics_bank(i64 shard_id) {
+    static CustomMetricsBank banks[kMaxShards]{};
     range_int<0, kMaxShards> idx;
-    return idx.try_set(shard_id) ? &idx.at(tables) : nullptr;
+    return idx.try_set(shard_id) ? &idx.at(banks) : nullptr;
+}
+
+[[nodiscard]] inline CustomMetricsTable* shard_custom_metrics_storage(i64 shard_id) {
+    auto* bank = shard_custom_metrics_bank(shard_id);
+    return bank ? &bank->banks[0] : nullptr;
 }
 
 // Per-shard metrics are written by their owning shard thread only.
@@ -277,6 +286,8 @@ struct ShardMetrics {
     // --- Custom user metrics & structured logs (S3.3a, out-of-line table keeps ShardMetrics small)
     // ---
     CustomMetricsTable* custom = nullptr;
+    i64 custom_shard_id = -1;
+    u8 custom_bank_index = 0;
     u64 custom_logs_emitted = 0;
     u64 custom_logs_dropped = 0;
     u64 connections_closed;  // total closed
@@ -315,13 +326,40 @@ struct ShardMetrics {
         memory_slices_free = 0;
         memory_connections_used = 0;
         custom = nullptr;
+        custom_shard_id = -1;
+        custom_bank_index = 0;
         custom_logs_emitted = 0;
         custom_logs_dropped = 0;
     }
 
     void attach_custom(i64 shard_id) {
-        custom = shard_custom_metrics_storage(shard_id);
-        if (custom) custom->init();
+        auto* bank = shard_custom_metrics_bank(shard_id);
+        if (!bank) {
+            custom_shard_id = -1;
+            custom_bank_index = 0;
+            CustomMetricsTable* const kNullTable = nullptr;
+            __atomic_store_n(&custom, kNullTable, __ATOMIC_RELEASE);
+            return;
+        }
+        bank->banks[0].init();
+        custom_shard_id = shard_id;
+        custom_bank_index = 0;
+        __atomic_store_n(&custom, &bank->banks[0], __ATOMIC_RELEASE);
+    }
+
+    // Swap to the alternate custom-metrics bank on configuration hot-reload so
+    // the new config starts with a clean 32-slot catalog without racing against
+    // concurrent /metrics scrapes reading the previous bank.
+    void reset_custom_for_reload() {
+        auto* bank = shard_custom_metrics_bank(custom_shard_id);
+        if (!bank) return;
+        const u8 next_idx = custom_bank_index == 0 ? u8{1} : u8{0};
+        range_int<0, 2> slot;
+        if (!slot.try_set(next_idx)) return;
+        auto* next_table = &slot.at(bank->banks);
+        next_table->init();
+        custom_bank_index = next_idx;
+        __atomic_store_n(&custom, next_table, __ATOMIC_RELEASE);
     }
 
     [[nodiscard]] bool inc_custom_counter(const char* name, i64 len, i64 delta) {
@@ -506,12 +544,13 @@ struct ShardMetrics {
 
         TelemetryCounter<u64>::increment(&agg.custom_logs_emitted, s.custom_logs_emitted);
         TelemetryCounter<u64>::increment(&agg.custom_logs_dropped, s.custom_logs_dropped);
-        if (custom_out && s.custom) {
+        const auto* src_custom = __atomic_load_n(&s.custom, __ATOMIC_ACQUIRE);
+        if (custom_out && src_custom) {
             checked_index_range<CustomMetricsTable::kMaxCustomMetrics> custom_slots;
             if (decltype(custom_slots)::try_make(CustomMetricsTable::kMaxCustomMetrics,
                                                  &custom_slots)) {
                 for (const auto idx : custom_slots) {
-                    const auto& src = idx.at(s.custom->slots);
+                    const auto& src = idx.at(src_custom->slots);
                     if (__atomic_load_n(&src.published, __ATOMIC_ACQUIRE) == 0 ||
                         src.kind == CustomMetricsTable::Kind::None)
                         continue;
