@@ -214,7 +214,11 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
                 if (op == range_int{std::to_underlying(json::Op::ReqTlsServerName)}.value() ||
                     op == range_int{std::to_underlying(json::Op::ReqTlsClientSubject)}.value() ||
                     op == range_int{std::to_underlying(json::Op::ReqTlsClientIssuer)}.value() ||
-                    op == range_int{std::to_underlying(json::Op::ReqTlsClientSan)}.value())
+                    op == range_int{std::to_underlying(json::Op::ReqTlsClientSan)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::MetricInc)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::MetricSet)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::MetricObserve)}.value() ||
+                    op == range_int{std::to_underlying(json::Op::LogEmit)}.value())
                     return true;
             }
         }

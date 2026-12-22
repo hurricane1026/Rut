@@ -220,17 +220,44 @@ private:
         }
     };
 
+    struct StderrRecordLock {
+        pthread_mutex_t* mu = nullptr;
+        bool locked = false;
+
+        explicit StderrRecordLock(bool active)
+            : mu(active ? platform::stderr_write_mutex() : nullptr) {}
+        ~StderrRecordLock() { unlock(); }
+        StderrRecordLock(const StderrRecordLock&) = delete;
+        [[nodiscard]] StderrRecordLock& operator=(const StderrRecordLock&) = delete;
+
+        void lock() {
+            if (mu && !locked) {
+                pthread_mutex_lock(mu);
+                locked = true;
+            }
+        }
+        void unlock() {
+            if (mu && locked) {
+                pthread_mutex_unlock(mu);
+                locked = false;
+            }
+        }
+    };
+
     [[nodiscard]] bool write_record_interruptible(int fd,
                                                   const char* buf,
                                                   RecordLen len,
                                                   ShutdownDeadline* deadline) {
         // Serialize multi-chunk structured records with platform::write_diagnostic()
         // when writing to shared STDERR_FILENO so diagnostics cannot interleave
-        // inside a >512-byte JSON line.
-        platform::ScopedStderrLock stderr_lock(fd == STDERR_FILENO);
+        // inside a >512-byte JSON line, while NEVER holding the mutex while
+        // waiting for initial POLLOUT readiness before byte 0 is written.
+        StderrRecordLock stderr_lock(fd == STDERR_FILENO);
+        ShutdownDeadline locked_deadline{};
         RecordLen off{};
         while (off.value() < len.value()) {
-            const auto timeout_ms = deadline->poll_timeout_ms(is_stopping());
+            auto timeout_ms = deadline->poll_timeout_ms(is_stopping());
+            if (off.value() > 0) timeout_ms = timeout_ms.min(locked_deadline.poll_timeout_ms(true));
             if (timeout_ms.value() <= 0) return false;
             pollfd pfd{fd, POLLOUT, 0};
             const int prc = ::poll(&pfd, 1, timeout_ms.to<int>());
@@ -239,7 +266,9 @@ private:
                 return false;
             }
             if (prc == 0) {
-                if (deadline->expired(is_stopping())) return false;
+                if (deadline->expired(is_stopping()) ||
+                    (off.value() > 0 && locked_deadline.expired(true)))
+                    return false;
                 continue;
             }
             constexpr u64 kPollErrorMask = range_constant<POLLERR>().to_u64() |
@@ -249,15 +278,21 @@ private:
             if (!revents.try_set(pfd.revents) || (revents.to_u64() & kPollErrorMask) != 0u)
                 return false;
             if ((revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u) continue;
-            if (deadline->expired(is_stopping())) return false;
+            if (deadline->expired(is_stopping()) ||
+                (off.value() > 0 && locked_deadline.expired(true)))
+                return false;
 
+            stderr_lock.lock();
             const auto rem = (len - off).max(range_constant<0>());
             const auto chunk = rem.min(range_constant<kMaxPollChunkBytes>());
             const ssize_t n = ::write(fd, buf + off.index(), chunk.to_u64());
             if (n < 0) {
+                if (off.value() == 0) stderr_lock.unlock();
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                    if (deadline->expired(is_stopping())) return false;
+                    if (deadline->expired(is_stopping()) ||
+                        (off.value() > 0 && locked_deadline.expired(true)))
+                        return false;
                     continue;
                 }
                 return false;
