@@ -425,7 +425,8 @@ extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* /*conn*/,
         if (metrics) metrics->on_custom_log(false);
         return 0;
     }
-    const bool ok = default_structured_log_queue().enqueue(line, write_len.value());
+    const i64 shard_id = metrics ? metrics->custom_shard_id : -1;
+    const bool ok = default_structured_log_queue().enqueue(line, write_len.value(), shard_id);
     if (metrics) metrics->on_custom_log(ok);
     return ok ? 1 : 0;
 }

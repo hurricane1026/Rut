@@ -1051,6 +1051,49 @@ TEST(custom_metrics, structured_log_queue_stop_returns_promptly_on_stalled_pipe)
     CHECK_LT((ms1 - ms0).value(), 1000);
 }
 
+TEST(custom_metrics, structured_log_queue_per_shard_spsc_rings_are_independent) {
+    int fds[2]{-1, -1};
+    REQUIRE_EQ(::pipe(fds), 0);
+
+    // Fill the blocking pipe so the background worker stalls on writes.
+    char filler[512];
+    __builtin_memset(filler, 'p', sizeof(filler));
+    for (range_int<0, 4097> i{}; i.value() < 4096;) {
+        pollfd pfd{fds[1], POLLOUT, 0};
+        range_int<0, 0x10000> revents;
+        if (::poll(&pfd, 1, 0) <= 0 || !revents.try_set(pfd.revents) ||
+            (revents.to_u64() & range_constant<POLLOUT>().to_u64()) == 0u)
+            break;
+        if (::write(fds[1], filler, sizeof(filler)) <= 0) break;
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+
+    static StructuredLogQueue multi_shard_queue;
+    multi_shard_queue.out_fd = fds[1];
+    char payload[StructuredLogQueue::kMaxRecordBytes];
+    __builtin_memset(payload, 'm', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\n';
+
+    // Fill shard 0's ring until it drops.
+    bool shard0_dropped = false;
+    for (range_int<0, 65> i{}; i.value() < 64;) {
+        if (!multi_shard_queue.enqueue(payload, sizeof(payload), 0)) {
+            shard0_dropped = true;
+            break;
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK(shard0_dropped);
+
+    // Shard 1 has its own independent SPSC ring and still accepts enqueues.
+    CHECK(multi_shard_queue.enqueue(payload, sizeof(payload), 1));
+    CHECK(multi_shard_queue.enqueue(payload, sizeof(payload), 1));
+
+    multi_shard_queue.stop();
+    ::close(fds[1]);
+    ::close(fds[0]);
+}
+
 TEST_F(MetricsLoopF, ws_open_and_close_callbacks_bind_shard_metrics) {
     REQUIRE(self.wire_proxy());
     self.m.attach_custom(0);
@@ -1066,22 +1109,28 @@ TEST_F(MetricsLoopF, ws_open_and_close_callbacks_bind_shard_metrics) {
         return WsFrameAction::Forward;
     };
 
+    self.c->recv_buf.reset();
+    self.c->upstream_recv_buf.reset();
     self.c->is_ws_terminate = true;
     self.c->ws_session_started = false;
     self.c->ws_open_handler = open_cb;
     self.c->ws_close_handler = close_cb;
 
-    // Trigger on_ws_101_sent -> invokes ws_open_handler with ScopedShardMetrics.
+    // Trigger on_ws_101_sent -> invokes ws_open_handler with ScopedShardMetrics
+    // and keeps the connection live until explicit close_conn().
     REQUIRE_EQ(self.c->send_buf.write(
                    reinterpret_cast<const u8*>("HTTP/1.1 101 Switching Protocols\r\n\r\n"), 36),
                36u);
     on_ws_101_sent<decltype(self.loop)>(
         &self.loop, *self.c, make_ev(self.cid, IoEventType::Send, 36));
     CHECK(current_thread_shard_metrics() == nullptr);
+    REQUIRE_GE(self.c->fd, 0);
+    REQUIRE_EQ(self.loop.free_top, 63u);
 
     // Trigger close_conn -> invokes ws_close_handler with ScopedShardMetrics.
     self.loop.close_conn(*self.c);
     CHECK(current_thread_shard_metrics() == nullptr);
+    CHECK_EQ(self.loop.free_top, 64u);
 
     ShardMetrics* const shards[] = {&self.m};
     CustomMetricsTable agg_custom;
