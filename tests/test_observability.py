@@ -165,12 +165,20 @@ route GET "/wide-int" {
             finally:
                 conn.close()
 
-            # Verify every structured log record is a single valid JSON line.
-            log_text = log.read_text(errors='replace')
+            # Verify every structured log record is a single valid JSON line
+            # (wait briefly for the async background flusher to drain all 6).
+            log_deadline = time.monotonic() + 3.0
             parsed_logs = []
-            for line in log_text.splitlines():
-                if line.startswith('{"ts":'):
-                    parsed_logs.append(json.loads(line))
+            while time.monotonic() < log_deadline:
+                log_text = log.read_text(errors='replace')
+                parsed_logs = [
+                    json.loads(line)
+                    for line in log_text.splitlines()
+                    if line.startswith('{"ts":')
+                ]
+                if len(parsed_logs) >= 6:
+                    break
+                time.sleep(0.025)
             assert len(parsed_logs) == 6, (len(parsed_logs), parsed_logs)
             msgs = [rec['msg'] for rec in parsed_logs]
             assert msgs.count('order accepted') == 2, msgs

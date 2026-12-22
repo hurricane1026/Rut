@@ -13923,14 +13923,18 @@ bool ws_try_send_client_to_upstream(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = conn.ws_inspect_direction(true,
-                                                             conn.recv_buf.data(),
-                                                             conn.recv_buf.len(),
-                                                             conn.ws_buffer_capacity(),
-                                                             message_cap.value(),
-                                                             &conn,
-                                                             &consumed,
-                                                             &produced);
+        WsInspectStatus st = WsInspectStatus::Ok;
+        {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            st = conn.ws_inspect_direction(true,
+                                           conn.recv_buf.data(),
+                                           conn.recv_buf.len(),
+                                           conn.ws_buffer_capacity(),
+                                           message_cap.value(),
+                                           &conn,
+                                           &consumed,
+                                           &produced);
+        }
         if (conn.ws_c2u.received_close && !conn.ws_record_peer_close(true, conn.ws_c2u))
             return false;
         if (st == WsInspectStatus::Error) return false;  // caller closes
@@ -14014,14 +14018,18 @@ bool ws_try_send_upstream_to_client(Loop* loop, Connection& conn) {
         range_int<1, kWsMaxMessageCapacity + 1> message_cap;
         if (!message_cap.try_set(conn.ws_max_message_size)) return false;
         i64 consumed = 0, produced = 0;
-        const WsInspectStatus st = conn.ws_inspect_direction(false,
-                                                             conn.upstream_recv_buf.data(),
-                                                             conn.upstream_recv_buf.len(),
-                                                             conn.ws_buffer_capacity(),
-                                                             message_cap.value(),
-                                                             &conn,
-                                                             &consumed,
-                                                             &produced);
+        WsInspectStatus st = WsInspectStatus::Ok;
+        {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            st = conn.ws_inspect_direction(false,
+                                           conn.upstream_recv_buf.data(),
+                                           conn.upstream_recv_buf.len(),
+                                           conn.ws_buffer_capacity(),
+                                           message_cap.value(),
+                                           &conn,
+                                           &consumed,
+                                           &produced);
+        }
         if (conn.ws_u2c.received_close && !conn.ws_record_peer_close(false, conn.ws_u2c))
             return false;
         if (st == WsInspectStatus::Error) return false;
@@ -14452,9 +14460,11 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
     conn.upstream_recv_paused_for_send = false;
     if (conn.is_ws_terminate && !conn.ws_session_started) {
         conn.ws_session_started = true;
-        const WsFrameAction kAction =
-            conn.ws_open_handler ? conn.ws_open_handler(&conn, WsOpcode::Text, nullptr, 0, true)
-                                 : WsFrameAction::Drop;
+        WsFrameAction kAction = WsFrameAction::Drop;
+        if (conn.ws_open_handler) {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            kAction = conn.ws_open_handler(&conn, WsOpcode::Text, nullptr, 0, true);
+        }
         if (kAction == WsFrameAction::Close || kAction == WsFrameAction::CloseDynamic) {
             const WsHandlerOutput& output = conn.ws_handler_output;
             const u16 kCode =

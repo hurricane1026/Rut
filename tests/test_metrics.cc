@@ -1,6 +1,7 @@
 // Per-shard metrics tests: counters, histograms, aggregation, callback integration.
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/prometheus.h"
+#include "rut/runtime/structured_log.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -832,6 +833,102 @@ TEST(custom_metrics, cross_shard_catalog_enforces_cap_and_preserves_all_accepted
     CHECK(prom_contains(buf, len, "rut_custom_s0_hist_00_xx_count 2\n"));
     CHECK(prom_contains(buf, len, "rut_custom_s0_hist_19_xx_count 1\n"));
     CHECK(prom_contains(buf, len, "rut_custom_s1_hist_11_xx_count 1\n"));
+}
+
+TEST(custom_metrics, structured_log_queue_drops_without_blocking_on_stalled_pipe) {
+    int fds[2]{-1, -1};
+    REQUIRE_EQ(::pipe(fds), 0);
+
+    static StructuredLogQueue queue;
+    queue.out_fd = fds[1];
+
+    char payload[StructuredLogQueue::kMaxRecordBytes];
+    __builtin_memset(payload, 'a', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\n';
+
+    // Fill the pipe buffer + 64-slot queue without reading; enqueue() must drop
+    // (return false) immediately rather than blocking the caller thread.
+    bool saw_drop = false;
+    for (range_int<0, 513> i{}; i.value() < 512;) {
+        if (!queue.enqueue(payload, sizeof(payload))) {
+            saw_drop = true;
+            break;
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    CHECK(saw_drop);
+
+    // Close read end? Better: drain read end in a helper loop after signaling stop,
+    // or close read end? Closing fds[0] causes EPIPE (SIGPIPE) unless ignored;
+    // drain from a reader thread so stop() flushes cleanly without SIGPIPE.
+    struct PipeDrainer {
+        int fd;
+        i64 total_bytes = 0;
+        [[nodiscard]] static void* entry(void* arg) {
+            auto* self = reinterpret_cast<PipeDrainer*>(arg);
+            char scratch[4096];
+            for (;;) {
+                const ssize_t n = ::read(self->fd, scratch, sizeof(scratch));
+                if (n <= 0) break;
+                range_int<0, 4097> step;
+                if (step.try_set(n))
+                    self->total_bytes = saturating_add_i64(self->total_bytes, step.value());
+            }
+            return nullptr;
+        }
+    } drainer{fds[0], 0};
+
+    pthread_t reader{};
+    REQUIRE_EQ(pthread_create(&reader, nullptr, &PipeDrainer::entry, &drainer), 0);
+    queue.stop();
+    ::close(fds[1]);
+    REQUIRE_EQ(pthread_join(reader, nullptr), 0);
+    ::close(fds[0]);
+    CHECK_GT(drainer.total_bytes, 0);
+}
+
+TEST_F(MetricsLoopF, ws_open_and_close_callbacks_bind_shard_metrics) {
+    REQUIRE(self.wire_proxy());
+    CustomMetricCatalog catalog;
+    catalog.init();
+    self.m.attach_custom(0, &catalog);
+
+    auto open_cb = [](void*, WsOpcode, const u8*, u64, bool) -> WsFrameAction {
+        auto* m = current_thread_shard_metrics();
+        if (!m || !m->inc_custom_counter("ws_open_total", 13, 1)) return WsFrameAction::Close;
+        return WsFrameAction::Forward;
+    };
+    auto close_cb = [](void*, WsOpcode, const u8*, u64, bool) -> WsFrameAction {
+        auto* m = current_thread_shard_metrics();
+        if (!m || !m->inc_custom_counter("ws_close_total", 14, 1)) return WsFrameAction::Close;
+        return WsFrameAction::Forward;
+    };
+
+    self.c->is_ws_terminate = true;
+    self.c->ws_session_started = false;
+    self.c->ws_open_handler = open_cb;
+    self.c->ws_close_handler = close_cb;
+
+    // Trigger on_ws_101_sent -> invokes ws_open_handler with ScopedShardMetrics.
+    REQUIRE_EQ(self.c->send_buf.write(
+                   reinterpret_cast<const u8*>("HTTP/1.1 101 Switching Protocols\r\n\r\n"), 36),
+               36u);
+    on_ws_101_sent<decltype(self.loop)>(
+        &self.loop, *self.c, make_ev(self.cid, IoEventType::Send, 36));
+    CHECK(current_thread_shard_metrics() == nullptr);
+
+    // Trigger close_conn -> invokes ws_close_handler with ScopedShardMetrics.
+    self.loop.close_conn(*self.c);
+    CHECK(current_thread_shard_metrics() == nullptr);
+
+    ShardMetrics* const shards[] = {&self.m};
+    CustomMetricsTable agg_custom;
+    const auto total = aggregate_metrics(shards, 1, &agg_custom);
+    static char buf[16384];
+    const i64 len = format_prometheus(total, buf, sizeof(buf));
+    REQUIRE(len > 0);
+    CHECK(prom_contains(buf, len, "rut_custom_ws_open_total 1\n"));
+    CHECK(prom_contains(buf, len, "rut_custom_ws_close_total 1\n"));
 }
 
 int main(int argc, char** argv) {

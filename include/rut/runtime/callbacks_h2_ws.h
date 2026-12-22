@@ -31,9 +31,12 @@ void h2ws_open_sessions(Loop* loop, Connection& down) {
             ws_h2_sent(*x, false);
             Connection* up = grpc_resolve_conn(loop, x->upstream);
             Http2Conn* up_h2 = up ? resolve_h2(loop, *up) : nullptr;
-            if (!ws_h2_open(*x) || !ws_h2_process(*x, true, down_h2) ||
-                !ws_h2_process(*x, false, up_h2))
-                x->failure = 13;
+            {
+                ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+                if (!ws_h2_open(*x) || !ws_h2_process(*x, true, down_h2) ||
+                    !ws_h2_process(*x, false, up_h2))
+                    x->failure = 13;
+            }
             if (Connection* live_up = grpc_resolve_conn(loop, x->upstream))
                 grpc_drive_upstream(loop, *live_up);
         }
@@ -387,7 +390,10 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
                              c.recv_buf.data() + start_bytes.index(),
                              produced_bytes.to_u64());
         x->download_len = buffered.value();
-        if (x->ws() && x->ws_accepted && !ws_h2_process(*x, false, h2)) x->failure = 13;
+        if (x->ws() && x->ws_accepted) {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
+            if (!ws_h2_process(*x, false, h2)) x->failure = 13;
+        }
         c.consume_request_receive_buffer(consumed);
         if (fixed_body) {
             c.resp_body_remaining = remaining_after.value();
@@ -402,9 +408,10 @@ void h2ws_h1_received(void* lp, Connection& c, IoEvent ev) {
               (c.resp_body_mode == BodyMode::Chunked &&
                c.resp_chunk_parser.state != ChunkedParser::State::Complete))))
             x->failure = 13;
-        if (x->ws() && x->ws_accepted)
+        if (x->ws() && x->ws_accepted) {
+            ScopedShardMetrics metrics_scope(loop_shard_metrics(loop));
             ws_h2_eof(*x, false, h2);
-        else
+        } else
             x->response_end = true;
     }
     const ConnHandle down_handle = x->downstream;

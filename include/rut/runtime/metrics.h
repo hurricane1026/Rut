@@ -679,4 +679,13 @@ struct ScopedShardMetrics {
     [[nodiscard]] ScopedShardMetrics& operator=(const ScopedShardMetrics&) = delete;
 };
 
+template <typename Loop>
+[[nodiscard]] inline ShardMetrics* loop_shard_metrics(Loop* loop) {
+    if constexpr (requires { loop->metrics; }) {
+        return loop ? loop->metrics : nullptr;
+    } else {
+        return nullptr;
+    }
+}
+
 }  // namespace rut

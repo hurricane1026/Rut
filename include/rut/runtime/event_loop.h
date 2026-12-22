@@ -580,7 +580,10 @@ public:
             c.ws_session_close_notified = true;
             // Synchronous, exactly once while config, TLS facts and owned Close
             // metadata are still alive. Callback results cannot reopen teardown.
-            if (c.ws_close_handler) c.ws_close_handler(&c, WsOpcode::Text, nullptr, 0, true);
+            if (c.ws_close_handler) {
+                ScopedShardMetrics metrics_scope(loop_shard_metrics(&self()));
+                c.ws_close_handler(&c, WsOpcode::Text, nullptr, 0, true);
+            }
             if (handle.valid() && resolve_conn(handle) != &c) return;
         }
         if (c.on_close) {

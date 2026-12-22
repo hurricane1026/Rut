@@ -56,6 +56,7 @@
 #include "rut/runtime/signed_request.h"
 #include "rut/runtime/string_ops.h"
 #include "rut/runtime/string_split.h"
+#include "rut/runtime/structured_log.h"
 #include "rut/runtime/timer_control.h"
 #include "rut/runtime/uuid.h"
 #include "rut/runtime/webhook.h"
@@ -424,8 +425,7 @@ extern "C" [[nodiscard]] u8 rut_helper_log_emit(void* /*conn*/,
         if (metrics) metrics->on_custom_log(false);
         return 0;
     }
-    const ssize_t written = ::write(STDERR_FILENO, line, write_len.to_u64());
-    const bool ok = written == write_len.value();
+    const bool ok = default_structured_log_queue().enqueue(line, write_len.value());
     if (metrics) metrics->on_custom_log(ok);
     return ok ? 1 : 0;
 }
