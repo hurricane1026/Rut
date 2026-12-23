@@ -31389,16 +31389,16 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(FrontendError::TooManyItems, item.using_decl.span);
     }
 
-    // Imported modules must not declare state (Cache, Hash, or Gauge): their
-    // function bodies carry state instance indices assigned against the SOURCE
-    // module's state lists, and nothing remaps them into this module — a copied
-    // helper would read or mutate an unrelated state container (or none) at the
-    // same index. Reject until imported state declarations are merged and
+    // Imported modules must not declare state (Cache, Hash, Gauge, or Set):
+    // their function bodies carry state instance indices assigned against the
+    // SOURCE module's state lists, and nothing remaps them into this module — a
+    // copied helper would read or mutate an unrelated state container (or none)
+    // at the same index. Reject until imported state declarations are merged and
     // remapped alongside imported functions.
     for (u32 ii = 0; ii < imported_modules.len; ii++) {
         const auto& imp = imported_modules[ii];
         if (imp.module != nullptr && (imp.module->caches.len > 0 || imp.module->hashes.len > 0 ||
-                                      imp.module->gauges.len > 0))
+                                      imp.module->gauges.len > 0 || imp.module->sets.len > 0))
             return frontend_error(FrontendError::UnsupportedSyntax, imp.span, kCacheImportDetail);
     }
 

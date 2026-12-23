@@ -4910,6 +4910,49 @@ route GET "/x" { let ok = s.add("10.0.0.1") return 200 })rut",
     }
 }
 
+TEST(frontend, set_decl_rejects_imported_module) {
+    const std::string dir =
+        (std::filesystem::temp_directory_path() / "rut_import_set_frontend").string();
+    std::filesystem::remove_all(dir);
+    REQUIRE(std::filesystem::create_directories(dir));
+    struct DirCleanup {
+        std::string path;
+        ~DirCleanup() { std::filesystem::remove_all(path); }
+    } cleanup{dir};
+
+    const char* helper_sources[] = {
+        "let s = Set<CIDR>(capacity: 4)\n"
+        "func total() -> i64 { s.count }\n",
+        "let s = Set<IP>(capacity: 4)\n"
+        "func total() -> i64 { s.count }\n",
+    };
+    const auto main_src = R"rut(
+import "helper.rut"
+let local_s = Set<CIDR>(capacity: 4)
+route GET "/x" {
+    let v = total()
+    if v == 0 { return 200 } else { return 500 }
+}
+)rut";
+    for (const char* helper_src : helper_sources) {
+        std::ofstream out(dir + "/helper.rut", std::ios::binary | std::ios::trunc);
+        out << helper_src;
+        out.flush();
+        REQUIRE(out.good());
+        auto lexed = lex(lit(main_src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+        CHECK_FALSE(hir.has_value());
+        if (!hir.has_value()) {
+            CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+            CHECK(hir.error().detail.eq(
+                lit_str("state declarations in imported modules are not supported yet")));
+        }
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)
