@@ -2,7 +2,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/runtime/chunked_parser.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -10,34 +10,43 @@ using namespace rut;
 // Helpers
 // ============================================================================
 
-// Feed all of `input` through the parser, collecting decoded body into `body`.
-// Returns the final ChunkStatus (Done or Error).
+template <size_t Capacity>
+static ChunkStatus feed_with_body(ChunkedParser& parser,
+                                  const u8* input,
+                                  u32 end,
+                                  u32& offset,
+                                  u8 (&body)[Capacity],
+                                  u32& body_len) {
+    u32 available = 0;
+    if (sub_overflow(end, offset, &available)) test::test_arithmetic_failure();
+    const u8* fragment = input + offset;
+    i64 consumed = 0;
+    i64 out_start = 0;
+    i64 out_len = 0;
+    const auto status = parser.feed(fragment, available, &consumed, &out_start, &out_len);
+    if (consumed < 0 || consumed > available || !try_add_to(&offset, consumed))
+        test::test_arithmetic_failure();
+
+    if (status == ChunkStatus::Data) {
+        i64 out_end = 0;
+        if (out_start < 0 || out_len <= 0 || add_overflow(out_start, out_len, &out_end) ||
+            out_end > consumed)
+            test::test_arithmetic_failure();
+        test::append_test_bytes(
+            body, body_len, fragment + out_start, test::checked_test_integer<size_t>(out_len));
+    }
+    return status;
+}
+
+// Feed all bytes in one span, preserving the parser's first non-data status.
+template <size_t Capacity>
 static ChunkStatus feed_all(
-    ChunkedParser* p, const u8* input, u32 in_len, u8* body, u32* body_len) {
+    ChunkedParser* parser, const u8* input, u32 length, u8 (&body)[Capacity], u32* body_len) {
     *body_len = 0;
     u32 offset = 0;
-
-    while (offset < in_len) {
-        i64 consumed = 0;
-        i64 out_start = 0;
-        i64 out_len = 0;
-
-        ChunkStatus s = p->feed(input + offset, in_len - offset, &consumed, &out_start, &out_len);
-
-        if (s == ChunkStatus::Data) {
-            for (u32 i = 0; i < out_len; i++) {
-                body[*body_len + i] = input[offset + out_start + i];
-            }
-            *body_len += out_len;
-            offset += consumed;
-        } else if (s == ChunkStatus::NeedMore) {
-            offset += consumed;
-            break;
-        } else {
-            // Done or Error
-            offset += consumed;
-            return s;
-        }
+    while (offset < length) {
+        const auto status = feed_with_body(*parser, input, length, offset, body, *body_len);
+        if (status != ChunkStatus::Data) return status;
     }
     return ChunkStatus::NeedMore;
 }
@@ -50,9 +59,7 @@ static bool mem_eq(const u8* a, const char* b, u32 len) {
 }
 
 static u32 str_len(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
-    return n;
+    return test::checked_test_integer<u32>(__builtin_strlen(s));
 }
 
 // ============================================================================
@@ -201,25 +208,13 @@ TEST(chunked, incremental) {
     ChunkStatus final_status = ChunkStatus::NeedMore;
 
     while (offset < len) {
-        i64 consumed = 0;
-        i64 out_start = 0;
-        i64 out_len = 0;
-
-        ChunkStatus s = p.feed(input + offset, 1, &consumed, &out_start, &out_len);
-
-        if (s == ChunkStatus::Data) {
-            for (u32 i = 0; i < out_len; i++) {
-                body[body_len + i] = input[offset + out_start + i];
-            }
-            body_len += out_len;
-            offset += consumed;
-        } else if (s == ChunkStatus::NeedMore) {
-            offset += consumed;
-            // If consumed == 0 and we fed 1 byte, still advance.
-            if (consumed == 0) offset++;
-        } else {
-            offset += consumed;
-            final_status = s;
+        const auto before = offset;
+        auto end = offset;
+        test::add_test_count(end);
+        const auto status = feed_with_body(p, input, end, offset, body, body_len);
+        if (status == ChunkStatus::NeedMore && offset == before) offset = end;
+        if (status == ChunkStatus::Done || status == ChunkStatus::Error) {
+            final_status = status;
             break;
         }
     }
@@ -237,26 +232,14 @@ TEST(chunked, large) {
     static u8 buf[2048];
     u32 pos = 0;
 
-    // "3e8\r\n" (0x3e8 = 1000)
-    buf[pos++] = '3';
-    buf[pos++] = 'e';
-    buf[pos++] = '8';
-    buf[pos++] = '\r';
-    buf[pos++] = '\n';
-
-    // 1000 bytes of data
-    for (u32 i = 0; i < 1000; i++) {
-        buf[pos++] = static_cast<u8>('A' + (i % 26));
+    constexpr char kHeader[] = "3e8\r\n";
+    constexpr char kTrailer[] = "\r\n0\r\n\r\n";
+    test::append_test_bytes(buf, pos, kHeader, sizeof(kHeader) - 1);
+    for (u32 i = 0; i < 1000; ++i) {
+        const auto letter = range_constant<'A'>() + bounded_remainder<26>(i);
+        test::append_test_byte(buf, pos) = letter.to<u8>();
     }
-
-    // "\r\n0\r\n\r\n"
-    buf[pos++] = '\r';
-    buf[pos++] = '\n';
-    buf[pos++] = '0';
-    buf[pos++] = '\r';
-    buf[pos++] = '\n';
-    buf[pos++] = '\r';
-    buf[pos++] = '\n';
+    test::append_test_bytes(buf, pos, kTrailer, sizeof(kTrailer) - 1);
 
     u8 body[1024];
     u32 body_len = 0;
@@ -289,24 +272,13 @@ TEST(chunked, split_across_calls) {
         // Feed first part.
         u32 offset = 0;
         while (offset < split) {
-            i64 consumed = 0;
-            i64 out_start = 0;
-            i64 out_len = 0;
-            u32 remaining = split - offset;
-
-            ChunkStatus s = p.feed(input + offset, remaining, &consumed, &out_start, &out_len);
-
-            if (s == ChunkStatus::Data) {
-                for (u32 i = 0; i < out_len; i++) {
-                    body[body_len + i] = input[offset + out_start + i];
-                }
-                body_len += out_len;
-            } else if (s == ChunkStatus::Done || s == ChunkStatus::Error) {
-                final_status = s;
+            const auto before = offset;
+            const auto status = feed_with_body(p, input, split, offset, body, body_len);
+            if (status == ChunkStatus::Done || status == ChunkStatus::Error) {
+                final_status = status;
                 break;
             }
-            offset += consumed;
-            if (consumed == 0) break;
+            if (offset == before) break;
         }
 
         if (final_status != ChunkStatus::NeedMore) {
@@ -321,25 +293,13 @@ TEST(chunked, split_across_calls) {
         // Feed second part.
         offset = split;
         while (offset < len) {
-            i64 consumed = 0;
-            i64 out_start = 0;
-            i64 out_len = 0;
-            u32 remaining = len - offset;
-
-            ChunkStatus s = p.feed(input + offset, remaining, &consumed, &out_start, &out_len);
-
-            if (s == ChunkStatus::Data) {
-                for (u32 i = 0; i < out_len; i++) {
-                    body[body_len + i] = input[offset + out_start + i];
-                }
-                body_len += out_len;
-            } else if (s == ChunkStatus::Done || s == ChunkStatus::Error) {
-                final_status = s;
-                offset += consumed;
+            const auto before = offset;
+            const auto status = feed_with_body(p, input, len, offset, body, body_len);
+            if (status == ChunkStatus::Done || status == ChunkStatus::Error) {
+                final_status = status;
                 break;
             }
-            offset += consumed;
-            if (consumed == 0) break;
+            if (offset == before) break;
         }
 
         CHECK_EQ(static_cast<u8>(final_status), static_cast<u8>(ChunkStatus::Done));
@@ -443,15 +403,9 @@ TEST(error, trailer_lf_missing) {
     const u8 input[] = "0\r\n\rX";
     ChunkedParser p;
     p.reset();
-    i64 consumed = 0, out_start = 0, out_len = 0;
-    // Feed everything
-    u32 offset = 0;
-    ChunkStatus s = ChunkStatus::NeedMore;
-    while (offset < 5) {
-        s = p.feed(input + offset, 5 - offset, &consumed, &out_start, &out_len);
-        offset += consumed;
-        if (s == ChunkStatus::Error || s == ChunkStatus::Done) break;
-    }
+    u8 body[64];
+    u32 body_len = 0;
+    const auto s = feed_all(&p, input, 5, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Error));
 }
 
