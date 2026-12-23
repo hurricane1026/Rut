@@ -3551,6 +3551,10 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
 
 template <typename Loop>
 void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size) {
+    // Release any per-request/proxy gauge leases before parking a keep-alive
+    // connection (covers on_response_sent, on_proxy_response_sent,
+    // proxy_stream_complete, WS upgrade, and terminal/error completions).
+    conn.release_gauge_leases();
 #if RUT_ENABLE_WEBSOCKET
     // The handshake owner is needed through the response decision. Every ordinary
     // response completion (including a non-101 response) retires it here before

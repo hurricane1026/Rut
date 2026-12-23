@@ -82,10 +82,16 @@ class GateUpstream:
                     if not chunk:
                         break
                     data += chunk
+                is_large = data.startswith(b"GET /work-large ")
+                body = b"x" * 32768 if is_large else b"ok"
                 self.arrived.set()
                 self.release.wait(timeout=5.0)
                 try:
-                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    header = (
+                        f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                    conn.sendall(header + body)
                 except OSError:
                     pass
             finally:
@@ -110,6 +116,11 @@ upstream slow {{
 let inflight = Gauge(capacity: 4)
 
 route GET "/work" {{
+    guard inflight.acquire(0, 1) else {{ return 503 }}
+    return forward(slow, load_balance: .roundRobin)
+}}
+
+route GET "/work-large" {{
     guard inflight.acquire(0, 1) else {{ return 503 }}
     return forward(slow, load_balance: .roundRobin)
 }}
@@ -186,10 +197,36 @@ route GET "/cap" {{
                     time.sleep(0.05)
                 assert request(port, "/check") == 200, "gauge lease leaked after client disconnect"
 
-                # 3. Subsequent request succeeds after disconnect cleanup.
+                # 3. Persistent HTTP/1 keep-alive downstream connection: after a
+                #    forwarded request completes (both one-shot on_proxy_response_sent
+                #    and streamed proxy_stream_complete), keeping conn1 open & idle
+                #    must NOT pin the gauge lease or shed conn2 with 503.
                 upstream.release.set()
-                assert request(port, "/work") == 200
-                assert request(port, "/check") == 200
+                conn1 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    for path in ("/work", "/work-large"):
+                        conn1.request("GET", path, headers={"Connection": "keep-alive"})
+                        resp = conn1.getresponse()
+                        body = resp.read()
+                        assert resp.status == 200, f"{path} returned {resp.status}"
+                        assert body == (b"x" * 32768 if path == "/work-large" else b"ok")
+                        # conn1 stays open and idle here.
+                        assert request(port, "/check") == 200, (
+                            f"gauge lease leaked on idle keep-alive conn after {path}"
+                        )
+                        conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        try:
+                            conn2.request("GET", "/work", headers={"Connection": "keep-alive"})
+                            resp2 = conn2.getresponse()
+                            resp2.read()
+                            assert resp2.status == 200, (
+                                f"conn2 rejected with {resp2.status} while conn1 idle after {path}"
+                            )
+                        finally:
+                            conn2.close()
+                        assert request(port, "/check") == 200
+                finally:
+                    conn1.close()
             finally:
                 proc.terminate()
                 try:
