@@ -46,6 +46,26 @@ u32 fixture_source_offset(const char* source, const char* position) {
     return offset;
 }
 
+uintptr_t fixture_span_base(const char* text, u32 offset) {
+    uintptr_t base = 0;
+    if (sub_overflow(reinterpret_cast<uintptr_t>(text), offset, &base))
+        test::test_arithmetic_failure();
+    return base;
+}
+
+u32 fixture_span_length(Span span) {
+    u32 length = 0;
+    if (sub_overflow(span.end, span.start, &length)) test::test_arithmetic_failure();
+    return length;
+}
+
+u32 fixture_source_line(const char* source, const char* position) {
+    u32 line = 1u;
+    for (const char* cursor = source; cursor != position; ++cursor)
+        if (*cursor == '\n') test::add_test_count(line);
+    return line;
+}
+
 u32 fixture_source_column(const char* source, const char* position) {
     const char* start = position;
     while (start != source && start[-1] != '\n') --start;
@@ -117,26 +137,24 @@ static bool is_http_profile_error(const FrontendResult<nginx::HttpProfile>& resu
     const Diagnostic& diagnostic = result.error();
     size_t offset = token.empty() ? source.size() : 0u;
     if (!token.empty()) {
-        for (u32 i = 0u; i <= occurrence; i++) {
-            offset = source.find(token, i == 0u ? 0u : offset + token.size());
+        size_t cursor = 0;
+        for (;;) {
+            offset = source.find(token, cursor);
             if (offset == std::string::npos) return false;
+            if (occurrence == 0) break;
+            if (add_overflow(offset, token.size(), &cursor) || !try_subtract_from(&occurrence, 1u))
+                return false;
         }
     }
-    if (offset == std::string::npos || diagnostic.code != code ||
-        diagnostic.span.start != static_cast<u32>(offset) ||
-        diagnostic.span.end != static_cast<u32>(offset + token.size()))
+    u32 start = 0;
+    u32 end = 0;
+    if (add_overflow(offset, 0, &start) || add_overflow(offset, token.size(), &end) ||
+        diagnostic.code != code || diagnostic.span.start != start || diagnostic.span.end != end)
         return false;
-    u32 line = 1u;
-    u32 col = 1u;
-    for (size_t i = 0; i < offset; i++) {
-        if (source[i] == '\n') {
-            line++;
-            col = 1u;
-        } else {
-            col++;
-        }
-    }
-    return diagnostic.span.line == line && diagnostic.span.col == col;
+    const char* begin = source.data();
+    const char* position = begin + start;
+    return diagnostic.span.line == fixture_source_line(begin, position) &&
+           diagnostic.span.col == fixture_source_column(begin, position);
 }
 
 static std::string make_request_length_http_profile(const std::string& path,
@@ -184,13 +202,14 @@ static u32 count_text(const std::string& source, const std::string& needle) {
     for (size_t offset = 0;;) {
         offset = source.find(needle, offset);
         if (offset == std::string::npos) return count;
-        count++;
-        offset += needle.size();
+        test::add_test_count(count);
+        if (!try_add_to(&offset, needle.size())) test::test_arithmetic_failure();
     }
 }
 
 static u32 count_route_declarations(const std::string& source) {
-    return (source.rfind("route ", 0u) == 0u ? 1u : 0u) + count_text(source, "\nroute ");
+    return test::checked_test_sum<u32>(source.rfind("route ", 0u) == 0u ? 1u : 0u,
+                                       count_text(source, "\nroute "));
 }
 
 static u32 count_upstream_declarations(const std::string& source) {
@@ -565,10 +584,10 @@ TEST(nginx_http_profile_parser, models_exact_request_length_inventory_and_absolu
         u32 col = 1u;
         for (const char* it = source; it != ptr; ++it) {
             if (*it == '\n') {
-                line++;
+                test::add_test_count(line);
                 col = 1u;
             } else {
-                col++;
+                test::add_test_count(col);
             }
         }
         return std::pair<u32, u32>{line, col};
@@ -890,10 +909,10 @@ TEST(nginx_complete_converter, authenticates_complete_source_before_lowering) {
         u32 col = 1u;
         for (u32 i = 0u; i < start; i++) {
             if (source[i] == '\n') {
-                line++;
+                test::add_test_count(line);
                 col = 1u;
             } else {
-                col++;
+                test::add_test_count(col);
             }
         }
         CHECK_EQ(span.start, start);
@@ -1062,10 +1081,10 @@ TEST(nginx_complete_converter, rebases_lowering_diagnostics_to_complete_source) 
         u32 col = 1u;
         for (u32 i = 0u; i < start; i++) {
             if (source[i] == '\n') {
-                line++;
+                test::add_test_count(line);
                 col = 1u;
             } else {
-                col++;
+                test::add_test_count(col);
             }
         }
         CHECK_EQ(span.start, start);
@@ -2216,8 +2235,7 @@ TEST(nginx_parser, models_exact_no_content_return_in_either_order_with_source_pr
         CHECK_EQ(
             reinterpret_cast<uintptr_t>(server.location.path.ptr) - server.location.path_span.start,
             source_base);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start,
-                 source_base);
+        CHECK_EQ(fixture_span_base(location.path.ptr, location.path_span.start), source_base);
 
         CHECK_FALSE(server.exact_local_return.present);
         CHECK_EQ(server.exact_local_return.path.ptr, nullptr);
@@ -2296,8 +2314,7 @@ TEST(nginx_parser, models_bounded_exact_no_content_path_in_either_order) {
         CHECK_EQ(response.span.col, column(return_start));
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start,
-                 source_base);
+        CHECK_EQ(fixture_span_base(location.path.ptr, location.path_span.start), source_base);
         CHECK_EQ(
             reinterpret_cast<uintptr_t>(server.location.path.ptr) - server.location.path_span.start,
             source_base);
@@ -2381,8 +2398,7 @@ TEST(nginx_parser, enforces_bounded_clean_exact_no_content_path_capacity) {
     const char* path = strstr(source, oversized);
     REQUIRE(path != nullptr);
     CHECK_EQ(rejected.error().span.start, static_cast<u32>(path - source));
-    CHECK_EQ(rejected.error().span.end - rejected.error().span.start,
-             nginx::kMaxExactLocalReturnPathLen + 1u);
+    CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxExactLocalReturnPathLen + 1u);
 }
 
 TEST(nginx_parser, rejects_excluded_exact_no_content_path_shapes_and_reserved_action) {
@@ -3159,8 +3175,7 @@ TEST(nginx_parser, enforces_bounded_clean_exact_local_return_path_capacity) {
     const char* path = strstr(source, oversized);
     REQUIRE(path != nullptr);
     CHECK_EQ(rejected.error().span.start, static_cast<u32>(path - source));
-    CHECK_EQ(rejected.error().span.end - rejected.error().span.start,
-             nginx::kMaxExactLocalReturnPathLen + 1u);
+    CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxExactLocalReturnPathLen + 1u);
 }
 
 TEST(nginx_parser, rejects_non_clean_exact_local_return_path_shapes) {
@@ -4298,7 +4313,7 @@ TEST(nginx_parser, parses_bounded_clean_proxy_location_with_exact_source_provena
     CHECK(location.path.eq(lit_str("/service/")));
     CHECK_EQ(location.path.ptr, path);
     CHECK_EQ(location.path.ptr, root_uri + location.path_span.start);
-    CHECK_EQ(location.path_span.end - location.path_span.start, location.path.len.value());
+    CHECK_EQ(fixture_span_length(location.path_span), location.path.len.value());
     CHECK_EQ(location.path_span.line, 4u);
     CHECK_EQ(location.path_span.col, 14u);
     CHECK_EQ(location.span.start, static_cast<u32>(location_keyword - root_uri));
@@ -4379,8 +4394,7 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_location_capacity) {
         lit_str("location path is outside the bounded clean proxy profile")));
     CHECK_EQ(rejected.error().span.start,
              static_cast<u32>(strstr(rejected_source, rejected_path) - rejected_source));
-    CHECK_EQ(rejected.error().span.end - rejected.error().span.start,
-             nginx::kMaxProxyLocationPathLen + 1u);
+    CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxProxyLocationPathLen + 1u);
 }
 
 TEST(nginx_parser, rejects_non_clean_proxy_location_shapes) {
@@ -4529,7 +4543,7 @@ TEST(nginx_parser, parses_bounded_clean_non_root_proxy_uri_with_source_provenanc
             REQUIRE(proxy.has_uri);
             CHECK(proxy.uri.eq(lit_str("/v1/")));
             CHECK_EQ(proxy.uri.ptr, source + proxy.uri_span.start);
-            CHECK_EQ(proxy.uri_span.end - proxy.uri_span.start, proxy.uri.len.value());
+            CHECK_EQ(fixture_span_length(proxy.uri_span), proxy.uri.len.value());
             CHECK_EQ(proxy.uri_span.line, line);
             CHECK_GE(proxy.uri.ptr, source);
             CHECK_LE(proxy.uri.ptr + proxy.uri.len.value(), source + source_len);
@@ -4570,11 +4584,11 @@ TEST(nginx_parser, models_static_query_proxy_uri_in_either_server_directive_orde
         CHECK(proxy.uri.eq(lit_str("/v1/?fixed=1")));
         CHECK_EQ(proxy.uri.ptr, replacement);
         CHECK_EQ(proxy.uri.ptr, source + proxy.uri_span.start);
-        CHECK_EQ(proxy.uri_span.end - proxy.uri_span.start, proxy.uri.len.value());
+        CHECK_EQ(fixture_span_length(proxy.uri_span), proxy.uri.len.value());
         CHECK_EQ(proxy.uri_span.line, expected_line);
         const char* line_start = replacement;
         while (line_start != source && line_start[-1] != '\n') --line_start;
-        CHECK_EQ(proxy.uri_span.col, static_cast<u32>(replacement - line_start + 1u));
+        CHECK_EQ(proxy.uri_span.col, fixture_source_column(line_start, replacement));
         CHECK_LT(proxy.uri_span.end, proxy.span.end);
         CHECK_GE(proxy.uri.ptr, source);
         CHECK_LE(proxy.uri.ptr + proxy.uri.len.value(), source + source_len);
@@ -4623,14 +4637,14 @@ TEST(nginx_parser, issue360_models_terminal_empty_query_with_exact_provenance_an
         CHECK_EQ(proxy.uri.ptr, source + proxy.uri_span.start);
         CHECK_EQ(proxy.uri_span.start, expected_start);
         CHECK_EQ(proxy.uri_span.end, expected_start + 5u);
-        CHECK_EQ(proxy.uri_span.end - proxy.uri_span.start, 5u);
+        CHECK_EQ(fixture_span_length(proxy.uri_span), 5u);
         CHECK_EQ(proxy.uri_span.line, expected_line);
-        CHECK_EQ(proxy.uri_span.col, static_cast<u32>(replacement - line_start + 1u));
+        CHECK_EQ(proxy.uri_span.col, fixture_source_column(line_start, replacement));
         CHECK_LT(proxy.uri_span.end, proxy.span.end);
         CHECK_EQ(location.path.ptr, source + location.path_span.start);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(proxy.uri.ptr) - proxy.uri_span.start,
-                 reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(proxy.uri.ptr) - proxy.uri_span.start,
+        CHECK_EQ(fixture_span_base(proxy.uri.ptr, proxy.uri_span.start),
+                 fixture_span_base(location.path.ptr, location.path_span.start));
+        CHECK_EQ(fixture_span_base(proxy.uri.ptr, proxy.uri_span.start),
                  reinterpret_cast<uintptr_t>(source));
         CHECK_EQ(server.span.start, 0u);
         CHECK_EQ(server.span.end, source_len - 1u);
@@ -4725,13 +4739,7 @@ TEST(nginx_parser, issue372_models_root_empty_query_in_both_orders_with_exact_pr
         const auto offset = [&](const char* pointer) {
             return fixture_source_offset(source, pointer);
         };
-        const auto line = [&](const char* pointer) {
-            u32 result = 1u;
-            for (const char* cursor = source; cursor != pointer; cursor++) {
-                if (*cursor == '\n') result++;
-            }
-            return result;
-        };
+        const auto line = [&](const char* pointer) { return fixture_source_line(source, pointer); };
         const auto column = [&](const char* p) { return fixture_source_column(source, p); };
         const auto check_span = [&](Span span, const char* start, const char* end) {
             CHECK_EQ(span.start, offset(start));
@@ -4788,11 +4796,9 @@ TEST(nginx_parser, issue372_models_root_empty_query_in_both_orders_with_exact_pr
         CHECK_LT(proxy.uri_span.end, proxy.span.end);
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start,
-                 source_base);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start,
-                 source_base);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(proxy.uri.ptr) - proxy.uri_span.start, source_base);
+        CHECK_EQ(fixture_span_base(listener.value.ptr, listener.value_span.start), source_base);
+        CHECK_EQ(fixture_span_base(location.path.ptr, location.path_span.start), source_base);
+        CHECK_EQ(fixture_span_base(proxy.uri.ptr, proxy.uri_span.start), source_base);
         CHECK_GE(listener.value_span.start, listener.span.start);
         CHECK_LE(listener.value_span.end, listener.span.end);
         CHECK_GE(location.path_span.start, location.span.start);
@@ -4890,7 +4896,7 @@ TEST(nginx_parser, issue372_keeps_root_empty_query_grammar_bounded_and_distinct)
         if (vector.has_uri) {
             CHECK(proxy.uri.eq(vector.uri));
             CHECK_EQ(proxy.uri.ptr, source.data() + proxy.uri_span.start);
-            CHECK_EQ(proxy.uri_span.end - proxy.uri_span.start, vector.uri.len.value());
+            CHECK_EQ(fixture_span_length(proxy.uri_span), vector.uri.len.value());
         } else {
             CHECK_EQ(proxy.uri.ptr, nullptr);
             CHECK_EQ(proxy.uri.len.value(), 0u);
@@ -4948,7 +4954,7 @@ TEST(nginx_parser, accepts_bounded_static_query_grammar_and_root_replacement_pat
         const u32 uri_len = static_cast<u32>(strlen(uri));
         CHECK((proxy.uri.eq({uri, uri_len})));
         CHECK_EQ(proxy.uri.ptr, source + proxy.uri_span.start);
-        CHECK_EQ(proxy.uri_span.end - proxy.uri_span.start, uri_len);
+        CHECK_EQ(fixture_span_length(proxy.uri_span), uri_len);
     }
 }
 
@@ -4991,8 +4997,7 @@ TEST(nginx_parser, enforces_complete_static_query_proxy_uri_capacity) {
     CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
     CHECK(
         rejected.error().detail.eq(lit_str("proxy_pass URI is outside the bounded clean profile")));
-    CHECK_EQ(rejected.error().span.end - rejected.error().span.start,
-             nginx::kMaxProxyPassUriLen + 1u);
+    CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxProxyPassUriLen + 1u);
 }
 
 TEST(nginx_parser, rejects_excluded_static_query_bytes_and_invalid_query_paths) {
@@ -5100,8 +5105,7 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_uri_capacity) {
         rejected.error().detail.eq(lit_str("proxy_pass URI is outside the bounded clean profile")));
     CHECK_EQ(rejected.error().span.start,
              static_cast<u32>(strstr(rejected_source, rejected_uri) - rejected_source));
-    CHECK_EQ(rejected.error().span.end - rejected.error().span.start,
-             nginx::kMaxProxyPassUriLen + 1u);
+    CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxProxyPassUriLen + 1u);
 }
 
 TEST(nginx_parser, rejects_unmatched_location_and_proxy_uri_shapes) {
@@ -8878,8 +8882,7 @@ TEST(nginx_converter, maximum_static_query_uri_fits_strict_existing_source_capac
     const auto rejected = nginx::parse({oversized_source, static_cast<u32>(oversized_len)});
     REQUIRE_FALSE(rejected);
     CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
-    CHECK_EQ(rejected.error().span.end - rejected.error().span.start,
-             nginx::kMaxProxyPassUriLen + 1u);
+    CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxProxyPassUriLen + 1u);
 }
 
 TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtime_config) {
@@ -12481,7 +12484,8 @@ TEST(nginx_parser, parses_explicit_ipv4_wildcard_listen_with_exact_spans_and_lif
         CHECK_EQ(listen.value_span.line, expected_line);
         CHECK_EQ(listen.value_span.col, 10u);
         CHECK_EQ(listen.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(listen.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(listen.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(listen.span.line, expected_line);
         CHECK_EQ(listen.span.col, 3u);
 
@@ -12495,7 +12499,8 @@ TEST(nginx_parser, parses_explicit_ipv4_wildcard_listen_with_exact_spans_and_lif
         CHECK_EQ(retained.value_span.start, static_cast<u32>(endpoint - source));
         CHECK_EQ(retained.value_span.end, static_cast<u32>(semicolon - source));
         CHECK_EQ(retained.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(retained.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(retained.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(retained.span.line, expected_line);
         CHECK_EQ(retained.span.col, 3u);
     };
@@ -12524,7 +12529,8 @@ TEST(nginx_parser, parses_explicit_ipv4_wildcard_listen_with_exact_spans_and_lif
         REQUIRE(directive != nullptr);
         REQUIRE(semicolon != nullptr);
         CHECK_EQ(parsed.value().listen.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(parsed.value().listen.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(parsed.value().listen.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(parsed.value().listen.span.line, 1u);
         CHECK_EQ(parsed.value().listen.span.col, 10u);
     }
@@ -12561,7 +12567,8 @@ TEST(nginx_parser, parses_asterisk_ipv4_wildcard_listen_with_exact_spans_and_lif
         CHECK_EQ(listen.value_span.line, expected_line);
         CHECK_EQ(listen.value_span.col, 10u);
         CHECK_EQ(listen.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(listen.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(listen.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(listen.span.line, expected_line);
         CHECK_EQ(listen.span.col, 3u);
 
@@ -12573,7 +12580,8 @@ TEST(nginx_parser, parses_asterisk_ipv4_wildcard_listen_with_exact_spans_and_lif
         CHECK_EQ(retained.value_span.start, static_cast<u32>(endpoint - source));
         CHECK_EQ(retained.value_span.end, static_cast<u32>(semicolon - source));
         CHECK_EQ(retained.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(retained.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(retained.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(retained.span.line, expected_line);
         CHECK_EQ(retained.span.col, 3u);
     };
@@ -12602,7 +12610,8 @@ TEST(nginx_parser, parses_asterisk_ipv4_wildcard_listen_with_exact_spans_and_lif
         REQUIRE(directive != nullptr);
         REQUIRE(semicolon != nullptr);
         CHECK_EQ(parsed.value().listen.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(parsed.value().listen.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(parsed.value().listen.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(parsed.value().listen.span.line, 1u);
         CHECK_EQ(parsed.value().listen.span.col, 10u);
     }
@@ -12640,7 +12649,8 @@ TEST(nginx_parser, parses_exact_loopback_listen_with_endpoint_provenance_and_own
         CHECK_EQ(listener.value_span.line, expected_line);
         CHECK_EQ(listener.value_span.col, 10u);
         CHECK_EQ(listener.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(listener.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(listener.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(listener.span.line, expected_line);
         CHECK_EQ(listener.span.col, 3u);
 
@@ -12717,7 +12727,8 @@ TEST(nginx_parser, issue398_parses_canonical_numeric_ipv4_listen_with_exact_prov
         CHECK_EQ(listener.value_span.line, expected_line);
         CHECK_EQ(listener.value_span.col, 10u);
         CHECK_EQ(listener.span.start, static_cast<u32>(directive - source));
-        CHECK_EQ(listener.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(listener.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(listener.span.line, expected_line);
         CHECK_EQ(listener.span.col, 3u);
 
@@ -12874,7 +12885,7 @@ TEST(nginx_parser, issue348_combines_exact_loopback_no_content_and_root_proxy_wi
         const auto line = [&](const char* pointer) {
             u32 result = 1u;
             for (const char* cursor = source; cursor != pointer; ++cursor) {
-                if (*cursor == '\n') result++;
+                if (*cursor == '\n') test::add_test_count(result);
             }
             return result;
         };
@@ -12951,8 +12962,7 @@ TEST(nginx_parser, issue348_combines_exact_loopback_no_content_and_root_proxy_wi
         CHECK_EQ(server.pre_route_trace.span.col, server.span.col);
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start,
-                 source_base);
+        CHECK_EQ(fixture_span_base(listener.value.ptr, listener.value_span.start), source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(root.path.ptr) - root.path_span.start, source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(exact.path.ptr) - exact.path_span.start, source_base);
 
@@ -13263,7 +13273,7 @@ TEST(nginx_parser,
         const auto line = [&](const char* pointer) {
             u32 result = 1u;
             for (const char* cursor = source; cursor != pointer; ++cursor) {
-                if (*cursor == '\n') result++;
+                if (*cursor == '\n') test::add_test_count(result);
             }
             return result;
         };
@@ -13342,8 +13352,7 @@ TEST(nginx_parser,
         CHECK_EQ(server.pre_route_trace.span.col, server.span.col);
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start,
-                 source_base);
+        CHECK_EQ(fixture_span_base(listener.value.ptr, listener.value_span.start), source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(root.path.ptr) - root.path_span.start, source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(exact.path.ptr) - exact.path_span.start, source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(response.body.ptr) - response.body_span.start,
@@ -13725,7 +13734,7 @@ TEST(nginx_parser,
         const auto line = [&](const char* pointer) {
             u32 result = 1u;
             for (const char* cursor = source; cursor != pointer; ++cursor) {
-                if (*cursor == '\n') result++;
+                if (*cursor == '\n') test::add_test_count(result);
             }
             return result;
         };
@@ -13818,8 +13827,7 @@ TEST(nginx_parser,
         CHECK_EQ(server.pre_route_trace.span.col, server.span.col);
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start,
-                 source_base);
+        CHECK_EQ(fixture_span_base(listener.value.ptr, listener.value_span.start), source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(root.path.ptr) - root.path_span.start, source_base);
         CHECK_EQ(reinterpret_cast<uintptr_t>(exact.path.ptr) - exact.path_span.start, source_base);
         CHECK_EQ(
@@ -14369,7 +14377,7 @@ TEST(nginx_parser,
         const auto line = [&](const char* pointer) {
             u32 result = 1u;
             for (const char* cursor = source; cursor != pointer; ++cursor) {
-                if (*cursor == '\n') result++;
+                if (*cursor == '\n') test::add_test_count(result);
             }
             return result;
         };
@@ -14438,11 +14446,9 @@ TEST(nginx_parser,
         CHECK_EQ(server.pre_route_trace.span.col, server.span.col);
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start,
-                 source_base);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start,
-                 source_base);
-        CHECK_EQ(reinterpret_cast<uintptr_t>(proxy.uri.ptr) - proxy.uri_span.start, source_base);
+        CHECK_EQ(fixture_span_base(listener.value.ptr, listener.value_span.start), source_base);
+        CHECK_EQ(fixture_span_base(location.path.ptr, location.path_span.start), source_base);
+        CHECK_EQ(fixture_span_base(proxy.uri.ptr, proxy.uri_span.start), source_base);
         CHECK_GE(listener.value_span.start, listener.span.start);
         CHECK_LE(listener.value_span.end, listener.span.end);
         CHECK_GE(location.path_span.start, location.span.start);
@@ -14932,7 +14938,7 @@ TEST(nginx_parser,
         const auto line = [&](const char* pointer) {
             u32 result = 1u;
             for (const char* cursor = source; cursor != pointer; ++cursor) {
-                if (*cursor == '\n') result++;
+                if (*cursor == '\n') test::add_test_count(result);
             }
             return result;
         };
@@ -14972,9 +14978,9 @@ TEST(nginx_parser,
         REQUIRE_LT(location.path_span.end, proxy.span.start);
         REQUIRE_GE(proxy.uri_span.start, proxy.span.start);
         REQUIRE_LT(proxy.uri_span.end, proxy.span.end);
-        REQUIRE_EQ(listener.value.len.value(), listener.value_span.end - listener.value_span.start);
-        REQUIRE_EQ(location.path.len.value(), location.path_span.end - location.path_span.start);
-        REQUIRE_EQ(proxy.uri.len.value(), proxy.uri_span.end - proxy.uri_span.start);
+        REQUIRE_EQ(listener.value.len.value(), fixture_span_length(listener.value_span));
+        REQUIRE_EQ(location.path.len.value(), fixture_span_length(location.path_span));
+        REQUIRE_EQ(proxy.uri.len.value(), fixture_span_length(proxy.uri_span));
         REQUIRE(listener.value.ptr != nullptr);
         REQUIRE(location.path.ptr != nullptr);
         REQUIRE(proxy.uri.ptr != nullptr);
@@ -14983,11 +14989,10 @@ TEST(nginx_parser,
         REQUIRE_EQ(proxy.uri.ptr, proxy_uri);
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
         const uintptr_t listener_source_base =
-            reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start;
+            fixture_span_base(listener.value.ptr, listener.value_span.start);
         const uintptr_t path_source_base =
-            reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start;
-        const uintptr_t uri_source_base =
-            reinterpret_cast<uintptr_t>(proxy.uri.ptr) - proxy.uri_span.start;
+            fixture_span_base(location.path.ptr, location.path_span.start);
+        const uintptr_t uri_source_base = fixture_span_base(proxy.uri.ptr, proxy.uri_span.start);
         REQUIRE_EQ(listener_source_base, source_base);
         REQUIRE_EQ(path_source_base, source_base);
         REQUIRE_EQ(uri_source_base, source_base);
@@ -15529,7 +15534,7 @@ TEST(nginx_converter,
         const auto line = [&](const char* pointer) {
             u32 result = 1u;
             for (const char* cursor = source; cursor < pointer; cursor++)
-                if (*cursor == '\n') result++;
+                if (*cursor == '\n') test::add_test_count(result);
             return result;
         };
         const auto col = [&](const char* pointer) {
@@ -15580,10 +15585,8 @@ TEST(nginx_converter,
         REQUIRE_EQ(server.pre_route_trace.span.end, server.span.end);
 
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(source);
-        REQUIRE_EQ(reinterpret_cast<uintptr_t>(listener.value.ptr) - listener.value_span.start,
-                   source_base);
-        REQUIRE_EQ(reinterpret_cast<uintptr_t>(location.path.ptr) - location.path_span.start,
-                   source_base);
+        REQUIRE_EQ(fixture_span_base(listener.value.ptr, listener.value_span.start), source_base);
+        REQUIRE_EQ(fixture_span_base(location.path.ptr, location.path_span.start), source_base);
         REQUIRE_GE(location.path_span.start, location.span.start);
         REQUIRE_LT(location.path_span.end, proxy.span.start);
         REQUIRE_LT(proxy.span.end, location.span.end);
@@ -16243,15 +16246,7 @@ TEST(nginx_converter,
         if (!parsed) return core::make_unexpected(parsed.error());
         return nginx::lower_to_rut(parsed.value());
     };
-    const auto count = [](const std::string& source, const std::string& needle) {
-        u32 result = 0u;
-        for (size_t offset = 0u;;) {
-            offset = source.find(needle, offset);
-            if (offset == std::string::npos) return result;
-            result++;
-            offset += needle.size();
-        }
-    };
+    const auto count = count_text;
     const auto validate_shape = [&](const std::string& source,
                                     const std::string& path,
                                     u32 expected_len,
@@ -20693,7 +20688,8 @@ TEST(nginx_parser_issue373, parses_literal_proxy_hide_header_in_four_orders_with
         CHECK_EQ(header.name_span.line, 1u);
         CHECK_EQ(header.name_span.col, static_cast<u32>(name - source + 1u));
         CHECK_EQ(header.span.start, static_cast<u32>(keyword - source));
-        CHECK_EQ(header.span.end, static_cast<u32>(semicolon - source + 1u));
+        CHECK_EQ(header.span.end,
+                 test::checked_test_sum<u32>(fixture_source_offset(source, semicolon), 1u));
         CHECK_EQ(header.span.line, 1u);
         CHECK_EQ(header.span.col, static_cast<u32>(keyword - source + 1u));
         CHECK_FALSE(parsed.value().location.proxy_read_timeout.present);
