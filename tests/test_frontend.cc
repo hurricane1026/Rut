@@ -4597,6 +4597,41 @@ route GET "/x" { let v = h.unknownProp return 200 })rut",
     }
 }
 
+TEST(frontend, hash_decl_rejects_imported_module) {
+    const std::string dir = std::filesystem::temp_directory_path().string() +
+                            "/rut_hash_import_reject_" + std::to_string(::getpid());
+    struct DirCleanup {
+        std::string path;
+        ~DirCleanup() { std::filesystem::remove_all(path); }
+    } cleanup{dir};
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream out(dir + "/state.rut", std::ios::binary);
+        out << "let h = Hash<i64, i64>(capacity: 8)\n"
+               "func bump() -> bool => h.set(1, 2)\n";
+        REQUIRE(out.good());
+    }
+    const std::string main_path = dir + "/main.rut";
+    static constexpr char kMain[] =
+        "import \"state.rut\"\n"
+        "route GET \"/x\" { return 200 }\n";
+    auto lexed = lex({kMain, sizeof(kMain) - 1});
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    range_int<0, kI64ExclusiveEnd> path_len;
+    REQUIRE(path_len.try_set(main_path.size()));
+    const Str path_str{main_path.c_str(), path_len.value()};
+    auto hir = analyze_file(ast.value(), path_str);
+    CHECK_FALSE(hir.has_value());
+    if (!hir.has_value()) {
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(
+            lit("state declarations in imported modules are not supported yet")));
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)

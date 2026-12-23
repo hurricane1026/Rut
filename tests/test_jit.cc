@@ -5219,6 +5219,77 @@ route GET "/check" {
     rir.destroy();
 }
 
+TEST(jit, frontend_hash_all_order_and_helper_lexical_mutation) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 4)
+let h2 = Hash<i64, i64>(capacity: 4)
+
+func touch() -> str {
+    let ignored = h.set(1, 7)
+    "ok"
+}
+
+route GET "/helper" {
+    let s = touch()
+    if s == "ok" && h.get(1).or(0) == 7 && h.count == 1 { return 200 } else { return 500 }
+}
+
+route GET "/all_order" {
+    if all(h2.set(1, 7), h2.remove(1)) && h2.count == 0 && h2.get(1).or(0) == 0 {
+        return 200
+    } else {
+        return 500
+    }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto helper_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto all_order_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(helper_fn != nullptr);
+    REQUIRE(all_order_fn != nullptr);
+
+    hash_registry_set_seed(0x9A57u);
+    const i64 caps[2] = {4, 4};
+    const u64 idents[2] = {hash_instance_identity("h", 1, HashKeyKind::I64),
+                           hash_instance_identity("h2", 2, HashKeyKind::I64)};
+    const HashKeyKind kinds[2] = {HashKeyKind::I64, HashKeyKind::I64};
+    const i64 max_kbs[2] = {0, 0};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 2, &owner);
+
+    auto invoke_path = [](HandlerFn fn, const char* path) -> i64 {
+        char req_buf[128];
+        const int n = ::snprintf(req_buf, sizeof(req_buf), "GET %s HTTP/1.1\r\n\r\n", path);
+        Connection conn;
+        conn.reset();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    CHECK_EQ(invoke_path(helper_fn, "/helper"), 200);
+    CHECK_EQ(invoke_path(all_order_fn, "/all_order"), 200);
+
+    CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP
