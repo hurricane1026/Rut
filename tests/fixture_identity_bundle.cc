@@ -420,7 +420,7 @@ static u64 fixture_pid_bits(pid_t pid) {
 }
 
 static void encode_manifest(std::vector<unsigned char>& output, const RoleManifest& manifest) {
-    append_fixture_integer(output, u64{std::to_underlying(manifest.role)});
+    append_fixture_integer(output, range_int{std::to_underlying(manifest.role)}.to_u64());
     append_fixture_integer(output, fixture_pid_bits(manifest.pid));
     append_fixture_integer(output, manifest.start);
     append_fixture_integer(output, fixture_pid_bits(manifest.ppid));
