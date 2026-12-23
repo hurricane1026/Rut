@@ -29,13 +29,13 @@
 #ifdef __linux__
 #include "rut/runtime/tls_iouring.h"
 #endif
+#include "rut/common/modular_int.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/upstream_concurrency.h"
 #include "rut/runtime/upstream_pool.h"
 #include "test.h"
+#include "test_buffer.h"
 #include "test_helpers.h"
-
-#include "rut/common/modular_int.h"
 #include <iostream>
 
 static rut::u64 checked_rate_limit_key(rut::u64 id,
@@ -76,6 +76,21 @@ using rut::test_fault::ScopedMemoryFault;
 using rut::test_fault::ScopedRecvData;
 using rut::test_fault::ScopedSyscallFault;
 using rut::test_fault::SyscallFaultConfig;
+
+// One release returns one additional slot to a pool whose count fits u32.
+static u64 free_count_after_release(u32 count) {
+    return (range_int{count} + range_constant<1>()).to_u64();
+}
+
+template <size_t Length>
+static void fill_modular_body(u8 (&body)[Length]) {
+    auto byte = ModularBits<u8>{3};
+    constexpr auto kStep = ModularBits<u8>{17};
+    for (auto& item : body) {
+        item = byte.bits();
+        byte = byte + kStep;
+    }
+}
 
 static i32 count_open_fds() {
 #ifdef __APPLE__
@@ -8336,7 +8351,7 @@ TEST(response_read_timeout,
 
     u8 input[1024]{};
     u32 input_len = 0;
-    for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
     const i64 initial_settings_len = write_settings_frame(input + input_len, settings).value();
@@ -8348,16 +8363,14 @@ TEST(response_read_timeout,
         {{":authority", 10}, {"x", 1}},
         {{"content-length", 14}, {"3", 1}},
     };
-    input_len +=
-        http2_write_headers(input + input_len, sizeof(input) - input_len, 1, upload, 5, false);
+    test::append_test_frame(input, input_len, http2_write_headers, 1, upload, 5, false);
     const hpack::Header later[] = {
         {{":method", 7}, {"GET", 3}},
         {{":scheme", 7}, {"http", 4}},
         {{":path", 5}, {"/later", 6}},
         {{":authority", 10}, {"x", 1}},
     };
-    input_len +=
-        http2_write_headers(input + input_len, sizeof(input) - input_len, 3, later, 4, true);
+    test::append_test_frame(input, input_len, http2_write_headers, 3, later, 4, true);
     auto append_frame =
         [&](Http2FrameType type, u8 flags, u32 stream_id, const u8* payload, u32 payload_len) {
             REQUIRE(input_len + kFrameHeaderSize + payload_len <= sizeof(input));
@@ -11074,10 +11087,10 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
 
     u8 input[2048]{};
     u32 input_len = 0;
-    for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings).value();
+    test::append_test_http2_settings(input, input_len, settings);
 
     const hpack::Header request[] = {
         {{":method", 7}, {"GET", 3}},
@@ -12665,10 +12678,10 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
 
     u8 input[4096]{};
     u32 input_len = 0;
-    for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings).value();
+    test::append_test_http2_settings(input, input_len, settings);
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -12676,10 +12689,7 @@ TEST(http2, rst_parked_owner_releases_gate_for_next_headers) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const i64 written = http2_write_headers(
-            input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
-        REQUIRE_GT(written, 0u);
-        input_len += written;
+        test::append_test_frame(input, input_len, http2_write_headers, stream_id, headers, 4, true);
     };
     append_headers(1, "/body");
     Http2FrameHeader reset{};
@@ -12754,10 +12764,10 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
     const i32 initial_stream_window = kDefaultInitialWindowSize;
     u8 input[4096]{};
     u32 input_len = 0;
-    for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings).value();
+    test::append_test_http2_settings(input, input_len, settings);
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -12765,10 +12775,7 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const i64 written = http2_write_headers(
-            input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
-        REQUIRE_GT(written, 0u);
-        input_len += written;
+        test::append_test_frame(input, input_len, http2_write_headers, stream_id, headers, 4, true);
     };
     append_headers(1, "/next");
     append_headers(3, "/body");
@@ -12798,18 +12805,17 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
     decoded.init(kDefaultHeaderTableSize);
     hpack::Header decoded_headers[16];
     u8 decoded_scratch[512]{};
-    u32 cursor = 0;
-    while (cursor < conn->send_buf.len()) {
+    test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+    while (frames.has_remaining()) {
         Http2FrameHeader frame{};
-        REQUIRE_EQ(parse_frame_header(
-                       conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                   ParseStatus::Complete);
-        if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 1) {
+        const u8* payload = nullptr;
+        REQUIRE(frames.next(frame, payload));
+        if (frame.type == std::to_underlying(Http2FrameType::Headers) && frame.stream_id == 1) {
             saw_first_headers = true;
             CHECK((frame.flags & http2_flag::kEndStream) != 0);
             i64 decoded_count = 0;
             REQUIRE(hpack::decode_header_block(decoded,
-                                               conn->send_buf.data() + cursor + kFrameHeaderSize,
+                                               payload,
                                                frame.length.value(),
                                                decoded_scratch,
                                                sizeof(decoded_scratch),
@@ -12823,12 +12829,12 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
                     status_204 = true;
             CHECK(status_204);
         }
-        if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 3) {
+        if (frame.type == std::to_underlying(Http2FrameType::Headers) && frame.stream_id == 3) {
             saw_second_headers = true;
             CHECK((frame.flags & http2_flag::kEndStream) == 0);
             i64 decoded_count = 0;
             REQUIRE(hpack::decode_header_block(decoded,
-                                               conn->send_buf.data() + cursor + kFrameHeaderSize,
+                                               payload,
                                                frame.length.value(),
                                                decoded_scratch,
                                                sizeof(decoded_scratch),
@@ -12848,7 +12854,6 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
             CHECK(status_200);
             CHECK(length_9000);
         }
-        cursor += kFrameHeaderSize + frame.length.value();
     }
     CHECK(saw_first_headers);
     CHECK(saw_second_headers);
@@ -12856,22 +12861,17 @@ TEST(http2, bodyless_then_bodyful_coalesced_h2_responses) {
          sends++) {
         const u32 send_len = conn->send_buf.len();
         REQUIRE_GT(send_len, 0u);
-        u32 data_cursor = 0;
-        while (data_cursor < send_len) {
+        test::Http2TestFrames frames(conn->send_buf.data(), send_len);
+        while (frames.has_remaining()) {
             Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(
-                           conn->send_buf.data() + data_cursor, send_len - data_cursor, &frame),
-                       ParseStatus::Complete);
-            if (frame.type == static_cast<u8>(Http2FrameType::Data) && frame.stream_id == 3) {
+            const u8* payload = nullptr;
+            REQUIRE(frames.next(frame, payload));
+            if (frame.type == std::to_underlying(Http2FrameType::Data) && frame.stream_id == 3) {
                 saw_data = true;
-                data_bytes += frame.length.value();
+                test::add_test_count(data_bytes, frame.length.value());
                 saw_data_end |= (frame.flags & http2_flag::kEndStream) != 0;
-                CHECK_EQ(memcmp(conn->send_buf.data() + data_cursor + kFrameHeaderSize,
-                                body,
-                                frame.length.to_u64()),
-                         0);
+                CHECK_EQ(memcmp(payload, body, frame.length.to_u64()), 0);
             }
-            data_cursor += kFrameHeaderSize + frame.length.value();
         }
         loop.backend.inject(make_ev(conn_id, IoEventType::Send, static_cast<i32>(send_len)));
         count = loop.backend.wait(events, 8);
@@ -12930,24 +12930,22 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     h2.init();
     loop.bind_h2(*conn, &h2);
     u8 input[4096]{};
-    u32 input_len = kClientPrefaceLen;
-    memcpy(input, kClientPreface, kClientPrefaceLen);
+    u32 input_len = 0;
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings).value();
+    test::append_test_http2_settings(input, input_len, settings);
     const hpack::Header pending[] = {{{":method", 7}, {"POST", 4}},
                                      {{":scheme", 7}, {"https", 5}},
                                      {{":authority", 10}, {"example.test", 12}},
                                      {{":path", 5}, {"/pending", 8}},
                                      {{"content-length", 14}, {"1", 1}}};
-    input_len +=
-        http2_write_headers(input + input_len, sizeof(input) - input_len, 1, pending, 5, false);
+    test::append_test_frame(input, input_len, http2_write_headers, 1, pending, 5, false);
     const hpack::Header owner[] = {{{":method", 7}, {"GET", 3}},
                                    {{":scheme", 7}, {"https", 5}},
                                    {{":authority", 10}, {"example.test", 12}},
                                    {{":path", 5}, {"/body", 5}}};
-    input_len +=
-        http2_write_headers(input + input_len, sizeof(input) - input_len, 3, owner, 4, true);
+    test::append_test_frame(input, input_len, http2_write_headers, 3, owner, 4, true);
     Http2FrameHeader data_header{};
     data_header.length = range_constant<1>();
     data_header.type = static_cast<u8>(Http2FrameType::Data);
@@ -12972,15 +12970,15 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     u8 scratch[1024]{};
     bool saw_pending = false;
     bool saw_owner = false;
-    for (u32 cursor = 0; cursor < conn->send_buf.len();) {
+    test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+    while (frames.has_remaining()) {
         Http2FrameHeader frame{};
-        REQUIRE_EQ(parse_frame_header(
-                       conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                   ParseStatus::Complete);
-        if (frame.type == static_cast<u8>(Http2FrameType::Headers)) {
+        const u8* payload = nullptr;
+        REQUIRE(frames.next(frame, payload));
+        if (frame.type == std::to_underlying(Http2FrameType::Headers)) {
             i64 decoded_count = 0;
             REQUIRE(hpack::decode_header_block(decoded,
-                                               conn->send_buf.data() + cursor + kFrameHeaderSize,
+                                               payload,
                                                frame.length.value(),
                                                scratch,
                                                sizeof(scratch),
@@ -12994,7 +12992,6 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
                              decoded_headers[i].value.eq({"A", 1});
             }
         }
-        cursor += kFrameHeaderSize + frame.length.value();
     }
     CHECK(saw_pending);
     CHECK(saw_owner);
@@ -13008,21 +13005,20 @@ TEST(http2, pending_body_then_owned_body_preserves_wire_hpack_order) {
     bool data_end_stream1 = false;
     bool data_end_stream3 = false;
     for (u32 sends = 0; sends < 16 && conn->send_buf.len() != 0; sends++) {
-        for (u32 cursor = 0; cursor < conn->send_buf.len();) {
+        test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+        while (frames.has_remaining()) {
             Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(
-                           conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                       ParseStatus::Complete);
-            if (frame.type == static_cast<u8>(Http2FrameType::Data)) {
+            const u8* payload = nullptr;
+            REQUIRE(frames.next(frame, payload));
+            if (frame.type == std::to_underlying(Http2FrameType::Data)) {
                 if (frame.stream_id == 1) {
-                    data_bytes_stream1 += frame.length.value();
+                    test::add_test_count(data_bytes_stream1, frame.length.value());
                     data_end_stream1 |= (frame.flags & http2_flag::kEndStream) != 0;
                 } else if (frame.stream_id == 3) {
-                    data_bytes_stream3 += frame.length.value();
+                    test::add_test_count(data_bytes_stream3, frame.length.value());
                     data_end_stream3 |= (frame.flags & http2_flag::kEndStream) != 0;
                 }
             }
-            cursor += kFrameHeaderSize + frame.length.value();
         }
         const u32 send_len = conn->send_buf.len();
         loop.backend.inject(make_ev(conn_id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -13110,47 +13106,44 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
     loop.bind_h2(*conn, &h2);
 
     u8 first[4096]{};
-    u32 first_len = kClientPrefaceLen;
-    memcpy(first, kClientPreface, kClientPrefaceLen);
+    u32 first_len = 0;
+    test::append_test_bytes(first, first_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
     settings.initial_window_size = 0;
-    first_len += write_settings_frame(first + first_len, settings).value();
+    test::append_test_http2_settings(first, first_len, settings);
     const hpack::Header pending[] = {{{":method", 7}, {"POST", 4}},
                                      {{":scheme", 7}, {"https", 5}},
                                      {{":authority", 10}, {"example.test", 12}},
                                      {{":path", 5}, {"/pending", 8}},
                                      {{"content-length", 14}, {"1", 1}}};
-    first_len +=
-        http2_write_headers(first + first_len, sizeof(first) - first_len, 1, pending, 5, false);
+    test::append_test_frame(first, first_len, http2_write_headers, 1, pending, 5, false);
     const hpack::Header owner[] = {{{":method", 7}, {"GET", 3}},
                                    {{":scheme", 7}, {"https", 5}},
                                    {{":authority", 10}, {"example.test", 12}},
                                    {{":path", 5}, {"/body", 5}}};
-    first_len +=
-        http2_write_headers(first + first_len, sizeof(first) - first_len, 3, owner, 4, true);
+    test::append_test_frame(first, first_len, http2_write_headers, 3, owner, 4, true);
 
     hpack::DynamicTable decoded;
     decoded.init(kDefaultHeaderTableSize);
     hpack::Header decoded_headers[32];
     u8 decoded_scratch[1024]{};
     auto inspect_headers = [&](bool& saw_pending, bool& saw_owner) {
-        for (u32 cursor = 0; cursor < conn->send_buf.len();) {
+        test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+        while (frames.has_remaining()) {
             Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(
-                           conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                       ParseStatus::Complete);
-            if (frame.type == static_cast<u8>(Http2FrameType::Headers)) {
+            const u8* payload = nullptr;
+            REQUIRE(frames.next(frame, payload));
+            if (frame.type == std::to_underlying(Http2FrameType::Headers)) {
                 i64 decoded_count = 0;
-                REQUIRE(
-                    hpack::decode_header_block(decoded,
-                                               conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length.value(),
-                                               decoded_scratch,
-                                               sizeof(decoded_scratch),
-                                               decoded_headers,
-                                               32,
-                                               &decoded_count));
+                REQUIRE(hpack::decode_header_block(decoded,
+                                                   payload,
+                                                   frame.length.value(),
+                                                   decoded_scratch,
+                                                   sizeof(decoded_scratch),
+                                                   decoded_headers,
+                                                   32,
+                                                   &decoded_count));
                 for (u32 i = 0; i < decoded_count; i++) {
                     saw_pending |= decoded_headers[i].name.eq({"x-pending", 9}) &&
                                    decoded_headers[i].value.eq({"B", 1});
@@ -13158,7 +13151,6 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
                                  decoded_headers[i].value.eq({"A", 1});
                 }
             }
-            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     auto dispatch_recv = [&](const u8* data, u32 len) {
@@ -13256,23 +13248,20 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
     u32 data_bytes = 0;
     bool data_end = false;
     auto inspect_data = [&]() {
-        for (u32 cursor = 0; cursor < conn->send_buf.len();) {
+        test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+        while (frames.has_remaining()) {
             Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(
-                           conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                       ParseStatus::Complete);
-            if (frame.type == static_cast<u8>(Http2FrameType::Data)) {
+            const u8* payload = nullptr;
+            REQUIRE(frames.next(frame, payload));
+            if (frame.type == std::to_underlying(Http2FrameType::Data)) {
                 CHECK_EQ(frame.stream_id, 1u);
-                REQUIRE_LE(data_bytes + frame.length.value(),
-                           range_constant<sizeof(body)>().value());
-                CHECK_EQ(memcmp(conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                body + data_bytes,
-                                frame.length.to_u64()),
-                         0);
-                data_bytes += frame.length.value();
+                u32 next_data_bytes = data_bytes;
+                REQUIRE(try_add_to(&next_data_bytes, frame.length.value()));
+                REQUIRE_LE(next_data_bytes, sizeof(body));
+                CHECK_EQ(memcmp(payload, body + data_bytes, frame.length.to_u64()), 0);
+                data_bytes = next_data_bytes;
                 data_end |= (frame.flags & http2_flag::kEndStream) != 0;
             }
-            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     u32 final_sends = 0;
@@ -13338,47 +13327,44 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
     loop.bind_h2(*conn, &h2);
 
     u8 first[4096]{};
-    u32 first_len = kClientPrefaceLen;
-    memcpy(first, kClientPreface, kClientPrefaceLen);
+    u32 first_len = 0;
+    test::append_test_bytes(first, first_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
     settings.initial_window_size = 0;
-    first_len += write_settings_frame(first + first_len, settings).value();
+    test::append_test_http2_settings(first, first_len, settings);
     const hpack::Header pending[] = {{{":method", 7}, {"POST", 4}},
                                      {{":scheme", 7}, {"https", 5}},
                                      {{":authority", 10}, {"example.test", 12}},
                                      {{":path", 5}, {"/pending", 8}},
                                      {{"content-length", 14}, {"1", 1}}};
-    first_len +=
-        http2_write_headers(first + first_len, sizeof(first) - first_len, 1, pending, 5, false);
+    test::append_test_frame(first, first_len, http2_write_headers, 1, pending, 5, false);
     const hpack::Header owner[] = {{{":method", 7}, {"GET", 3}},
                                    {{":scheme", 7}, {"https", 5}},
                                    {{":authority", 10}, {"example.test", 12}},
                                    {{":path", 5}, {"/body", 5}}};
-    first_len +=
-        http2_write_headers(first + first_len, sizeof(first) - first_len, 3, owner, 4, true);
+    test::append_test_frame(first, first_len, http2_write_headers, 3, owner, 4, true);
 
     hpack::DynamicTable decoded;
     decoded.init(kDefaultHeaderTableSize);
     hpack::Header decoded_headers[32];
     u8 decoded_scratch[1024]{};
     auto inspect_headers = [&](bool& saw_pending, bool& saw_owner) {
-        for (u32 cursor = 0; cursor < conn->send_buf.len();) {
+        test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+        while (frames.has_remaining()) {
             Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(
-                           conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                       ParseStatus::Complete);
-            if (frame.type == static_cast<u8>(Http2FrameType::Headers)) {
+            const u8* payload = nullptr;
+            REQUIRE(frames.next(frame, payload));
+            if (frame.type == std::to_underlying(Http2FrameType::Headers)) {
                 i64 decoded_count = 0;
-                REQUIRE(
-                    hpack::decode_header_block(decoded,
-                                               conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                               frame.length.value(),
-                                               decoded_scratch,
-                                               sizeof(decoded_scratch),
-                                               decoded_headers,
-                                               32,
-                                               &decoded_count));
+                REQUIRE(hpack::decode_header_block(decoded,
+                                                   payload,
+                                                   frame.length.value(),
+                                                   decoded_scratch,
+                                                   sizeof(decoded_scratch),
+                                                   decoded_headers,
+                                                   32,
+                                                   &decoded_count));
                 for (u32 i = 0; i < decoded_count; i++) {
                     saw_pending |= decoded_headers[i].name.eq({"x-pending", 9}) &&
                                    decoded_headers[i].value.eq({"B", 1});
@@ -13386,7 +13372,6 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
                                  decoded_headers[i].value.eq({"A", 1});
                 }
             }
-            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     auto dispatch_recv = [&](const u8* data, u32 len) {
@@ -13484,23 +13469,20 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
     u32 data_bytes = 0;
     bool data_end = false;
     auto inspect_data = [&]() {
-        for (u32 cursor = 0; cursor < conn->send_buf.len();) {
+        test::Http2TestFrames frames(conn->send_buf.data(), conn->send_buf.len());
+        while (frames.has_remaining()) {
             Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(
-                           conn->send_buf.data() + cursor, conn->send_buf.len() - cursor, &frame),
-                       ParseStatus::Complete);
-            if (frame.type == static_cast<u8>(Http2FrameType::Data)) {
+            const u8* payload = nullptr;
+            REQUIRE(frames.next(frame, payload));
+            if (frame.type == std::to_underlying(Http2FrameType::Data)) {
                 CHECK_EQ(frame.stream_id, 3u);
-                REQUIRE_LE(data_bytes + frame.length.value(),
-                           range_constant<sizeof(body)>().value());
-                CHECK_EQ(memcmp(conn->send_buf.data() + cursor + kFrameHeaderSize,
-                                body + data_bytes,
-                                frame.length.to_u64()),
-                         0);
-                data_bytes += frame.length.value();
+                u32 next_data_bytes = data_bytes;
+                REQUIRE(try_add_to(&next_data_bytes, frame.length.value()));
+                REQUIRE_LE(next_data_bytes, sizeof(body));
+                CHECK_EQ(memcmp(payload, body + data_bytes, frame.length.to_u64()), 0);
+                data_bytes = next_data_bytes;
                 data_end |= (frame.flags & http2_flag::kEndStream) != 0;
             }
-            cursor += kFrameHeaderSize + frame.length.value();
         }
     };
     u32 final_sends = 0;
@@ -13553,10 +13535,10 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
 
     u8 input[4096]{};
     u32 input_len = 0;
-    for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings).value();
+    test::append_test_http2_settings(input, input_len, settings);
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -13564,10 +13546,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const i64 written = http2_write_headers(
-            input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
-        REQUIRE_GT(written, 0u);
-        input_len += written;
+        test::append_test_frame(input, input_len, http2_write_headers, stream_id, headers, 4, true);
     };
     append_headers(1, "/next");
     append_headers(3, "/body");
@@ -13649,10 +13628,10 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
 
     u8 input[4096]{};
     u32 input_len = 0;
-    for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+    test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
     Http2Settings settings{};
     settings.set_defaults();
-    input_len += write_settings_frame(input + input_len, settings).value();
+    test::append_test_http2_settings(input, input_len, settings);
     auto append_headers = [&](u32 stream_id, const char* path) {
         const hpack::Header headers[] = {
             {{":method", 7}, {"GET", 3}},
@@ -13660,10 +13639,7 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
             {{":authority", 10}, {"example.test", 12}},
             {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
         };
-        const i64 written = http2_write_headers(
-            input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
-        REQUIRE_GT(written, 0u);
-        input_len += written;
+        test::append_test_frame(input, input_len, http2_write_headers, stream_id, headers, 4, true);
     };
     append_headers(1, "/next");
     append_headers(3, "/body");
@@ -28274,7 +28250,7 @@ TEST(unmatched_local_response,
         CHECK_EQ(loop.close_saw_state, ConnState::Sending);
         CHECK_GT(loop.close_saw_send_len, 0u);
         CHECK_EQ(loop.close_saw_send_progress, fail_resubmit ? 7u : 0u);
-        CHECK_EQ(loop.free_top, free_before + 1u);
+        CHECK_EQ(loop.free_top, free_count_after_release(free_before));
         CHECK_EQ(loop.conns[conn_id].fd, -1);
         CHECK_EQ(loop.conns[conn_id].request_config.config_ptr(), nullptr);
         CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
@@ -28328,7 +28304,7 @@ TEST(unmatched_local_response,
     CHECK_EQ(loop.close_saw_send_progress, 0u);
     CHECK_EQ(loop.close_saw_completed_requests, 7u);
     CHECK_GT(loop.close_saw_capture_header_len, 0u);
-    CHECK_EQ(loop.free_top, free_before + 1u);
+    CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(loop.conns[conn_id].fd, -1);
     CHECK_EQ(loop.conns[conn_id].on_send, nullptr);
     CHECK_EQ(loop.conns[conn_id].request_config.config_ptr(), nullptr);
@@ -28400,7 +28376,7 @@ TEST(unmatched_local_response,
     CHECK_EQ(loop.close_saw_send_progress, 7u);
     CHECK_EQ(loop.close_saw_completed_requests, 11u);
     CHECK_GT(loop.close_saw_capture_header_len, 0u);
-    CHECK_EQ(loop.free_top, free_before + 1u);
+    CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(loop.conns[conn_id].fd, -1);
     CHECK_EQ(loop.conns[conn_id].on_send, nullptr);
     CHECK_EQ(loop.conns[conn_id].request_config.config_ptr(), nullptr);
@@ -28461,7 +28437,7 @@ TEST(unmatched_local_response,
     CHECK_EQ(loop.close_saw_send_progress, 0u);
     CHECK_EQ(loop.close_saw_completed_requests, 13u);
     CHECK_GT(loop.close_saw_capture_header_len, 0u);
-    CHECK_EQ(loop.free_top, free_before + 1u);
+    CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(loop.conns[conn_id].fd, -1);
     CHECK_EQ(loop.conns[conn_id].on_send, nullptr);
     CHECK_EQ(loop.conns[conn_id].request_config.config_ptr(), nullptr);
@@ -28478,7 +28454,7 @@ TEST(unmatched_local_response,
 
     loop.inject_and_dispatch(make_ev(conn_id, IoEventType::Send, 1));
     CHECK_EQ(loop.close_calls, 1u);
-    CHECK_EQ(loop.free_top, free_before + 1u);
+    CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(metrics.connections_closed, 1u);
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
 }
@@ -28528,7 +28504,7 @@ TEST(unmatched_local_response,
     CHECK_EQ(loop.close_saw_send_progress, 9u);
     CHECK_EQ(loop.close_saw_completed_requests, 17u);
     CHECK_GT(loop.close_saw_capture_header_len, 0u);
-    CHECK_EQ(loop.free_top, free_before + 1u);
+    CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(loop.conns[conn_id].fd, -1);
     CHECK_EQ(loop.conns[conn_id].on_send, nullptr);
     CHECK_EQ(loop.conns[conn_id].request_config.config_ptr(), nullptr);
@@ -28545,7 +28521,7 @@ TEST(unmatched_local_response,
 
     loop.inject_and_dispatch(make_ev(conn_id, IoEventType::Send, static_cast<i32>(wire_len - 9u)));
     CHECK_EQ(loop.close_calls, 1u);
-    CHECK_EQ(loop.free_top, free_before + 1u);
+    CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(metrics.requests_total, 0u);
     CHECK_EQ(metrics.connections_closed, 1u);
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
@@ -29430,10 +29406,10 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
 
         u8 input[1024]{};
         u32 input_len = 0;
-        for (u32 i = 0; i < kClientPrefaceLen; i++) input[input_len++] = kClientPreface[i];
+        test::append_test_bytes(input, input_len, kClientPreface, kClientPrefaceLen);
         Http2Settings settings{};
         settings.set_defaults();
-        input_len += write_settings_frame(input + input_len, settings).value();
+        test::append_test_http2_settings(input, input_len, settings);
         auto append_headers = [&](u32 stream_id, const char* path) {
             const hpack::Header headers[] = {
                 {{":method", 7}, {"GET", 3}},
@@ -29441,10 +29417,8 @@ TEST(unmatched_local_response, h2_outer_callback_closes_and_discards_the_complet
                 {{":authority", 10}, {"x", 1}},
                 {{":path", 5}, {path, static_cast<u32>(strlen(path))}},
             };
-            const i64 written = http2_write_headers(
-                input + input_len, sizeof(input) - input_len, stream_id, headers, 4, true);
-            REQUIRE_GT(written, 0u);
-            input_len += written;
+            test::append_test_frame(
+                input, input_len, http2_write_headers, stream_id, headers, 4, true);
         };
         append_headers(1, first_path);
         if (append_miss) append_headers(3, "/miss");
@@ -40808,19 +40782,19 @@ TEST(legacy_async_loop, response_read_timer_owner_blocks_reuse_until_exact_expir
     IoEvent expiry = inert_response_read_timer_event(id, generation);
     loop->dispatch(expiry);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK(deferred.response_read_timer_owner_is_neutral());
 
     // Duplicate G cannot push the reclaimed slot twice or consume successor G+1.
     loop->dispatch(expiry);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     IoEvent stale_recv{};
     stale_recv.conn_id = id;
     stale_recv.type = IoEventType::Recv;
     stale_recv.result = -ECANCELED;
     loop->dispatch(stale_recv);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     Connection* successor = loop->alloc_conn();
     REQUIRE(successor != nullptr);
     REQUIRE_EQ(successor->id, id);
@@ -40834,7 +40808,7 @@ TEST(legacy_async_loop, response_read_timer_owner_blocks_reuse_until_exact_expir
     CHECK(successor->response_read_timer_owner_is_neutral());
     successor->fd = -1;
     loop->free_conn(*successor);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     loop->shutdown();
 }
 
@@ -40866,7 +40840,7 @@ TEST(legacy_async_loop, response_read_timer_cancel_requires_both_completions) {
         second.result = cancel_first ? -ECANCELED : 0;
         loop->dispatch(second);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK(loop->conns[id].response_read_timer_owner_is_neutral());
         loop->shutdown();
     }
@@ -44018,7 +43992,7 @@ TEST(iouring_relay, body_callback_admits_relay_after_prefix_send) {
     REQUIRE_LT(first, kBody - 64 * 1024);
     static u8 expected[kBody];
     static u8 received[kBody];
-    for (u32 i = 0; i < kBody; ++i) expected[i] = static_cast<u8>(i * 17u + 3u);
+    fill_modular_body(expected);
     REQUIRE_EQ(conn->upstream_recv_buf.write(expected, first), first);
     u32 queued = 0;
     while (queued != kBody - first) {
@@ -44117,7 +44091,7 @@ TEST(iouring_relay, header_completion_admits_relay_without_second_prefix) {
     REQUIRE_LT(first, kBody - 64 * 1024);
     static u8 expected[kBody];
     static u8 received[kBody];
-    for (u32 i = 0; i < kBody; ++i) expected[i] = static_cast<u8>(i * 17u + 3u);
+    fill_modular_body(expected);
     REQUIRE_EQ(conn->upstream_recv_buf.write(expected, first), first);
     u32 queued = 0;
     while (queued != kBody - first) {
@@ -44214,7 +44188,7 @@ TEST(iouring_relay, header_poll_failure_rearms_copy_receive_and_preserves_body) 
     REQUIRE_LT(first, kBody - 64 * 1024);
     static u8 expected[kBody];
     static u8 received[kBody];
-    for (u32 i = 0; i < kBody; ++i) expected[i] = static_cast<u8>(i * 17u + 3u);
+    fill_modular_body(expected);
     REQUIRE_EQ(conn->upstream_recv_buf.write(expected, first), first);
     conn->resp_body_remaining = kBody - first;
     conn->resp_body_sent = first;
@@ -44633,11 +44607,11 @@ TEST(iouring_response_read_timer,
     IoEvent expiry = inert_response_read_timer_event(id, generation);
     loop->dispatch(expiry);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK(deferred.response_read_timer_owner_is_neutral());
 
     loop->dispatch(expiry);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
 }
 
 TEST(iouring_response_read_timer, cancel_pending_reclaims_only_after_both_cqes) {
@@ -44669,7 +44643,7 @@ TEST(iouring_response_read_timer, cancel_pending_reclaims_only_after_both_cqes) 
         second.result = cancel_first ? -ECANCELED : 0;
         loop->dispatch(second);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK(loop->conns[id].response_read_timer_owner_is_neutral());
     }
 }
@@ -47394,7 +47368,7 @@ TEST(iouring_retirement, strict_clean_success_callbacks_retire_live_recv_before_
         loop->backend.pending = backend_pending_before;
         drain_strict_recv_retirement(loop, retired, episode, streaming);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         close(downstream[1]);
         close(upstream[1]);
     }
@@ -48101,9 +48075,9 @@ TEST(iouring_downstream_recv, pause_cancel_close_drains_each_owner_once) {
         CHECK_EQ(conn.fd, -1);
         CHECK_EQ(conn.pending_ops, 0u);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         loop->reclaim_pending();
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     }
 }
 #endif
@@ -49228,7 +49202,7 @@ TEST(iouring_downstream_ring_empty, terminal_for_a_closed_connection_reclaims_th
     const u32 free_before = loop->free_top;
     f.terminal(-ENOBUFS);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(loop->recv_rearm_count, 0u);
 }
 
@@ -49257,7 +49231,7 @@ TEST(iouring_downstream_ring_empty, closed_bitmap_owner_reclaims_once_without_re
     CHECK_EQ(loop->pending_free_count, 1u);
     loop->dispatch(make_pause_event(conn, IoEventType::Recv, -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(loop->recv_rearm_count, 0u);
     CHECK_EQ(loop->backend.pending, 0u);
 }
@@ -61180,7 +61154,7 @@ TEST(response_read_deadline,
         // Read only through stable table storage after close_conn reclaimed the
         // original pointer; this also witnesses one exact synchronous reclaim.
         const Connection& closed = loop->conns[id];
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK_EQ(closed.fd, -1);
         CHECK_EQ(closed.upstream_fd, -1);
         CHECK_EQ(closed.response_read_deadline_state, ResponseReadDeadlineState::None);
@@ -74447,9 +74421,9 @@ TEST(response_buffering_runtime, body_slices_remain_owned_until_deferred_send_re
         }
         CHECK_EQ(loop->pool.in_use_map[index], 0u);
         CHECK_EQ(loop->conns[id].response_body_tail.size, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         loop->reclaim_pending();
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     }
 }
 
@@ -78281,7 +78255,7 @@ TEST(iouring_timeout_policy, timer_rearm_bounds_a_stuck_rendezvous) {
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::Recv, 0});
     loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     close(fixture.peer_fd);
     fixture.peer_fd = -1;
     fixture.conn = nullptr;
@@ -79116,13 +79090,13 @@ TEST(iouring_retirement, target_final_before_cancel_retry_allows_exact_one_reuse
 
     loop->close_conn(*conn);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     Connection* reused = loop->alloc_conn();
     REQUIRE(reused != nullptr);
     CHECK_EQ(reused->id, conn_id);
     CHECK_EQ(loop->free_top, free_before);
     loop->free_conn(*reused);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
 }
 
 TEST(iouring_retirement, already_final_recv_completes_without_cancel) {
@@ -79605,7 +79579,7 @@ TEST(iouring_retirement, generic_masks_survive_close_reset_and_reclaim_each_type
         loop->dispatch({id, -ENOENT, 0, 0, test.type, 0, kUpstreamRetirementCancelAux, kEpisode});
         CHECK_EQ(closed.pending_ops, 0u);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK_EQ(closed.upstream_retiring_episode, kEpisode);
     }
 }
@@ -79813,7 +79787,7 @@ TEST(iouring_retirement, downstream_close_preserves_owners_and_reclaims_once) {
     CHECK_EQ(retiring.pending_ops, 0u);
     CHECK_FALSE(retiring.upstream_retirement_active);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(retiring.recv_slice.data(), nullptr);
     CHECK_EQ(retiring.send_slice.data(), nullptr);
 
@@ -79822,7 +79796,7 @@ TEST(iouring_retirement, downstream_close_preserves_owners_and_reclaims_once) {
     loop->dispatch(target_final);
     loop->dispatch(cancel_final);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(retiring.pending_ops, 0u);
 }
 
@@ -79913,7 +79887,7 @@ TEST(iouring_retirement, completed_tombstone_isolates_downstream_pending_owner) 
     loop->dispatch(downstream_final);
     CHECK_EQ(deferred.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(deferred.recv_slice.data(), nullptr);
     CHECK_EQ(deferred.send_slice.data(), nullptr);
     CHECK_EQ(deferred.upstream_recv_slice.data(), nullptr);
@@ -79921,7 +79895,7 @@ TEST(iouring_retirement, completed_tombstone_isolates_downstream_pending_owner) 
     loop->dispatch(downstream_final);
     loop->dispatch(downstream_final);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
 
     Connection* reused = loop->alloc_conn();
     REQUIRE(reused != nullptr);
@@ -80192,13 +80166,13 @@ TEST(iouring_retirement, downstream_close_during_second_retirement_reclaims_exac
     loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(closed.upstream_retiring_episode, kSecond);
 
     loop->dispatch(
         {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamRetirementCancelAux, kSecond});
     loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     close(downstream[1]);
 }
 
@@ -80265,10 +80239,10 @@ TEST(iouring_retirement, latest_tombstone_composes_with_request_three_close_ledg
     loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(closed.upstream_retiring_episode, kSecond);
     loop->dispatch(make_connect_event(loop->conns[id], -ENOENT, kThird, kUpstreamCloseCancelAux));
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     close(downstream[1]);
 }
 
@@ -81219,7 +81193,7 @@ TEST(iouring_boundary, close_drains_exact_successor_targets_and_cancels_without_
         loop->dispatch(tc.cancel_first ? target : cancel);
         CHECK_EQ(closed.pending_ops, 0u);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK_EQ(closed.upstream_retiring_episode, kRetired);
         CHECK_EQ(closed.upstream_close_episode, kSuccessor);
         CHECK_EQ(closed.upstream_close_target_owned, 0u);
@@ -81230,7 +81204,7 @@ TEST(iouring_boundary, close_drains_exact_successor_targets_and_cancels_without_
         loop->dispatch(cancel);
         CHECK_EQ(closed.pending_ops, 0u);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK_EQ(g_boundary_current_callback_count, 0u);
     }
 }
@@ -81283,7 +81257,7 @@ TEST(iouring_boundary, close_drains_recv_target_and_existing_pause_cancel_in_bot
         loop->dispatch(pause_first ? target : pause);
         CHECK_EQ(closed.pending_ops, 0u);
         CHECK_EQ(loop->pending_free_count, 0u);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK_EQ(closed.upstream_retiring_episode, kRetired);
         CHECK_EQ(closed.upstream_close_episode, kSuccessor);
         CHECK_EQ(closed.upstream_close_target_owned, 0u);
@@ -81291,7 +81265,7 @@ TEST(iouring_boundary, close_drains_recv_target_and_existing_pause_cancel_in_bot
 
         loop->dispatch(target);
         loop->dispatch(pause);
-        CHECK_EQ(loop->free_top, free_before + 1u);
+        CHECK_EQ(loop->free_top, free_count_after_release(free_before));
         CHECK_EQ(closed.pending_ops, 0u);
     }
 }
@@ -81386,9 +81360,9 @@ TEST(iouring_boundary, resumed_forward_connect_closes_and_reclaims_after_exact_s
     loop->dispatch(make_recv_close_cancel_event(loop->conns[id], -ENOENT));
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     loop->dispatch(connect_cancel);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     close(peer);
 }
 
@@ -81558,7 +81532,7 @@ TEST(iouring_retirement, production_paired_head_success_retires_before_old_preco
                     kUpstreamRetirementCancelAux,
                     kRetiringEpisode});
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
     CHECK_EQ(concurrency.inflight[0].load(std::memory_order_relaxed), 0u);
 }
 
@@ -81603,7 +81577,7 @@ TEST(iouring_retirement, paired_head_timeout_closes_before_bytes_and_drains_live
         {id, -ENOENT, 0, 0, IoEventType::UpstreamRecv, 0, kUpstreamCloseCancelAux, kEpisode});
     CHECK_EQ(closed.pending_ops, 0u);
     CHECK_EQ(loop->pending_free_count, 0u);
-    CHECK_EQ(loop->free_top, free_before + 1u);
+    CHECK_EQ(loop->free_top, free_count_after_release(free_before));
 }
 
 TEST(iouring_retirement, production_callbacks_compose_two_boundaries_before_request_three) {

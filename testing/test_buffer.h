@@ -31,7 +31,7 @@ void append_test_frame(uint8_t (&buffer)[Capacity], Offset& used, Encoder encode
     if (safecpp::add_overflow(used, 0, &start) || safecpp::sub_overflow(Capacity, start, &capacity))
         test_arithmetic_failure();
     const auto written = encode(buffer + start, capacity, args...);
-    if (written < 0 || written > capacity || !safecpp::try_add_to(&used, written))
+    if (written <= 0 || written > capacity || !safecpp::try_add_to(&used, written))
         test_arithmetic_failure();
 }
 

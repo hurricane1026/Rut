@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/runtime/http2_frame.h"
+#include "test_buffer.h"
 
 namespace rut::test {
 
@@ -12,6 +13,8 @@ class Http2TestFrames {
 
 public:
     Http2TestFrames(const u8* data, i64 length) : cursor_(data), remaining_(length) {}
+
+    [[nodiscard]] bool has_remaining() const { return remaining_ != 0; }
 
     bool next(Http2FrameHeader& header, const u8*& payload) {
         i64 total = 0;
@@ -25,6 +28,16 @@ public:
         return true;
     }
 };
+
+template <size_t Capacity, typename Offset>
+void append_test_http2_settings(u8 (&buffer)[Capacity],
+                                Offset& used,
+                                const Http2Settings& settings) {
+    // Capacity matches the upper bound of Http2SettingsFrameBytes.
+    u8 encoded[kFrameHeaderSize + 255u * 6u];
+    const auto length = write_settings_frame(encoded, settings);
+    append_test_bytes(buffer, used, encoded, length.to_u64());
+}
 
 inline u16 http2_test_status(Str field) {
     if (field.len != 3) return 0;
