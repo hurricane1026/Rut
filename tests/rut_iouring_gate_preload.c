@@ -136,6 +136,21 @@ static int64_t shutdown_drain_progress;
 typedef uint32_t rut_iouring_gate_ring_word;  // RUT_32BIT: ABI io_uring ring word.
 typedef uint32_t rut_iouring_gate_enter_arg;  // RUT_32BIT: ABI io_uring_enter argument.
 
+// Kernel ring cursors are sequence numbers modulo 2^32.
+static rut_iouring_gate_ring_word ring_advance(rut_iouring_gate_ring_word cursor,
+                                               rut_iouring_gate_ring_word count) {
+    rut_iouring_gate_ring_word next;
+    (void)SAFECPP_ADD_OVERFLOW(cursor, count, &next);
+    return next;
+}
+
+static rut_iouring_gate_ring_word ring_distance(rut_iouring_gate_ring_word last,
+                                                rut_iouring_gate_ring_word first) {
+    rut_iouring_gate_ring_word distance;
+    (void)SAFECPP_SUB_OVERFLOW(last, first, &distance);
+    return distance;
+}
+
 /*
  * Both entry points use the x86-64 SysV variadic syscall ABI.  Define them as
  * file-scope assembly rather than naked C functions: GCC may still emit its
@@ -208,7 +223,8 @@ __asm__(
 
 static long libc_result(long result) {
     if ((unsigned long)result >= (unsigned long)-4095) {
-        errno = (int)-result;
+        int error_number;
+        errno = SAFECPP_SUB_OVERFLOW(0, result, &error_number) ? EOVERFLOW : error_number;
         return -1;
     }
     return result;
@@ -410,8 +426,13 @@ static int append_connect_attempt_locked(const struct io_uring_sqe* sqe,
         fail_locked(RUT_IOURING_GATE_ERROR_CONNECT_JOURNAL);
         return 0;
     }
-    struct rut_iouring_gate_connect_attempt* attempt =
-        &gate->connect_attempts[gate->connect_attempt_count++];
+    const uint32_t index = gate->connect_attempt_count;
+    if (SAFECPP_ADD_OVERFLOW(index, 1u, &gate->connect_attempt_count)) {
+        gate->connect_journal_overflow = 1;
+        fail_locked(RUT_IOURING_GATE_ERROR_CONNECT_JOURNAL);
+        return 0;
+    }
+    struct rut_iouring_gate_connect_attempt* attempt = &gate->connect_attempts[index];
     attempt->fd = sqe->fd;
     attempt->ipv4_be = address->sin_addr.s_addr;
     attempt->port_be = address->sin_port;
@@ -441,10 +462,10 @@ static int setup_params_valid(const struct io_uring_params* params) {
         return 0;
 
     uint64_t cq_bytes, sq_bytes, cq_size, sq_size;
-    if (__builtin_mul_overflow(params->cq_entries, sizeof(struct io_uring_cqe), &cq_bytes) ||
-        __builtin_mul_overflow(params->sq_entries, sizeof(uint32_t), &sq_bytes) ||
-        __builtin_add_overflow(params->cq_off.cqes, cq_bytes, &cq_size) ||
-        __builtin_add_overflow(params->sq_off.array, sq_bytes, &sq_size))
+    if (SAFECPP_MUL_OVERFLOW(params->cq_entries, sizeof(struct io_uring_cqe), &cq_bytes) ||
+        SAFECPP_MUL_OVERFLOW(params->sq_entries, sizeof(uint32_t), &sq_bytes) ||
+        SAFECPP_ADD_OVERFLOW(params->cq_off.cqes, cq_bytes, &cq_size) ||
+        SAFECPP_ADD_OVERFLOW(params->sq_off.array, sq_bytes, &sq_size))
         return 0;
     if (cq_size > SIZE_MAX || sq_size > SIZE_MAX || params->sq_off.head != 0 ||
         params->sq_off.tail != sizeof(uint32_t) ||
@@ -492,13 +513,20 @@ static int ranges_disjoint(const void* first,
            second_begin + second_length <= first_begin;
 }
 
+static int page_aligned(const void* mapping) {
+    // Linux's page size is a power of two.
+    uint64_t page_size, alignment_mask;
+    if (SAFECPP_ADD_OVERFLOW(getpagesize(), 0, &page_size) ||
+        SAFECPP_SUB_OVERFLOW(page_size, 1, &alignment_mask) || (alignment_mask & page_size) != 0)
+        return 0;
+    return (gate_pointer_bits(mapping) & alignment_mask) == 0;
+}
+
 static int mapped_ring_identity_valid(void) {
     if (!ring_view.setup_valid || ring_view.sq_ring == 0 || ring_view.cq_ring == 0 ||
         ring_view.sqes == 0 || ring_view.sq_ring_length == 0 || ring_view.cq_ring_length == 0 ||
-        ring_view.sqes_length == 0 ||
-        ((uintptr_t)ring_view.sq_ring % (uintptr_t)getpagesize()) != 0 ||
-        ((uintptr_t)ring_view.cq_ring % (uintptr_t)getpagesize()) != 0 ||
-        ((uintptr_t)ring_view.sqes % (uintptr_t)getpagesize()) != 0 ||
+        ring_view.sqes_length == 0 || !page_aligned(ring_view.sq_ring) ||
+        !page_aligned(ring_view.cq_ring) || !page_aligned(ring_view.sqes) ||
         !ranges_disjoint(ring_view.sq_ring,
                          ring_view.sq_ring_length,
                          ring_view.cq_ring,
@@ -575,8 +603,8 @@ static int pbuf_registration_valid(const struct io_uring_buf_reg* registration) 
         registration->ring_entries != RUT_GATE_BUFFER_COUNT ||
         registration->bgid != RUT_GATE_BUFFER_GROUP || registration->flags != 0 ||
         !pbuf_registration_reserved_bytes_zero(registration) ||
-        ((uintptr_t)ring_view.buffer_ring_mapping % (uintptr_t)getpagesize()) != 0 ||
-        ((uintptr_t)ring_view.buffer_data_mapping % (uintptr_t)getpagesize()) != 0 ||
+        !page_aligned(ring_view.buffer_ring_mapping) ||
+        !page_aligned(ring_view.buffer_data_mapping) ||
         !range_valid(ring_view.buffer_ring_mapping,
                      ring_view.buffer_ring_length,
                      0,
@@ -626,7 +654,8 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd, off_
                                                 (unsigned long)fd,
                                                 (unsigned long)offset);
     if ((unsigned long)result >= (unsigned long)-4095) {
-        errno = (int)-result;
+        int error_number;
+        errno = SAFECPP_SUB_OVERFLOW(0, result, &error_number) ? EOVERFLOW : error_number;
         return MAP_FAILED;
     }
     void* mapped = (void*)result;
@@ -669,8 +698,11 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd, off_
             const char* inject = getenv("RUT_IOURING_GATE_INJECT_DUPLICATE_SQ");
             if ((uint64_t)offset == IORING_OFF_SQ_RING && length == expected_sq_length &&
                 ring_view.sq_ring != 0 && duplicate_sq_mapping_injected && inject != 0 &&
-                strcmp(inject, "1") == 0)
-                gate->duplicate_sq_injection_count++;
+                strcmp(inject, "1") == 0) {
+                uint32_t count;
+                if (!SAFECPP_ADD_OVERFLOW(gate->duplicate_sq_injection_count, 1u, &count))
+                    gate->duplicate_sq_injection_count = count;
+            }
             fail_locked(RUT_IOURING_GATE_ERROR_RING);
             failed_now = 1;
         }
@@ -725,11 +757,13 @@ static int inspect_submission(uint32_t to_submit) {
     const struct io_uring_sqe* ingress_recv = 0;
     uint32_t ingress_recv_count = 0;
     uint32_t ingress_send_count = 0;
-    if (to_submit > last - first || last - first > ring_view.params.sq_entries) {
+    const uint32_t queued = ring_distance(last, first);
+    if (to_submit > queued || queued > ring_view.params.sq_entries) {
         fail(RUT_IOURING_GATE_ERROR_SQ);
         return 0;
     }
-    for (uint32_t cursor = first; cursor != first + to_submit; cursor++) {
+    const uint32_t end = ring_advance(first, to_submit);
+    for (uint32_t cursor = first; cursor != end; cursor = ring_advance(cursor, 1u)) {
         const uint32_t index = array[cursor & *mask];
         if (index >= ring_view.params.sq_entries) {
             fail(RUT_IOURING_GATE_ERROR_SQ);
@@ -818,11 +852,17 @@ static int inspect_submission(uint32_t to_submit) {
             ring_view.target_recv_user_data = sqe->user_data;
             if (coalesced_ingress) {
                 ingress_recv = sqe;
-                ingress_recv_count++;
+                if (SAFECPP_ADD_OVERFLOW(ingress_recv_count, 1u, &ingress_recv_count)) {
+                    fail(RUT_IOURING_GATE_ERROR_SQ);
+                    return 0;
+                }
             }
         }
-        if (coalesced_ingress && sqe->opcode == IORING_OP_SEND && target_peer(sqe->fd))
-            ingress_send_count++;
+        if (coalesced_ingress && sqe->opcode == IORING_OP_SEND && target_peer(sqe->fd) &&
+            SAFECPP_ADD_OVERFLOW(ingress_send_count, 1u, &ingress_send_count)) {
+            fail(RUT_IOURING_GATE_ERROR_SQ);
+            return 0;
+        }
         if (sqe->opcode != IORING_OP_SEND || !target_peer(sqe->fd) || sqe->len < expected_length ||
             sqe->addr == 0 ||
             memcmp((const void*)(uintptr_t)sqe->addr, expected, expected_length) != 0)
@@ -936,7 +976,7 @@ static int inspect_submission(uint32_t to_submit) {
                                        ingress_recv == 0 ? -1 : ingress_recv->fd,
                                        first,
                                        last,
-                                       first + to_submit - 1u,
+                                       ring_distance(end, 1u),
                                        to_submit);
             unlock_identity();
             rut_downstream_gate_wake(&gate->state);
@@ -1007,17 +1047,29 @@ static int shutdown_drain_controls(rut_iouring_gate_enter_arg to_submit,
     rut_iouring_gate_ring_word* mask = mask_address;
     const rut_iouring_gate_ring_word first = __atomic_load_n(head, __ATOMIC_ACQUIRE);
     const rut_iouring_gate_ring_word last = __atomic_load_n(tail, __ATOMIC_ACQUIRE);
-    if (to_submit > last - first || last - first > ring_view.params.sq_entries) return 0;
-    if (shutdown_drain_progress >= 2 || to_submit > 2 - shutdown_drain_progress) return 0;
+    const uint32_t queued = ring_distance(last, first);
+    if (to_submit > queued || queued > ring_view.params.sq_entries) return 0;
+    int64_t remaining_controls;
+    if (shutdown_drain_progress < 0 ||
+        SAFECPP_SUB_OVERFLOW(2, shutdown_drain_progress, &remaining_controls) ||
+        to_submit > remaining_controls)
+        return 0;
     const rut_iouring_gate_ring_word live_mask = __atomic_load_n(mask, __ATOMIC_ACQUIRE);
-    if (live_mask != ring_view.params.sq_entries - 1U) return 0;
-    for (rut_iouring_gate_ring_word cursor = first; cursor != first + to_submit; ++cursor) {
+    rut_iouring_gate_ring_word expected_mask;
+    if (SAFECPP_SUB_OVERFLOW(ring_view.params.sq_entries, 1u, &expected_mask) ||
+        live_mask != expected_mask)
+        return 0;
+    const rut_iouring_gate_ring_word end = ring_advance(first, to_submit);
+    for (rut_iouring_gate_ring_word cursor = first; cursor != end;
+         cursor = ring_advance(cursor, 1u)) {
         void* array_address = sq + ring_view.params.sq_off.array;
         rut_iouring_gate_ring_word* array = array_address;
         const rut_iouring_gate_ring_word index = array[cursor & live_mask];
         if (index >= ring_view.params.sq_entries) return 0;
         const struct io_uring_sqe* sqe = &ring_view.sqes[index];
-        const int64_t position = shutdown_drain_progress + (cursor - first);
+        int64_t position;
+        if (SAFECPP_ADD_OVERFLOW(shutdown_drain_progress, ring_distance(cursor, first), &position))
+            return 0;
         if (position == 0 && sqe->opcode == IORING_OP_ASYNC_CANCEL && sqe->flags == 0 &&
             sqe->fd == -1 && sqe->cancel_flags == IORING_ASYNC_CANCEL_ANY &&
             sqe->user_data == UINT64_MAX) {
@@ -1033,11 +1085,13 @@ static int shutdown_drain_controls(rut_iouring_gate_enter_arg to_submit,
 }
 
 static void shutdown_drain_commit(int64_t submitted) {
-    if (submitted > 2U - shutdown_drain_progress) {
+    int64_t next;
+    if (submitted < 0 || SAFECPP_ADD_OVERFLOW(shutdown_drain_progress, submitted, &next) ||
+        next > 2) {
         fail(RUT_IOURING_GATE_ERROR_RING);
         return;
     }
-    shutdown_drain_progress += submitted;
+    shutdown_drain_progress = next;
 }
 
 static const unsigned char* buffer_bytes(uint16_t wanted) {
@@ -1045,18 +1099,24 @@ static const unsigned char* buffer_bytes(uint16_t wanted) {
     if (base != gate_pointer_bits(ring_view.buffer_data_mapping)) return 0;
     for (uint32_t i = 0; i < ring_view.buffer_entries; i++) {
         const struct io_uring_buf* buffer = &ring_view.buffer_ring->bufs[i];
+        uint64_t offset, address;
         if (buffer->bid != i || buffer->len != RUT_GATE_BUFFER_SIZE ||
-            buffer->addr != base + (uint64_t)i * RUT_GATE_BUFFER_SIZE)
+            SAFECPP_MUL_OVERFLOW(i, RUT_GATE_BUFFER_SIZE, &offset) ||
+            SAFECPP_ADD_OVERFLOW(base, offset, &address) || buffer->addr != address)
             return 0;
     }
-    if (wanted >= ring_view.buffer_entries) return 0;
-    return (const unsigned char*)(uintptr_t)(base + (uint64_t)wanted * RUT_GATE_BUFFER_SIZE);
+    uint64_t offset;
+    if (wanted >= ring_view.buffer_entries ||
+        SAFECPP_MUL_OVERFLOW(wanted, RUT_GATE_BUFFER_SIZE, &offset) ||
+        offset >= ring_view.buffer_data_length)
+        return 0;
+    const unsigned char* mapping = ring_view.buffer_data_mapping;
+    return mapping + offset;
 }
 
 static int witness_request_two(void) {
-    if (gate->request_two_length == 0 ||
-        gate->request_two_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY)
-        return 0;
+    const uint32_t expected_length = gate->request_two_length;
+    if (expected_length == 0 || expected_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY) return 0;
     char* cq = ring_view.cq_ring;
     uint32_t* head = (uint32_t*)(cq + ring_view.params.cq_off.head);
     uint32_t* tail = (uint32_t*)(cq + ring_view.params.cq_off.tail);
@@ -1067,14 +1127,21 @@ static int witness_request_two(void) {
     uint32_t copied = 0;
     uint32_t fragments = 0;
     int timer_seen = 0;
-    const int64_t deadline = rut_downstream_gate_now_ms() + 5000;
-    while (copied < gate->request_two_length && rut_downstream_gate_now_ms() < deadline) {
+    const int64_t start = rut_downstream_gate_now_ms();
+    int64_t deadline;
+    if (start < 0 || SAFECPP_ADD_OVERFLOW(start, 5000, &deadline)) {
+        fail(RUT_IOURING_GATE_ERROR_TIMEOUT);
+        return 0;
+    }
+    while (copied < expected_length) {
+        const int64_t now = rut_downstream_gate_now_ms();
+        if (now < 0 || now >= deadline) break;
         if (__atomic_load_n(head, __ATOMIC_ACQUIRE) != initial_head) {
             fail(RUT_IOURING_GATE_ERROR_CQ);
             return 0;
         }
         const uint32_t current_tail = __atomic_load_n(tail, __ATOMIC_ACQUIRE);
-        if (current_tail - initial_head > ring_view.params.cq_entries) {
+        if (ring_distance(current_tail, initial_head) > ring_view.params.cq_entries) {
             fail(RUT_IOURING_GATE_ERROR_CQ);
             return 0;
         }
@@ -1084,10 +1151,11 @@ static int witness_request_two(void) {
                 const uint32_t metadata_mask = (1U << IORING_CQE_BUFFER_SHIFT) - 1U;
                 const uint32_t allowed = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE | (1U << 2);
                 const uint32_t metadata = cqe->flags & metadata_mask;
+                uint32_t next;
                 if (cqe->res <= 0 || (metadata & IORING_CQE_F_BUFFER) == 0 ||
                     (metadata & IORING_CQE_F_MORE) == 0 || (metadata & ~allowed) != 0 ||
                     (uint32_t)cqe->res > RUT_GATE_BUFFER_SIZE ||
-                    (uint32_t)cqe->res > gate->request_two_length - copied) {
+                    SAFECPP_ADD_OVERFLOW(copied, cqe->res, &next) || next > expected_length) {
                     fail(RUT_IOURING_GATE_ERROR_CQ);
                     return 0;
                 }
@@ -1102,9 +1170,12 @@ static int witness_request_two(void) {
                     return 0;
                 }
                 memcpy(gate->witness_wire + copied, bytes, cqe->res);
-                copied += (uint32_t)cqe->res;
-                fragments++;
-                if (copied < gate->request_two_length && (cqe->flags & IORING_CQE_F_MORE) == 0) {
+                copied = next;
+                if (SAFECPP_ADD_OVERFLOW(fragments, 1u, &fragments)) {
+                    fail(RUT_IOURING_GATE_ERROR_CQ);
+                    return 0;
+                }
+                if (copied < expected_length && (cqe->flags & IORING_CQE_F_MORE) == 0) {
                     fail(RUT_IOURING_GATE_ERROR_CQ);
                     return 0;
                 }
@@ -1116,12 +1187,12 @@ static int witness_request_two(void) {
                 }
                 timer_seen = 1;
             }
-            cursor++;
+            cursor = ring_advance(cursor, 1u);
         }
-        if (copied < gate->request_two_length)
+        if (copied < expected_length)
             (void)rut_gate_kernel_syscall(SYS_sched_yield, 0, 0, 0, 0, 0, 0);
     }
-    if (copied != gate->request_two_length) {
+    if (copied != expected_length) {
         fail(RUT_IOURING_GATE_ERROR_TIMEOUT);
         return 0;
     }
@@ -1317,12 +1388,16 @@ __attribute__((visibility("hidden"))) long rut_gate_io_uring_syscall(long number
             const uint32_t original = __atomic_load_n(mask, __ATOMIC_ACQUIRE);
             __atomic_store_n(mask, original ^ 1U, __ATOMIC_RELEASE);
             lock_identity();
-            gate->ready_mask_mutation_count++;
+            if (SAFECPP_ADD_OVERFLOW(
+                    gate->ready_mask_mutation_count, 1u, &gate->ready_mask_mutation_count))
+                fail_locked(RUT_IOURING_GATE_ERROR_RING);
             unlock_identity();
             if (!runtime_ring_complete()) fail(RUT_IOURING_GATE_ERROR_RING);
             __atomic_store_n(mask, original, __ATOMIC_RELEASE);
             lock_identity();
-            gate->ready_mask_restoration_count++;
+            if (SAFECPP_ADD_OVERFLOW(
+                    gate->ready_mask_restoration_count, 1u, &gate->ready_mask_restoration_count))
+                fail_locked(RUT_IOURING_GATE_ERROR_RING);
             unlock_identity();
         }
         const rut_iouring_gate_enter_arg submit_count = arg2;
