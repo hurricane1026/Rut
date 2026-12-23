@@ -9625,6 +9625,10 @@ template <typename Predicate>
     });
 }
 
+[[nodiscard]] static bool module_has_hash_or_gauge(const HirModule& mod) {
+    return mod.hashes.len != 0 || mod.gauges.len != 0;
+}
+
 [[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
         return kind == HirExprKind::StringTransform || kind == HirExprKind::RegexReplace ||
@@ -9651,18 +9655,19 @@ template <typename Predicate>
     // embedded guard and the lifted guard.
     const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
                                  hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
-    const bool lexical_hash_effect = mod.hashes.len != 0 && fn.lexical_body_index < fn.exprs.len &&
-                                     hir_contains_hash_mutation(fn.exprs[fn.lexical_body_index]);
+    const bool lexical_state_effect = module_has_hash_or_gauge(mod) &&
+                                      fn.lexical_body_index < fn.exprs.len &&
+                                      hir_contains_hash_mutation(fn.exprs[fn.lexical_body_index]);
     const bool lexical_respond = fn.respond_guards.len == 0 &&
                                  fn.lexical_body_index < fn.exprs.len &&
                                  function_has_embedded_respond_guard(fn);
-    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_hash_effect)
+    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_state_effect)
         return fn.body;
     // The normalized value body can discard an unused binding initializer.
     // Inspect the retained lexical body when deciding whether this helper has
-    // resumable or Hash-mutation effects, so dead result values do not erase
+    // resumable or named state mutation effects, so dead result values do not erase
     // the operation.
-    const bool kLexical = force_lexical || lexical_checked || lexical_hash_effect ||
+    const bool kLexical = force_lexical || lexical_checked || lexical_state_effect ||
                           lexical_respond || uses_lexical_values(route) ||
                           hir_has_resumable_call(fn.body) ||
                           (fn.respond_guards.len == 0 && hir_has_checked_arithmetic(fn.body)) ||
@@ -12545,21 +12550,21 @@ static bool ast_contains_loop_control(const AstStatement& stmt) {
 // Function declarations retain their existing HTTP control/effect representation.
 // Message calls reuse the same analyzer with real lexical initializers, then
 // normalize the result into the function's owning pool (never retain AST views).
-[[nodiscard]] static bool scratch_has_only_named_hash_effects(const HirRoute& scratch,
-                                                              bool has_hashes) {
-    if (!has_hashes) return false;
-    bool saw_hash = false;
+[[nodiscard]] static bool scratch_has_only_named_state_effects(const HirRoute& scratch,
+                                                               bool has_hash_or_gauges) {
+    if (!has_hash_or_gauges) return false;
+    bool saw_state = false;
     range_int<0, kI64ExclusiveEnd> local_count;
     if (!local_count.try_set(scratch.locals.len)) return false;
     for (range_int<0, kI64ExclusiveEnd> li; li < local_count.value(); ++li) {
         const auto& local = scratch.locals[li.index()];
         if (hir_contains_non_hash_statement_effect(local.init)) return false;
-        if (has_hashes && hir_contains_hash_mutation(local.init)) {
+        if (has_hash_or_gauges && hir_contains_hash_mutation(local.init)) {
             if (local.name.len.value() == 0) return false;
-            saw_hash = true;
+            saw_state = true;
         }
     }
-    return saw_hash;
+    return saw_state;
 }
 
 [[nodiscard]] static FrontendResult<void> build_lexical_function_body(
@@ -12568,9 +12573,9 @@ static bool ast_contains_loop_control(const AstStatement& stmt) {
     const HirModule& mod,
     const HirLocal* params,
     range_int<0, __int128_t{UINT32_MAX} + 1> error_variant_index,
-    bool allow_lexical_hash_effects = false) {
+    bool allow_lexical_state_effects = false) {
     fn.lexical_body_index = 0xffffffffu;
-    if (fn.has_non_response_statement_effect && !allow_lexical_hash_effects) return {};
+    if (fn.has_non_response_statement_effect && !allow_lexical_state_effects) return {};
     auto scratch = make_mapped<HirRoute>();
     if (!scratch) return frontend_error(FrontendError::OutOfMemory);
     scratch->is_helper_scratch = true;
@@ -23468,7 +23473,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (!typed) return core::make_unexpected(typed.error());
                 body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
                 body->lexical_checked_locals |=
-                    mod.hashes.len != 0 && hir_contains_hash_op(init.value());
+                    module_has_hash_or_gauge(mod) && hir_contains_hash_op(init.value());
                 local.type = init->type;
                 local.has_int_range = init->has_int_range;
                 local.int_range = init->int_range;
@@ -23786,7 +23791,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         const bool simple_terminators =
             simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt);
         if (stmt.bind_value) {
-            if (mod.hashes.len != 0 && !simple_terminators) {
+            if (module_has_hash_or_gauge(mod) && !simple_terminators) {
                 auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
                 if (!bound) return core::make_unexpected(bound.error());
                 const HirExpr original_bound = bound.value();
@@ -31980,7 +31985,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             mod,
             param_locals,
             range_int{scratch->error_variant_index},
-            scratch_has_only_named_hash_effects(*scratch, mod.hashes.len != 0));
+            scratch_has_only_named_state_effects(*scratch, module_has_hash_or_gauge(mod)));
     };
 
     auto resolve_impl_target_for_header =
@@ -33646,7 +33651,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             mod,
             param_locals,
             range_int{scratch.error_variant_index},
-            scratch_has_only_named_hash_effects(scratch, mod.hashes.len != 0));
+            scratch_has_only_named_state_effects(scratch, module_has_hash_or_gauge(mod)));
         if (!lexical) return core::make_unexpected(lexical.error());
     }
 
@@ -35176,7 +35181,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (!bound) return core::make_unexpected(bound.error());
                 if (stmt.bind_value && (bound->may_nil || bound->may_error) &&
                     bound->kind != HirExprKind::LocalRef &&
-                    bound->kind != HirExprKind::BoundValue && mod.hashes.len != 0 &&
+                    bound->kind != HirExprKind::BoundValue && module_has_hash_or_gauge(mod) &&
                     hir_contains_hash_op(bound.value()) &&
                     !hir_contains_non_bindable_guard_op(bound.value())) {
                     // Capture fresh Hash guard initializers once so the presence
