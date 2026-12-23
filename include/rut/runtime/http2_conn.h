@@ -113,6 +113,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     static constexpr i64 kMaxPeerRstStreams = 100;
     static constexpr i64 kMaxConsecutiveEmptyData = 32;
     static constexpr i64 kMaxInboundControlFrames = 128;
+    static constexpr i64 kInboundControlRefillPerSec = 4;
     static constexpr i64 kMaxNonProductiveFrames = 128;
 
     // Delivered when a stream's header block completes (END_HEADERS). `headers`
@@ -168,6 +169,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     i64 peer_rst_count;
     i64 empty_data_frames;
     i64 inbound_control_frames;
+    i64 inbound_control_refill_sec;
     i64 non_productive_frames;
     u32 hdr_block_len;
     u8 hdr_block[kHeaderBlockCap];
@@ -363,13 +365,25 @@ struct RUT_POOLED_OBJECT Http2Conn {
         return nullptr;
     }
 
+    // Replenish the inbound control-frame rate-limit bucket for elapsed whole
+    // monotonic seconds (up to kMaxInboundControlFrames burst capacity).
+    void refill_inbound_control_budget(i64 now_sec);
+
     // Consume as many complete frames (and the preface) as `in` holds, writing
     // any required control frames into out[0..out_cap). Partial trailing frames
     // are left unconsumed for the next call. On a connection error a GOAWAY is
     // written and close=true is returned. `cb_ctx` is passed on the stack to
     // callbacks for this process() call only and never retained on Http2Conn.
-    [[nodiscard]] Http2Result process(
-        const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx = nullptr);
+    // `now_sec >= 0` overrides the monotonic second clock for deterministic
+    // control-frame rate-limit accounting; negative values read CLOCK_MONOTONIC
+    // lazily only when a non-ACK control frame arrives.
+    [[nodiscard]] Http2Result process(const u8* in,
+                                      i64 len,
+                                      u8* out,
+                                      i64 out_cap,
+                                      i64* out_written,
+                                      void* cb_ctx = nullptr,
+                                      i64 now_sec = -1);
 
     // Look up a stream by id, or null.
     [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);

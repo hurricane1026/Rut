@@ -101,17 +101,19 @@ set(RUT_INTEGER_ARCH "portable" CACHE STRING "Integer parser: portable, sse2, av
 set_property(CACHE RUT_INTEGER_ARCH PROPERTY STRINGS portable sse2 avx2 avx512 neon)
 add_library(rut_integer_parser STATIC runtime/parse_integer.cc)
 target_include_directories(rut_integer_parser PUBLIC ${PROJECT_SOURCE_DIR}/include)
+set(RUT_INTEGER_FLAGS "")
 if(RUT_INTEGER_ARCH MATCHES "^(sse2|avx2|avx512)$")
     if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         message(FATAL_ERROR "RUT_INTEGER_ARCH=${RUT_INTEGER_ARCH} requires x86_64")
     endif()
     if(RUT_INTEGER_ARCH STREQUAL "sse2")
-        target_compile_options(rut_integer_parser PRIVATE -msse2)
+        set(RUT_INTEGER_FLAGS "-msse2")
     elseif(RUT_INTEGER_ARCH STREQUAL "avx2")
-        target_compile_options(rut_integer_parser PRIVATE -mavx2)
+        set(RUT_INTEGER_FLAGS "-mavx2")
     else()
-        target_compile_options(rut_integer_parser PRIVATE -mavx512f -mavx512bw)
+        set(RUT_INTEGER_FLAGS "-mavx512f;-mavx512bw")
     endif()
+    target_compile_options(rut_integer_parser PRIVATE ${RUT_INTEGER_FLAGS})
 elseif(RUT_INTEGER_ARCH STREQUAL "neon")
     if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         message(FATAL_ERROR "RUT_INTEGER_ARCH=neon requires aarch64")
@@ -121,7 +123,25 @@ elseif(NOT RUT_INTEGER_ARCH STREQUAL "portable")
 endif()
 string(TOUPPER "${RUT_INTEGER_ARCH}" RUT_INTEGER_ARCH_UPPER)
 target_compile_definitions(rut_integer_parser PRIVATE "RUT_INTEGER_ARCH_${RUT_INTEGER_ARCH_UPPER}=1")
+set(RUT_INTEGER_ARCH_UPPER "${RUT_INTEGER_ARCH_UPPER}" PARENT_SCOPE)
+set(RUT_INTEGER_FLAGS "${RUT_INTEGER_FLAGS}" PARENT_SCOPE)
 message(STATUS "Integer parser: ${RUT_INTEGER_ARCH}")
+
+set(RUT_PARSER_RUNTIME_SOURCES
+    runtime/http_parser.cc
+    runtime/http2_frame.cc
+    runtime/http2_conn.cc
+    runtime/hpack.cc
+    runtime/chunked_parser.cc
+    ${SIMD_SOURCE}
+)
+set(RUT_PARSER_FUZZ_SOURCES "")
+foreach(_rut_parser_src IN LISTS RUT_PARSER_RUNTIME_SOURCES)
+    list(APPEND RUT_PARSER_FUZZ_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/${_rut_parser_src}")
+endforeach()
+set(RUT_PARSER_FUZZ_SOURCES "${RUT_PARSER_FUZZ_SOURCES}" PARENT_SCOPE)
+set(RUT_PARSER_SIMD_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/${SIMD_SOURCE}" PARENT_SCOPE)
+set(RUT_INTEGER_PARSER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/parse_integer.cc" PARENT_SCOPE)
 
 add_library(rut_runtime STATIC
     runtime/hash.cc
@@ -170,15 +190,11 @@ add_library(rut_runtime STATIC
     runtime/tls.cc
     runtime/tls_engine.cc
     runtime/response_read_timer_transport.cc
-    runtime/http_parser.cc
-    runtime/http2_frame.cc
-    runtime/http2_conn.cc
-    runtime/hpack.cc
+    ${RUT_PARSER_RUNTIME_SOURCES}
     runtime/buffered_send_vector.cc
     runtime/direct_body_recv_phase.cc
     runtime/response_body_chain.cc
     runtime/flight_ledger.cc
-    runtime/chunked_parser.cc
     runtime/ws_frame.cc
     runtime/ws_extensions.cc
     runtime/ws_deflate.cc
@@ -195,7 +211,6 @@ add_library(rut_runtime STATIC
     runtime/route_select.cc
     runtime/route_table.cc
     runtime/route_trie.cc
-    ${SIMD_SOURCE}
 )
 
 target_include_directories(rut_runtime PUBLIC
