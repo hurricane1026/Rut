@@ -2576,20 +2576,43 @@ struct GaugeRegistrySnapshot {
     GaugeCount live_count;
     if (!live_count.try_set(snapshot.count)) return nullptr;
     if (gen != t_state.gauge_generation) {
+        rut::GaugeTable old_tables[rut::GaugeRegistry::kMaxInstances]{};
+        u64 old_identities[rut::GaugeRegistry::kMaxInstances] = {};
+        u64 old_births[rut::GaugeRegistry::kMaxInstances] = {};
         for (GaugeCount i; i.value() < rut::GaugeRegistry::kMaxInstances; ++i) {
             GaugeSlot slot;
             if (!slot.try_set(i.value())) break;
-            if (slot.at(t_state.gauge_tables).slots == nullptr) continue;
-            const bool kLive =
-                slot.value() < live_count.value() &&
-                slot.at(snapshot.identities) == slot.at(t_state.gauge_identities) &&
-                slot.at(snapshot.births) == slot.at(t_state.gauge_birth_generations) &&
-                slot.at(snapshot.capacities) == slot.at(t_state.gauge_tables).capacity.value();
-            if (!kLive) {
-                slot.at(t_state.gauge_tables).destroy();
-                slot.at(t_state.gauge_identities) = 0;
-                slot.at(t_state.gauge_birth_generations) = 0;
+            slot.at(old_tables) = slot.at(t_state.gauge_tables);
+            slot.at(old_identities) = slot.at(t_state.gauge_identities);
+            slot.at(old_births) = slot.at(t_state.gauge_birth_generations);
+            slot.at(t_state.gauge_tables) = {};
+            slot.at(t_state.gauge_identities) = 0;
+            slot.at(t_state.gauge_birth_generations) = 0;
+            slot.at(t_state.gauge_alloc_failed_logged) = false;
+        }
+        for (GaugeCount i; i.value() < rut::GaugeRegistry::kMaxInstances; ++i) {
+            GaugeSlot old_slot;
+            if (!old_slot.try_set(i.value())) break;
+            auto& old_table = old_slot.at(old_tables);
+            if (old_table.slots == nullptr) continue;
+            bool retained = false;
+            for (GaugeCount new_index; new_index.value() < live_count.value(); ++new_index) {
+                GaugeSlot new_slot;
+                if (!new_slot.try_set(new_index.value())) break;
+                if (new_slot.at(snapshot.identities) != old_slot.at(old_identities) ||
+                    new_slot.at(snapshot.births) != old_slot.at(old_births) ||
+                    new_slot.at(snapshot.capacities) != old_table.capacity.value() ||
+                    new_slot.at(t_state.gauge_tables).slots != nullptr)
+                    continue;
+                new_slot.at(t_state.gauge_tables) = old_table;
+                new_slot.at(t_state.gauge_identities) = new_slot.at(snapshot.identities);
+                new_slot.at(t_state.gauge_birth_generations) = new_slot.at(snapshot.births);
+                new_slot.at(t_state.gauge_alloc_failed_logged) = false;
+                old_table = {};
+                retained = true;
+                break;
             }
+            if (!retained) old_table.destroy();
         }
         t_state.gauge_generation = gen;
     }

@@ -160,14 +160,30 @@ inline void gauge_registry_publish_locked(GaugeRegistry& reg,
     const u64 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);
     const u64 next_gen = (ModularBits<u64>{prev_gen} + ModularBits<u64>{2}).bits();
     const i64 old_count = reg.count.load(std::memory_order_relaxed);
+    i64 old_capacities[GaugeRegistry::kMaxInstances] = {};
+    u64 old_identities[GaugeRegistry::kMaxInstances] = {};
+    u64 old_births[GaugeRegistry::kMaxInstances] = {};
+    for (range_int<0, GaugeRegistry::kMaxInstances + 1> i; i.value() < old_count; ++i) {
+        range_int<0, GaugeRegistry::kMaxInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        slot.at(old_capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+        slot.at(old_identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+        slot.at(old_births) = slot.at(reg.birth_generations).load(std::memory_order_relaxed);
+    }
     for (range_int<0, GaugeRegistry::kMaxInstances + 1> i; i.value() < count; ++i) {
         range_int<0, GaugeRegistry::kMaxInstances> slot;
         if (!slot.try_set(i.value())) break;
-        const bool same =
-            slot.value() < old_count &&
-            slot.at(reg.identities).load(std::memory_order_relaxed) == identities[slot.index()] &&
-            slot.at(reg.capacities).load(std::memory_order_relaxed) == capacities[slot.index()];
-        if (!same) slot.at(reg.birth_generations).store(next_gen, std::memory_order_relaxed);
+        u64 birth = next_gen;
+        for (range_int<0, GaugeRegistry::kMaxInstances + 1> old; old.value() < old_count; ++old) {
+            range_int<0, GaugeRegistry::kMaxInstances> old_slot;
+            if (!old_slot.try_set(old.value())) break;
+            if (old_slot.at(old_identities) == identities[slot.index()] &&
+                old_slot.at(old_capacities) == capacities[slot.index()]) {
+                birth = old_slot.at(old_births);
+                break;
+            }
+        }
+        slot.at(reg.birth_generations).store(birth, std::memory_order_relaxed);
         slot.at(reg.capacities).store(capacities[slot.index()], std::memory_order_relaxed);
         slot.at(reg.identities).store(identities[slot.index()], std::memory_order_relaxed);
     }

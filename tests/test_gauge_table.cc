@@ -60,6 +60,45 @@ TEST(gauge_table, registry_publish_and_owner_withdrawal) {
     CHECK_EQ(reg.count.load(std::memory_order_acquire), 0);
 }
 
+TEST(gauge_table, registry_birth_follows_identity_and_capacity) {
+    const u64 id_a = gauge_instance_identity("gauge-a", 7);
+    const u64 id_b = gauge_instance_identity("gauge-b", 7);
+    const u64 id_c = gauge_instance_identity("gauge-c", 7);
+    const int owner = 3;
+    const i64 initial_caps[] = {4, 8};
+    const u64 initial_ids[] = {id_a, id_b};
+    gauge_registry_publish(initial_caps, initial_ids, 2, &owner);
+    auto& reg = gauge_registry();
+    const u64 birth_a = reg.birth_generations[0].load(std::memory_order_acquire);
+    const u64 birth_b = reg.birth_generations[1].load(std::memory_order_acquire);
+
+    const i64 reordered_caps[] = {8, 16, 4};
+    const u64 reordered_ids[] = {id_b, id_c, id_a};
+    gauge_registry_publish(reordered_caps, reordered_ids, 3, &owner);
+    const u64 birth_b_reordered = reg.birth_generations[0].load(std::memory_order_acquire);
+    const u64 birth_c = reg.birth_generations[1].load(std::memory_order_acquire);
+    const u64 birth_a_reordered = reg.birth_generations[2].load(std::memory_order_acquire);
+    CHECK_EQ(birth_b_reordered, birth_b);
+    CHECK_EQ(birth_a_reordered, birth_a);
+    CHECK(birth_c != 0);
+    CHECK(birth_c != birth_a);
+    CHECK(birth_c != birth_b);
+
+    const i64 resized_caps[] = {8, 16, 5};
+    gauge_registry_publish(resized_caps, reordered_ids, 3, &owner);
+    const u64 birth_a_resized = reg.birth_generations[2].load(std::memory_order_acquire);
+    CHECK(birth_a_resized != birth_a);
+
+    const i64 only_b_caps[] = {8};
+    const u64 only_b_ids[] = {id_b};
+    gauge_registry_publish(only_b_caps, only_b_ids, 1, &owner);
+    const i64 readded_caps[] = {8, 4};
+    const u64 readded_ids[] = {id_b, id_a};
+    gauge_registry_publish(readded_caps, readded_ids, 2, &owner);
+    CHECK(reg.birth_generations[1].load(std::memory_order_acquire) != birth_a);
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

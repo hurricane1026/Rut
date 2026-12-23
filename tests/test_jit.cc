@@ -5715,6 +5715,91 @@ route GET "/check" {
     rir.destroy();
 }
 
+TEST(jit, gauge_registry_reorder_resize_and_readd_preserve_lease_identity) {
+    const u64 id_a = gauge_instance_identity("gauge-a", 7);
+    const u64 id_b = gauge_instance_identity("gauge-b", 7);
+    const u64 id_c = gauge_instance_identity("gauge-c", 7);
+    const int owner = 11;
+    const i64 initial_caps[] = {4, 4};
+    const u64 initial_ids[] = {id_a, id_b};
+    gauge_registry_publish(initial_caps, initial_ids, 2, &owner);
+
+    const auto get = [&](i64 hint, u64 identity) {
+        u8 has = 0;
+        i64 value = -1;
+        rut_helper_gauge_get_bound(hint, identity, 0, &has, &value);
+        CHECK_EQ(has, 1u);
+        return value;
+    };
+    Connection lease_a;
+    lease_a.reset();
+    Connection lease_b;
+    lease_b.reset();
+    Connection rejected_a;
+    rejected_a.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_a, 0, id_a, 0, 1), 1u);
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_b, 1, id_b, 0, 1), 1u);
+    CHECK_EQ(get(0, id_a), 1);
+    CHECK_EQ(get(1, id_b), 1);
+
+    const i64 reordered_caps[] = {4, 8, 4};
+    const u64 reordered_ids[] = {id_b, id_c, id_a};
+    gauge_registry_publish(reordered_caps, reordered_ids, 3, &owner);
+    CHECK_EQ(get(0, id_a), 1);  // stale ordinal hint resolves to A's new ordinal
+    CHECK_EQ(get(2, id_a), 1);  // current ordinal hint shares the same table
+    CHECK_EQ(get(1, id_b), 1);
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&rejected_a, 0, id_a, 0, 1), 0u);
+    CHECK_EQ(rejected_a.gauge_lease_count, 0);
+    lease_a.reset();
+    CHECK_EQ(get(2, id_a), 0);
+    Connection lease_a_again;
+    lease_a_again.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_a_again, 0, id_a, 0, 1), 1u);
+    CHECK_EQ(get(2, id_a), 1);
+
+    const i64 resized_caps[] = {4, 8, 5};
+    gauge_registry_publish(resized_caps, reordered_ids, 3, &owner);
+    Connection lease_after_resize;
+    lease_after_resize.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_after_resize, 2, id_a, 0, 1), 1u);
+    lease_a_again.reset();
+    CHECK_EQ(get(0, id_a), 1);  // an old birth cannot release the resized table
+    lease_after_resize.reset();
+
+    Connection lease_before_remove;
+    lease_before_remove.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_before_remove, 2, id_a, 0, 1), 1u);
+    const i64 only_b_caps[] = {4};
+    const u64 only_b_ids[] = {id_b};
+    gauge_registry_publish(only_b_caps, only_b_ids, 1, &owner);
+    const i64 readded_caps[] = {4, 4};
+    const u64 readded_ids[] = {id_b, id_a};
+    gauge_registry_publish(readded_caps, readded_ids, 2, &owner);
+    Connection lease_after_readd;
+    lease_after_readd.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_after_readd, 0, id_a, 0, 1), 1u);
+    lease_before_remove.reset();
+    CHECK_EQ(get(1, id_a), 1);  // removal/re-add creates an isolated table birth
+
+    lease_after_readd.reset();
+    lease_b.reset();
+
+    const i64 full_caps[GaugeRegistry::kMaxInstances] = {1, 1, 1, 1, 1, 1, 1, 1};
+    const u64 full_ids[GaugeRegistry::kMaxInstances] = {
+        gauge_instance_identity("full-0", 6),
+        gauge_instance_identity("full-1", 6),
+        gauge_instance_identity("full-2", 6),
+        gauge_instance_identity("full-3", 6),
+        gauge_instance_identity("full-4", 6),
+        gauge_instance_identity("full-5", 6),
+        gauge_instance_identity("full-6", 6),
+        gauge_instance_identity("full-7", 6),
+    };
+    gauge_registry_publish(full_caps, full_ids, GaugeRegistry::kMaxInstances, &owner);
+    CHECK_EQ(get(7, full_ids[7]), 0);  // unmatched old tables scan all eight entries safely
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP
