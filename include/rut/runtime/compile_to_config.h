@@ -473,6 +473,7 @@ inline void hash_registry_publish_config(const RouteConfig& cfg, const void* own
     u64 idents[RouteConfig::kMaxHashInstances] = {};
     HashKeyKind kinds[RouteConfig::kMaxHashInstances] = {};
     i64 max_kbs[RouteConfig::kMaxHashInstances] = {};
+    if (cfg.hash_instance_count < 0) return;
     HashCount bounded_n;
     if (!bounded_n.try_set(cfg.hash_instance_count))
         bounded_n = range_constant<RouteConfig::kMaxHashInstances>();
@@ -939,10 +940,14 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len.value(), ci.capacity)) return false;
     }
     if (cfg.hash_instance_count != 0) return false;
-    if (mod.hash_instance_count < 0 || mod.hash_instance_count > RouteConfig::kMaxHashInstances)
-        return false;
-    for (i64 i = 0; i < mod.hash_instance_count; i++) {
-        const auto& hi = mod.hash_instances[i];
+    using HashCount = range_int<0, RouteConfig::kMaxHashInstances + 1>;
+    using HashSlot = range_int<0, RouteConfig::kMaxHashInstances>;
+    HashCount hash_count;
+    if (!hash_count.try_set(mod.hash_instance_count)) return false;
+    for (HashCount i; i < hash_count.value(); ++i) {
+        HashSlot slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& hi = slot.at(mod.hash_instances);
         if (hi.name.len.value() > 0 && hi.name.ptr == nullptr) return false;
         if (!cfg.add_hash_instance(
                 hi.name.ptr, hi.name.len.value(), hi.key_kind, hi.capacity, hi.max_key_bytes))

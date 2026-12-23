@@ -927,6 +927,7 @@ void activate_native_program(const NativeProgram& p) {
     u64 hids[RouteConfig::kMaxHashInstances]{};
     HashKeyKind hkinds[RouteConfig::kMaxHashInstances]{};
     i64 hmax_kbs[RouteConfig::kMaxHashInstances]{};
+    if (p.config.hash_instance_count < 0) return;
     HashCount hash_count;
     if (!hash_count.try_set(p.config.hash_instance_count))
         hash_count = range_constant<RouteConfig::kMaxHashInstances>();

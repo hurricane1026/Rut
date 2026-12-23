@@ -525,8 +525,10 @@ struct HashRegistry {
     // Domain separator prevents mixing key_kind into a name prefix.
     h ^= ModularBits<u64>{0xFFu};
     h *= ModularBits<u64>{0x100000001B3ull};
-    for (i64 i = 0; i < name_len; i++) {
-        h ^= ModularBits<u64>{byte_value(name[i])};
+    range_int<0, kI64ExclusiveEnd> bounded_len;
+    if (!bounded_len.try_set(name_len)) return h.bits() == 0 ? 1 : h.bits();
+    for (range_int<0, kI64ExclusiveEnd> i; i < bounded_len.value(); ++i) {
+        h ^= ModularBits<u64>{byte_value(name[i.index()])};
         h *= ModularBits<u64>{0x100000001B3ull};
     }
     return h.bits() == 0 ? 1 : h.bits();
@@ -561,7 +563,7 @@ inline void hash_registry_publish_locked(HashRegistry& reg,
         bounded_count = range_constant<HashRegistry::kMaxInstances>();
     if (reg.seed.load(std::memory_order_relaxed) == 0) {
         u64 s = 0;
-        for (int tries = 0; tries < 16 && s == 0; tries++) {
+        for (range_int<0, 17> tries; tries < 16 && s == 0; ++tries) {
 #ifdef __APPLE__
             arc4random_buf(&s, sizeof(s));
 #else

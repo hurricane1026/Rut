@@ -2114,12 +2114,16 @@ struct CacheLocalState {
             }
             generation = 0;
             for (auto& ht : hash_tables) ht.destroy();
-            for (i64 i = 0; i < HashRegistry::kMaxInstances; i++) {
-                hash_identities[i] = 0;
-                hash_key_kinds[i] = 0;
-                hash_max_key_bytes[i] = 0;
-                hash_birth_generations[i] = 0;
-                hash_alloc_failed_logged[i] = false;
+            using HashCount = range_int<0, HashRegistry::kMaxInstances + 1>;
+            using HashSlot = range_int<0, HashRegistry::kMaxInstances>;
+            for (HashCount i; i < HashRegistry::kMaxInstances; ++i) {
+                HashSlot slot;
+                if (!slot.try_set(i.value())) break;
+                slot.at(hash_identities) = 0;
+                slot.at(hash_key_kinds) = 0;
+                slot.at(hash_max_key_bytes) = 0;
+                slot.at(hash_birth_generations) = 0;
+                slot.at(hash_alloc_failed_logged) = false;
             }
             hash_generation = 0;
         }
@@ -2360,11 +2364,22 @@ struct HashRegistrySnapshot {
     u64 births[rut::HashRegistry::kMaxInstances];
 
     [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
-        if (hint >= 0 && hint < count && identities[hint] == identity) return hint;
-        for (i64 i = 0; i < count; ++i) {
-            if (identities[i] == identity) return i;
+        if (count <= 0) return 0;
+        using HashCount = range_int<0, rut::HashRegistry::kMaxInstances + 1>;
+        using HashSlot = range_int<0, rut::HashRegistry::kMaxInstances>;
+        HashCount bounded_count;
+        if (!bounded_count.try_set(count))
+            bounded_count = range_constant<rut::HashRegistry::kMaxInstances>();
+        HashSlot hint_slot;
+        if (hint_slot.try_set(hint) && hint_slot.value() < bounded_count.value() &&
+            hint_slot.at(identities) == identity)
+            return hint_slot.value();
+        for (HashCount i; i < bounded_count.value(); ++i) {
+            HashSlot slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(identities) == identity) return slot.value();
         }
-        return count;
+        return bounded_count.value();
     }
 };
 
@@ -2422,49 +2437,55 @@ inline void hash_registry_pause() {
     if (!read_hash_registry(snapshot)) return nullptr;
     const u64 gen = snapshot.generation;
     const i64 live_count = snapshot.count;
+    using HashCount = range_int<0, rut::HashRegistry::kMaxInstances + 1>;
+    using HashSlot = range_int<0, rut::HashRegistry::kMaxInstances>;
     if (gen != t_state.hash_generation) {
-        for (i64 i = 0; i < rut::HashRegistry::kMaxInstances; i++) {
-            if (t_state.hash_tables[i].storage == nullptr) continue;
-            const bool kLive = i < live_count &&
-                               snapshot.identities[i] == t_state.hash_identities[i] &&
-                               snapshot.births[i] == t_state.hash_birth_generations[i] &&
-                               snapshot.capacities[i] == t_state.hash_tables[i].capacity.value() &&
-                               snapshot.key_kinds[i] == t_state.hash_key_kinds[i] &&
-                               snapshot.max_key_bytes[i] == t_state.hash_max_key_bytes[i];
+        for (HashCount i; i < rut::HashRegistry::kMaxInstances; ++i) {
+            HashSlot slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(t_state.hash_tables).storage == nullptr) continue;
+            const bool kLive =
+                slot.value() < live_count &&
+                slot.at(snapshot.identities) == slot.at(t_state.hash_identities) &&
+                slot.at(snapshot.births) == slot.at(t_state.hash_birth_generations) &&
+                slot.at(snapshot.capacities) == slot.at(t_state.hash_tables).capacity.value() &&
+                slot.at(snapshot.key_kinds) == slot.at(t_state.hash_key_kinds) &&
+                slot.at(snapshot.max_key_bytes) == slot.at(t_state.hash_max_key_bytes);
             if (!kLive) {
-                t_state.hash_tables[i].destroy();
-                t_state.hash_identities[i] = 0;
-                t_state.hash_key_kinds[i] = 0;
-                t_state.hash_max_key_bytes[i] = 0;
-                t_state.hash_birth_generations[i] = 0;
+                slot.at(t_state.hash_tables).destroy();
+                slot.at(t_state.hash_identities) = 0;
+                slot.at(t_state.hash_key_kinds) = 0;
+                slot.at(t_state.hash_max_key_bytes) = 0;
+                slot.at(t_state.hash_birth_generations) = 0;
             }
         }
         t_state.hash_generation = gen;
     }
     instance = snapshot.resolve(expected_identity, instance);
-    if (instance < 0 || instance >= live_count) return nullptr;
-    const i64 cap = snapshot.capacities[instance];
-    const u8 kind_raw = snapshot.key_kinds[instance];
-    const i64 max_kb = snapshot.max_key_bytes[instance];
+    HashSlot slot;
+    if (!slot.try_set(instance) || slot.value() >= live_count) return nullptr;
+    const i64 cap = slot.at(snapshot.capacities);
+    const u8 kind_raw = slot.at(snapshot.key_kinds);
+    const i64 max_kb = slot.at(snapshot.max_key_bytes);
     if (cap <= 0 || kind_raw > 2u) return nullptr;
-    rut::HashTable& t = t_state.hash_tables[instance];
+    rut::HashTable& t = slot.at(t_state.hash_tables);
     if (t.storage == nullptr) {
         if (!t.init(rut::hash_key_kind_from_u8(kind_raw), cap, max_kb, snapshot.seed)) {
-            if (!t_state.hash_alloc_failed_logged[instance]) {
-                t_state.hash_alloc_failed_logged[instance] = true;
+            if (!slot.at(t_state.hash_alloc_failed_logged)) {
+                slot.at(t_state.hash_alloc_failed_logged) = true;
                 fprintf(stderr,
                         "rut: hash table mmap failed (instance %" PRId64 ", capacity %" PRId64
                         ") — hash ops fail closed on this shard\n",
-                        instance,
+                        slot.value(),
                         cap);
             }
             return nullptr;
         }
-        t_state.hash_identities[instance] = snapshot.identities[instance];
-        t_state.hash_key_kinds[instance] = kind_raw;
-        t_state.hash_max_key_bytes[instance] = max_kb;
-        t_state.hash_birth_generations[instance] = snapshot.births[instance];
-        t_state.hash_alloc_failed_logged[instance] = false;
+        slot.at(t_state.hash_identities) = slot.at(snapshot.identities);
+        slot.at(t_state.hash_key_kinds) = kind_raw;
+        slot.at(t_state.hash_max_key_bytes) = max_kb;
+        slot.at(t_state.hash_birth_generations) = slot.at(snapshot.births);
+        slot.at(t_state.hash_alloc_failed_logged) = false;
     }
     return &t;
 }

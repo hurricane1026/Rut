@@ -5153,6 +5153,72 @@ route GET "/gone" {
     rir.destroy();
 }
 
+TEST(jit, frontend_hash_eager_fallback_preserves_mutations) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 4)
+
+route GET "/any" {
+    if any(true, h.set(1, 7)) { return 200 } else { return 500 }
+}
+
+route GET "/all" {
+    if all(h.set(2, 9), true) { return 200 } else { return 500 }
+}
+
+route GET "/check" {
+    if h.get(1).or(0) == 7 && h.get(2).or(0) == 9 && h.count == 2 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto any_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto all_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto check_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(any_fn != nullptr);
+    REQUIRE(all_fn != nullptr);
+    REQUIRE(check_fn != nullptr);
+
+    hash_registry_set_seed(0x9A56u);
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {hash_instance_identity("h", 1, HashKeyKind::I64)};
+    const HashKeyKind kinds[1] = {HashKeyKind::I64};
+    const i64 max_kbs[1] = {0};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 1, &owner);
+
+    auto invoke_path = [](HandlerFn fn, const char* path) -> i64 {
+        char req_buf[128];
+        const int n = ::snprintf(req_buf, sizeof(req_buf), "GET %s HTTP/1.1\r\n\r\n", path);
+        Connection conn;
+        conn.reset();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    CHECK_EQ(invoke_path(any_fn, "/any"), 200);
+    CHECK_EQ(invoke_path(all_fn, "/all"), 200);
+    CHECK_EQ(invoke_path(check_fn, "/check"), 200);
+
+    CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP
