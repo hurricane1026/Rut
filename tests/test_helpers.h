@@ -1552,6 +1552,18 @@ inline i32 recv_timeout(i32 fd, char* buf, u32 len, i32 ms) {
     }
 }
 
+template <typename Byte, size_t Capacity, typename Offset>
+inline i32 recv_timeout_into(i32 fd, Byte (&buffer)[Capacity], Offset offset, i32 timeout_ms) {
+    static_assert(__is_same(Byte, char) || __is_same(Byte, u8));
+    size_t start = 0;
+    u32 remaining = 0;
+    if (add_overflow(offset, 0, &start) || sub_overflow(Capacity, start, &remaining)) {
+        errno = EOVERFLOW;
+        return -EOVERFLOW;
+    }
+    return recv_timeout(fd, reinterpret_cast<char*>(buffer + start), remaining, timeout_ms);
+}
+
 inline bool has_200(const char* buf, i32 n) {
     if (n < 3) return false;
     for (const char *p = buf, *last = buf + n - 2; p != last; ++p)

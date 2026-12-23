@@ -311,8 +311,10 @@ inline int supervise_forked_control(int (*run)(void*), void* context, int expect
                 }
                 return WEXITSTATUS(status);
             }
-            if (WIFSIGNALED(status)) {
-                const int signal = WTERMSIG(status);
+            // The wait status is no longer a normal exit at this point.
+            // A stopped or continued child must not be reported as a signal exit.
+            const int signal = WTERMSIG(status);
+            if (signal != 0 && !WIFSTOPPED(status) && !WIFCONTINUED(status)) {
                 action.sa_handler = SIG_DFL;
                 (void)sigaction(signal, &action, nullptr);
                 children_owner.close();

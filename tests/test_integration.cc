@@ -947,7 +947,7 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     char buf[8192];
     u32 total = 0;
     while (total < sizeof(buf)) {
-        i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 2000);
+        i32 n = recv_timeout_into(c, buf, total, 2000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, "rut_request_duration_seconds_count", 34)) break;
@@ -11748,8 +11748,7 @@ TEST(shard, serves_http2_cleartext) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 5 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_response_status(resp, total) != 0) break;
@@ -12034,8 +12033,7 @@ TEST(shard, serves_http2_cleartext_iouring) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_response_status(resp, total) != 0) break;
@@ -12184,8 +12182,7 @@ TEST(shard, serves_http2_routed) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 5) != 0) break;
@@ -12240,8 +12237,7 @@ TEST(shard, serves_http2_firewall_denies) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -12279,8 +12275,7 @@ TEST(shard, serves_http2_concurrent_streams) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 5) != 0) break;
@@ -12317,8 +12312,7 @@ TEST(shard, serves_http2_sequential_requests) {
     u8 resp[4096];
     u32 total = 0;
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -12332,8 +12326,7 @@ TEST(shard, serves_http2_sequential_requests) {
     u8 resp2[4096];
     u32 total2 = 0;
     for (int a = 0; a < 6 && total2 < sizeof(resp2); a++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp2 + total2), sizeof(resp2) - total2, 2000);
+        i32 got = recv_timeout_into(c, resp2, total2, 2000);
         if (got <= 0) break;
         total2 += static_cast<u32>(got);
         if (h2_status_for_stream(resp2, total2, 3) != 0) break;
@@ -12379,8 +12372,7 @@ TEST(shard, serves_http2_many_sequential_streams_reuse_slots) {
         u8 resp[4096];
         u32 total = 0;
         for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-            i32 got =
-                recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+            i32 got = recv_timeout_into(c, resp, total, 2000);
             if (got <= 0) break;
             test::add_test_count(total, got);
             if (h2_status_for_stream(resp, total, sid) != 0) break;
@@ -12420,8 +12412,7 @@ TEST(shard, rejects_malformed_http2_request) {
     u8 resp[4096];
     u32 total = 0;
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -16314,8 +16305,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -16329,8 +16319,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     n = h2_client_get(out, sizeof(out), 3, "/sleep", 6);
     REQUIRE(write_all_fd(c, out, n));
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         u8 body[16];
@@ -16412,8 +16401,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
         u8 resp[4096];
         u32 total = 0;
         for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-            i32 got =
-                recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+            i32 got = recv_timeout_into(c, resp, total, 2000);
             if (got <= 0) break;
             test::add_test_count(total, got);
             if (h2_status_for_stream(resp, total, stream_id) != 0) break;
@@ -16494,8 +16482,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 3) != 0) break;
@@ -17371,8 +17358,7 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         u8 body[256];
@@ -17704,7 +17690,7 @@ struct KeepAliveCountingUpstream {
             char buf[4096];
             u32 have = 0;
             while (s->running.load(std::memory_order_acquire)) {
-                i32 n = recv_timeout(c, buf + have, sizeof(buf) - have, 1000);
+                i32 n = recv_timeout_into(c, buf, have, 1000);
                 if (n <= 0) break;  // peer closed / idle timeout → end this connection
                 have += static_cast<u32>(n);
                 u32 scan = 0;
@@ -19928,7 +19914,7 @@ static void expect_two_requests_answered_after_deferred_return(rut::test::TestCa
         u32 have = 0;
         // Complete response = header block + the 2-byte "hi" body.
         while (have < 4 || !buf_contains(buf, have, "\r\n\r\nhi", 6)) {
-            const i32 n = recv_timeout(rig.client, buf + have, sizeof(buf) - have, 3000);
+            const i32 n = recv_timeout_into(rig.client, buf, have, 3000);
             // n == 0 is the bug: the gateway closed the connection with no response.
             REQUIRE_GT(n, 0);
             have += static_cast<u32>(n);
@@ -19958,7 +19944,7 @@ TEST(proxy_reuse, deferred_return_post_body_then_guarded_redirect_iouring) {
     char buf[1024];
     u32 have = 0;
     while (have < 4 || !buf_contains(buf, have, "\r\n\r\nhi", 6)) {
-        const i32 n = recv_timeout(rig.client, buf + have, sizeof(buf) - have, 3000);
+        const i32 n = recv_timeout_into(rig.client, buf, have, 3000);
         REQUIRE_GT(n, 0);
         have += static_cast<u32>(n);
     }
@@ -19970,7 +19956,7 @@ TEST(proxy_reuse, deferred_return_post_body_then_guarded_redirect_iouring) {
     have = 0;
     // The redirect response is closed by the gateway: read to its body or to EOF.
     while (!buf_contains(buf, have, "fixed", 5)) {
-        const i32 n = recv_timeout(rig.client, buf + have, sizeof(buf) - have, 3000);
+        const i32 n = recv_timeout_into(rig.client, buf, have, 3000);
         // n == 0 with nothing read is the bug: closed without any response.
         REQUIRE_GT(n, 0);
         have += static_cast<u32>(n);
@@ -20442,8 +20428,7 @@ TEST(shard, serves_http2_proxy) {
     u8 body[64];
     u32 blen = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         blen = h2_body_for_stream(resp, total, 1, body, sizeof(body));
@@ -20509,8 +20494,7 @@ TEST(shard, serves_http2_jit_forward_with_response_mutations) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20567,8 +20551,7 @@ TEST(shard, serves_http2_jit_forward_stabilizes_route_param_mutation) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20630,8 +20613,7 @@ TEST(shard, serves_http2_jit_forward_after_timer_resume) {
     u8 body[16];
     u32 body_len = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         body_len = h2_body_for_stream(resp, total, 1, body, sizeof(body));
@@ -20691,8 +20673,7 @@ TEST(shard, serves_http2_proxy_truncated_upstream) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20750,8 +20731,7 @@ TEST(shard, serves_http2_proxy_rejects_request_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20802,8 +20782,7 @@ TEST(shard, serves_http2_jit_forward_rejects_request_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20859,8 +20838,7 @@ TEST(shard, serves_http2_jit_forward_accepts_deferred_empty_data) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20905,8 +20883,7 @@ TEST(shard, serves_http2_jit_forward_rejects_non_forwardable_headers) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20962,8 +20939,7 @@ TEST(shard, serves_http2_proxy_skips_1xx) {
     u8 body[64];
     u32 blen = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         blen = h2_body_for_stream(resp, total, 1, body, sizeof(body));
@@ -21013,8 +20989,7 @@ TEST(shard, serves_http2_proxy_upstream_101) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21061,8 +21036,7 @@ TEST(shard, serves_http2_proxy_no_body_status) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21114,7 +21088,7 @@ static void run_malformed_upstream_case(rut::test::TestCase* test_case,
     u32 total = 0;
     i32 n = 0;
     while (total < sizeof(buf)) {
-        n = recv_timeout(client, buf + total, sizeof(buf) - total, 2000);
+        n = recv_timeout_into(client, buf, total, 2000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -21365,7 +21339,7 @@ TEST(proxy_e2e, upstream_timeout_returns_504) {
     u32 total = 0;
     // Timer wheel is 1s-resolution, so 504 lands ~1-2s out — read generously.
     while (total < sizeof(buf)) {
-        i32 n = recv_timeout(client, buf + total, sizeof(buf) - total, 5000);
+        i32 n = recv_timeout_into(client, buf, total, 5000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -21405,8 +21379,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 5000);
+        i32 got = recv_timeout_into(c, resp, total, 5000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21443,8 +21416,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout_with_response_mutations) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 5000);
+        i32 got = recv_timeout_into(c, resp, total, 5000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -22636,8 +22608,7 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
                 have >= h.header_len + static_cast<u64>(h.payload_len))
                 break;
             REQUIRE(have < sizeof(output));
-            const i32 n = recv_timeout(
-                client, reinterpret_cast<char*>(output + have), sizeof(output) - have, 5000);
+            const i32 n = recv_timeout_into(client, output, have, 5000);
             REQUIRE(n > 0);
             have += static_cast<u32>(n);
         }
@@ -22783,10 +22754,7 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
                 if (ws_parse_header(received, have, false, &h) == ParseStatus::Complete &&
                     have >= h.header_len + static_cast<u64>(h.payload_len))
                     break;
-                const i32 n = recv_timeout(client,
-                                           reinterpret_cast<char*>(received + have),
-                                           sizeof(received) - have,
-                                           5000);
+                const i32 n = recv_timeout_into(client, received, have, 5000);
                 if (n <= 0) {
                     const int error = errno;
                     shard.stop();
@@ -22917,8 +22885,7 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
     u32 have = 0;
     WsFrameHeader h{};
     for (int i = 0; i < 10; ++i) {
-        i32 nread = recv_timeout(
-            c, reinterpret_cast<char*>(received + have), sizeof(received) - have, 10000);
+        i32 nread = recv_timeout_into(c, received, have, 10000);
         REQUIRE(nread > 0);
         have += static_cast<u32>(nread);
         if (ws_parse_header(received, have, false, &h) == ParseStatus::Complete &&
@@ -23143,8 +23110,7 @@ TEST(shard, serves_http2_jit_handler_with_headers) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23301,8 +23267,7 @@ TEST(shard, serves_http2_request_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23378,8 +23343,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(
-            c, reinterpret_cast<char*>(response + total), sizeof(response) - total, 2000);
+        const i32 got = recv_timeout_into(c, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) == 200) break;
@@ -23417,8 +23381,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
                                     true);
     REQUIRE(write_all_fd(c, request, request_len));
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(
-            c, reinterpret_cast<char*>(response + total), sizeof(response) - total, 2000);
+        const i32 got = recv_timeout_into(c, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         u8 body[16];
@@ -23487,8 +23450,7 @@ TEST(shard, serves_http2_body_defer_blocks_concurrent_async) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0 && h2_status_for_stream(resp, total, 3) != 0)
@@ -23544,8 +23506,7 @@ TEST(shard, serves_http2_request_body_with_synthesized_content_length) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23597,8 +23558,7 @@ TEST(shard, serves_http2_body_agnostic_jit_before_body_end) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23663,8 +23623,7 @@ TEST(shard, serves_http2_request_body_too_large) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23725,8 +23684,7 @@ TEST(shard, serves_http2_large_body_for_jit_that_ignores_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23779,8 +23737,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_body_agnostic_jit_route) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23833,8 +23790,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_static_route) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got =
-            recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
+        i32 got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -24756,8 +24712,7 @@ static void run_ordinary_head_pipelined_get(rut::test::TestCase* _tc, bool check
     u32 wire_len = 0;
     bool eof = false;
     while (wire_len < sizeof(wire)) {
-        const i32 count =
-            recv_timeout(guard.client_fd, wire + wire_len, sizeof(wire) - wire_len, 3000);
+        const i32 count = recv_timeout_into(guard.client_fd, wire, wire_len, 3000);
         if (count == 0) {
             eof = true;
             break;
@@ -24874,7 +24829,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     char buf[1024];
     i32 total = 0;
     while (total < static_cast<i32>(sizeof(buf))) {
-        i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 500);
+        i32 n = recv_timeout_into(c, buf, total, 500);
         if (n <= 0) break;
         total += n;
         if (buf_contains(buf, static_cast<u32>(total), "\r\n", 2)) break;
@@ -24956,7 +24911,7 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     char buf[1024];
     i32 total = 0;
     while (total < static_cast<i32>(sizeof(buf))) {
-        i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 500);
+        i32 n = recv_timeout_into(c, buf, total, 500);
         if (n <= 0) break;
         total += n;
         if (buf_contains(buf, static_cast<u32>(total), "\r\n", 2)) break;
@@ -27319,7 +27274,7 @@ struct PostEchoServer {
             u32 total = 0;
             u32 want = 0;  // header_end + content_length, once known
             while (total < sizeof(req)) {
-                i32 n = recv_timeout(client, req + total, sizeof(req) - total, 1000);
+                i32 n = recv_timeout_into(client, req, total, 1000);
                 if (n <= 0) break;
                 test::add_test_count(total, n);
                 if (want == 0) {
@@ -27467,7 +27422,7 @@ TEST(route, forward_set_path_streaming_post_body) {
         char buf[1024];
         u32 total = 0;
         while (total < sizeof(buf)) {
-            i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 2000);
+            i32 n = recv_timeout_into(c, buf, total, 2000);
             if (n <= 0) break;
             test::add_test_count(total, n);
             if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -28884,7 +28839,7 @@ struct RecordingUpstream {
             u32 total = 0;
             u32 want = 0;
             while (total < sizeof(buf)) {
-                i32 n = recv_timeout(client, buf + total, sizeof(buf) - total, 1000);
+                i32 n = recv_timeout_into(client, buf, total, 1000);
                 if (n <= 0) break;
                 test::add_test_count(total, n);
                 if (want == 0 && buf_contains(buf, total, "\r\n\r\n", 4)) {
@@ -29899,7 +29854,7 @@ static bool get_two_byte_body_200(i32 fd, const char* path) {
     u32 length = 0;
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 16 && length < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(fd, response + length, sizeof(response) - length, 3000);
+        const i32 got = recv_timeout_into(fd, response, length, 3000);
         if (got <= 0) return false;
         length += static_cast<u32>(got);
         for (u32 i = 0; header_end == 0 && i + 3 < length; i++)
@@ -30947,8 +30902,7 @@ route POST "/" { return forward(backend, load_balance: .roundRobin) }
     u32 response_len = 0;
     bool saw_eof = false;
     while (response_len < sizeof(response)) {
-        const i32 count =
-            recv_timeout(client_fd, response + response_len, sizeof(response) - response_len, 3000);
+        const i32 count = recv_timeout_into(client_fd, response, response_len, 3000);
         if (count == 0) {
             saw_eof = true;
             break;
@@ -33928,10 +33882,7 @@ TEST(shard, serves_http2_jit_target_transform_initial_fails_closed) {
     u8 response[4096];
     u32 response_len = 0;
     for (int attempt = 0; attempt < 10 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(guard.client_fd,
-                                     reinterpret_cast<char*>(response + response_len),
-                                     sizeof(response) - response_len,
-                                     2000);
+        const i32 got = recv_timeout_into(guard.client_fd, response, response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(response_len, got);
         if (h2_status_for_stream(response, response_len, 1) != 0) break;
@@ -33997,10 +33948,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     u8 response[4096];
     u32 response_len = 0;
     for (int attempt = 0; attempt < 12 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(guard.client_fd,
-                                     reinterpret_cast<char*>(response + response_len),
-                                     sizeof(response) - response_len,
-                                     2000);
+        const i32 got = recv_timeout_into(guard.client_fd, response, response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(response_len, got);
         if (h2_status_for_stream(response, response_len, 1) != 0) break;
@@ -34029,10 +33977,8 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     u32 second_response_len = 0;
     for (int attempt = 0; attempt < 10 && second_response_len < sizeof(second_response);
          attempt++) {
-        const i32 got = recv_timeout(guard.client_fd,
-                                     reinterpret_cast<char*>(second_response + second_response_len),
-                                     sizeof(second_response) - second_response_len,
-                                     2000);
+        const i32 got =
+            recv_timeout_into(guard.client_fd, second_response, second_response_len, 2000);
         if (got <= 0) break;
         second_response_len += static_cast<u32>(got);
         if (h2_status_for_stream(second_response, second_response_len, 3) != 0) break;
@@ -36661,10 +36607,7 @@ TEST(shard, serves_http2_jit_request_policy_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        i32 got = recv_timeout(guard.client_fd,
-                               reinterpret_cast<char*>(response + total),
-                               sizeof(response) - total,
-                               2000);
+        i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -36925,7 +36868,7 @@ TEST(route, failure_policy_connect_error_envoy_503_records_matching_resp_status)
     char response[512];
     u32 total = 0;
     while (total < sizeof(response)) {
-        const i32 n = recv_timeout(client, response + total, sizeof(response) - total, 2000);
+        const i32 n = recv_timeout_into(client, response, total, 2000);
         if (n <= 0) break;
         test::add_test_count(total, n);
     }
@@ -36972,8 +36915,7 @@ TEST(route, failure_policy_close_intent_emits_close_and_eof) {
     u32 response_len = 0;
     u32 body_start = 0;
     while (response_len < sizeof(response)) {
-        const i32 got =
-            recv_timeout(client, response + response_len, sizeof(response) - response_len, 2000);
+        const i32 got = recv_timeout_into(client, response, response_len, 2000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         if (body_start == 0) {
@@ -37085,10 +37027,7 @@ TEST(route, failure_policy_suppress_body_connect_error_serializes_head_bundle) {
             u32 response_len = 0;
             u32 header_end = 0;
             for (u32 read = 0; read < 16 && response_len < sizeof(response_wire); read++) {
-                const i32 got = recv_timeout(client,
-                                             response_wire + response_len,
-                                             sizeof(response_wire) - response_len,
-                                             3000);
+                const i32 got = recv_timeout_into(client, response_wire, response_len, 3000);
                 if (got <= 0) {
                     fprintf(stderr, "paired-head: recv got %d attempt=%u\n", got, attempt);
                     close(client);
@@ -37235,8 +37174,7 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
         response_len = static_cast<u32>(first);
         for (u32 attempt = 0; attempt < 16 && response_len < sizeof(response); attempt++) {
             if (buf_contains(response, response_len, "\r\n\r\n", 4)) break;
-            const i32 got = recv_timeout(
-                client, response + response_len, sizeof(response) - response_len, 2000);
+            const i32 got = recv_timeout_into(client, response, response_len, 2000);
             if (got <= 0) {
                 close(client);
                 return false;
@@ -37246,8 +37184,7 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
         const bool has_header_end = buf_contains(response, response_len, "\r\n\r\n", 4);
         bool eof = false;
         if (has_header_end) {
-            const i32 tail = recv_timeout(
-                client, response + response_len, sizeof(response) - response_len, 2000);
+            const i32 tail = recv_timeout_into(client, response, response_len, 2000);
             eof = tail == 0;
             if (tail > 0) response_len += static_cast<u32>(tail);
         }
@@ -37381,8 +37318,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
         u32 response_len = 0;
         u32 header_end = 0;
         for (u32 read = 0; read < 16 && response_len < sizeof(response); read++) {
-            const i32 got = recv_timeout(
-                client.fd, response + response_len, sizeof(response) - response_len, 3000);
+            const i32 got = recv_timeout_into(client.fd, response, response_len, 3000);
             REQUIRE_GT(got, 0);
             test::add_test_count(response_len, got);
             if (buf_contains(response, response_len, "\r\n\r\n", 4)) {
@@ -37469,8 +37405,7 @@ TEST(route, response_policy_suppress_body_rejects_coalesced_excess) {
     char response[512]{};
     u32 response_len = 0;
     for (u32 attempt = 0; attempt < 8 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 2000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(response_len, got);
     }
@@ -37527,7 +37462,7 @@ TEST(route, response_policy_serializes_strict_h1_final_response) {
     // header terminator plus the declared two-byte body before comparing the
     // pinned wire vector; this also exercises ordinary TCP segmentation.
     for (u32 attempt = 0; attempt < 16 && n < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(client, response + n, sizeof(response) - n, 2000);
+        const i32 got = recv_timeout_into(client, response, n, 2000);
         if (got <= 0) break;
         n += static_cast<u32>(got);
         for (u32 i = 3; i < n; i++) {
@@ -37603,7 +37538,7 @@ TEST(route, response_and_failure_bundle_serializes_live_success_response) {
     u32 n = 0;
     u32 body_start = 0;
     while (n < sizeof(response)) {
-        const i32 got = recv_timeout(client, response + n, sizeof(response) - n, 2000);
+        const i32 got = recv_timeout_into(client, response, n, 2000);
         REQUIRE_GT(got, 0);
         n += static_cast<u32>(got);
         if (body_start == 0) {
@@ -37686,7 +37621,7 @@ TEST(route, response_policy_consumes_one_upstream_connection_header) {
         char response[2048]{};
         u32 n = 0;
         for (u32 attempt = 0; attempt < 8 && n < sizeof(response); attempt++) {
-            const i32 got = recv_timeout(client, response + n, sizeof(response) - n, 2000);
+            const i32 got = recv_timeout_into(client, response, n, 2000);
             if (got <= 0) break;
             n += static_cast<u32>(got);
             if (buf_contains(response, n, "\r\n\r\n", 4)) break;
@@ -37908,7 +37843,7 @@ TEST(route, response_policy_admits_buffered_request_policy_body) {
         char response[2048]{};
         u32 n = 0;
         for (u32 attempt = 0; attempt < 16 && n < sizeof(response); attempt++) {
-            const i32 got = recv_timeout(fd, response + n, sizeof(response) - n, 2000);
+            const i32 got = recv_timeout_into(fd, response, n, 2000);
             if (got <= 0) break;
             n += static_cast<u32>(got);
             if (buf_contains(response, n, "\r\n\r\nok", 6)) break;
@@ -38047,7 +37982,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
             char response[2048]{};
             u32 total = 0;
             for (u32 read = 0; read < 16 && total < sizeof(response); read++) {
-                const i32 got = recv_timeout(fd, response + total, sizeof(response) - total, 2000);
+                const i32 got = recv_timeout_into(fd, response, total, 2000);
                 if (got <= 0) return false;
                 test::add_test_count(total, got);
                 if (buf_contains(response, total, "\r\n\r\nok", 6)) break;
@@ -38094,8 +38029,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
             u32 total = 0;
             bool saw_eof = false;
             for (u32 read = 0; read < 16 && total < sizeof(response); read++) {
-                const i32 got =
-                    recv_timeout(client.fd, response + total, sizeof(response) - total, 2000);
+                const i32 got = recv_timeout_into(client.fd, response, total, 2000);
                 if (got == 0) {
                     saw_eof = true;
                     break;
@@ -38203,10 +38137,7 @@ TEST(shard, serves_http2_jit_response_policy_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        i32 got = recv_timeout(guard.client_fd,
-                               reinterpret_cast<char*>(response + total),
-                               sizeof(response) - total,
-                               2000);
+        i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -38262,10 +38193,7 @@ TEST(shard, serves_http2_timer_resume_response_policy_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (u32 attempt = 0; attempt < 12 && total < sizeof(response); attempt++) {
-        const i32 got = recv_timeout(guard.client_fd,
-                                     reinterpret_cast<char*>(response + total),
-                                     sizeof(response) - total,
-                                     2000);
+        const i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -38329,10 +38257,7 @@ TEST(shard, serves_http2_response_policy_with_committed_mutation_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        i32 got = recv_timeout(guard.client_fd,
-                               reinterpret_cast<char*>(response + total),
-                               sizeof(response) - total,
-                               2000);
+        i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -38671,7 +38596,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     char buf[1024];
     i32 total = 0;
     while (total < static_cast<i32>(sizeof(buf))) {
-        i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 500);
+        i32 n = recv_timeout_into(c, buf, total, 500);
         if (n <= 0) break;
         total += n;
         if (buf_contains(buf, static_cast<u32>(total), "\r\n", 2)) break;
@@ -40542,10 +40467,8 @@ route GET "/" {
     u64 first_downstream_byte_ns = 0;
     const u32 expected_success_len = sizeof(kExpectedSuccess) - 1u;
     while (success_response_len < expected_success_len) {
-        const i32 got = recv_timeout(success_client.fd,
-                                     success_response + success_response_len,
-                                     sizeof(success_response) - success_response_len,
-                                     3000);
+        const i32 got =
+            recv_timeout_into(success_client.fd, success_response, success_response_len, 3000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         success_response_len += static_cast<u32>(got);
@@ -41546,8 +41469,7 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
     u32 response_len = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     for (u32 attempt = 0; attempt < 32 && response_len < expected_len; attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
@@ -41766,8 +41688,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -41827,8 +41748,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -42134,8 +42054,7 @@ TEST(route, public_ordinary_source_bounded_buffering_timeout_and_short_eof_after
         u32 response_len = 0;
         bool downstream_eof = false;
         for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-            const i32 got = recv_timeout(
-                client.fd, response + response_len, sizeof(response) - response_len, 7000);
+            const i32 got = recv_timeout_into(client.fd, response, response_len, 7000);
             REQUIRE_GE(got, 0);
             if (got == 0) {
                 downstream_eof = true;
@@ -42316,8 +42235,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -42386,8 +42304,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -42915,8 +42832,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -42961,8 +42877,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -43237,8 +43152,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_keep_alive_len = sizeof(kExpectedKeepAlive) - 1u;
     while (response_len < expected_keep_alive_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_keep_alive_len);
@@ -43260,8 +43174,7 @@ TEST(
     response_len = 0;
     const u32 expected_close_len = sizeof(kExpectedClose) - 1u;
     while (response_len < expected_close_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_close_len);
@@ -45796,8 +45709,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 500);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 500);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -46052,8 +45964,7 @@ route GET "/buffered" {
     u32 response_len = 0u;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 500);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 500);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
@@ -46276,8 +46187,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     u64 downstream_eof_ns = 0;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 3000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 3000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             downstream_eof_ns = monotonic_ns();
@@ -46537,8 +46447,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     u64 downstream_eof_ns = 0;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 500);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 500);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             downstream_eof_ns = monotonic_ns();
@@ -46760,8 +46669,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -46830,8 +46738,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -47102,8 +47009,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -47173,8 +47079,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -47482,8 +47387,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -47550,8 +47454,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -47859,8 +47762,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -47927,8 +47829,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -48237,8 +48138,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -48305,8 +48205,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -48653,8 +48552,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -48700,8 +48598,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -49014,8 +48911,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -49272,8 +49168,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -49580,8 +49475,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -49952,8 +49846,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -50208,8 +50101,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -50432,8 +50324,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -50647,8 +50538,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -50876,8 +50766,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -51526,8 +51415,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -52587,7 +52475,7 @@ static bool get_reply_starts_with(i32 fd,
     char reply[512];
     u32 length = 0;
     for (u32 attempt = 0; attempt < 16 && length < expected_len; attempt++) {
-        const i32 got = recv_timeout(fd, reply + length, sizeof(reply) - length, 3000);
+        const i32 got = recv_timeout_into(fd, reply, length, 3000);
         if (got <= 0) return false;
         length += static_cast<u32>(got);
     }
@@ -53506,8 +53394,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
     u32 response_len = 0;
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got =
-            recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 8000);
+        const i32 got = recv_timeout_into(client.fd, response, response_len, 8000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         if (header_end == 0) {
