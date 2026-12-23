@@ -18,6 +18,7 @@
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/node_pool.h"
 #include "rut/compiler/parser.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/dns.h"
@@ -7644,6 +7645,54 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.type = HirTypeKind::Bool;
             return out;
         }
+        i64 set_index = -1;
+        for (i64 si = 0; si < range_int{mod.sets.len}.value(); si++) {
+            if (mod.sets[si].name.eq(expr.lhs->name)) {
+                set_index = si;
+                break;
+            }
+        }
+        if (set_index >= 0) {
+            const auto& decl = mod.sets[set_index];
+            const bool is_contains = expr.name.eq({"contains", 8});
+            const bool is_add = expr.name.eq({"add", 3});
+            const bool is_remove = expr.name.eq({"remove", 6});
+            if (!is_contains && !is_add && !is_remove)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Set<IP | CIDR> supports contains(ip), add(elem), remove(elem), and "
+                            ".count"));
+            if (expr.args.len != 1u || expr.args[0] == nullptr)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Set method requires exactly 1 argument"));
+            auto elem = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!elem) return core::make_unexpected(elem.error());
+            const HirTypeKind expected_type =
+                is_contains
+                    ? HirTypeKind::IP
+                    : (decl.kind == cidr_set_kind_to_u8(CidrSetKind::Cidr) ? HirTypeKind::Str
+                                                                           : HirTypeKind::IP);
+            if (elem->type != expected_type || elem->may_nil || elem->may_error)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Set argument type does not match Set<IP | CIDR> method signature"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = range_int{set_index}
+                                  .max(range_constant<0>())
+                                  .min(range_constant<HirModule::kMaxSets>())
+                                  .to<decltype(out.cache_index)>();
+            if (!route->exprs.push(elem.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            out.kind = is_contains ? HirExprKind::SetContains
+                                   : (is_add ? HirExprKind::SetAdd : HirExprKind::SetRemove);
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
@@ -10795,6 +10844,7 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
         const auto kind = scratch.locals[li].init.kind;
         if (kind == HirExprKind::CacheSet || kind == HirExprKind::HashSet ||
             kind == HirExprKind::HashDelete || kind == HirExprKind::GaugeAcquire ||
+            kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
             kind == HirExprKind::ReqSetHeader || kind == HirExprKind::ReqAddHeader ||
             kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
@@ -16100,6 +16150,23 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                                                .to<decltype(cap_expr.cache_index)>();
                     return cap_expr;
                 }
+            }
+            for (i64 si = 0; si < range_int{mod.sets.len}.value(); si++) {
+                if (!mod.sets[si].name.eq(expr.lhs->name)) continue;
+                if (!expr.name.eq({"count", 5}))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        expr.span,
+                        lit_str("Set<IP | CIDR> supports only the .count property"));
+                HirExpr count_expr{};
+                count_expr.kind = HirExprKind::SetCount;
+                count_expr.type = HirTypeKind::I64;
+                count_expr.span = expr.span;
+                count_expr.cache_index = range_int{si}
+                                             .max(range_constant<0>())
+                                             .min(range_constant<HirModule::kMaxSets>())
+                                             .to<decltype(count_expr.cache_index)>();
+                return count_expr;
             }
         }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
@@ -23125,16 +23192,17 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                         FrontendError::UnsupportedSyntax,
                         inner.span,
                         req_mutation_syntax ? kReqHeaderMutationOrderDetail : kCacheStmtDetail);
-                const bool supported_effect = value->kind == HirExprKind::TimerSchedule ||
-                                              value->kind == HirExprKind::TimerHandleCancel ||
-                                              value->kind == HirExprKind::TimerHandleReschedule ||
-                                              value->kind == HirExprKind::CacheSet ||
-                                              value->kind == HirExprKind::HashSet ||
-                                              value->kind == HirExprKind::HashDelete ||
-                                              value->kind == HirExprKind::GaugeAcquire ||
-                                              value->kind == HirExprKind::ReqSetHeader ||
-                                              value->kind == HirExprKind::ReqAddHeader ||
-                                              value->kind == HirExprKind::ReqRemoveHeader;
+                const bool supported_effect =
+                    value->kind == HirExprKind::TimerSchedule ||
+                    value->kind == HirExprKind::TimerHandleCancel ||
+                    value->kind == HirExprKind::TimerHandleReschedule ||
+                    value->kind == HirExprKind::CacheSet || value->kind == HirExprKind::HashSet ||
+                    value->kind == HirExprKind::HashDelete ||
+                    value->kind == HirExprKind::GaugeAcquire ||
+                    value->kind == HirExprKind::SetAdd || value->kind == HirExprKind::SetRemove ||
+                    value->kind == HirExprKind::ReqSetHeader ||
+                    value->kind == HirExprKind::ReqAddHeader ||
+                    value->kind == HirExprKind::ReqRemoveHeader;
                 if (route->guards.len > guards_before_set || !supported_effect)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, inner.span, kCacheStmtDetail);
@@ -29629,7 +29697,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashSet ||
             expr.kind == HirExprKind::HashDelete || expr.kind == HirExprKind::HashCount ||
             expr.kind == HirExprKind::GaugeGet || expr.kind == HirExprKind::GaugeAcquire ||
-            expr.kind == HirExprKind::GaugeCapacity || expr.kind == HirExprKind::RespHeader)
+            expr.kind == HirExprKind::GaugeCapacity || expr.kind == HirExprKind::SetContains ||
+            expr.kind == HirExprKind::SetAdd || expr.kind == HirExprKind::SetRemove ||
+            expr.kind == HirExprKind::SetCount || expr.kind == HirExprKind::RespHeader)
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
         if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
@@ -30049,6 +30119,11 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
             }
         }
+        for (i64 j = 0; j < range_int{mod.sets.len}.value(); j++) {
+            if (mod.sets[j].name.eq(item.state.name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        }
         if (init->name.eq({"Cache", 5})) {
             // This slice supports exactly Cache<IP, i64>.
             const bool args_ok = init->type_args.len == 2 &&
@@ -30170,6 +30245,39 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             decl.name = item.state.name;
             decl.capacity = init->field_inits[0].value->int_value;
             if (!mod.gauges.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        if (init->name.eq({"Set", 3})) {
+            if (init->type_args.len != 1 || init->type_args[0].namespace_name.len.value() != 0)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Set state declaration requires Set<IP> or Set<CIDR>"));
+            CidrSetKind set_kind = CidrSetKind::IP;
+            if (init->type_args[0].name.eq({"IP", 2})) {
+                set_kind = CidrSetKind::IP;
+            } else if (init->type_args[0].name.eq({"CIDR", 4})) {
+                set_kind = CidrSetKind::Cidr;
+            } else {
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Set element type must be IP or CIDR"));
+            }
+            if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
+                init->field_inits[0].value == nullptr ||
+                init->field_inits[0].value->kind != AstExprKind::IntLit ||
+                init->field_inits[0].value->int_value <= 0 ||
+                init->field_inits[0].value->int_value > CidrSetTable::kMaxCapacity)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Set requires capacity: 1..262144"));
+            HirSetDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.kind = cidr_set_kind_to_u8(set_kind);
+            decl.capacity = init->field_inits[0].value->int_value;
+            if (!mod.sets.push(decl))
                 return frontend_error(FrontendError::TooManyItems, item.state.span);
             continue;
         }
@@ -33802,6 +33910,14 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                       kCacheNameCollisionDetail);
         }
     }
+    for (i64 si = 0; si < range_int{mod.sets.len}.value(); si++) {
+        const Str name = mod.sets[si].name;
+        const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                              name.eq({"req", 3}) || name.eq({"resp", 4});
+        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, mod.sets[si].span, kCacheNameCollisionDetail);
+    }
 
     u32 timer_count = 0;
     range_int<0, HirModule::kMaxRoutes + 1> http_route_count;
@@ -34494,7 +34610,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 if (value->kind != HirExprKind::CacheSet && value->kind != HirExprKind::HashSet &&
                     value->kind != HirExprKind::HashDelete &&
-                    value->kind != HirExprKind::GaugeAcquire)
+                    value->kind != HirExprKind::GaugeAcquire &&
+                    value->kind != HirExprKind::SetAdd && value->kind != HirExprKind::SetRemove)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 // Reuse the local-materialization pipeline via a synthetic,

@@ -24,6 +24,7 @@
 #include "rut/runtime/bytes_concat.h"
 #include "rut/runtime/cache_notify.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_base.h"
@@ -2111,6 +2112,12 @@ struct CacheLocalState {
         u64 gauge_birth_generations[GaugeRegistry::kMaxInstances] = {};
         u64 gauge_generation = 0;
         bool gauge_alloc_failed_logged[GaugeRegistry::kMaxInstances] = {};
+        CidrSetTable set_tables[CidrSetRegistry::kMaxInstances];
+        u64 set_identities[CidrSetRegistry::kMaxInstances] = {};
+        u8 set_kinds[CidrSetRegistry::kMaxInstances] = {};
+        u64 set_birth_generations[CidrSetRegistry::kMaxInstances] = {};
+        u64 set_generation = 0;
+        bool set_alloc_failed_logged[CidrSetRegistry::kMaxInstances] = {};
         void reset() {
             for (auto& t : tables) t.destroy();
             for (u32 i = 0; i < CacheRegistry::kMaxInstances; i++) {
@@ -2143,6 +2150,14 @@ struct CacheLocalState {
                 slot.at(gauge_alloc_failed_logged) = false;
             }
             gauge_generation = 0;
+            for (auto& st : set_tables) st.destroy();
+            for (i64 i = 0; i < CidrSetRegistry::kMaxInstances; i++) {
+                set_identities[i] = 0;
+                set_kinds[i] = 0;
+                set_birth_generations[i] = 0;
+                set_alloc_failed_logged[i] = false;
+            }
+            set_generation = 0;
         }
         ~ShardTables() { reset(); }
     };
@@ -2667,6 +2682,98 @@ void release_gauge_lease_on_shard(i64 instance, u64 identity, u64 birth_generati
         }
     }
 }
+
+struct CidrSetRegistrySnapshot {
+    u64 generation;
+    i64 count;
+    i64 capacities[rut::CidrSetRegistry::kMaxInstances];
+    u64 identities[rut::CidrSetRegistry::kMaxInstances];
+    u8 kinds[rut::CidrSetRegistry::kMaxInstances];
+    u64 births[rut::CidrSetRegistry::kMaxInstances];
+
+    [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
+        if (hint >= 0 && hint < count && identities[hint] == identity) return hint;
+        for (i64 i = 0; i < count; ++i) {
+            if (identities[i] == identity) return i;
+        }
+        return count;
+    }
+};
+
+[[nodiscard]] bool read_cidr_set_registry(CidrSetRegistrySnapshot& snapshot) {
+    auto& reg = rut::cidr_set_registry();
+    for (i64 tries = 0; tries <= 8; ++tries) {
+        const u64 generation = reg.generation.load(std::memory_order_acquire);
+        if (generation == 0) return false;
+        if ((generation & 1u) != 0) continue;
+        snapshot.generation = generation;
+        snapshot.count = reg.count.load(std::memory_order_relaxed);
+        for (i64 i = 0; i < rut::CidrSetRegistry::kMaxInstances; ++i) {
+            snapshot.capacities[i] = reg.capacities[i].load(std::memory_order_relaxed);
+            snapshot.identities[i] = reg.identities[i].load(std::memory_order_relaxed);
+            snapshot.kinds[i] = reg.kinds[i].load(std::memory_order_relaxed);
+            snapshot.births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+    }
+    return false;
+}
+
+[[nodiscard]] rut::CidrSetTable* cidr_set_table_for(i64 instance, rut::u64 expected_identity) {
+    if (expected_identity == 0) return nullptr;
+    rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
+    if (t_state_ptr == nullptr) {
+        log_cache_state_error_once();
+        return nullptr;
+    }
+    rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
+    CidrSetRegistrySnapshot snapshot;
+    if (!read_cidr_set_registry(snapshot)) return nullptr;
+    const u64 gen = snapshot.generation;
+    const i64 live_count = snapshot.count;
+    if (gen != t_state.set_generation) {
+        for (i64 i = 0; i < rut::CidrSetRegistry::kMaxInstances; i++) {
+            if (t_state.set_tables[i].nodes == nullptr) continue;
+            const bool kLive = i < live_count &&
+                               snapshot.identities[i] == t_state.set_identities[i] &&
+                               snapshot.births[i] == t_state.set_birth_generations[i] &&
+                               snapshot.capacities[i] == t_state.set_tables[i].capacity.value() &&
+                               snapshot.kinds[i] == t_state.set_kinds[i];
+            if (!kLive) {
+                t_state.set_tables[i].destroy();
+                t_state.set_identities[i] = 0;
+                t_state.set_kinds[i] = 0;
+                t_state.set_birth_generations[i] = 0;
+            }
+        }
+        t_state.set_generation = gen;
+    }
+    instance = snapshot.resolve(expected_identity, instance);
+    if (instance < 0 || instance >= live_count) return nullptr;
+    const i64 cap = snapshot.capacities[instance];
+    const u8 kind_raw = snapshot.kinds[instance];
+    if (cap <= 0 || kind_raw > 1u) return nullptr;
+    rut::CidrSetTable& t = t_state.set_tables[instance];
+    if (t.nodes == nullptr) {
+        if (!t.init(rut::cidr_set_kind_from_u8(kind_raw), cap)) {
+            if (!t_state.set_alloc_failed_logged[instance]) {
+                t_state.set_alloc_failed_logged[instance] = true;
+                fprintf(stderr,
+                        "rut: set table mmap failed (instance %" PRId64 ", capacity %" PRId64
+                        ") — set ops fail closed on this shard\n",
+                        instance,
+                        cap);
+            }
+            return nullptr;
+        }
+        t_state.set_identities[instance] = snapshot.identities[instance];
+        t_state.set_kinds[instance] = kind_raw;
+        t_state.set_birth_generations[instance] = snapshot.births[instance];
+        t_state.set_alloc_failed_logged[instance] = false;
+    }
+    return &t;
+}
 }  // namespace
 
 void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
@@ -2792,6 +2899,54 @@ u8 rut_helper_gauge_acquire_bound(void* conn_ptr, i64 instance, u64 identity, i6
 i64 rut_helper_gauge_capacity_bound(i64 instance, u64 identity) {
     const rut::GaugeTable* table = gauge_table_for(instance, identity);
     return table != nullptr ? table->capacity.value() : 0;
+}
+
+[[nodiscard]] constexpr u64 ipv4_net_to_host(u64 ip_net) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return ip_net & 0xffffffffull;
+#else
+    return ((ip_net & 0xffull) << 24u) | (((ip_net >> 8u) & 0xffull) << 16u) |
+           (((ip_net >> 16u) & 0xffull) << 8u) | ((ip_net >> 24u) & 0xffull);
+#endif
+}
+
+u8 rut_helper_set_contains_ip_bound(i64 instance, u64 identity, u64 ip) {
+    const rut::CidrSetTable* table = cidr_set_table_for(instance, identity);
+    return table != nullptr && table->contains_ip(ipv4_net_to_host(ip)) ? 1u : 0u;
+}
+
+u8 rut_helper_set_add_ip_bound(i64 instance, u64 identity, u64 ip) {
+    rut::CidrSetTable* table = cidr_set_table_for(instance, identity);
+    return table != nullptr && table->kind == rut::CidrSetKind::IP &&
+                   table->add_prefix(ipv4_net_to_host(ip), 32)
+               ? 1u
+               : 0u;
+}
+
+u8 rut_helper_set_remove_ip_bound(i64 instance, u64 identity, u64 ip) {
+    rut::CidrSetTable* table = cidr_set_table_for(instance, identity);
+    return table != nullptr && table->kind == rut::CidrSetKind::IP &&
+                   table->remove_prefix(ipv4_net_to_host(ip), 32)
+               ? 1u
+               : 0u;
+}
+
+u8 rut_helper_set_add_cidr_bound(i64 instance, u64 identity, const char* ptr, i64 len) {
+    if (!valid_helper_span(ptr, len)) return 0u;
+    rut::CidrSetTable* table = cidr_set_table_for(instance, identity);
+    return table != nullptr && table->add_cidr_str(ptr, len) ? 1u : 0u;
+}
+
+u8 rut_helper_set_remove_cidr_bound(i64 instance, u64 identity, const char* ptr, i64 len) {
+    if (!valid_helper_span(ptr, len)) return 0u;
+    rut::CidrSetTable* table = cidr_set_table_for(instance, identity);
+    return table != nullptr && table->remove_cidr_str(ptr, len) ? 1u : 0u;
+}
+
+i64 rut_helper_set_count_bound(i64 instance, u64 identity) {
+    const rut::CidrSetTable* table = cidr_set_table_for(instance, identity);
+    return table != nullptr ? table->count() : 0;
 }
 
 u8 rut_helper_notify_cache_set_to_shard(u64 identity, u32 key, i64 value, i64 target_shard) {

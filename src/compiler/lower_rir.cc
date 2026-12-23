@@ -4263,6 +4263,37 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }
+    if (value.kind == MirValueKind::SetCount) {
+        auto out = b.emit_set_count(value.cache_index, {span.line, span.col});
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
+    if (value.kind == MirValueKind::SetContains || value.kind == MirValueKind::SetAdd ||
+        value.kind == MirValueKind::SetRemove) {
+        auto elem = materialize_value(*value.lhs,
+                                      mir,
+                                      variant_infos,
+                                      tuple_infos,
+                                      tuple_info_count,
+                                      error_scalar_infos,
+                                      error_variant_infos,
+                                      error_struct_infos,
+                                      user_struct_defs,
+                                      b,
+                                      locals,
+                                      local_count,
+                                      span,
+                                      race_ctx);
+        if (!elem) return core::make_unexpected(elem.error());
+        auto out =
+            value.kind == MirValueKind::SetContains
+                ? b.emit_set_contains(value.cache_index, elem.value(), {span.line, span.col})
+                : (value.kind == MirValueKind::SetAdd
+                       ? b.emit_set_add(value.cache_index, elem.value(), {span.line, span.col})
+                       : b.emit_set_remove(value.cache_index, elem.value(), {span.line, span.col}));
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
     if (value.kind == MirValueKind::ReqSetHeader || value.kind == MirValueKind::ReqAddHeader ||
         value.kind == MirValueKind::ReqRemoveHeader) {
         if (value.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -6268,6 +6299,24 @@ template <typename Predicate>
     }
     out.module.gauge_instance_count = gauge_count.value();
 
+    if (mir.sets.len > rir::Module::kMaxSetInstances) {
+        return frontend_error(FrontendError::TooManyItems,
+                              mir.sets.len > 0 ? mir.sets[0].span : Span{});
+    }
+    for (i64 i = 0; i < range_int{mir.sets.len}.value(); i++) {
+        const Str src_name = mir.sets[i].name;
+        char* name_buf = nullptr;
+        if (src_name.len.value() > 0) {
+            name_buf = alloc_string_bytes(*out.module.arena, src_name);
+            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.sets[i].span);
+            for (i64 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
+        }
+        out.module.set_instances[i].name = {name_buf, src_name.len.value()};
+        out.module.set_instances[i].kind = mir.sets[i].kind;
+        out.module.set_instances[i].capacity = mir.sets[i].capacity;
+    }
+    out.module.set_instance_count = mir.sets.len;
+
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};
     i64 tuple_info_count = 0;
@@ -7569,6 +7618,8 @@ template <typename Predicate>
                    node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount ||
                    node.kind == MirValueKind::GaugeGet || node.kind == MirValueKind::GaugeAcquire ||
                    node.kind == MirValueKind::GaugeCapacity ||
+                   node.kind == MirValueKind::SetContains || node.kind == MirValueKind::SetAdd ||
+                   node.kind == MirValueKind::SetRemove || node.kind == MirValueKind::SetCount ||
                    (kEventWait &&
                     (node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest));
         };
@@ -7578,7 +7629,9 @@ template <typename Predicate>
             return node.kind == MirValueKind::HashGet || node.kind == MirValueKind::HashSet ||
                    node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount ||
                    node.kind == MirValueKind::GaugeGet || node.kind == MirValueKind::GaugeAcquire ||
-                   node.kind == MirValueKind::GaugeCapacity;
+                   node.kind == MirValueKind::GaugeCapacity ||
+                   node.kind == MirValueKind::SetContains || node.kind == MirValueKind::SetAdd ||
+                   node.kind == MirValueKind::SetRemove || node.kind == MirValueKind::SetCount;
         };
         for (const auto kSlot : error_local_slots) {
             const auto& init = mir.functions[i].locals.data[kSlot.index()].init;

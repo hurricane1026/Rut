@@ -64,6 +64,7 @@
 #include "rut/jit/codegen.h"
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/route_table.h"
@@ -111,6 +112,8 @@ static_assert(HirModule::kMaxHashes <= RouteConfig::kMaxHashInstances,
               "frontend hash cap must not exceed the runtime hash table");
 static_assert(HirModule::kMaxGauges <= RouteConfig::kMaxGaugeInstances,
               "frontend gauge cap must not exceed the runtime gauge table");
+static_assert(HirModule::kMaxSets <= RouteConfig::kMaxSetInstances,
+              "frontend set cap must not exceed the runtime set table");
 
 inline bool rir_function_needs_req_body(const rir::Function& fn) {
     if (fn.blocks == nullptr) return false;
@@ -509,6 +512,22 @@ inline void gauge_registry_publish_config(const RouteConfig& cfg, const void* ow
         slot.at(idents) = gauge_instance_identity(inst.name, inst.name_len);
     }
     gauge_registry_publish(caps, idents, bounded_n.value(), owner);
+}
+
+inline void cidr_set_registry_publish_config(const RouteConfig& cfg, const void* owner = nullptr) {
+    i64 caps[RouteConfig::kMaxSetInstances] = {};
+    u64 idents[RouteConfig::kMaxSetInstances] = {};
+    CidrSetKind kinds[RouteConfig::kMaxSetInstances] = {};
+    const i64 n = cfg.set_instance_count < RouteConfig::kMaxSetInstances
+                      ? cfg.set_instance_count
+                      : RouteConfig::kMaxSetInstances;
+    for (i64 i = 0; i < n; i++) {
+        caps[i] = cfg.set_instances[i].capacity;
+        idents[i] =
+            cidr_set_instance_identity(cfg.set_instances[i].name, cfg.set_instances[i].name_len);
+        kinds[i] = cidr_set_kind_from_u8(cfg.set_instances[i].kind);
+    }
+    cidr_set_registry_publish(caps, idents, kinds, n, owner);
 }
 
 namespace detail {
@@ -985,6 +1004,15 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         const auto& gi = slot.at(mod.gauge_instances);
         if (gi.name.len.value() > 0 && gi.name.ptr == nullptr) return false;
         if (!cfg.add_gauge_instance(gi.name.ptr, gi.name.len.value(), gi.capacity)) return false;
+    }
+    if (cfg.set_instance_count != 0) return false;
+    if (mod.set_instance_count < 0 || mod.set_instance_count > RouteConfig::kMaxSetInstances)
+        return false;
+    for (i64 i = 0; i < mod.set_instance_count; i++) {
+        const auto& si = mod.set_instances[i];
+        if (si.name.len.value() > 0 && si.name.ptr == nullptr) return false;
+        if (!cfg.add_set_instance(si.name.ptr, si.name.len.value(), si.kind, si.capacity))
+            return false;
     }
 
     // Target-transform metadata is copied last.  Every operation above can

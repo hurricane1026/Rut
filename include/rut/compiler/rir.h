@@ -412,6 +412,12 @@ enum class Opcode : u8 {
     GaugeAcquire,   // %r = gauge.acquire %slot, %lim, inst=N   → bool
     GaugeCapacity,  // %r = gauge.capacity inst=N               → i64
 
+    // ── Set<IP> / Set<CIDR> state (per-shard exact IPv4 LPM trie; eBPF LPM_TRIE model) ──
+    SetContains,  // %r = set.contains %ip, inst=N      → bool
+    SetAdd,       // %r = set.add %elem, inst=N         → bool
+    SetRemove,    // %r = set.remove %elem, inst=N      → bool
+    SetCount,     // %r = set.count inst=N              → i64
+
     // Background callback scheduling and local lifecycle controls.
     TimerSchedule,
     TimerHandleCancel,
@@ -825,6 +831,15 @@ struct Module {
     };
     GaugeInstance gauge_instances[kMaxGaugeInstances];
     i64 gauge_instance_count = 0;
+
+    static constexpr i64 kMaxSetInstances = 8;
+    struct SetInstance {
+        Str name;
+        u8 kind = 0;  // 0=IP, 1=Cidr
+        i64 capacity = 0;
+    };
+    SetInstance set_instances[kMaxSetInstances];
+    i64 set_instance_count = 0;
 
     // Arena that owns all IR memory (mmap-backed, compiler use).
     MmapArena* arena;

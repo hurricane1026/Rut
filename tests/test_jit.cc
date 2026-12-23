@@ -33,6 +33,7 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/callbacks_h2.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/connection.h"
@@ -5798,6 +5799,85 @@ TEST(jit, gauge_registry_reorder_resize_and_readd_preserve_lease_identity) {
     gauge_registry_publish(full_caps, full_ids, GaugeRegistry::kMaxInstances, &owner);
     CHECK_EQ(get(7, full_ids[7]), 0);  // unmatched old tables scan all eight entries safely
     CHECK(gauge_registry_unpublish_if_owner(&owner));
+}
+
+TEST(jit, frontend_set_cidr_and_ip_executes) {
+    const auto src = R"rut(
+let deny = Set<CIDR>(capacity: 2)
+
+route POST "/add" {
+    let cidr = req.header("X-Cidr").or("")
+    guard deny.add(cidr) else { return 503 }
+    return 201
+}
+
+route DELETE "/del" {
+    let cidr = req.header("X-Cidr").or("")
+    if deny.remove(cidr) { return 200 } else { return 404 }
+}
+
+route GET "/check" {
+    if deny.contains(req.remoteAddr) { return 403 } else { return 200 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto add_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto del_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto chk_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(add_fn != nullptr);
+    REQUIRE(del_fn != nullptr);
+    REQUIRE(chk_fn != nullptr);
+
+    const i64 caps[1] = {2};
+    const u64 idents[1] = {cidr_set_instance_identity("deny", 4)};
+    const CidrSetKind kinds[1] = {CidrSetKind::Cidr};
+    const int owner = 1;
+    cidr_set_registry_publish(caps, idents, kinds, 1, &owner);
+
+    auto call_hdr = [](HandlerFn fn, const char* cidr, i64 peer) -> i64 {
+        char req_buf[128];
+        const int n =
+            ::snprintf(req_buf, sizeof(req_buf), "POST /add HTTP/1.1\r\nX-Cidr: %s\r\n\r\n", cidr);
+        Connection conn;
+        conn.reset();
+        range_int<0, 0x1'0000'0000LL> peer_r;
+        if (peer_r.try_set(peer)) conn.peer_addr = peer_r.to<decltype(conn.peer_addr)>();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    const i64 ip_10 = 0x0302010ALL;   // 10.1.2.3 in network byte order
+    const i64 ip_192 = 0x0501A8C0LL;  // 192.168.1.5 in network byte order
+    CHECK_EQ(call_hdr(chk_fn, "", ip_10), 200);
+    CHECK_EQ(call_hdr(add_fn, "10.0.0.0/8", ip_10), 201);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_10), 403);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_192), 200);
+    CHECK_EQ(call_hdr(add_fn, "192.168.1.0/24", ip_192), 201);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_192), 403);
+    CHECK_EQ(call_hdr(add_fn, "172.16.0.0/12", ip_10), 503);  // full
+    CHECK_EQ(call_hdr(del_fn, "10.0.0.0/8", ip_10), 200);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_10), 200);
+    CHECK_EQ(call_hdr(add_fn, "172.16.0.0/12", ip_10), 201);
+
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
 }
 
 TEST(jit, frontend_cache_counter_pattern_executes) {

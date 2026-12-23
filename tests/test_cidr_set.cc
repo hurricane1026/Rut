@@ -1,0 +1,107 @@
+// Tests for runtime/cidr_set.h: Set<IP> / Set<CIDR> exact IPv4 LPM radix trie
+// (eBPF BPF_MAP_TYPE_LPM_TRIE model).
+#include "rut/runtime/cidr_set.h"
+#include "test.h"
+
+using namespace rut;
+
+static constexpr u64 ipv4(u64 a, u64 b, u64 c, u64 d) {
+    return (a << 24u) | (b << 16u) | (c << 8u) | d;
+}
+
+TEST(cidr_set, cidr_parser_valid_and_malformed) {
+    u64 prefix = 0;
+    i64 plen = 0;
+    REQUIRE(CidrSetTable::parse_ipv4_cidr("10.0.0.0/8", 10, &prefix, &plen));
+    CHECK_EQ(prefix, ipv4(10, 0, 0, 0));
+    CHECK_EQ(plen, 8);
+
+    // Non-canonical host bits are masked cleanly.
+    REQUIRE(CidrSetTable::parse_ipv4_cidr("192.168.1.99/24", 15, &prefix, &plen));
+    CHECK_EQ(prefix, ipv4(192, 168, 1, 0));
+    CHECK_EQ(plen, 24);
+
+    // Bare IPv4 defaults to /32.
+    REQUIRE(CidrSetTable::parse_ipv4_cidr("127.0.0.1", 9, &prefix, &plen));
+    CHECK_EQ(prefix, ipv4(127, 0, 0, 1));
+    CHECK_EQ(plen, 32);
+
+    // /0 matches all IPv4.
+    REQUIRE(CidrSetTable::parse_ipv4_cidr("0.0.0.0/0", 9, &prefix, &plen));
+    CHECK_EQ(prefix, 0ull);
+    CHECK_EQ(plen, 0);
+
+    // Malformed inputs rejected.
+    CHECK_FALSE(CidrSetTable::parse_ipv4_cidr("10.0.0.256/8", 12, &prefix, &plen));
+    CHECK_FALSE(CidrSetTable::parse_ipv4_cidr("10.0.0.1/33", 11, &prefix, &plen));
+    CHECK_FALSE(CidrSetTable::parse_ipv4_cidr("10.0.0.1/", 9, &prefix, &plen));
+    CHECK_FALSE(CidrSetTable::parse_ipv4_cidr("01.0.0.1/8", 10, &prefix, &plen));
+    CHECK_FALSE(CidrSetTable::parse_ipv4_cidr("10.0.0/8", 8, &prefix, &plen));
+    CHECK_FALSE(CidrSetTable::parse_ipv4_cidr("10.0.0.1/8x", 11, &prefix, &plen));
+}
+
+TEST(cidr_set, lpm_prefixes_overlapping_and_removal_reclaims_nodes) {
+    CidrSetTable s{};
+    REQUIRE(s.init(CidrSetKind::Cidr, 4));
+
+    CHECK(s.add_cidr_str("10.0.0.0/8", 10));
+    CHECK(s.add_cidr_str("10.1.2.0/24", 11));
+    CHECK(s.add_cidr_str("192.168.1.10/32", 15));
+    CHECK(s.add_cidr_str("172.16.0.0/12", 13));
+    CHECK_EQ(s.count(), 4);
+
+    // Duplicate add succeeds without increasing count.
+    CHECK(s.add_cidr_str("10.0.0.0/8", 10));
+    CHECK_EQ(s.count(), 4);
+
+    // Full capacity: new prefix rejected visibly without evicting.
+    CHECK_FALSE(s.add_cidr_str("8.8.8.0/24", 10));
+    CHECK_EQ(s.count(), 4);
+
+    // LPM matching checks.
+    CHECK(s.contains_ip(ipv4(10, 99, 1, 2)));
+    CHECK(s.contains_ip(ipv4(10, 1, 2, 55)));
+    CHECK(s.contains_ip(ipv4(192, 168, 1, 10)));
+    CHECK_FALSE(s.contains_ip(ipv4(192, 168, 1, 11)));
+    CHECK(s.contains_ip(ipv4(172, 31, 255, 254)));
+    CHECK_FALSE(s.contains_ip(ipv4(172, 32, 0, 1)));
+
+    // Remove broader /8 -> narrower /24 remains active!
+    CHECK(s.remove_cidr_str("10.0.0.0/8", 10));
+    CHECK_FALSE(s.remove_cidr_str("10.0.0.0/8", 10));
+    CHECK_EQ(s.count(), 3);
+    CHECK_FALSE(s.contains_ip(ipv4(10, 99, 1, 2)));
+    CHECK(s.contains_ip(ipv4(10, 1, 2, 55)));
+
+    // Freed slot allows adding 8.8.8.0/24.
+    CHECK(s.add_cidr_str("8.8.8.0/24", 10));
+    CHECK(s.contains_ip(ipv4(8, 8, 8, 8)));
+    CHECK_EQ(s.count(), 4);
+    s.destroy();
+}
+
+TEST(cidr_set, ip_set_churn_reclaims_nodes_with_zero_leak) {
+    CidrSetTable s{};
+    // Tiny capacity=8, 200 full insert/delete rounds verify node freelist reclamation.
+    REQUIRE(s.init(CidrSetKind::IP, 8));
+    for (i64 round = 0; round < 200; ++round) {
+        for (i64 i = 0; i < 8; ++i) {
+            const u64 ip = ipv4(10, (round >> 8) & 0xff, round & 0xff, i + 1);
+            REQUIRE(s.add_prefix(ip, 32));
+        }
+        CHECK_EQ(s.count(), 8);
+        CHECK_FALSE(s.add_prefix(ipv4(1, 1, 1, 1), 32));
+        for (i64 i = 0; i < 8; ++i) {
+            const u64 ip = ipv4(10, (round >> 8) & 0xff, round & 0xff, i + 1);
+            CHECK(s.contains_ip(ip));
+            REQUIRE(s.remove_prefix(ip, 32));
+            CHECK_FALSE(s.contains_ip(ip));
+        }
+        CHECK_EQ(s.count(), 0);
+    }
+    s.destroy();
+}
+
+int main(int argc, char** argv) {
+    return rut::test::run_all(argc, argv);
+}
