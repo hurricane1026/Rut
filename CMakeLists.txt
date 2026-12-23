@@ -148,5 +148,5 @@ add_subdirectory(bench)
 
 option(RUT_BUILD_FUZZERS "Build libFuzzer parser targets (Clang only)" OFF)
 if(RUT_BUILD_FUZZERS)
-    add_subdirectory(fuzz)
+    add_subdirectory(tests/fuzz)
 endif()
