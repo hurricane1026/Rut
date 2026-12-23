@@ -20,7 +20,7 @@ TEST(collected_values, nested_views_are_owned_before_guarded_input_is_released) 
     REQUIRE_GT(page_size, 0);
     const size_t page = test::checked_test_integer<size_t>(page_size);
     const size_t length = test::checked_test_product<size_t>(page, 2u);
-    auto* memory = static_cast<char*>(
+    auto* memory = reinterpret_cast<char*>(
         mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + page, page, PROT_NONE), 0);
@@ -131,7 +131,7 @@ TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
     REQUIRE_GT(page_size, 0);
     const size_t page = test::checked_test_integer<size_t>(page_size);
     const size_t length = test::checked_test_product<size_t>(page, 2u);
-    auto* memory = static_cast<char*>(
+    auto* memory = reinterpret_cast<char*>(
         mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + page, page, PROT_NONE), 0);
