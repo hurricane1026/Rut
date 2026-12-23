@@ -72,10 +72,61 @@ TEST(hir, function_moves_preserve_non_response_statement_effect) {
 }
 
 static Str lit(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
-    return {s, n};
+    return {s, __builtin_strlen(s)};
 }
+
+template <typename Count>
+static i64 last_fixture_index(Count count) {
+    i64 last = 0;
+    if (count <= 0 || sub_overflow(count, 1u, &last)) test::test_arithmetic_failure();
+    return last;
+}
+
+static u32 source_end_column(size_t size) {
+    u32 column = 0;
+    if (add_overflow(size, 1u, &column)) test::test_arithmetic_failure();
+    return column;
+}
+
+static char fixture_path_letter(char first, u32 index) {
+    char value = 0;
+    if (add_overflow(first, index, &value)) test::test_arithmetic_failure();
+    return value;
+}
+
+static i64 count_reachable_bindings(const MirFunction& function, i64 start, i64 ref_index) {
+    bool seen[MirFunction::kMaxBlocks]{};
+    i64 work[MirFunction::kMaxBlocks]{};
+    i64 used = 0;
+    const auto enqueue = [&](i64 index) {
+        range_int<0, MirFunction::kMaxBlocks> candidate;
+        if (index >= function.blocks.len || !candidate.try_set(index) || candidate.at(seen)) return;
+        candidate.at(seen) = true;
+        range_int<0, MirFunction::kMaxBlocks> slot;
+        if (!slot.try_set(used)) test::test_arithmetic_failure();
+        slot.at(work) = index;
+        test::add_test_count(used);
+    };
+    enqueue(start);
+    i64 count = 0;
+    while (used != 0) {
+        if (!try_subtract_from(&used, 1)) test::test_arithmetic_failure();
+        const auto& block = function.blocks[work[used]];
+        for (i64 ai = 0; ai < block.actions.len; ++ai) {
+            const auto& action = block.actions[ai];
+            if (action.kind == MirBlock::Action::Kind::Bind && action.local_ref_index == ref_index)
+                test::add_test_count(count);
+        }
+        if (block.term.kind == MirTerminatorKind::Branch) {
+            enqueue(block.term.then_block);
+            enqueue(block.term.else_block);
+        } else if (block.term.kind == MirTerminatorKind::Jump) {
+            enqueue(block.term.then_block);
+        }
+    }
+    return count;
+}
+
 static bool block_has_op(const rir::Block& block, rir::Opcode op) {
     for (u32 i = 0; i < block.inst_count; i++) {
         if (block.insts[i].op == op) return true;
@@ -2747,7 +2798,7 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result->tokens[639].start, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[639].end, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[639].line, 1u);
-        CHECK_EQ(result->tokens[639].col, static_cast<u32>(source.size() + 1u));
+        CHECK_EQ(result->tokens[639].col, source_end_column(source.size()));
     }
 
     {
@@ -2759,7 +2810,7 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result->tokens[767].start, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[767].end, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[767].line, 1u);
-        CHECK_EQ(result->tokens[767].col, static_cast<u32>(source.size() + 1u));
+        CHECK_EQ(result->tokens[767].col, source_end_column(source.size()));
     }
 
     {
@@ -2771,7 +2822,7 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result->tokens[931].start, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[931].end, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[931].line, 1u);
-        CHECK_EQ(result->tokens[931].col, static_cast<u32>(source.size() + 1u));
+        CHECK_EQ(result->tokens[931].col, source_end_column(source.size()));
     }
 
     {
@@ -2783,7 +2834,7 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result->tokens[4095].start, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[4095].end, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[4095].line, 1u);
-        CHECK_EQ(result->tokens[4095].col, static_cast<u32>(source.size() + 1u));
+        CHECK_EQ(result->tokens[4095].col, source_end_column(source.size()));
     }
 
     {
@@ -2795,7 +2846,7 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result->tokens[6143].start, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[6143].end, static_cast<u32>(source.size()));
         CHECK_EQ(result->tokens[6143].line, 1u);
-        CHECK_EQ(result->tokens[6143].col, static_cast<u32>(source.size() + 1u));
+        CHECK_EQ(result->tokens[6143].col, source_end_column(source.size()));
     }
 
     {
@@ -2807,7 +2858,7 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result.error().span.start, static_cast<u32>(source.size()));
         CHECK_EQ(result.error().span.end, static_cast<u32>(source.size()));
         CHECK_EQ(result.error().span.line, 1u);
-        CHECK_EQ(result.error().span.col, static_cast<u32>(source.size() + 1u));
+        CHECK_EQ(result.error().span.col, source_end_column(source.size()));
     }
 
     {
@@ -7569,7 +7620,7 @@ route GET "/ws" { return websocket(ws) { msg in
                                json_case_0 == 9u || json_case_0 == 10u || json_case_0 == 11u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -7794,7 +7845,7 @@ func dynamicPointer(_ msg: WebSocketMessage) -> str {
         const bool kAccepted = json_case_0 == 6u || json_case_0 == 7u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -8108,7 +8159,7 @@ route GET "/ws" { return websocket(ws) { msg in
         const bool kAccepted = json_case_0 == 2u || json_case_0 == 3u || json_case_0 == 4u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -8224,7 +8275,7 @@ route GET "/ws" { return websocket(ws) { msg in
         const bool kAccepted = json_case_0 == 1u || json_case_0 == 2u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -8986,7 +9037,7 @@ route GET "/ws" { return websocket(ws) { msg in msg.forward() } }
             const bool kAccepted = json_case_0 == 9u || json_case_0 == 10u;
             CHECK_EQ(analyzed.has_value(), kAccepted);
             if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-            ++json_case_0;
+            test::add_test_count(json_case_0);
         }
     }
     const char* source = R"rut(upstream ws
@@ -9113,7 +9164,7 @@ TEST(frontend, websocket_json_binding_scope_and_rejections) {
         const bool kAccepted = json_case_0 == 8u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
     for (const char* binding : {"document", "json"}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { let ";
@@ -9272,7 +9323,7 @@ TEST(frontend, websocket_nested_json_paths_keep_bounds_types_and_scope) {
         const bool kAccepted = json_case_0 == 0u || json_case_0 == 4u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -9370,7 +9421,7 @@ TEST(frontend, websocket_json_scalar_calls_keep_optional_types_and_scope) {
         const bool kAccepted = json_case_0 == 12u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
     const char* source = R"rut(upstream ws
 route GET "/ws" { return websocket(ws) { message in
@@ -9577,7 +9628,7 @@ route GET "/ws" { return websocket(ws) { message in
         const bool kAccepted = json_case_0 == 0u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 
     for (const char* invalid_guards :
@@ -9741,7 +9792,7 @@ message.forward())rut",
         const bool kAccepted = (json_case_0 == 1u || json_case_0 == 2u);
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -10054,7 +10105,7 @@ route GET "/ws" { return websocket(ws) { message in
         const bool kAccepted = json_case_0 == 3u || json_case_0 == 4u;
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
 }
 
@@ -11992,7 +12043,7 @@ TEST(frontend, websocket_json_string_output_preserves_plain_string_typing) {
         const bool kAccepted = (json_case_0 >= 2u && json_case_0 <= 5u);
         CHECK_EQ(analyzed.has_value(), kAccepted);
         if (analyzed && kAccepted) check_general_ws_rir(analyzed.value(), _tc);
-        ++json_case_0;
+        test::add_test_count(json_case_0);
     }
     const char* own_else = R"rut(
 upstream ws
@@ -15089,8 +15140,7 @@ route GET "/users" use chain access { return forward(api, load_balance: .roundRo
     REQUIRE(block.inst_count >= 3u);
     CHECK_EQ(static_cast<u8>(block.insts[block.inst_count - 2].op),
              static_cast<u8>(rir::Opcode::RespCommitHeaders));
-    CHECK_EQ(static_cast<u8>(block.insts[block.inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::RetForward));
+    CHECK_EQ(block.insts[last_fixture_index(block.inst_count)].op, rir::Opcode::RetForward);
     rir.destroy();
 }
 
@@ -22116,8 +22166,7 @@ TEST(frontend, guard_lowers_to_fail_and_continue_blocks) {
     const auto& fn = rir.module.functions[0];
     REQUIRE_EQ(fn.block_count, 3u);
     REQUIRE(fn.blocks[0].inst_count > 0);
-    CHECK_EQ(static_cast<u8>(fn.blocks[0].insts[fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::Br));
+    CHECK_EQ(fn.blocks[0].insts[last_fixture_index(fn.blocks[0].inst_count)].op, rir::Opcode::Br);
     CHECK_EQ(static_cast<u8>(fn.blocks[1].insts[1].op), static_cast<u8>(rir::Opcode::RetForward));
     CHECK_EQ(fn.blocks[2].insts[0].imm.i32_val, 401);
     rir.destroy();
@@ -22234,8 +22283,7 @@ TEST(frontend, equality_expression_lowers_to_cmp_eq) {
     const auto& fn = rir.module.functions[0];
     REQUIRE_EQ(fn.block_count, 3u);
     CHECK(fn.blocks[0].insts[0].op == rir::Opcode::ConstInteger);
-    CHECK_EQ(static_cast<u8>(fn.blocks[0].insts[fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::Br));
+    CHECK_EQ(fn.blocks[0].insts[last_fixture_index(fn.blocks[0].inst_count)].op, rir::Opcode::Br);
     rir.destroy();
 }
 TEST(frontend, any_builtin_falls_back_from_nil) {
@@ -23907,7 +23955,7 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     CHECK(gate.insts[0].op == rir::Opcode::StructField);
     CHECK(gate.insts[1].op == rir::Opcode::StructField);
     CHECK(gate.insts[2].op == rir::Opcode::StructField);
-    CHECK(gate.insts[gate.inst_count - 1].op == rir::Opcode::Jmp);
+    CHECK(gate.insts[last_fixture_index(gate.inst_count)].op == rir::Opcode::Jmp);
     const auto winner_projection = gate.insts[1].result;
     bool winner_compared = false;
     bool winner_branches = false;
@@ -24998,8 +25046,8 @@ TEST(frontend, lower_to_rir_supports_runtime_error_or_value) {
     CHECK(block_has_op(out_fn.blocks[0], rir::Opcode::OptUnwrap));
     CHECK(block_has_op(out_fn.blocks[0], rir::Opcode::Select));
     REQUIRE(out_fn.blocks[0].inst_count > 0);
-    CHECK_EQ(static_cast<u8>(out_fn.blocks[0].insts[out_fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::RetStatus));
+    CHECK_EQ(out_fn.blocks[0].insts[last_fixture_index(out_fn.blocks[0].inst_count)].op,
+             rir::Opcode::RetStatus);
     CHECK_FALSE(function_has_op(out_fn, rir::Opcode::Br));
     CHECK_FALSE(function_has_op(out_fn, rir::Opcode::Jmp));
     rir.destroy();
@@ -25064,8 +25112,8 @@ TEST(frontend, lower_to_rir_supports_runtime_optional_error_or_value) {
     CHECK(block_has_op(out_fn.blocks[0], rir::Opcode::OptUnwrap));
     CHECK(block_op_count(out_fn.blocks[0], rir::Opcode::Select) >= 2u);
     REQUIRE(out_fn.blocks[0].inst_count > 0);
-    CHECK_EQ(static_cast<u8>(out_fn.blocks[0].insts[out_fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::RetStatus));
+    CHECK_EQ(out_fn.blocks[0].insts[last_fixture_index(out_fn.blocks[0].inst_count)].op,
+             rir::Opcode::RetStatus);
     CHECK_FALSE(function_has_op(out_fn, rir::Opcode::Br));
     CHECK_FALSE(function_has_op(out_fn, rir::Opcode::Jmp));
     rir.destroy();
@@ -25213,8 +25261,8 @@ TEST(frontend, lower_to_rir_supports_runtime_all_int_value) {
     CHECK(block_has_op(out_fn.blocks[0], rir::Opcode::OptIsNil));
     CHECK(block_has_op(out_fn.blocks[0], rir::Opcode::Select));
     REQUIRE(out_fn.blocks[0].inst_count > 0);
-    CHECK_EQ(static_cast<u8>(out_fn.blocks[0].insts[out_fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::RetStatus));
+    CHECK_EQ(out_fn.blocks[0].insts[last_fixture_index(out_fn.blocks[0].inst_count)].op,
+             rir::Opcode::RetStatus);
     CHECK_FALSE(function_has_op(out_fn, rir::Opcode::Br));
     CHECK_FALSE(function_has_op(out_fn, rir::Opcode::Jmp));
     rir.destroy();
@@ -25316,8 +25364,7 @@ TEST(frontend, lower_to_rir_supports_runtime_no_error_guard) {
     CHECK(block_has_op(fn.blocks[0], rir::Opcode::StructField));
     CHECK(block_has_op(fn.blocks[0], rir::Opcode::OptIsNil));
     REQUIRE(fn.blocks[0].inst_count > 0);
-    CHECK_EQ(static_cast<u8>(fn.blocks[0].insts[fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::Br));
+    CHECK_EQ(fn.blocks[0].insts[last_fixture_index(fn.blocks[0].inst_count)].op, rir::Opcode::Br);
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_no_error_guard_on_optional_error) {
@@ -25366,8 +25413,7 @@ TEST(frontend, lower_to_rir_supports_runtime_no_error_guard_on_optional_error) {
     CHECK(block_has_op(fn.blocks[0], rir::Opcode::StructField));
     CHECK(block_has_op(fn.blocks[0], rir::Opcode::OptIsNil));
     REQUIRE(fn.blocks[0].inst_count > 0);
-    CHECK_EQ(static_cast<u8>(fn.blocks[0].insts[fn.blocks[0].inst_count - 1].op),
-             static_cast<u8>(rir::Opcode::Br));
+    CHECK_EQ(fn.blocks[0].insts[last_fixture_index(fn.blocks[0].inst_count)].op, rir::Opcode::Br);
     rir.destroy();
 }
 TEST(frontend, lower_to_rir_supports_runtime_error_code_field) {
@@ -26964,7 +27010,7 @@ route GET "/users" { return 200 }
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE(hir->protocols.len >= 1u);
-    const auto& proto = hir->protocols[hir->protocols.len - 1];
+    const auto& proto = hir->protocols[last_fixture_index(hir->protocols.len)];
     CHECK(proto.name.eq(lit("Boxed")));
     REQUIRE_EQ(proto.methods.len, 1u);
     const auto& method = proto.methods[0];
@@ -26994,7 +27040,7 @@ route GET "/users" { return 200 }
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE(hir->protocols.len >= 1u);
-    const auto& proto = hir->protocols[hir->protocols.len - 1];
+    const auto& proto = hir->protocols[last_fixture_index(hir->protocols.len)];
     CHECK(proto.name.eq(lit("Boxed")));
     REQUIRE_EQ(proto.methods.len, 1u);
     const auto& method = proto.methods[0];
@@ -27025,7 +27071,7 @@ route GET "/users" { return 200 }
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE(hir->protocols.len >= 1u);
-    const auto& proto = hir->protocols[hir->protocols.len - 1];
+    const auto& proto = hir->protocols[last_fixture_index(hir->protocols.len)];
     CHECK(proto.name.eq(lit("Iterable")));
     REQUIRE_EQ(proto.methods.len, 1u);
     const auto& method = proto.methods[0];
@@ -27078,7 +27124,7 @@ route GET "/users" { return 200 }
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     REQUIRE(hir->protocols.len >= 1u);
-    const auto& proto = hir->protocols[hir->protocols.len - 1];
+    const auto& proto = hir->protocols[last_fixture_index(hir->protocols.len)];
     REQUIRE_EQ(proto.methods.len, 1u);
     REQUIRE_EQ(proto.methods[0].params.len, 1u);
     CHECK_EQ(proto.methods[0].params[0].type, HirTypeKind::Associated);
@@ -36251,7 +36297,10 @@ TEST(frontend, mir_unrolls_plain_for_loop_body_guard_let) {
         CHECK_EQ(static_cast<u8>(bind_cond.kind), static_cast<u8>(MirValueKind::BoolConst));
         CHECK(bind_cond.bool_value);
 
-        const auto& guard_cond = mir->functions[0].blocks[i * 2 + 1].term.cond;
+        const auto& guard_cond =
+            mir->functions[0]
+                .blocks[(range_int{i}.scaled_by<2>() + range_constant<1>()).index()]
+                .term.cond;
         CHECK_EQ(static_cast<u8>(guard_cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(guard_cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(guard_cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
@@ -36362,7 +36411,10 @@ TEST(frontend, mir_unrolls_for_loop_body_guard_let) {
         CHECK_EQ(static_cast<u8>(bind_cond.kind), static_cast<u8>(MirValueKind::BoolConst));
         CHECK(bind_cond.bool_value);
 
-        const auto& guard_cond = mir->functions[0].blocks[i * 2 + 1].term.cond;
+        const auto& guard_cond =
+            mir->functions[0]
+                .blocks[(range_int{i}.scaled_by<2>() + range_constant<1>()).index()]
+                .term.cond;
         CHECK_EQ(static_cast<u8>(guard_cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(guard_cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(guard_cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
@@ -42565,7 +42617,7 @@ route GET "/" {
     CHECK(policy.hide_headers[0].eq(lit("Date")));
     CHECK(policy.hide_headers[7].eq(lit("X-8")));
     const auto& block = rir.module.functions[0].blocks[0];
-    const auto& ret = block.insts[block.inst_count - 1];
+    const auto& ret = block.insts[last_fixture_index(block.inst_count)];
     CHECK_EQ(static_cast<u8>(ret.op), static_cast<u8>(rir::Opcode::RetForward));
     CHECK_EQ(ret.operand_count, 3u);
     CHECK_EQ(block.insts[1].imm.i32_val, 1);
@@ -43025,7 +43077,7 @@ route GET "/head" {
     CHECK_EQ(rir.module.response_policies[0].head_mode, ResponsePolicyHeadMode::SuppressBody);
     CHECK_EQ(rir.module.failure_policies[0].head_mode, FailurePolicyHeadMode::SuppressBody);
     const auto& block = rir.module.functions[0].blocks[0];
-    CHECK_EQ(block.insts[block.inst_count - 1].op, rir::Opcode::RetForwardBundle);
+    CHECK_EQ(block.insts[last_fixture_index(block.inst_count)].op, rir::Opcode::RetForwardBundle);
     rir.destroy();
 }
 
@@ -43438,7 +43490,7 @@ route GET "/" {
     CHECK_EQ(rir.module.policy_bundles[0].timeout_failure_policy_id, 0u);
     CHECK(rir.module.failure_policies[0].body.eq(lit("unavailable")));
     const auto& block = rir.module.functions[0].blocks[0];
-    const auto& ret = block.insts[block.inst_count - 1];
+    const auto& ret = block.insts[last_fixture_index(block.inst_count)];
     CHECK_EQ(static_cast<u8>(ret.op), static_cast<u8>(rir::Opcode::RetForwardBundle));
     CHECK_EQ(ret.operand_count, 3u);
     rir.destroy();
@@ -45106,8 +45158,8 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         REQUIRE(hir);
         std::vector<std::string> strips(16), replaces(16);
         for (u32 i = 0; i < 16; i++) {
-            strips[i] = "/" + std::string(1, static_cast<char>('a' + i)) + "/";
-            replaces[i] = "/" + std::string(1, static_cast<char>('A' + i)) + "/";
+            strips[i] = "/" + std::string(1, fixture_path_letter('a', i)) + "/";
+            replaces[i] = "/" + std::string(1, fixture_path_letter('A', i)) + "/";
             hir->routes[i].control.direct_term.has_forward_target_transform = true;
             hir->routes[i].control.direct_term.forward_target_transform = {
                 {strips[i].data(), static_cast<u32>(strips[i].size())},
@@ -45131,8 +45183,8 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         strips.assign(17, {});
         replaces.assign(17, {});
         for (u32 i = 0; i < 17; i++) {
-            strips[i] = "/" + std::string(1, static_cast<char>('a' + i)) + "/";
-            replaces[i] = "/" + std::string(1, static_cast<char>('A' + i)) + "/";
+            strips[i] = "/" + std::string(1, fixture_path_letter('a', i)) + "/";
+            replaces[i] = "/" + std::string(1, fixture_path_letter('A', i)) + "/";
             hir->routes[i].control.direct_term.has_forward_target_transform = true;
             hir->routes[i].control.direct_term.forward_target_transform = {
                 {strips[i].data(), static_cast<u32>(strips[i].size())},
@@ -45159,8 +45211,8 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         REQUIRE(hir);
         std::vector<std::string> strips(8), replaces(8);
         for (u32 i = 0; i < 8; i++) {
-            strips[i] = "/" + std::string(126, static_cast<char>('a' + i)) + "/";
-            replaces[i] = "/" + std::string(126, static_cast<char>('A' + i)) + "/";
+            strips[i] = "/" + std::string(126, fixture_path_letter('a', i)) + "/";
+            replaces[i] = "/" + std::string(126, fixture_path_letter('A', i)) + "/";
             hir->routes[i].control.direct_term.has_forward_target_transform = true;
             hir->routes[i].control.direct_term.forward_target_transform = {
                 {strips[i].data(), 128}, {replaces[i].data(), 128}};
@@ -45188,8 +45240,8 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         strips.assign(9, {});
         replaces.assign(9, {});
         for (u32 i = 0; i < 9; i++) {
-            strips[i] = "/" + std::string(126, static_cast<char>('a' + i)) + "/";
-            replaces[i] = "/" + std::string(126, static_cast<char>('A' + i)) + "/";
+            strips[i] = "/" + std::string(126, fixture_path_letter('a', i)) + "/";
+            replaces[i] = "/" + std::string(126, fixture_path_letter('A', i)) + "/";
             hir->routes[i].control.direct_term.has_forward_target_transform = true;
             hir->routes[i].control.direct_term.forward_target_transform = {
                 {strips[i].data(), 128}, {replaces[i].data(), 128}};
@@ -50754,32 +50806,8 @@ route POST "/" {
     REQUIRE(mir);
     const auto& arm = hir->routes[0].control.match_arms[0];
     REQUIRE_EQ(arm.guards.len, 2u);
-    auto reachable_bind_count = [&](i64 start, i64 ref_index) {
-        bool seen[MirFunction::kMaxBlocks]{};
-        i64 work[MirFunction::kMaxBlocks]{};
-        i64 work_len = 0;
-        if (start < mir->functions[0].blocks.len) work[work_len++] = start;
-        i64 count = 0;
-        while (work_len != 0) {
-            const i64 index = work[--work_len];
-            if (index < 0 || index >= mir->functions[0].blocks.len || seen[index]) continue;
-            seen[index] = true;
-            const auto& block = mir->functions[0].blocks[index];
-            for (i64 ai = 0; ai < block.actions.len; ++ai)
-                if (block.actions[ai].kind == MirBlock::Action::Kind::Bind &&
-                    block.actions[ai].local_ref_index == ref_index)
-                    count++;
-            if (block.term.kind == MirTerminatorKind::Branch) {
-                if (work_len + 2 <= MirFunction::kMaxBlocks) {
-                    work[work_len++] = block.term.then_block;
-                    work[work_len++] = block.term.else_block;
-                }
-            } else if (block.term.kind == MirTerminatorKind::Jump &&
-                       work_len < MirFunction::kMaxBlocks) {
-                work[work_len++] = block.term.then_block;
-            }
-        }
-        return count;
+    const auto reachable_bind_count = [&](i64 start, i64 ref_index) {
+        return count_reachable_bindings(mir->functions[0], start, ref_index);
     };
     for (i64 gi = 0; gi < arm.guards.len; ++gi) {
         const auto& guard = arm.guards[gi];
@@ -51856,34 +51884,8 @@ route GET "/race" {
         }
     }
     REQUIRE_GE(winner_branch, 0);
-    const auto count_ref_binds_from = [&](i64 start_block, i64 ref_index) -> i64 {
-        bool seen[MirFunction::kMaxBlocks]{};
-        i64 work[MirFunction::kMaxBlocks]{};
-        i64 work_len = 0;
-        if (start_block >= 0 && start_block < fn.blocks.len) work[work_len++] = start_block;
-        i64 count = 0;
-        while (work_len != 0) {
-            const i64 index = work[--work_len];
-            if (index < 0 || index >= fn.blocks.len || seen[index]) continue;
-            seen[index] = true;
-            const auto& block = fn.blocks[index];
-            for (i64 ai = 0; ai < block.actions.len; ++ai) {
-                const auto& action = block.actions[ai];
-                if (action.kind == MirBlock::Action::Kind::Bind &&
-                    action.local_ref_index == ref_index)
-                    ++count;
-            }
-            if (block.term.kind == MirTerminatorKind::Branch) {
-                if (work_len + 2 <= MirFunction::kMaxBlocks) {
-                    work[work_len++] = block.term.then_block;
-                    work[work_len++] = block.term.else_block;
-                }
-            } else if (block.term.kind == MirTerminatorKind::Jump &&
-                       work_len < MirFunction::kMaxBlocks) {
-                work[work_len++] = block.term.then_block;
-            }
-        }
-        return count;
+    const auto count_ref_binds_from = [&](i64 start, i64 ref_index) {
+        return count_reachable_bindings(fn, start, ref_index);
     };
     const i64 arm0_entry = fn.blocks[winner_branch].term.then_block;
     const i64 arm1_entry = fn.blocks[winner_branch].term.else_block;

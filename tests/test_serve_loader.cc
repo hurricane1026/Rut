@@ -37,6 +37,7 @@
 #include "rut/runtime/route_method.h"
 #include "rut/serve_loader.h"
 #include "test.h"
+#include "test_buffer.h"
 #include "test_helpers.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"  // WsMessageHandlerFn / WsFrameAction / WsOpcode
@@ -57,6 +58,13 @@
 using namespace rut;
 
 namespace {
+
+template <typename Entry, size_t Count, typename Id>
+const Entry& fixture_policy_at(const Entry (&policies)[Count], Id id) {
+    range_int<1, Count + 1> bounded;
+    if (!bounded.try_set(id)) test::test_arithmetic_failure();
+    return (bounded - range_constant<1>()).at(policies);
+}
 
 struct ScopedLoadedProgramResources {
     LoadedProgram& program;
@@ -961,14 +969,15 @@ TEST(serve_loader, nginx_retained_header_lowering_executes_owned_framing_selecti
     CHECK_EQ(get->forward_preflight_mode, ForwardPreflightMode::AfterRequestFramingSelection);
     REQUIRE(program.config.policy_bundle_id_is_valid(get->preflight_forward_policy_bundle_id));
     const u16 bundle_id = get->preflight_forward_policy_bundle_id;
-    const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+    const auto& bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
     CHECK_EQ(bundle.response_read_timeout_seconds, 60u);
     CHECK_EQ(bundle.response_buffering, ForwardResponseBufferingMode::CompleteContentLength);
     REQUIRE(program.config.response_policy_id_is_valid(bundle.response_policy_id));
     REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
     REQUIRE(program.config.timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id));
 
-    const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+    const auto& response =
+        fixture_policy_at(program.config.response_policies, bundle.response_policy_id);
     CHECK(response_policy_spec_valid(response));
     CHECK_EQ(response.version, ResponsePolicyVersion::Http11);
     CHECK_EQ(response.framing, ResponsePolicyFraming::ContentLength);
@@ -981,8 +990,10 @@ TEST(serve_loader, nginx_retained_header_lowering_executes_owned_framing_selecti
     CHECK(response_policy_hides_header(response, {"Server", 6u}));
     CHECK(response_policy_hides_header(response, {"X-Pad", 5u}));
 
-    const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
-    const auto& timeout = program.config.failure_policies[bundle.timeout_failure_policy_id - 1u];
+    const auto& failure =
+        fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
+    const auto& timeout =
+        fixture_policy_at(program.config.failure_policies, bundle.timeout_failure_policy_id);
     CHECK(forward_failure_policy_spec_valid(failure));
     CHECK(forward_timeout_failure_policy_spec_valid(timeout));
     CHECK_EQ(failure.status_code, 502u);
@@ -1258,9 +1269,9 @@ TEST(serve_loader, nginx_exact_loopback_no_content_output_is_owned_and_reuses_cl
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
             CHECK_FALSE(route.needs_req_body);
-            if (route.method == kRouteMethodHead) head_count++;
-            if (route.method == kRouteMethodGet) get_count++;
-            if (route.method == kRouteMethodAny) any_count++;
+            if (route.method == kRouteMethodHead) test::add_test_count(head_count);
+            if (route.method == kRouteMethodGet) test::add_test_count(get_count);
+            if (route.method == kRouteMethodAny) test::add_test_count(any_count);
         }
         CHECK_EQ(head_count, 1u);
         CHECK_EQ(get_count, 1u);
@@ -1416,9 +1427,9 @@ TEST(serve_loader, nginx_exact_loopback_max_body_output_is_owned_and_reuses_clea
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
             CHECK_FALSE(route.needs_req_body);
-            if (route.method == kRouteMethodHead) head_count++;
-            if (route.method == kRouteMethodGet) get_count++;
-            if (route.method == kRouteMethodAny) any_count++;
+            if (route.method == kRouteMethodHead) test::add_test_count(head_count);
+            if (route.method == kRouteMethodGet) test::add_test_count(get_count);
+            if (route.method == kRouteMethodAny) test::add_test_count(any_count);
         }
         CHECK_EQ(head_count, 1u);
         CHECK_EQ(get_count, 1u);
@@ -1598,9 +1609,9 @@ TEST(serve_loader, nginx_exact_loopback_fixed_302_output_is_owned_and_reuses_cle
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
             CHECK_FALSE(route.needs_req_body);
-            if (route.method == kRouteMethodHead) head_count++;
-            if (route.method == kRouteMethodGet) get_count++;
-            if (route.method == kRouteMethodAny) any_count++;
+            if (route.method == kRouteMethodHead) test::add_test_count(head_count);
+            if (route.method == kRouteMethodGet) test::add_test_count(get_count);
+            if (route.method == kRouteMethodAny) test::add_test_count(any_count);
         }
         CHECK_EQ(head_count, 1u);
         CHECK_EQ(get_count, 1u);
@@ -1653,7 +1664,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_302_output_is_owned_and_reuses_cle
     };
     const auto check_redirect = [&](u16 policy_id) {
         REQUIRE(program.config.redirect_policy_id_is_valid(policy_id));
-        const auto& policy = program.config.redirect_policies[policy_id - 1u];
+        const auto& policy = fixture_policy_at(program.config.redirect_policies, policy_id);
         CHECK(program.config.redirect_policy_strings_are_owned(policy));
         CHECK(policy.scheme == RedirectPolicyScheme::Http);
         CHECK(policy.authority == RedirectPolicyAuthority::Static);
@@ -1809,9 +1820,9 @@ TEST(serve_loader, issue351_exact_5945_byte_redirect_output_is_owned_and_reuses_
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
             CHECK_FALSE(route.needs_req_body);
-            if (route.method == kRouteMethodHead) head_count++;
-            if (route.method == kRouteMethodGet) get_count++;
-            if (route.method == kRouteMethodAny) any_count++;
+            if (route.method == kRouteMethodHead) test::add_test_count(head_count);
+            if (route.method == kRouteMethodGet) test::add_test_count(get_count);
+            if (route.method == kRouteMethodAny) test::add_test_count(any_count);
         }
         CHECK_EQ(head_count, 1u);
         CHECK_EQ(get_count, 1u);
@@ -1853,7 +1864,7 @@ TEST(serve_loader, issue351_exact_5945_byte_redirect_output_is_owned_and_reuses_
     REQUIRE(program.config.redirect_policy_id_is_valid(redirect_id));
     const auto redirect_is_owned_and_canonical = [&]() {
         if (!program.config.redirect_policy_id_is_valid(redirect_id)) return false;
-        const auto& policy = program.config.redirect_policies[redirect_id - 1u];
+        const auto& policy = fixture_policy_at(program.config.redirect_policies, redirect_id);
         return program.config.redirect_policy_strings_are_owned(policy) &&
                policy.scheme == RedirectPolicyScheme::Http &&
                policy.authority == RedirectPolicyAuthority::Static &&
@@ -1990,21 +2001,24 @@ TEST(serve_loader,
     };
     const auto check_transform = [&](u16 transform_id) {
         REQUIRE(program.config.target_transform_id_is_valid(transform_id));
-        const auto& transform = program.config.target_transforms[transform_id - 1u];
+        const auto& transform = fixture_policy_at(program.config.target_transforms, transform_id);
         CHECK(transform.strip_prefix.eq(lit_str("/service/")));
         CHECK(transform.replace_prefix.eq(lit_str("/")));
         const uintptr_t pool = reinterpret_cast<uintptr_t>(program.config.target_transform_bytes);
-        const uintptr_t pool_end = pool + program.config.target_transform_bytes_used;
+        uintptr_t pool_end = 0;
+        REQUIRE(!add_overflow(pool, program.config.target_transform_bytes_used, &pool_end));
         for (Str value : {transform.strip_prefix, transform.replace_prefix}) {
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             CHECK_GE(address, pool);
             CHECK_LE(address, pool_end);
-            CHECK_LE(value.len.value(), pool_end - address);
+            uintptr_t remaining = 0;
+            REQUIRE(!sub_overflow(pool_end, address, &remaining));
+            CHECK_LE(value.len.value(), remaining);
         }
     };
     const auto check_redirect = [&](u16 policy_id) {
         REQUIRE(program.config.redirect_policy_id_is_valid(policy_id));
-        const auto& policy = program.config.redirect_policies[policy_id - 1u];
+        const auto& policy = fixture_policy_at(program.config.redirect_policies, policy_id);
         CHECK(program.config.redirect_policy_strings_are_owned(policy));
         CHECK(policy.scheme == RedirectPolicyScheme::Http);
         CHECK(policy.authority == RedirectPolicyAuthority::RequestHost);
@@ -2045,14 +2059,14 @@ TEST(serve_loader,
         for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
             const auto& inst = rir_block.insts[instruction];
             if (inst.op == rir::Opcode::RetRedirect) {
-                redirect_count++;
+                test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
                 REQUIRE_LE(static_cast<u32>(inst.imm.i32_val),
                            program.rir.module.redirect_policy_count);
                 redirect_id = static_cast<u16>(inst.imm.i32_val);
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
-            forward_count++;
+            test::add_test_count(forward_count);
             REQUIRE_GT(instruction, 0u);
             const auto& transform = rir_block.insts[instruction - 1u];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
@@ -2203,21 +2217,24 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
     };
     const auto check_transform = [&](u16 transform_id) {
         REQUIRE(program.config.target_transform_id_is_valid(transform_id));
-        const auto& transform = program.config.target_transforms[transform_id - 1u];
+        const auto& transform = fixture_policy_at(program.config.target_transforms, transform_id);
         CHECK(transform.strip_prefix.eq(lit_str("/api/")));
         CHECK(transform.replace_prefix.eq(lit_str("/v1/")));
         const uintptr_t pool = reinterpret_cast<uintptr_t>(program.config.target_transform_bytes);
-        const uintptr_t pool_end = pool + program.config.target_transform_bytes_used;
+        uintptr_t pool_end = 0;
+        REQUIRE(!add_overflow(pool, program.config.target_transform_bytes_used, &pool_end));
         for (Str value : {transform.strip_prefix, transform.replace_prefix}) {
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             CHECK_GE(address, pool);
             CHECK_LE(address, pool_end);
-            CHECK_LE(value.len.value(), pool_end - address);
+            uintptr_t remaining = 0;
+            REQUIRE(!sub_overflow(pool_end, address, &remaining));
+            CHECK_LE(value.len.value(), remaining);
         }
     };
     const auto check_redirect = [&](u16 policy_id) {
         REQUIRE(program.config.redirect_policy_id_is_valid(policy_id));
-        const auto& policy = program.config.redirect_policies[policy_id - 1u];
+        const auto& policy = fixture_policy_at(program.config.redirect_policies, policy_id);
         CHECK(program.config.redirect_policy_strings_are_owned(policy));
         CHECK(policy.scheme == RedirectPolicyScheme::Http);
         CHECK(policy.authority == RedirectPolicyAuthority::RequestHost);
@@ -2247,7 +2264,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
-        const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
         CHECK_EQ(bundle.timeout_failure_policy_id, 0u);
@@ -2256,7 +2273,8 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         REQUIRE_EQ(program.config.response_policy_count, 1u);
         REQUIRE_EQ(program.config.failure_policy_count, 1u);
 
-        const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+        const auto& response =
+            fixture_policy_at(program.config.response_policies, bundle.response_policy_id);
         CHECK(response.version == ResponsePolicyVersion::Http11);
         CHECK(response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(response.connection == ResponsePolicyConnection::Request);
@@ -2279,7 +2297,8 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             CHECK_EQ(response.hide_headers[i].len.value(), 0u);
         }
 
-        const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& failure =
+            fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
         CHECK(failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(failure.status_code, 502u);
         CHECK(failure.date == ForwardFailurePolicyDate::Current);
@@ -2325,14 +2344,14 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
             const auto& inst = rir_block.insts[instruction];
             if (inst.op == rir::Opcode::RetRedirect) {
-                redirect_count++;
+                test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
                 REQUIRE_LE(static_cast<u32>(inst.imm.i32_val),
                            program.rir.module.redirect_policy_count);
                 redirect_id = static_cast<u16>(inst.imm.i32_val);
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
-            forward_count++;
+            test::add_test_count(forward_count);
             REQUIRE_EQ(inst.operand_count, 3u);
             const auto find_const_i32 = [&](rir::ValueId value, i32& result) {
                 for (u32 candidate_block = 0u;
@@ -2525,16 +2544,19 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
     REQUIRE_EQ(forwards, 1u);
     REQUIRE(program.config.target_transform_id_is_valid(transform_id));
     const auto check_owned_transform = [&]() {
-        const auto& transform = program.config.target_transforms[transform_id - 1u];
+        const auto& transform = fixture_policy_at(program.config.target_transforms, transform_id);
         CHECK(transform.strip_prefix.eq(lit_str("/api/")));
         CHECK(transform.replace_prefix.eq(lit_str("/?")));
         const uintptr_t pool = reinterpret_cast<uintptr_t>(program.config.target_transform_bytes);
-        const uintptr_t pool_end = pool + program.config.target_transform_bytes_used;
+        uintptr_t pool_end = 0;
+        REQUIRE(!add_overflow(pool, program.config.target_transform_bytes_used, &pool_end));
         for (Str value : {transform.strip_prefix, transform.replace_prefix}) {
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             REQUIRE_GE(address, pool);
             REQUIRE_LE(address, pool_end);
-            CHECK_LE(value.len.value(), pool_end - address);
+            uintptr_t remaining = 0;
+            REQUIRE(!sub_overflow(pool_end, address, &remaining));
+            CHECK_LE(value.len.value(), remaining);
         }
     };
     check_owned_transform();
@@ -2816,9 +2838,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
             CHECK_FALSE(route.needs_req_body);
-            if (route.method == kRouteMethodHead) head_count++;
-            if (route.method == kRouteMethodGet) get_count++;
-            if (route.method == kRouteMethodAny) any_count++;
+            if (route.method == kRouteMethodHead) test::add_test_count(head_count);
+            if (route.method == kRouteMethodGet) test::add_test_count(get_count);
+            if (route.method == kRouteMethodAny) test::add_test_count(any_count);
         }
         CHECK_EQ(head_count, 1u);
         CHECK_EQ(get_count, 1u);
@@ -2856,7 +2878,7 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
     };
     const auto check_redirect = [&](u16 policy_id) {
         REQUIRE(program.config.redirect_policy_id_is_valid(policy_id));
-        const auto& policy = program.config.redirect_policies[policy_id - 1u];
+        const auto& policy = fixture_policy_at(program.config.redirect_policies, policy_id);
         CHECK(program.config.redirect_policy_strings_are_owned(policy));
         CHECK(policy.scheme == RedirectPolicyScheme::Http);
         CHECK(policy.authority == RedirectPolicyAuthority::RequestHost);
@@ -2886,7 +2908,7 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
-        const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
         CHECK_EQ(bundle.timeout_failure_policy_id, 0u);
@@ -2895,7 +2917,8 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         REQUIRE_EQ(program.config.response_policy_count, 1u);
         REQUIRE_EQ(program.config.failure_policy_count, 1u);
 
-        const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+        const auto& response =
+            fixture_policy_at(program.config.response_policies, bundle.response_policy_id);
         CHECK(response.version == ResponsePolicyVersion::Http11);
         CHECK(response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(response.connection == ResponsePolicyConnection::Request);
@@ -2914,7 +2937,8 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                                   program.config.response_policy_bytes_used));
         }
 
-        const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& failure =
+            fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
         CHECK(failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(failure.status_code, 502u);
         CHECK(failure.date == ForwardFailurePolicyDate::Current);
@@ -2942,17 +2966,19 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         u32 expected_response_bytes = 0u;
         for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
             const auto& active_response = program.config.response_policies[policy];
-            expected_response_bytes += active_response.server.len.value();
+            test::add_test_count(expected_response_bytes, active_response.server.len.value());
             for (u32 i = 0u; i < active_response.hide_header_count; i++)
-                expected_response_bytes += active_response.hide_headers[i].len.value();
+                test::add_test_count(expected_response_bytes,
+                                     active_response.hide_headers[i].len.value());
         }
         CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
         u32 expected_failure_bytes = 0u;
         for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
             const auto& active_failure = program.config.failure_policies[policy];
-            expected_failure_bytes +=
-                active_failure.reason.len.value() + active_failure.content_type.len.value() +
-                active_failure.server.len.value() + active_failure.body.len.value();
+            test::add_test_count(expected_failure_bytes, active_failure.reason.len.value());
+            test::add_test_count(expected_failure_bytes, active_failure.content_type.len.value());
+            test::add_test_count(expected_failure_bytes, active_failure.server.len.value());
+            test::add_test_count(expected_failure_bytes, active_failure.body.len.value());
         }
         CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
 
@@ -3002,7 +3028,7 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         REQUIRE(request_policy_version(request_policy_id) != nullptr);
         CHECK_EQ(std::string(request_policy_version(request_policy_id)), "HTTP/1.1");
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
-        const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
         CHECK_EQ(bundle.response_read_timeout_seconds, buffered ? 60u : 0u);
@@ -3010,7 +3036,8 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
               (buffered ? ForwardResponseBufferingMode::CompleteContentLength
                         : ForwardResponseBufferingMode::None));
 
-        const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+        const auto& response =
+            fixture_policy_at(program.config.response_policies, bundle.response_policy_id);
         CHECK(response.version == ResponsePolicyVersion::Http11);
         CHECK(response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(response.connection == ResponsePolicyConnection::Request);
@@ -3034,7 +3061,8 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n"
             "<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n"
             "<hr><center>nginx/1.29.7</center>\r\n</body>\r\n</html>\r\n";
-        const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& failure =
+            fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
         CHECK(failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(failure.status_code, 502u);
         CHECK(failure.date == ForwardFailurePolicyDate::Current);
@@ -3061,7 +3089,7 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             "<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n"
             "<hr><center>nginx/1.29.7</center>\r\n</body>\r\n</html>\r\n";
         const auto& timeout =
-            program.config.failure_policies[bundle.timeout_failure_policy_id - 1u];
+            fixture_policy_at(program.config.failure_policies, bundle.timeout_failure_policy_id);
         CHECK(timeout.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(timeout.status_code, 504u);
         CHECK(timeout.date == ForwardFailurePolicyDate::Current);
@@ -3119,12 +3147,12 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             const auto& inst = rir_block.insts[instruction];
             if (inst.op == rir::Opcode::ReqSetTargetTransform) saw_transform = true;
             if (inst.op == rir::Opcode::RetRedirect) {
-                redirect_count++;
+                test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
                 redirect_id = static_cast<u16>(inst.imm.i32_val);
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
-            forward_count++;
+            test::add_test_count(forward_count);
             REQUIRE_EQ(inst.operand_count, 3u);
             i32 upstream_id = -1;
             i32 request_id = -1;
@@ -3422,12 +3450,12 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
             const auto& inst = rir_block.insts[instruction];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) {
-                redirect_count++;
+                test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
                 redirect_id = static_cast<u16>(inst.imm.i32_val);
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
-            forward_count++;
+            test::add_test_count(forward_count);
             REQUIRE_EQ(inst.operand_count, 3u);
             i32 upstream = -1;
             i32 request = -1;
@@ -3471,7 +3499,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         REQUIRE_EQ(program.config.target_transform_count, 0u);
         REQUIRE_EQ(program.config.redirect_policy_count, 1u);
         REQUIRE(program.config.redirect_policy_id_is_valid(redirect_id));
-        const auto& redirect = program.config.redirect_policies[redirect_id - 1u];
+        const auto& redirect = fixture_policy_at(program.config.redirect_policies, redirect_id);
         CHECK(program.config.redirect_policy_strings_are_owned(redirect));
         CHECK(redirect.scheme == RedirectPolicyScheme::Http);
         CHECK(redirect.authority == RedirectPolicyAuthority::RequestHost);
@@ -3500,7 +3528,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
-        const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
         CHECK_EQ(bundle.timeout_failure_policy_id, 0u);
@@ -3510,7 +3538,8 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         REQUIRE_EQ(program.config.failure_policy_count, 1u);
         REQUIRE_EQ(program.config.policy_bundle_count, 1u);
 
-        const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+        const auto& response =
+            fixture_policy_at(program.config.response_policies, bundle.response_policy_id);
         CHECK(response.version == ResponsePolicyVersion::Http11);
         CHECK(response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(response.connection == ResponsePolicyConnection::Request);
@@ -3529,7 +3558,8 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                            program.config.response_policy_bytes_used));
         }
 
-        const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& failure =
+            fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
         CHECK(failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(failure.status_code, 502u);
         CHECK(failure.date == ForwardFailurePolicyDate::Current);
@@ -3711,7 +3741,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK_EQ(root_request_policy, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(root_request_policy));
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
-        const auto& root_bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& root_bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(root_bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(root_bundle.failure_policy_id));
         CHECK_EQ(root_bundle.response_read_timeout_seconds, buffered ? 60u : 0u);
@@ -3719,7 +3749,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
               (buffered ? ForwardResponseBufferingMode::CompleteContentLength
                         : ForwardResponseBufferingMode::None));
         const auto& root_response =
-            program.config.response_policies[root_bundle.response_policy_id - 1u];
+            fixture_policy_at(program.config.response_policies, root_bundle.response_policy_id);
         CHECK(root_response.version == ResponsePolicyVersion::Http11);
         CHECK(root_response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(root_response.connection == ResponsePolicyConnection::Request);
@@ -3739,7 +3769,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                            program.config.response_policy_bytes_used));
         }
         const auto& root_failure =
-            program.config.failure_policies[root_bundle.failure_policy_id - 1u];
+            fixture_policy_at(program.config.failure_policies, root_bundle.failure_policy_id);
         CHECK(root_failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(root_failure.status_code, 502u);
         CHECK(root_failure.date == ForwardFailurePolicyDate::Current);
@@ -3762,8 +3792,8 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         }
         REQUIRE(program.config.timeout_failure_policy_id_is_valid(
             root_bundle.timeout_failure_policy_id));
-        const auto& timeout =
-            program.config.failure_policies[root_bundle.timeout_failure_policy_id - 1u];
+        const auto& timeout = fixture_policy_at(program.config.failure_policies,
+                                                root_bundle.timeout_failure_policy_id);
         CHECK(timeout.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(timeout.status_code, 504u);
         CHECK(timeout.date == ForwardFailurePolicyDate::Current);
@@ -3784,16 +3814,18 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     u32 expected_response_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
         const auto& active = program.config.response_policies[policy];
-        expected_response_bytes += active.server.len.value();
+        test::add_test_count(expected_response_bytes, active.server.len.value());
         for (u32 i = 0u; i < active.hide_header_count; i++)
-            expected_response_bytes += active.hide_headers[i].len.value();
+            test::add_test_count(expected_response_bytes, active.hide_headers[i].len.value());
     }
     CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
     u32 expected_failure_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
         const auto& active = program.config.failure_policies[policy];
-        expected_failure_bytes += active.reason.len.value() + active.content_type.len.value() +
-                                  active.server.len.value() + active.body.len.value();
+        test::add_test_count(expected_failure_bytes, active.reason.len.value());
+        test::add_test_count(expected_failure_bytes, active.content_type.len.value());
+        test::add_test_count(expected_failure_bytes, active.server.len.value());
+        test::add_test_count(expected_failure_bytes, active.body.len.value());
     }
     CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
     for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
@@ -3946,12 +3978,12 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
             const auto& inst = rir_block.insts[instruction];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) {
-                redirect_count++;
+                test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
                 redirect_id = static_cast<u16>(inst.imm.i32_val);
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
-            forward_count++;
+            test::add_test_count(forward_count);
             REQUIRE_EQ(inst.operand_count, 3u);
             i32 upstream = -1;
             i32 request = -1;
@@ -4005,7 +4037,7 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         REQUIRE_EQ(program.config.failure_policy_count, 1u);
         REQUIRE_EQ(program.config.policy_bundle_count, 1u);
         REQUIRE(program.config.redirect_policy_id_is_valid(redirect_id));
-        const auto& redirect = program.config.redirect_policies[redirect_id - 1u];
+        const auto& redirect = fixture_policy_at(program.config.redirect_policies, redirect_id);
         CHECK(program.config.redirect_policy_strings_are_owned(redirect));
         CHECK(redirect.scheme == RedirectPolicyScheme::Http);
         CHECK(redirect.authority == RedirectPolicyAuthority::RequestHost);
@@ -4033,13 +4065,14 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
-        const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& bundle = fixture_policy_at(program.config.policy_bundles, bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
         CHECK_EQ(bundle.timeout_failure_policy_id, 0u);
         CHECK_EQ(bundle.response_read_timeout_seconds, 0u);
         CHECK(bundle.response_buffering == ForwardResponseBufferingMode::None);
-        const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+        const auto& response =
+            fixture_policy_at(program.config.response_policies, bundle.response_policy_id);
         CHECK(response.version == ResponsePolicyVersion::Http11);
         CHECK(response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(response.connection == ResponsePolicyConnection::Request);
@@ -4057,7 +4090,8 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                            program.config.response_policy_bytes,
                            program.config.response_policy_bytes_used));
         }
-        const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& failure =
+            fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
         CHECK(failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(failure.status_code, 502u);
         CHECK(failure.date == ForwardFailurePolicyDate::Current);
@@ -4254,7 +4288,7 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     const auto check_root_bundle = [&](u16 root_bundle_id, bool suppress_body, bool buffered) {
         CHECK(request_policy_is_supported(static_cast<u16>(RequestPolicyId::Http11FixedStrip)));
         REQUIRE(program.config.policy_bundle_id_is_valid(root_bundle_id));
-        const auto& root_bundle = program.config.policy_bundles[root_bundle_id - 1u];
+        const auto& root_bundle = fixture_policy_at(program.config.policy_bundles, root_bundle_id);
         REQUIRE(program.config.response_policy_id_is_valid(root_bundle.response_policy_id));
         REQUIRE(program.config.failure_policy_id_is_valid(root_bundle.failure_policy_id));
         CHECK_EQ(root_bundle.response_read_timeout_seconds, buffered ? 60u : 0u);
@@ -4262,7 +4296,7 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
               (buffered ? ForwardResponseBufferingMode::CompleteContentLength
                         : ForwardResponseBufferingMode::None));
         const auto& root_response =
-            program.config.response_policies[root_bundle.response_policy_id - 1u];
+            fixture_policy_at(program.config.response_policies, root_bundle.response_policy_id);
         CHECK(root_response.version == ResponsePolicyVersion::Http11);
         CHECK(root_response.framing == ResponsePolicyFraming::ContentLength);
         CHECK(root_response.connection == ResponsePolicyConnection::Request);
@@ -4282,7 +4316,7 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                            program.config.response_policy_bytes_used));
         }
         const auto& root_failure =
-            program.config.failure_policies[root_bundle.failure_policy_id - 1u];
+            fixture_policy_at(program.config.failure_policies, root_bundle.failure_policy_id);
         CHECK(root_failure.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(root_failure.status_code, 502u);
         CHECK(root_failure.date == ForwardFailurePolicyDate::Current);
@@ -4305,8 +4339,8 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         }
         REQUIRE(program.config.timeout_failure_policy_id_is_valid(
             root_bundle.timeout_failure_policy_id));
-        const auto& timeout =
-            program.config.failure_policies[root_bundle.timeout_failure_policy_id - 1u];
+        const auto& timeout = fixture_policy_at(program.config.failure_policies,
+                                                root_bundle.timeout_failure_policy_id);
         CHECK(timeout.version == ForwardFailurePolicyVersion::Http11);
         CHECK_EQ(timeout.status_code, 504u);
         CHECK(timeout.date == ForwardFailurePolicyDate::Current);
@@ -4327,16 +4361,18 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     u32 expected_response_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
         const auto& active = program.config.response_policies[policy];
-        expected_response_bytes += active.server.len.value();
+        test::add_test_count(expected_response_bytes, active.server.len.value());
         for (u32 i = 0u; i < active.hide_header_count; i++)
-            expected_response_bytes += active.hide_headers[i].len.value();
+            test::add_test_count(expected_response_bytes, active.hide_headers[i].len.value());
     }
     CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
     u32 expected_failure_bytes = 0u;
     for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
         const auto& active = program.config.failure_policies[policy];
-        expected_failure_bytes += active.reason.len.value() + active.content_type.len.value() +
-                                  active.server.len.value() + active.body.len.value();
+        test::add_test_count(expected_failure_bytes, active.reason.len.value());
+        test::add_test_count(expected_failure_bytes, active.content_type.len.value());
+        test::add_test_count(expected_failure_bytes, active.server.len.value());
+        test::add_test_count(expected_failure_bytes, active.body.len.value());
     }
     CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
     for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
@@ -5556,21 +5592,20 @@ route GET "/ws" { return websocket(backend) { message in
     {
         WsInspector inspector;
         const char* fragmented = R"({"type":"subscribe"})";
-        const u32 size = static_cast<u32>(strlen(fragmented));
+        const u32 size = test_cstr_length(fragmented);
         const u32 split = size / 2;
+        u32 remaining = 0;
+        REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
         u32 at = 0;
-        frames[at++] = 0x01;  // non-final Text
-        frames[at++] = static_cast<u8>(split);
-        memcpy(frames + at, fragmented, split);
-        at += split;
-        frames[at++] = 0x89;  // interleaved Ping
-        frames[at++] = 1;
-        frames[at++] = 'p';
-        frames[at++] = 0x80;  // final continuation
-        frames[at++] = static_cast<u8>(size - split);
-        memcpy(frames + at, fragmented + split, size - split);
-        at += size - split;
+        test::append_test_byte(frames, at) = 0x01;  // non-final Text
+        test::append_test_byte(frames, at) = test::checked_test_integer<u8>(split);
+        test::append_test_bytes(frames, at, fragmented, split);
+        const u8 ping[] = {0x89, 1, 'p'};
+        test::append_test_bytes(frames, at, ping, sizeof(ping));
+        test::append_test_byte(frames, at) = 0x80;  // final continuation
+        test::append_test_byte(frames, at) = test::checked_test_integer<u8>(remaining);
+        test::append_test_bytes(frames, at, fragmented + split, remaining);
         u8 output[128], message[128];
         i64 consumed = 0, produced = 0;
         CHECK(ws_inspect(inspector,
@@ -5922,21 +5957,20 @@ route GET "/ws" { return websocket(backend) { message in
     {
         WsInspector inspector;
         const char* fragmented = R"({"count":42})";
-        const u32 size = static_cast<u32>(strlen(fragmented));
+        const u32 size = test_cstr_length(fragmented);
         const u32 split = size / 2;
+        u32 remaining = 0;
+        REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
         u32 at = 0;
-        frames[at++] = 0x01;  // non-final Text
-        frames[at++] = static_cast<u8>(split);
-        memcpy(frames + at, fragmented, split);
-        at += split;
-        frames[at++] = 0x89;  // interleaved Ping
-        frames[at++] = 1;
-        frames[at++] = 'p';
-        frames[at++] = 0x80;  // final continuation
-        frames[at++] = static_cast<u8>(size - split);
-        memcpy(frames + at, fragmented + split, size - split);
-        at += size - split;
+        test::append_test_byte(frames, at) = 0x01;  // non-final Text
+        test::append_test_byte(frames, at) = test::checked_test_integer<u8>(split);
+        test::append_test_bytes(frames, at, fragmented, split);
+        const u8 ping[] = {0x89, 1, 'p'};
+        test::append_test_bytes(frames, at, ping, sizeof(ping));
+        test::append_test_byte(frames, at) = 0x80;  // final continuation
+        test::append_test_byte(frames, at) = test::checked_test_integer<u8>(remaining);
+        test::append_test_bytes(frames, at, fragmented + split, remaining);
         u8 output[128], message[128];
         i64 consumed = 0, produced = 0;
         CHECK(ws_inspect(inspector,
