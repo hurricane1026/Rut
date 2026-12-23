@@ -1098,7 +1098,7 @@ add_test(NAME test_http2_diff COMMAND test_http2_diff)
 set_tests_properties(test_http2_diff PROPERTIES LABELS "unit")
 
 # Deterministic regression corpus replay for all 5 parser fuzz harnesses
-# (compiles fuzz/*.cc in normal CI without -fsanitize=fuzzer to prevent bit-rot).
+# (compiles tests/fuzz/*.cc in normal CI without -fsanitize=fuzzer to prevent bit-rot).
 foreach(_fuzz_spec IN ITEMS
     "http_request:http_request"
     "http_response:http_response"
@@ -1110,13 +1110,13 @@ foreach(_fuzz_spec IN ITEMS
     list(GET _fuzz_parts 0 _fuzz_name)
     list(GET _fuzz_parts 1 _fuzz_corpus)
     add_executable(test_fuzz_${_fuzz_name}
-        ${PROJECT_SOURCE_DIR}/fuzz/fuzz_${_fuzz_name}.cc
-        ${PROJECT_SOURCE_DIR}/fuzz/fuzz_standalone_main.cc
+        ${PROJECT_SOURCE_DIR}/tests/fuzz/fuzz_${_fuzz_name}.cc
+        ${PROJECT_SOURCE_DIR}/tests/fuzz/fuzz_standalone_main.cc
     )
     target_link_libraries(test_fuzz_${_fuzz_name} rut_runtime)
     target_include_directories(test_fuzz_${_fuzz_name} PRIVATE ${PROJECT_SOURCE_DIR}/include)
     add_test(NAME test_fuzz_${_fuzz_name}
-        COMMAND test_fuzz_${_fuzz_name} ${PROJECT_SOURCE_DIR}/fuzz/corpus/${_fuzz_corpus})
+        COMMAND test_fuzz_${_fuzz_name} ${PROJECT_SOURCE_DIR}/tests/fuzz/corpus/${_fuzz_corpus})
     set_tests_properties(test_fuzz_${_fuzz_name} PROPERTIES LABELS "unit")
 endforeach()
 

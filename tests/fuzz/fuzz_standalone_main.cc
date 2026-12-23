@@ -38,8 +38,7 @@ namespace {
         fprintf(stderr, "fuzz_replay: read error on %s\n", path.c_str());
         return false;
     }
-    (void)LLVMFuzzerTestOneInput(buf.empty() ? nullptr : buf.data(), buf.size());
-    return true;
+    return LLVMFuzzerTestOneInput(buf.empty() ? nullptr : buf.data(), buf.size()) == 0;
 }
 
 }  // namespace
