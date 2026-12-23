@@ -470,6 +470,11 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_route_art.cc \
             --strict-arithmetic-proofs-in tests/test_wait_scheduler.cc \
             --strict-arithmetic-proofs-in tests/test_expected.cc \
+            --strict-arithmetic-proofs-in tests/fixture_ancestry_bundle.cc \
+            --strict-arithmetic-proofs-in tests/fixture_wire.h \
+            --strict-arithmetic-proofs-in tests/fixture_worker_protocol.cc \
+            --strict-arithmetic-proofs-in tests/test_fixture_ancestry_bundle.cc \
+            --strict-arithmetic-proofs-in tests/test_fixture_worker_protocol.cc \
             --strict-arithmetic-proofs-in tests/test_grpc_proxy.cc \
             --strict-arithmetic-proofs-in tests/test_health_probes.cc \
             --strict-arithmetic-proofs-in tests/test_iouring_idle_trim.cc \

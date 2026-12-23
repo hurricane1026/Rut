@@ -1,4 +1,5 @@
 #include "../testing/posix.h"
+#include "../testing/test.h"
 // Standalone #358 Stage 2a1 protocol self-check.
 //
 // This test intentionally has no Docker, sudo, namespace, IP socket, or shell
@@ -6,6 +7,7 @@
 // connects to the already-listening endpoint and reports its identity.
 
 #include "fixture_worker_protocol.h"
+#include "rut/common/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -47,6 +49,19 @@ namespace {
 
 using namespace rut::test::fixture_worker_protocol;
 
+std::array<char, 2 * kTokenBytes + 1> fixture_token_text(const Token& token) {
+    std::array<char, 2 * kTokenBytes + 1> text{};
+    static constexpr char hex[] = "0123456789abcdef";
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
+        const auto position = i * rut::range_constant<2>();
+        const unsigned char byte = token.bytes[i.index()];
+        text[position.index()] = rut::bounded_remainder<16>(byte >> 4).at(hex);
+        text[(position + rut::range_constant<1>()).index()] =
+            rut::bounded_remainder<16>(byte).at(hex);
+    }
+    return text;
+}
+
 bool run_transport_tests(const Token& token, std::string& error) {
     auto one_case = [&](const std::vector<unsigned char>& bytes,
                         size_t bytes_to_write,
@@ -56,7 +71,8 @@ bool run_transport_tests(const Token& token, std::string& error) {
         if (rut::test::stream_socketpair(sockets) != 0) return false;
         bool wrote = true;
         if (fragment) {
-            for (size_t i = 0; i != bytes_to_write && wrote; ++i)
+            if (bytes_to_write > bytes.size()) wrote = false;
+            for (size_t i = 0; i < bytes_to_write && wrote; rut::test::add_test_count(i))
                 wrote = write(sockets[0], bytes.data() + i, 1) == 1;
         } else if (bytes_to_write != 0) {
             wrote = write(sockets[0], bytes.data(), bytes_to_write) ==
@@ -78,8 +94,10 @@ bool run_transport_tests(const Token& token, std::string& error) {
         return false;
     }
     bool fragmented_write = true;
-    for (size_t i = 0; i != fragmented_bytes.size() && fragmented_write; ++i)
-        fragmented_write = write(fragmented_sockets[0], fragmented_bytes.data() + i, 1) == 1;
+    for (const unsigned char& byte : fragmented_bytes) {
+        fragmented_write = write(fragmented_sockets[0], &byte, 1) == 1;
+        if (!fragmented_write) break;
+    }
     (void)shutdown(fragmented_sockets[0], SHUT_WR);
     Frame fragmented_received;
     const bool fragmented_read =
@@ -268,7 +286,7 @@ int wrapper_main(const char* executable, const char* path, const char* token, co
             // wrapper_pid == getppid() == wrapper) before the wrapper is
             // scheduled to _exit, so the mutation silently did not happen.
             // getppid() changes only once the kernel has reparented us.
-            for (int waited_ms = 0; getppid() == wrapper; waited_ms += 5) {
+            for (int waited_ms = 0; getppid() == wrapper; rut::test::add_test_count(waited_ms, 5)) {
                 if (waited_ms >= kHandshakeMs) _exit(126);
                 (void)poll(nullptr, 0, 5);
             }
@@ -294,14 +312,17 @@ int wrapper_main(const char* executable, const char* path, const char* token, co
         (void)waitpid(target, nullptr, 0);
         return 22;
     }
-    int status = 0;
-    pid_t result;
+    id_t child_id = 0;
+    if (rut::add_overflow(target, 0, &child_id)) return 23;
+    siginfo_t status{};
+    int result;
     do {
-        result = waitpid(target, &status, 0);
+        result = waitid(P_PID, child_id, &status, WEXITED);
     } while (result < 0 && errno == EINTR);
-    if (result != target) return 23;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    if (result != 0 || status.si_pid != target) return 23;
+    if (status.si_code == CLD_EXITED) return status.si_status;
+    if (status.si_code == CLD_KILLED || status.si_code == CLD_DUMPED)
+        return rut::test::checked_test_sum<int>(128, status.si_status);
     return 24;
 }
 
@@ -330,9 +351,7 @@ bool launch_worker(const std::string& executable,
                    const Token& token,
                    const char* mode,
                    Child& child) {
-    std::array<char, 2 * kTokenBytes + 1> token_text{};
-    for (size_t i = 0; i != kTokenBytes; ++i)
-        snprintf(token_text.data() + i * 2, 3, "%02x", token.bytes[i]);
+    const auto token_text = fixture_token_text(token);
     child.pid = fork();
     if (child.pid < 0) return false;
     if (child.pid == 0) {
@@ -379,8 +398,12 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
     Token token;
     const u64 seed = static_cast<u64>(getpid()) ^
                      static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
-    for (size_t i = 0; i != token.bytes.size(); ++i)
-        token.bytes[i] = static_cast<unsigned char>((seed >> ((i % 8) * 8)) + i * 17 + 3);
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
+        const auto shift = rut::bounded_remainder<8>(i.to_u64()).scaled_by<8>();
+        const auto seed_byte = rut::bounded_remainder<256>(seed >> shift.value());
+        const auto mixed = seed_byte + i.scaled_by<17>() + rut::range_constant<3>();
+        token.bytes[i.index()] = rut::bounded_remainder<256>(mixed.to_u64()).to<rut::u8>();
+    }
     Child child;
     if (!launch_worker(executable, temp, token, mode, child)) {
         close(listener);
@@ -402,15 +425,11 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
         ProcIdentity wrapper;
         const std::string expected_exe = executable;
         const std::string expected_argv = [&] {
-            std::array<char, 2 * kTokenBytes + 1> text{};
-            for (size_t i = 0; i != kTokenBytes; ++i)
-                snprintf(text.data() + i * 2, 3, "%02x", token.bytes[i]);
+            const auto text = fixture_token_text(token);
             return make_expected_argv(executable.c_str(), temp.socket.c_str(), text.data(), mode);
         }();
         const std::string expected_wrapper_argv = [&] {
-            std::array<char, 2 * kTokenBytes + 1> text{};
-            for (size_t i = 0; i != kTokenBytes; ++i)
-                snprintf(text.data() + i * 2, 3, "%02x", token.bytes[i]);
+            const auto text = fixture_token_text(token);
             return make_expected_argv(
                 executable.c_str(), temp.socket.c_str(), text.data(), mode, "--fixture-wrapper");
         }();
@@ -462,7 +481,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                                                               true,
                                                               false);
                 Report changed = report;
-                changed.target_pid++;
+                rut::test::add_test_count(changed.target_pid);
                 (void)reject_changed(changed.target_pid != report.target_pid,
                                      baseline,
                                      identity_matches_report(changed,
@@ -478,7 +497,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                                      "report PID",
                                      error);
                 changed = report;
-                changed.wrapper_pid = report.target_pid + 1;
+                changed.wrapper_pid = rut::test::checked_test_sum<rut::u64>(report.target_pid, 1u);
                 const bool synthetic = identity_matches_report(changed,
                                                                peer,
                                                                proc,
@@ -507,11 +526,11 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                 for (const char* label : {"peer PID", "peer uid", "peer gid"}) {
                     Peer peer_mutation = peer;
                     if (strcmp(label, "peer PID") == 0)
-                        ++peer_mutation.pid;
+                        rut::test::add_test_count(peer_mutation.pid);
                     else if (strcmp(label, "peer uid") == 0)
-                        ++peer_mutation.uid;
+                        rut::test::add_test_count(peer_mutation.uid);
                     else
-                        ++peer_mutation.gid;
+                        rut::test::add_test_count(peer_mutation.gid);
                     const bool mutated_accepts = identity_matches_report(report,
                                                                          peer_mutation,
                                                                          proc,
@@ -547,13 +566,14 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                 for (const char* label : labels) {
                     Report mutation = report;
                     ProcIdentity proc_mutation = proc;
-                    if (strcmp(label, "report uid") == 0) mutation.uid++;
-                    if (strcmp(label, "report gid") == 0) mutation.gid++;
-                    if (strcmp(label, "uid") == 0) proc_mutation.uid++;
-                    if (strcmp(label, "gid") == 0) proc_mutation.gid++;
-                    if (strcmp(label, "start time") == 0) mutation.start++;
-                    if (strcmp(label, "PGID") == 0) mutation.pgid++;
-                    if (strcmp(label, "netns inode") == 0) mutation.netns++;
+                    if (strcmp(label, "report uid") == 0) rut::test::add_test_count(mutation.uid);
+                    if (strcmp(label, "report gid") == 0) rut::test::add_test_count(mutation.gid);
+                    if (strcmp(label, "uid") == 0) rut::test::add_test_count(proc_mutation.uid);
+                    if (strcmp(label, "gid") == 0) rut::test::add_test_count(proc_mutation.gid);
+                    if (strcmp(label, "start time") == 0) rut::test::add_test_count(mutation.start);
+                    if (strcmp(label, "PGID") == 0) rut::test::add_test_count(mutation.pgid);
+                    if (strcmp(label, "netns inode") == 0)
+                        rut::test::add_test_count(mutation.netns);
                     if (strcmp(label, "executable") == 0) mutation.exe = "/bad/executable";
                     if (strcmp(label, "argv") == 0) mutation.argv.push_back('x');
                     if (strcmp(label, "mode") == 0) mutation.mode = "no-ready";
@@ -609,7 +629,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                 const bool version_rejected =
                     version_changed && !valid_frame_header(raw.data(), token);
                 raw = frame_bytes(ready);
-                raw[8] = static_cast<unsigned char>(kMaxPayload + 1);
+                raw[8] = rut::bounded_remainder<256>(kMaxPayload + 1).to<rut::u8>();
                 raw[9] = static_cast<unsigned char>((kMaxPayload + 1) >> 8);
                 const bool length_changed =
                     raw[8] != frame_bytes(ready)[8] || raw[9] != frame_bytes(ready)[9];
@@ -620,7 +640,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                     error = "token/version/length mutation was not causally rejected";
 
                 ProcIdentity stale = proc;
-                stale.start++;
+                rut::test::add_test_count(stale.start);
                 const bool stale_rejected = !identity_matches_report(report,
                                                                      peer,
                                                                      stale,
@@ -648,7 +668,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                 }();
                 if (error.empty() && !unsafe_pgid_rejected) error = "unsafe PGID was accepted";
                 ProcIdentity stale_cleanup = proc;
-                ++stale_cleanup.start;
+                rut::test::add_test_count(stale_cleanup.start);
                 if (error.empty() &&
                     safe_cleanup(child, report, peer, stale_cleanup, token, ready.token, true))
                     error = "stale cleanup identity was accepted";
@@ -694,8 +714,8 @@ bool run_no_ready_case(const std::string& executable, std::string& error) {
         return false;
     }
     Token token;
-    for (size_t i = 0; i != token.bytes.size(); ++i)
-        token.bytes[i] = static_cast<unsigned char>(0xa0 + i);
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>())
+        token.bytes[i.index()] = (rut::range_constant<0xa0>() + i).to<rut::u8>();
     Child child;
     if (!launch_worker(executable, temp, token, "no-ready", child)) {
         close(listener);
@@ -703,9 +723,7 @@ bool run_no_ready_case(const std::string& executable, std::string& error) {
         return false;
     }
     int control = -1;
-    std::array<char, 2 * kTokenBytes + 1> token_text{};
-    for (size_t i = 0; i != kTokenBytes; ++i)
-        snprintf(token_text.data() + i * 2, 3, "%02x", token.bytes[i]);
+    const auto token_text = fixture_token_text(token);
     const std::string expected_worker_argv =
         make_expected_argv(executable.c_str(), temp.socket.c_str(), token_text.data(), "no-ready");
     Peer peer;
@@ -752,7 +770,8 @@ bool run_ready_lease_loss_case(const std::string& executable,
         return false;
     }
     Token token;
-    for (size_t i = 0; i != kTokenBytes; ++i) token.bytes[i] = static_cast<unsigned char>(0x60 + i);
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>())
+        token.bytes[i.index()] = (rut::range_constant<0x60>() + i).to<rut::u8>();
     Child child;
     if (!launch_worker(executable, temp, token, mode, child)) {
         close(listener);
@@ -770,9 +789,7 @@ bool run_ready_lease_loss_case(const std::string& executable,
         error = "ready lease-loss READY was missing or malformed";
     } else {
         child.target_pid = peer.pid;
-        std::array<char, 2 * kTokenBytes + 1> token_text{};
-        for (size_t i = 0; i != kTokenBytes; ++i)
-            snprintf(token_text.data() + i * 2, 3, "%02x", token.bytes[i]);
+        const auto token_text = fixture_token_text(token);
         const std::string expected_argv =
             make_expected_argv(executable.c_str(), temp.socket.c_str(), token_text.data(), mode);
         if (!read_proc(child.target_pid, target) ||
@@ -816,7 +833,8 @@ bool run_wrapper_early_death_case(const std::string& executable, std::string& er
         return false;
     }
     Token token;
-    for (size_t i = 0; i != kTokenBytes; ++i) token.bytes[i] = static_cast<unsigned char>(0x40 + i);
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>())
+        token.bytes[i.index()] = (rut::range_constant<0x40>() + i).to<rut::u8>();
     Child child;
     if (!launch_worker(executable, temp, token, "wrapper-early-death", child)) {
         close(listener);
@@ -834,9 +852,7 @@ bool run_wrapper_early_death_case(const std::string& executable, std::string& er
         error = "early-wrapper-death READY was missing or malformed";
     } else {
         child.target_pid = peer.pid;
-        std::array<char, 2 * kTokenBytes + 1> token_text{};
-        for (size_t i = 0; i != kTokenBytes; ++i)
-            snprintf(token_text.data() + i * 2, 3, "%02x", token.bytes[i]);
+        const auto token_text = fixture_token_text(token);
         const std::string expected_argv = make_expected_argv(
             executable.c_str(), temp.socket.c_str(), token_text.data(), "wrapper-early-death");
         ProcIdentity target;
@@ -902,8 +918,8 @@ int main(int argc, char** argv) {
 #endif
     std::string error;
     Token transport_token;
-    for (size_t i = 0; i != transport_token.bytes.size(); ++i)
-        transport_token.bytes[i] = static_cast<unsigned char>(i + 1);
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>())
+        transport_token.bytes[i.index()] = (i + rut::range_constant<1>()).to<rut::u8>();
     if (!run_transport_tests(transport_token, error) || !run_malformed_input_tests(error)
 #ifdef __linux__
         || !run_ready_case(self.data(), error) ||

@@ -1,5 +1,7 @@
 #include "fixture_worker_protocol.h"
 
+#include "fixture_wire.h"
+#include "rut/common/range_int.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -7,7 +9,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <sstream>
 #include <string>
 
@@ -44,7 +45,8 @@ bool read_file(const std::string& path, std::string& out, size_t limit) {
     for (;;) {
         const ssize_t n = read(fd, buffer.data(), buffer.size());
         if (n > 0) {
-            if (out.size() > limit - static_cast<size_t>(n)) {
+            size_t end = 0;
+            if (add_overflow(out.size(), n, &end) || end > limit) {
                 ok = false;
                 break;
             }
@@ -67,7 +69,9 @@ bool wait_fd(int fd, short events, std::chrono::steady_clock::time_point deadlin
                               .count();
         if (left <= 0) return false;
         pollfd p{fd, events, 0};
-        const int rc = poll(&p, 1, static_cast<int>(left));
+        int timeout = 0;
+        if (add_overflow(left, 0, &timeout)) return false;
+        const int rc = poll(&p, 1, timeout);
         if (rc < 0 && errno == EINTR) continue;
         return rc > 0 && (p.revents & (events | POLLERR | POLLHUP)) != 0;
     }
@@ -78,14 +82,11 @@ bool write_exact(int fd, const unsigned char* data, size_t size, int timeout_ms)
     size_t done = 0;
     while (done != size) {
         if (!wait_fd(fd, POLLOUT, deadline)) return false;
-        const ssize_t n = send(fd, data + done, size - done, MSG_NOSIGNAL);
-        if (n > 0) {
-            done += static_cast<size_t>(n);
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            return false;
-        }
+        size_t remaining = 0;
+        if (sub_overflow(size, done, &remaining)) return false;
+        const ssize_t n = send(fd, data + done, remaining, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0 || !try_add_to(&done, n) || done > size) return false;
     }
     return true;
 }
@@ -97,14 +98,11 @@ static bool read_exact_until(int fd,
     size_t done = 0;
     while (done != size) {
         if (!wait_fd(fd, POLLIN, deadline)) return false;
-        const ssize_t n = read(fd, data + done, size - done);
-        if (n > 0) {
-            done += static_cast<size_t>(n);
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            return false;
-        }
+        size_t remaining = 0;
+        if (sub_overflow(size, done, &remaining)) return false;
+        const ssize_t n = read(fd, data + done, remaining);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0 || !try_add_to(&done, n) || done > size) return false;
     }
     return true;
 }
@@ -114,51 +112,27 @@ bool read_exact(int fd, unsigned char* data, size_t size, int timeout_ms) {
         fd, data, size, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
 }
 
-static void put16(std::vector<unsigned char>& out, u16 value) {
-    out.push_back(static_cast<unsigned char>(value));
-    out.push_back(static_cast<unsigned char>(value >> 8));
-}
-
-static void put32(std::vector<unsigned char>& out, u32 value) {
-    for (unsigned shift = 0; shift != 32; shift += 8)
-        out.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-static void put64(std::vector<unsigned char>& out, u64 value) {
-    for (unsigned shift = 0; shift != 64; shift += 8)
-        out.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-static bool get16(const std::vector<unsigned char>& in, size_t& at, u16& value) {
-    if (at > in.size() || in.size() - at < 2) return false;
-    value = static_cast<u16>(in[at]) | static_cast<u16>(in[at + 1] << 8);
-    at += 2;
-    return true;
-}
-
-static bool get64(const std::vector<unsigned char>& in, size_t& at, u64& value) {
-    if (at > in.size() || in.size() - at < 8) return false;
-    value = 0;
-    for (unsigned shift = 0; shift != 64; shift += 8) value |= static_cast<u64>(in[at++]) << shift;
-    return true;
-}
-
 std::vector<unsigned char> frame_bytes(const Frame& frame) {
+    u32 payload_size = 0;
+    size_t total = 0;
+    if (add_overflow(frame.payload.size(), 0, &payload_size) ||
+        add_overflow(kHeaderBytes, payload_size, &total))
+        return {};
     std::vector<unsigned char> out;
-    out.reserve(kHeaderBytes + frame.payload.size());
-    put32(out, kMagic);
-    put16(out, kVersion);
-    put16(out, frame.type);
-    put32(out, static_cast<u32>(frame.payload.size()));
+    out.reserve(total);
+    append_fixture_integer(out, kMagic);
+    append_fixture_integer(out, kVersion);
+    append_fixture_integer(out, frame.type);
+    append_fixture_integer(out, payload_size);
     out.insert(out.end(), frame.token.bytes.begin(), frame.token.bytes.end());
     out.insert(out.end(), frame.payload.begin(), frame.payload.end());
     return out;
 }
 
 bool send_frame(int fd, const Frame& frame, int timeout_ms) {
+    if (frame.payload.size() > kMaxPayload) return false;
     const std::vector<unsigned char> bytes = frame_bytes(frame);
-    return bytes.size() <= kHeaderBytes + kMaxPayload &&
-           write_exact(fd, bytes.data(), bytes.size(), timeout_ms);
+    return bytes.size() >= kHeaderBytes && write_exact(fd, bytes.data(), bytes.size(), timeout_ms);
 }
 
 bool valid_frame_header(const unsigned char* header, const Token& expected) {
@@ -199,7 +173,9 @@ bool read_proc(pid_t pid, ProcIdentity& result, bool require_capabilities_clear)
     if (!read_file("/proc/" + std::to_string(pid) + "/stat", stat_text, 8192)) return false;
     const size_t comm_end = stat_text.rfind(") ");
     if (comm_end == std::string::npos) return false;
-    std::istringstream fields(stat_text.substr(comm_end + 2));
+    size_t field_start = 0;
+    if (add_overflow(comm_end, 2u, &field_start)) return false;
+    std::istringstream fields(stat_text.substr(field_start));
     char state = 0;
     long ppid = 0;
     long pgrp = 0;
@@ -238,7 +214,11 @@ bool read_proc(pid_t pid, ProcIdentity& result, bool require_capabilities_clear)
     std::istringstream lines(status);
     std::string line;
     while (std::getline(lines, line)) {
-        std::istringstream value(line.substr(line.find(':') + 1));
+        size_t value_start = 0;
+        const size_t delimiter = line.find(':');
+        if (delimiter == std::string::npos) continue;
+        if (add_overflow(delimiter, 1u, &value_start)) return false;
+        std::istringstream value(line.substr(value_start));
         if (line.rfind("Uid:", 0) == 0) {
             unsigned long v = 0;
             if (!(value >> v)) return false;
@@ -255,10 +235,10 @@ bool read_proc(pid_t pid, ProcIdentity& result, bool require_capabilities_clear)
             result.no_new_privs = v == 1;
             have_nnp = true;
         } else if (line.rfind("Groups:", 0) == 0) {
-            std::istringstream group_values(line.substr(line.find(':') + 1));
             std::string group;
             size_t count = 0;
-            while (group_values >> group) ++count;
+            while (value >> group)
+                if (!try_add_to(&count, 1u)) return false;
             result.supplementary_groups = count;
             have_groups = true;
         } else if (line.rfind("CapInh:", 0) == 0 || line.rfind("CapPrm:", 0) == 0 ||
@@ -319,11 +299,12 @@ int connect_control(const char* path) {
     }
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof(address.sun_path)) {
+    size_t path_bytes = 0;
+    if (add_overflow(strlen(path), 1u, &path_bytes) || path_bytes > sizeof(address.sun_path)) {
         close(fd);
         return -1;
     }
-    memcpy(address.sun_path, path, strlen(path) + 1);
+    memcpy(address.sun_path, path, path_bytes);
     const int rc = connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
     if (rc != 0 && errno != EINPROGRESS) {
         close(fd);
@@ -380,17 +361,17 @@ bool child_security_setup(u64& groups_clear) {
 
 bool token_from_hex(const char* text, Token& token) {
     if (text == nullptr || strlen(text) != 2 * kTokenBytes) return false;
-    for (size_t i = 0; i != kTokenBytes; ++i) {
-        const auto nibble = [](unsigned char c) -> int {
+    for (auto& byte : token.bytes) {
+        const auto nibble = [](char c) -> int {
             if (c >= '0' && c <= '9') return c - '0';
             if (c >= 'a' && c <= 'f') return c - 'a' + 10;
             if (c >= 'A' && c <= 'F') return c - 'A' + 10;
             return -1;
         };
-        const int high = nibble(static_cast<unsigned char>(text[2 * i]));
-        const int low = nibble(static_cast<unsigned char>(text[2 * i + 1]));
-        if (high < 0 || low < 0) return false;
-        token.bytes[i] = static_cast<unsigned char>((high << 4) | low);
+        range_int<0, 16> high;
+        range_int<0, 16> low;
+        if (!high.try_set(nibble(*text++)) || !low.try_set(nibble(*text++))) return false;
+        byte = (high.scaled_by<16>() + low).to<u8>();
     }
     return true;
 }
@@ -401,38 +382,48 @@ std::string make_expected_argv(const char* executable,
                                const char* mode,
                                const char* role) {
     std::string result;
-    result.append(executable, strlen(executable) + 1);
-    result.append(role, strlen(role) + 1);
-    result.append(path, strlen(path) + 1);
-    result.append(token, strlen(token) + 1);
-    result.append(mode, strlen(mode) + 1);
+    result.append(executable);
+    result.push_back('\0');
+    result.append(role);
+    result.push_back('\0');
+    result.append(path);
+    result.push_back('\0');
+    result.append(token);
+    result.push_back('\0');
+    result.append(mode);
+    result.push_back('\0');
     return result;
 }
 
 std::vector<unsigned char> encode_report(const Report& report) {
-    if (report.exe.size() > std::numeric_limits<u16>::max() ||
-        report.argv.size() > std::numeric_limits<u16>::max() ||
-        report.mode.size() > std::numeric_limits<u16>::max())
+    u16 exe_length = 0, argv_length = 0, mode_length = 0;
+    if (add_overflow(report.exe.size(), 0, &exe_length) ||
+        add_overflow(report.argv.size(), 0, &argv_length) ||
+        add_overflow(report.mode.size(), 0, &mode_length))
+        return {};
+    size_t total = kReportFixedBytes;
+    if (!try_add_to(&total, report.exe.size()) || !try_add_to(&total, report.argv.size()) ||
+        !try_add_to(&total, report.mode.size()))
         return {};
     std::vector<unsigned char> out;
-    out.reserve(kReportFixedBytes + report.exe.size() + report.argv.size() + report.mode.size());
-    put64(out, report.target_pid);
-    put64(out, report.wrapper_pid);
-    put64(out, report.start);
-    put64(out, report.pgid);
-    put64(out, report.uid);
-    put64(out, report.gid);
-    put64(out, report.netns);
-    put64(out, report.exe_dev);
-    put64(out, report.exe_ino);
-    put64(out, report.no_new_privs);
-    put64(out, report.capabilities_clear);
-    put64(out, report.groups_clear);
-    put64(out, report.groups_unchanged);
-    put16(out, static_cast<u16>(report.exe.size()));
-    put16(out, static_cast<u16>(report.argv.size()));
-    put16(out, static_cast<u16>(report.mode.size()));
-    put16(out, 0);
+    out.reserve(total);
+    append_fixture_integer(out, report.target_pid);
+    append_fixture_integer(out, report.wrapper_pid);
+    append_fixture_integer(out, report.start);
+    append_fixture_integer(out, report.pgid);
+    append_fixture_integer(out, report.uid);
+    append_fixture_integer(out, report.gid);
+    append_fixture_integer(out, report.netns);
+    append_fixture_integer(out, report.exe_dev);
+    append_fixture_integer(out, report.exe_ino);
+    append_fixture_integer(out, report.no_new_privs);
+    append_fixture_integer(out, report.capabilities_clear);
+    append_fixture_integer(out, report.groups_clear);
+    append_fixture_integer(out, report.groups_unchanged);
+    append_fixture_integer(out, exe_length);
+    append_fixture_integer(out, argv_length);
+    append_fixture_integer(out, mode_length);
+    append_fixture_integer(out, u16{0});
     out.insert(out.end(), report.exe.begin(), report.exe.end());
     out.insert(out.end(), report.argv.begin(), report.argv.end());
     out.insert(out.end(), report.mode.begin(), report.mode.end());
@@ -442,27 +433,38 @@ std::vector<unsigned char> encode_report(const Report& report) {
 bool decode_report(const std::vector<unsigned char>& payload, Report& report) {
     if (payload.size() < kReportFixedBytes) return false;
     size_t at = 0;
-    if (!get64(payload, at, report.target_pid) || !get64(payload, at, report.wrapper_pid) ||
-        !get64(payload, at, report.start) || !get64(payload, at, report.pgid) ||
-        !get64(payload, at, report.uid) || !get64(payload, at, report.gid) ||
-        !get64(payload, at, report.netns) || !get64(payload, at, report.exe_dev) ||
-        !get64(payload, at, report.exe_ino) || !get64(payload, at, report.no_new_privs) ||
-        !get64(payload, at, report.capabilities_clear) ||
-        !get64(payload, at, report.groups_clear) || !get64(payload, at, report.groups_unchanged))
+    if (!read_fixture_integer(payload.data(), payload.size(), at, report.target_pid) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.wrapper_pid) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.start) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.pgid) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.uid) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.gid) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.netns) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.exe_dev) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.exe_ino) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.no_new_privs) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.capabilities_clear) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.groups_clear) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, report.groups_unchanged))
         return false;
     u16 exe_length = 0;
     u16 argv_length = 0;
     u16 mode_length = 0;
     u16 reserved = 0;
-    if (!get16(payload, at, exe_length) || !get16(payload, at, argv_length) ||
-        !get16(payload, at, mode_length) || !get16(payload, at, reserved) || reserved != 0)
+    if (!read_fixture_integer(payload.data(), payload.size(), at, exe_length) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, argv_length) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, mode_length) ||
+        !read_fixture_integer(payload.data(), payload.size(), at, reserved) || reserved != 0)
         return false;
-    const size_t total = static_cast<size_t>(exe_length) + argv_length + mode_length;
-    if (total != payload.size() - at) return false;
+    size_t total = exe_length;
+    size_t remaining = 0;
+    if (!try_add_to(&total, argv_length) || !try_add_to(&total, mode_length) ||
+        sub_overflow(payload.size(), at, &remaining) || total != remaining)
+        return false;
     report.exe.assign(reinterpret_cast<const char*>(payload.data() + at), exe_length);
-    at += exe_length;
+    if (!try_add_to(&at, exe_length)) return false;
     report.argv.assign(reinterpret_cast<const char*>(payload.data() + at), argv_length);
-    at += argv_length;
+    if (!try_add_to(&at, argv_length)) return false;
     report.mode.assign(reinterpret_cast<const char*>(payload.data() + at), mode_length);
     // Every string field has an exact wire length and no embedded NUL.  argv
     // is the sole exception: it is deliberately a NUL-separated vector.
@@ -494,7 +496,7 @@ bool identity_matches_report(const Report& report,
         report.exe_ino != proc.exe_ino || report.argv != expected_argv ||
         report.argv != proc.cmdline || report.mode != expected_mode || report.no_new_privs != 1 ||
         report.capabilities_clear != 1 || report.groups_clear > 1 || report.groups_unchanged > 1 ||
-        report.groups_clear + report.groups_unchanged != 1 ||
+        report.groups_clear == report.groups_unchanged ||
         ((proc.supplementary_groups == 0) != (report.groups_clear == 1)) ||
         ((proc.supplementary_groups != 0) != (report.groups_unchanged == 1)) ||
         (require_groups_clear && report.groups_clear != 1) || !proc.no_new_privs ||
@@ -566,13 +568,15 @@ bool safe_cleanup(Child& child,
                                  true,
                                  false))
         return false;
-    if (kill(-static_cast<pid_t>(report.pgid), 0) != 0) return false;
-    if (kill(-static_cast<pid_t>(report.pgid), SIGTERM) != 0) return false;
+    pid_t target_group = 0;
+    if (sub_overflow(0, report.pgid, &target_group)) return false;
+    if (kill(target_group, 0) != 0) return false;
+    if (kill(target_group, SIGTERM) != 0) return false;
     if (reap_bounded(child, kCleanupMs)) return target_gone_or_reused(before);
     // Never escalate to KILL after identity has gone stale or disappeared.
     ProcIdentity after;
     if (!read_proc(child.target_pid, after) || !same_process_identity(before, after)) return false;
-    if (kill(-static_cast<pid_t>(report.pgid), SIGKILL) != 0) return false;
+    if (kill(target_group, SIGKILL) != 0) return false;
     return reap_bounded(child, kCleanupMs) && target_gone_or_reused(before);
 }
 
@@ -592,13 +596,15 @@ bool safe_cleanup_unready(Child& child,
         current.exe_dev != expected.exe_dev || current.exe_ino != expected.exe_ino ||
         current.cmdline != expected_argv || !current.no_new_privs || !current.capabilities_clear)
         return false;
-    if (kill(-expected.pgid, 0) != 0) return false;
-    if (kill(-expected.pgid, SIGTERM) != 0) return false;
+    pid_t target_group = 0;
+    if (sub_overflow(0, expected.pgid, &target_group)) return false;
+    if (kill(target_group, 0) != 0) return false;
+    if (kill(target_group, SIGTERM) != 0) return false;
     if (reap_bounded(child, kCleanupMs)) return true;
     if (!read_proc(child.target_pid, current) || !same_process_identity(expected, current) ||
         current.cmdline != expected_argv)
         return false;
-    if (kill(-expected.pgid, SIGKILL) != 0) return false;
+    if (kill(target_group, SIGKILL) != 0) return false;
     return reap_bounded(child, kCleanupMs);
 }
 
@@ -608,14 +614,16 @@ bool safe_cleanup_orphan_target(pid_t target_pid, const ProcIdentity& expected, 
         return false;
     ProcIdentity current;
     if (!read_proc(target_pid, current) || !same_process_identity(expected, current)) return false;
-    if (kill(-expected.pgid, 0) != 0 || kill(-expected.pgid, SIGTERM) != 0) return false;
+    pid_t target_group = 0;
+    if (sub_overflow(0, expected.pgid, &target_group)) return false;
+    if (kill(target_group, 0) != 0 || kill(target_group, SIGTERM) != 0) return false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kCleanupMs);
     while (std::chrono::steady_clock::now() < deadline) {
         if (target_gone_or_reused(expected)) return true;
         poll(nullptr, 0, 5);
     }
     if (!read_proc(target_pid, current) || !same_process_identity(expected, current) ||
-        kill(-expected.pgid, 0) != 0 || kill(-expected.pgid, SIGKILL) != 0)
+        kill(target_group, 0) != 0 || kill(target_group, SIGKILL) != 0)
         return false;
     const auto kill_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(kCleanupMs);
@@ -631,12 +639,13 @@ bool create_listener(const std::string& path, int& fd) {
     if (fd < 0) return false;
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
-    if (path.size() >= sizeof(address.sun_path)) {
+    size_t path_bytes = 0;
+    if (add_overflow(path.size(), 1u, &path_bytes) || path_bytes > sizeof(address.sun_path)) {
         close(fd);
         fd = -1;
         return false;
     }
-    memcpy(address.sun_path, path.data(), path.size() + 1);
+    memcpy(address.sun_path, path.data(), path_bytes);
     if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
         close(fd);
         fd = -1;
