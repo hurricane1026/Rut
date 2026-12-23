@@ -4563,6 +4563,35 @@ static ParseStatus parse_response_incremental_i64(const u8* raw,
 // Adversarial Security Test Suite (#1503)
 // ============================================================================
 
+namespace {
+
+[[nodiscard]] u8 sec_byte(i64 value) {
+    u8 out = 0;
+    if (!range_int{value}.to(&out)) RUT_TRAP("test byte out of range");
+    return out;
+}
+
+[[nodiscard]] char sec_char(i64 value) {
+    const u8 byte = sec_byte(value);
+    char ch = 0;
+    __builtin_memcpy(&ch, &byte, 1);
+    return ch;
+}
+
+[[nodiscard]] i64 sec_len_i64(size_t value) {
+    StrLength len;
+    if (!len.try_set(value)) RUT_TRAP("test length out of range");
+    return len.value();
+}
+
+[[nodiscard]] size_t sec_count(i64 value) {
+    StrLength len;
+    if (!len.try_set(value)) RUT_TRAP("test count out of range");
+    return len.to_u64();
+}
+
+}  // namespace
+
 TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
     HttpParser parser;
     ParsedRequest req;
@@ -4573,11 +4602,11 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
         // 1. Request target bytes: visible ASCII (0x21..0x7E) only.
         for (i64 b = 0; b < 256; b++) {
             std::string raw = "GET /";
-            raw.append(static_cast<size_t>(prefix_len), 'a');
-            raw.push_back(static_cast<char>(b));
+            raw.append(sec_count(prefix_len), 'a');
+            raw.push_back(sec_char(b));
             raw += "b HTTP/1.1\r\nHost: x\r\n\r\n";
             const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req);
+                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req);
             const bool expect_ok = (b >= 0x21 && b <= 0x7e);
             if (expect_ok) {
                 CHECK_EQ(s, ParseStatus::Complete);
@@ -4589,12 +4618,12 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
         // 2. Header name bytes: RFC 9110 tchar only.
         for (i64 b = 0; b < 256; b++) {
             std::string raw = "GET / HTTP/1.1\r\nX-";
-            raw.append(static_cast<size_t>(prefix_len), 'a');
-            raw.push_back(static_cast<char>(b));
+            raw.append(sec_count(prefix_len), 'a');
+            raw.push_back(sec_char(b));
             raw += "z: val\r\n\r\n";
             const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req);
-            const bool expect_ok = is_http_tchar(static_cast<u8>(b)) || b == ':';
+                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req);
+            const bool expect_ok = is_http_tchar(sec_byte(b)) || b == ':';
             // Note: b == ':' splits header name earlier and puts "z: val" in value,
             // which is valid HTTP header syntax; every non-tchar non-':' byte must fail.
             if (expect_ok) {
@@ -4608,11 +4637,11 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
         // Rejects NUL, CR, LF, all other C0 controls, and DEL (0x7F).
         for (i64 b = 0; b < 256; b++) {
             std::string raw = "GET / HTTP/1.1\r\nX-Val: ";
-            raw.append(static_cast<size_t>(prefix_len), 'v');
-            raw.push_back(static_cast<char>(b));
+            raw.append(sec_count(prefix_len), 'v');
+            raw.push_back(sec_char(b));
             raw += "end\r\n\r\n";
             const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req);
+                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req);
             const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
             if (expect_ok) {
                 CHECK_EQ(s, ParseStatus::Complete);
@@ -4631,10 +4660,10 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_response_reason_and_headers)
     // other C0 controls (except HTAB), and DEL.
     for (i64 b = 0; b < 256; b++) {
         std::string raw = "HTTP/1.1 200 O";
-        raw.push_back(static_cast<char>(b));
+        raw.push_back(sec_char(b));
         raw += "K\r\nContent-Length: 0\r\n\r\n";
-        const ParseStatus s = parser.parse(
-            reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &resp);
+        const ParseStatus s =
+            parser.parse(reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &resp);
         const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
         if (expect_ok) {
             CHECK_EQ(s, ParseStatus::Complete);
@@ -4647,7 +4676,7 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_response_reason_and_headers)
     const char* injected_status =
         "HTTP/1.1 200 OK\nSet-Cookie: admin=1\r\nContent-Length: 0\r\n\r\n";
     CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(injected_status),
-                          static_cast<i64>(strlen(injected_status)),
+                          sec_len_i64(strlen(injected_status)),
                           &resp),
              ParseStatus::Error);
 
@@ -4655,11 +4684,11 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_response_reason_and_headers)
     for (const i64 prefix_len : {1, 16, 33}) {
         for (i64 b = 0; b < 256; b++) {
             std::string raw = "HTTP/1.1 200 OK\r\nX-Resp: ";
-            raw.append(static_cast<size_t>(prefix_len), 'r');
-            raw.push_back(static_cast<char>(b));
+            raw.append(sec_count(prefix_len), 'r');
+            raw.push_back(sec_char(b));
             raw += "z\r\n\r\n";
             const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &resp);
+                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &resp);
             const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
             if (expect_ok) {
                 CHECK_EQ(s, ParseStatus::Complete);
@@ -4709,7 +4738,7 @@ TEST(parser_security, request_smuggling_and_framing_adversarial_corpus) {
     };
 
     for (const char* raw : kRejectVectors) {
-        const i64 len = static_cast<i64>(strlen(raw));
+        const i64 len = sec_len_i64(strlen(raw));
         CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(raw), len, &req), ParseStatus::Error);
         // Incremental byte-by-byte parsing must also reject (never complete).
         CHECK_EQ(parse_incremental_i64(reinterpret_cast<const u8*>(raw), len, &req, &parser),
@@ -4731,7 +4760,7 @@ TEST(parser_security, request_smuggling_and_framing_adversarial_corpus) {
         "chunked\r\n\r\n",
     };
     for (const char* raw : kUnsupportedTeVectors) {
-        const i64 len = static_cast<i64>(strlen(raw));
+        const i64 len = sec_len_i64(strlen(raw));
         REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(raw), len, &req),
                    ParseStatus::Complete);
         CHECK(req.transfer_encoding == RequestTransferEncoding::Unsupported);
@@ -4752,7 +4781,7 @@ TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
 
     for (const char* raw : kValidCorpus) {
         const auto* bytes = reinterpret_cast<const u8*>(raw);
-        const i64 len = static_cast<i64>(strlen(raw));
+        const i64 len = sec_len_i64(strlen(raw));
         HttpParser whole_parser;
         ParsedRequest whole_req;
         REQUIRE_EQ(whole_parser.parse(bytes, len, &whole_req), ParseStatus::Complete);
@@ -4860,7 +4889,7 @@ TEST(parser_security, uri_normalize_exhaustive_percent_never_decodes_crlf_or_con
         "/a\r\nb",
     };
     for (const char* bad : kBadTargets) {
-        const Str input{bad, static_cast<i64>(strlen(bad))};
+        const Str input{bad, sec_len_i64(strlen(bad))};
         CHECK_FALSE(forward_target_valid(input));
         CHECK_FALSE(normalize_forward_target(input, out, sizeof(out), &out_len));
     }
@@ -4895,7 +4924,7 @@ TEST(parser_security, h1_response_adversarial_status_framing_and_streaming_split
     };
     for (const char* raw : kBadResponses) {
         const auto* bytes = reinterpret_cast<const u8*>(raw);
-        const i64 len = static_cast<i64>(strlen(raw));
+        const i64 len = sec_len_i64(strlen(raw));
         CHECK_EQ(parser.parse(bytes, len, &resp), ParseStatus::Error);
         CHECK_EQ(parse_response_incremental_i64(bytes, len, &resp, &parser), ParseStatus::Error);
     }
@@ -4915,7 +4944,7 @@ TEST(parser_security, h1_response_adversarial_status_framing_and_streaming_split
     };
     for (const char* raw : kValidResponses) {
         const auto* bytes = reinterpret_cast<const u8*>(raw);
-        const i64 len = static_cast<i64>(strlen(raw));
+        const i64 len = sec_len_i64(strlen(raw));
         HttpResponseParser whole_p;
         ParsedResponse whole_r;
         REQUIRE_EQ(whole_p.parse(bytes, len, &whole_r), ParseStatus::Complete);
@@ -4937,8 +4966,7 @@ TEST(parser_security, h1_response_adversarial_status_framing_and_streaming_split
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nConnection: close, "
             "keep-alive\r\n\r\n";
         REQUIRE_EQ(
-            parser.parse(
-                reinterpret_cast<const u8*>(sticky), static_cast<i64>(strlen(sticky)), &resp),
+            parser.parse(reinterpret_cast<const u8*>(sticky), sec_len_i64(strlen(sticky)), &resp),
             ParseStatus::Complete);
         CHECK(resp.chunked);
         CHECK(resp.connection_close);
@@ -4954,11 +4982,11 @@ TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
     for (i64 b = 0; b < 256; b++) {
         if (b == 'G') continue;
         std::string raw;
-        raw.push_back(static_cast<char>(b));
+        raw.push_back(sec_char(b));
         raw += "ET / HTTP/1.1\r\nHost: x\r\n\r\n";
-        CHECK_EQ(parser.parse(
-                     reinterpret_cast<const u8*>(raw.data()), static_cast<i64>(raw.size()), &req),
-                 ParseStatus::Error);
+        CHECK_EQ(
+            parser.parse(reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req),
+            ParseStatus::Error);
     }
     // Non-standard / malformed method tokens and OPTIONS/CONNECT target forms.
     const char* kBadMethods[] = {
@@ -4968,52 +4996,48 @@ TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
         "OPTIONS * HTTP/1.1 \r\nHost: x\r\n\r\n",
     };
     for (const char* bad : kBadMethods) {
-        CHECK_EQ(
-            parser.parse(reinterpret_cast<const u8*>(bad), static_cast<i64>(strlen(bad)), &req),
-            ParseStatus::Error);
+        CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(bad), sec_len_i64(strlen(bad)), &req),
+                 ParseStatus::Error);
     }
     // OPTIONS *?a=1 is non-origin-form: path_canon must remain {nullptr, 0}.
     {
         const char* opt = "OPTIONS *?a=1 HTTP/1.1\r\nHost: x\r\n\r\n";
-        REQUIRE_EQ(
-            parser.parse(reinterpret_cast<const u8*>(opt), static_cast<i64>(strlen(opt)), &req),
-            ParseStatus::Complete);
+        REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(opt), sec_len_i64(strlen(opt)), &req),
+                   ParseStatus::Complete);
         CHECK(req.path_canon.ptr == nullptr);
         CHECK_EQ(req.path_canon.len.value(), 0);
     }
 
     // 2. Exact kMaxHeaders (64) vs kMaxHeaders + 1 (65) on request & response.
     {
+        const i64 kMaxHeadersI64 = range_int{kMaxHeaders}.value();
         std::string req64 = "GET / HTTP/1.1\r\n";
-        for (i64 i = 0; i < static_cast<i64>(kMaxHeaders); i++) {
+        for (i64 i = 0; i < kMaxHeadersI64; i++) {
             req64 += "X-H" + std::to_string(i) + ": v\r\n";
         }
         std::string req65 = req64 + "X-Overflow: v\r\n\r\n";
         req64 += "\r\n";
-        REQUIRE_EQ(
-            parser.parse(
-                reinterpret_cast<const u8*>(req64.data()), static_cast<i64>(req64.size()), &req),
-            ParseStatus::Complete);
-        CHECK_EQ(static_cast<i64>(req.header_count), static_cast<i64>(kMaxHeaders));
-        CHECK_EQ(
-            parser.parse(
-                reinterpret_cast<const u8*>(req65.data()), static_cast<i64>(req65.size()), &req),
-            ParseStatus::Error);
+        REQUIRE_EQ(parser.parse(
+                       reinterpret_cast<const u8*>(req64.data()), sec_len_i64(req64.size()), &req),
+                   ParseStatus::Complete);
+        CHECK_EQ(range_int{req.header_count}.value(), kMaxHeadersI64);
+        CHECK_EQ(parser.parse(
+                     reinterpret_cast<const u8*>(req65.data()), sec_len_i64(req65.size()), &req),
+                 ParseStatus::Error);
 
         // Response allows >kMaxHeaders while setting headers_truncated = true.
         std::string resp65 = "HTTP/1.1 200 OK\r\n";
-        for (i64 i = 0; i < static_cast<i64>(kMaxHeaders) + 1; i++) {
+        for (i64 i = 0; i < kMaxHeadersI64 + 1; i++) {
             resp65 += "X-R" + std::to_string(i) + ": v\r\n";
         }
         resp65 += "\r\n";
         HttpResponseParser rp;
         ParsedResponse pr;
         REQUIRE_EQ(
-            rp.parse(
-                reinterpret_cast<const u8*>(resp65.data()), static_cast<i64>(resp65.size()), &pr),
+            rp.parse(reinterpret_cast<const u8*>(resp65.data()), sec_len_i64(resp65.size()), &pr),
             ParseStatus::Complete);
         CHECK(pr.headers_truncated);
-        CHECK_EQ(static_cast<i64>(pr.header_count), static_cast<i64>(kMaxHeaders));
+        CHECK_EQ(range_int{pr.header_count}.value(), kMaxHeadersI64);
     }
 
     // 3. Long URI / header name / header value crossing 64-byte AVX-512 lanes (63..129, 4096).
@@ -5021,44 +5045,43 @@ TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
     for (const i64 off : kLongOffsets) {
         // Valid long URI, header name, and header value.
         std::string ok = "GET /";
-        ok.append(static_cast<size_t>(off), 'p');
+        ok.append(sec_count(off), 'p');
         ok += " HTTP/1.1\r\nX-";
-        ok.append(static_cast<size_t>(off), 'n');
+        ok.append(sec_count(off), 'n');
         ok += ": ";
-        ok.append(static_cast<size_t>(off), 'v');
+        ok.append(sec_count(off), 'v');
         ok += "\r\n\r\n";
-        CHECK_EQ(
-            parser.parse(reinterpret_cast<const u8*>(ok.data()), static_cast<i64>(ok.size()), &req),
-            ParseStatus::Complete);
+        CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(ok.data()), sec_len_i64(ok.size()), &req),
+                 ParseStatus::Complete);
 
         // Plant NUL / LF / DEL right at offset `off` inside URI, name, and value.
-        for (const u8 evil : {u8{0x00}, u8{0x0a}, u8{0x1f}, u8{0x7f}}) {
+        for (const i64 evil : {i64{0x00}, i64{0x0a}, i64{0x1f}, i64{0x7f}}) {
             std::string bad_uri = "GET /";
-            bad_uri.append(static_cast<size_t>(off), 'p');
-            bad_uri.push_back(static_cast<char>(evil));
+            bad_uri.append(sec_count(off), 'p');
+            bad_uri.push_back(sec_char(evil));
             bad_uri += "z HTTP/1.1\r\nHost: x\r\n\r\n";
-            CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(bad_uri.data()),
-                                  static_cast<i64>(bad_uri.size()),
-                                  &req),
-                     ParseStatus::Error);
+            CHECK_EQ(
+                parser.parse(
+                    reinterpret_cast<const u8*>(bad_uri.data()), sec_len_i64(bad_uri.size()), &req),
+                ParseStatus::Error);
 
             std::string bad_val = "GET / HTTP/1.1\r\nX-V: ";
-            bad_val.append(static_cast<size_t>(off), 'v');
-            bad_val.push_back(static_cast<char>(evil));
+            bad_val.append(sec_count(off), 'v');
+            bad_val.push_back(sec_char(evil));
             bad_val += "z\r\n\r\n";
-            CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(bad_val.data()),
-                                  static_cast<i64>(bad_val.size()),
-                                  &req),
-                     ParseStatus::Error);
+            CHECK_EQ(
+                parser.parse(
+                    reinterpret_cast<const u8*>(bad_val.data()), sec_len_i64(bad_val.size()), &req),
+                ParseStatus::Error);
         }
     }
 }
 
 TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
     // 1. Exact kMaxForwardTargetBytes (8192 accepted, 8193 rejected) & capacity/null guards.
-    std::string max_ok(static_cast<size_t>(kMaxForwardTargetBytes), 'a');
+    std::string max_ok(sec_count(kMaxForwardTargetBytes), 'a');
     max_ok[0] = '/';
-    std::string too_long(static_cast<size_t>(kMaxForwardTargetBytes) + 1, 'a');
+    std::string too_long(sec_count(kMaxForwardTargetBytes + 1), 'a');
     too_long[0] = '/';
     char big_out[kMaxForwardTargetBytes + 2];
     i64 out_len = 0;
@@ -5090,9 +5113,9 @@ TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
         {"/", "/"},
     };
     for (const auto& tc : kNormCases) {
-        const Str input{tc.in, static_cast<i64>(strlen(tc.in))};
+        const Str input{tc.in, sec_len_i64(strlen(tc.in))};
         REQUIRE(normalize_forward_target(input, big_out, sizeof(big_out), &out_len));
-        CHECK((Str{big_out, out_len}.eq({tc.expected, static_cast<i64>(strlen(tc.expected))})));
+        CHECK((Str{big_out, out_len}.eq({tc.expected, sec_len_i64(strlen(tc.expected))})));
     }
 
     // 2. normalize_exact_path_slashes: 256-byte control/fragment matrix, bounds, and alias
@@ -5101,7 +5124,7 @@ TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
     auto exact_len = kMaxExactPathViewLen;
     exact_len = 0;
     for (i64 b = 0; b < 256; b++) {
-        char raw[5] = {'/', 'a', static_cast<char>(b), 'b', '\0'};
+        char raw[5] = {'/', 'a', sec_char(b), 'b', '\0'};
         const auto res =
             normalize_exact_path_slashes({raw, 4}, exact_out, sizeof(exact_out), &exact_len);
         const bool expect_ok = (b >= 0x20 && b != 0x7f && b != '#');
@@ -5112,17 +5135,18 @@ TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
         normalize_exact_path_slashes(lit_str("//api"), exact_out, sizeof(exact_out), &exact_len),
         ExactPathNormalizationResult::InvalidInput);
     // Exact kMaxExactPathViewLen (62) vs 63 overflow.
-    std::string exact62(static_cast<size_t>(kMaxExactPathViewLen), 'x');
+    const i64 kMaxExactI64 = range_int{kMaxExactPathViewLen}.value();
+    std::string exact62(sec_count(kMaxExactI64), 'x');
     exact62[0] = '/';
-    std::string exact63(static_cast<size_t>(kMaxExactPathViewLen) + 1, 'x');
+    std::string exact63(sec_count(kMaxExactI64 + 1), 'x');
     exact63[0] = '/';
-    CHECK_EQ(normalize_exact_path_slashes({exact62.data(), static_cast<i64>(exact62.size())},
+    CHECK_EQ(normalize_exact_path_slashes({exact62.data(), sec_len_i64(exact62.size())},
                                           exact_out,
                                           sizeof(exact_out),
                                           &exact_len),
              ExactPathNormalizationResult::Success);
     CHECK_EQ(exact_len, kMaxExactPathViewLen);
-    CHECK_EQ(normalize_exact_path_slashes({exact63.data(), static_cast<i64>(exact63.size())},
+    CHECK_EQ(normalize_exact_path_slashes({exact63.data(), sec_len_i64(exact63.size())},
                                           exact_out,
                                           sizeof(exact_out),
                                           &exact_len),

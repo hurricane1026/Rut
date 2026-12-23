@@ -5076,12 +5076,42 @@ TEST(grpc_contract, invalid_output_consumption_preserves_buffer) {
 // Adversarial H2 & Cross-Protocol Parser Security Suite (#1503)
 // ============================================================================
 
+namespace {
+
+[[nodiscard]] u8 h2_sec_byte(i64 value) {
+    u8 out = 0;
+    if (!range_int{value}.to(&out)) RUT_TRAP("h2 test byte out of range");
+    return out;
+}
+
+[[nodiscard]] char h2_sec_char(i64 value) {
+    const u8 byte = h2_sec_byte(value);
+    char ch = 0;
+    __builtin_memcpy(&ch, &byte, 1);
+    return ch;
+}
+
+[[nodiscard]] i64 h2_sec_len_i64(size_t value) {
+    StrLength len;
+    if (!len.try_set(value)) RUT_TRAP("h2 test length out of range");
+    return len.value();
+}
+
+[[nodiscard]] auto h2_sec_frame_len(i64 value) {
+    auto out = kClientPrefaceLen;
+    out = 0;
+    if (!range_int{value}.to(&out)) RUT_TRAP("h2 frame length out of range");
+    return out;
+}
+
+}  // namespace
+
 TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) {
     ParsedRequest req;
 
     // 1. :path bytes — must match H1 kUriTable (visible ASCII 0x21..0x7E only).
     for (i64 b = 0; b < 256; b++) {
-        char path_buf[4] = {'/', 'a', static_cast<char>(b), 'b'};
+        char path_buf[4] = {'/', 'a', h2_sec_char(b), 'b'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {"https", 5}},
@@ -5096,7 +5126,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
     // 2. Regular header value bytes — HTAB, SP..0x7E, obs-text (0x80..0xFF).
     // Rejects NUL, CR, LF, all other C0 controls, and DEL (0x7F).
     for (i64 b = 0; b < 256; b++) {
-        char val_buf[3] = {'a', static_cast<char>(b), 'b'};
+        char val_buf[3] = {'a', h2_sec_char(b), 'b'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":path", 5}, {"/", 1}},
@@ -5113,27 +5143,27 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":path", 5}, {"/", 1}},
-            {{"x-ws", 4}, {bad, static_cast<i64>(strlen(bad))}},
+            {{"x-ws", 4}, {bad, h2_sec_len_i64(strlen(bad))}},
         };
         CHECK_FALSE(h2_headers_to_request(hs, 3, &req));
     }
 
     // 3. Regular header name bytes — lowercase RFC token chars only.
     for (i64 b = 0; b < 256; b++) {
-        char name_buf[4] = {'x', '-', static_cast<char>(b), 'a'};
+        char name_buf[4] = {'x', '-', h2_sec_char(b), 'a'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":path", 5}, {"/", 1}},
             {{name_buf, 4}, {"ok", 2}},
         };
         const bool ok = h2_headers_to_request(hs, 3, &req);
-        const bool is_lower_tchar = is_http_tchar(static_cast<u8>(b)) && !(b >= 'A' && b <= 'Z');
+        const bool is_lower_tchar = is_http_tchar(h2_sec_byte(b)) && !(b >= 'A' && b <= 'Z');
         CHECK_EQ(ok, is_lower_tchar);
     }
 
     // 4. :scheme bytes — RFC 3986 ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
     for (i64 b = 0; b < 256; b++) {
-        char scheme_buf[3] = {'h', static_cast<char>(b), 'p'};
+        char scheme_buf[3] = {'h', h2_sec_char(b), 'p'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {scheme_buf, 3}},
@@ -5149,7 +5179,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
     for (const char* bad : kBadSchemes) {
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
-            {{":scheme", 7}, {bad, static_cast<i64>(strlen(bad))}},
+            {{":scheme", 7}, {bad, h2_sec_len_i64(strlen(bad))}},
             {{":path", 5}, {"/", 1}},
         };
         CHECK_FALSE(h2_headers_to_request(hs, 3, &req));
@@ -5174,7 +5204,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {"https", 5}},
-            {{":authority", 10}, {bad, static_cast<i64>(strlen(bad))}},
+            {{":authority", 10}, {bad, h2_sec_len_i64(strlen(bad))}},
             {{":path", 5}, {"/", 1}},
         };
         CHECK_FALSE(h2_headers_to_request(hs, 4, &req));
@@ -5192,7 +5222,7 @@ TEST(h2_parser_security, target_form_and_h1_h2_canonicalization_equivalence) {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {"https", 5}},
             {{":authority", 10}, {"example.com", 11}},
-            {{":path", 5}, {bad, static_cast<i64>(strlen(bad))}},
+            {{":path", 5}, {bad, h2_sec_len_i64(strlen(bad))}},
         };
         CHECK_FALSE(h2_headers_to_request(hs, 4, &h2_req));
     }
@@ -5213,9 +5243,9 @@ TEST(h2_parser_security, target_form_and_h1_h2_canonicalization_equivalence) {
         HttpParser h1_parser;
         ParsedRequest h1_req;
         const char* raw = "OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n";
-        REQUIRE_EQ(h1_parser.parse(
-                       reinterpret_cast<const u8*>(raw), static_cast<i64>(strlen(raw)), &h1_req),
-                   ParseStatus::Complete);
+        REQUIRE_EQ(
+            h1_parser.parse(reinterpret_cast<const u8*>(raw), h2_sec_len_i64(strlen(raw)), &h1_req),
+            ParseStatus::Complete);
         CHECK(h1_req.path.eq(h2_req.path));
         CHECK(h1_req.path_canon.ptr == nullptr);
     }
@@ -5240,7 +5270,7 @@ TEST(h2_parser_security, target_form_and_h1_h2_canonicalization_equivalence) {
         "/%2e%2e/admin",
     };
     for (const char* path : kPaths) {
-        const i64 path_len = static_cast<i64>(strlen(path));
+        const i64 path_len = h2_sec_len_i64(strlen(path));
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {"https", 5}},
@@ -5308,7 +5338,7 @@ TEST(h2_parser_security, h2_to_h1_synthesis_strict_round_trip_invariant) {
         HttpParser h1_parser;
         ParsedRequest h1_req;
         REQUIRE_EQ(h1_parser.parse(synth, synth_len, &h1_req), ParseStatus::Complete);
-        CHECK_EQ(static_cast<i64>(h1_parser.header_end), synth_len);
+        CHECK_EQ(range_int{h1_parser.header_end}.value(), synth_len);
         CHECK(h1_req.method == h2_req.method);
         CHECK(h1_req.path.eq(h2_req.path));
         CHECK_EQ(h1_req.path_canon.ptr != nullptr, h2_req.path_canon.ptr != nullptr);
@@ -5364,8 +5394,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_h2_authority) {
     // space, '@', '/', '?', '#', '\\', '*', '[', ']', non-ASCII, and invalid ':'
     // must be rejected by both h2_headers_to_request and h2_proxy_request_forwardable.
     for (i64 b = 0; b < 256; b++) {
-        char auth_buf[12] = {
-            'e', 'x', static_cast<char>(b), 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
+        char auth_buf[12] = {'e', 'x', h2_sec_char(b), 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {"https", 5}},
@@ -5386,8 +5415,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_h2_authority) {
     // 256-byte matrix at the start of :authority ("<B>example.com"): must never admit
     // leading control, space, '@', '/', '[', '*', ':', or non-ASCII bytes.
     for (i64 b = 0; b < 256; b++) {
-        char auth_buf[12] = {
-            static_cast<char>(b), 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
+        char auth_buf[12] = {h2_sec_char(b), 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
             {{":scheme", 7}, {"https", 5}},
@@ -5421,7 +5449,7 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
                                    bad_pad,
                                    sizeof(bad_pad));
         u8 wire[128];
-        const i64 wlen = with_preface(wire, frame, static_cast<decltype(kClientPrefaceLen)>(flen));
+        const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
         u8 out[256];
         i64 out_len = 0;
         const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
@@ -5443,15 +5471,12 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
                                    self_dep,
                                    sizeof(self_dep));
         u8 wire[128];
-        const i64 wlen = with_preface(wire, frame, static_cast<decltype(kClientPrefaceLen)>(flen));
+        const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
         u8 out[256];
         i64 out_len = 0;
         const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
-        CHECK(res.close || has_frame(out,
-                                     static_cast<decltype(kClientPrefaceLen)>(out_len),
-                                     Http2FrameType::RstStream,
-                                     0,
-                                     0));
+        CHECK(res.close ||
+              has_frame(out, h2_sec_frame_len(out_len), Http2FrameType::RstStream, 0, 0));
         CHECK_EQ(cap.headers_calls, 0u);
     }
 
@@ -5478,8 +5503,7 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
             const i64 flen =
                 put_frame(frame, Http2FrameType::Priority, 0, tc.sid, tc.payload, tc.len);
             u8 wire[128];
-            const i64 wlen =
-                with_preface(wire, frame, static_cast<decltype(kClientPrefaceLen)>(flen));
+            const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
             u8 out[256];
             i64 out_len = 0;
             const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
@@ -5499,7 +5523,7 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         const u8 ping[8] = {1, 2, 3, 4, 5, 6, 7, 8};
         pos += put_frame(frames + pos, Http2FrameType::Ping, 0, 0, ping, sizeof(ping));
         u8 wire[256];
-        const i64 wlen = with_preface(wire, frames, static_cast<decltype(kClientPrefaceLen)>(pos));
+        const i64 wlen = with_preface(wire, frames, h2_sec_frame_len(pos));
         u8 out[256];
         i64 out_len = 0;
         const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
@@ -5522,20 +5546,16 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
 
         u8 frames[256];
         i64 pos = 0;
-        pos += put_frame(frames + pos,
-                         Http2FrameType::Headers,
-                         0,
-                         1,
-                         hblock,
-                         static_cast<decltype(kClientPrefaceLen)>(split));
+        pos +=
+            put_frame(frames + pos, Http2FrameType::Headers, 0, 1, hblock, h2_sec_frame_len(split));
         pos += put_frame(frames + pos,
                          Http2FrameType::Continuation,
                          http2_flag::kEndHeaders,
                          1,
                          hblock + split,
-                         static_cast<decltype(kClientPrefaceLen)>(hlen - split));
+                         h2_sec_frame_len(hlen - split));
         u8 wire[384];
-        const i64 wlen = with_preface(wire, frames, static_cast<decltype(kClientPrefaceLen)>(pos));
+        const i64 wlen = with_preface(wire, frames, h2_sec_frame_len(pos));
         u8 out[256];
         i64 out_len = 0;
         const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
@@ -5544,8 +5564,7 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         REQUIRE_EQ(cap.nh, 4);
         hpack::Header captured[4];
         for (i64 i = 0; i < cap.nh; i++) {
-            captured[i] = {{cap.names[i], static_cast<i64>(cap.nlen[i])},
-                           {cap.vals[i], static_cast<i64>(cap.vlen[i])}};
+            captured[i] = {{cap.names[i], cap.nlen[i]}, {cap.vals[i], cap.vlen[i]}};
         }
         // Decoded header block must be rejected by h2_headers_to_request (space in :path).
         ParsedRequest parsed;
