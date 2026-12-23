@@ -9540,8 +9540,7 @@ template <typename Predicate>
 [[nodiscard]] static bool hir_expr_matches_bounded(const HirExpr& value, Predicate&& predicate) {
     constexpr u32 kVisitedCapacity = 2048;
     const HirExpr* visited[kVisitedCapacity]{};
-    auto pred = static_cast<Predicate&&>(predicate);
-    return hir_expr_matches_bounded_impl(value, pred, {}, visited, kVisitedCapacity);
+    return hir_expr_matches_bounded_impl(value, predicate, {}, visited, kVisitedCapacity);
 }
 
 [[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
