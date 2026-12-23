@@ -440,6 +440,12 @@ jobs:
             --strict-arithmetic-proofs-in bench \
             --strict-arithmetic-proofs-in helpers/envoy \
             --strict-arithmetic-proofs-in testing/bench.h \
+            --strict-arithmetic-proofs-in testing/concurrency_reference.h \
+            --strict-arithmetic-proofs-in testing/es256_fixture.h \
+            --strict-arithmetic-proofs-in testing/fault_injection.cc \
+            --strict-arithmetic-proofs-in testing/route_config_fixture.h \
+            --strict-arithmetic-proofs-in testing/rs256_fixture.h \
+            --strict-arithmetic-proofs-in testing/token_fixture_encoding.h \
             --strict-arithmetic-proofs-in testing/test.h \
             --strict-arithmetic-proofs-in testing/test_output.h \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
