@@ -479,6 +479,7 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_ws_terminate.cc \
             --strict-arithmetic-proofs-in tests/test_rir.cc \
             --strict-arithmetic-proofs-in tests/test_route_trie.cc \
+            --strict-arithmetic-proofs-in tests/test_serve_loader.cc \
             --strict-arithmetic-proofs-in tests/test_string_ops.cc \
             --strict-arithmetic-proofs-in tests/test_timer_model.cc \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \

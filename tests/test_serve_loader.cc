@@ -17,6 +17,7 @@
 #include "fixtures/ws_nominal_selector.h"
 #include "fixtures/ws_optional_values.h"
 #include "fixtures/ws_scalar_helpers.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 // Tests for the .rut program loader (src/serve_loader.cc): the bridge that
 // compiles a source file end to end (lex -> parse -> analyze -> MIR -> RIR ->
@@ -66,6 +67,16 @@ const Entry& fixture_policy_at(const Entry (&policies)[Count], Id id) {
     return (bounded - range_constant<1>()).at(policies);
 }
 
+bool fixture_owns_nonempty_str(Str value, const char* pool, u32 used) {
+    uintptr_t offset = 0;
+    u32 remaining = 0;
+    return value.ptr != nullptr && value.len.value() > 0 &&
+           !sub_overflow(reinterpret_cast<uintptr_t>(value.ptr),
+                         reinterpret_cast<uintptr_t>(pool),
+                         &offset) &&
+           !sub_overflow(used, offset, &remaining) && value.len.value() <= remaining;
+}
+
 struct ScopedLoadedProgramResources {
     LoadedProgram& program;
     explicit ScopedLoadedProgramResources(LoadedProgram& loaded) : program(loaded) {}
@@ -95,12 +106,12 @@ struct ScopedPublicSource {
         if (fd < 0) return false;
         size_t written = 0;
         while (written < source.size()) {
-            const ssize_t n = ::write(fd, source.data() + written, source.size() - written);
-            if (n <= 0) {
+            const size_t available = test::checked_test_difference<size_t>(source.size(), written);
+            const ssize_t n = ::write(fd, source.data() + written, available);
+            if (n <= 0 || !try_add_to(&written, n) || written > source.size()) {
                 close(fd);
                 return false;
             }
-            written += static_cast<size_t>(n);
         }
         close(fd);
         return true;
@@ -210,7 +221,7 @@ std::string make_above_legacy_token_bound_source() {
 
 std::string make_ident_stream(u32 count) {
     std::string source;
-    source.reserve(count * 2u);
+    source.reserve(test::checked_test_product<size_t>(count, 2u));
     for (u32 i = 0; i < count; ++i) {
         if (i != 0u) source.push_back(' ');
         source.push_back('a');
@@ -749,7 +760,7 @@ TEST(serve_loader, over_token_bound_fails_lex_without_partial_publication) {
     CHECK_EQ(err.diag.span.start, static_cast<u32>(source.size()));
     CHECK_EQ(err.diag.span.end, static_cast<u32>(source.size()));
     CHECK_EQ(err.diag.span.line, 1u);
-    CHECK_EQ(err.diag.span.col, static_cast<u32>(source.size() + 1u));
+    CHECK_EQ(err.diag.span.col, test::checked_test_sum<u32>(source.size(), 1u));
     CHECK_FALSE(program.jit_inited);
     CHECK_EQ(program.rir.module.func_count, 0u);
     CHECK_EQ(program.config.route_count, 0u);
@@ -1320,7 +1331,8 @@ TEST(serve_loader, nginx_exact_loopback_no_content_output_is_owned_and_reuses_cl
         lit_str("/static"), lit_str("/static"), kRouteMethodGet);
     REQUIRE(exact.state == ExactStrictLocalResponseMatchState::Match);
     REQUIRE(program.config.strict_local_response_policy_id_is_owned(exact.policy_id));
-    const auto& policy = program.config.strict_local_response_policies[exact.policy_id - 1u];
+    const auto& policy =
+        fixture_policy_at(program.config.strict_local_response_policies, exact.policy_id);
     CHECK_EQ(strict_local_response_policy_profile(policy),
              StrictLocalResponseProfile::NoContent204);
     CHECK_EQ(policy.status_code, 204u);
@@ -1351,8 +1363,8 @@ TEST(serve_loader, nginx_exact_loopback_no_content_output_is_owned_and_reuses_cl
         lit_str("/static"), lit_str("/static"), kRouteMethodGet);
     REQUIRE(retained.state == ExactStrictLocalResponseMatchState::Match);
     REQUIRE(program.config.strict_local_response_policy_id_is_owned(retained.policy_id));
-    CHECK_EQ(strict_local_response_policy_profile(
-                 program.config.strict_local_response_policies[retained.policy_id - 1u]),
+    CHECK_EQ(strict_local_response_policy_profile(fixture_policy_at(
+                 program.config.strict_local_response_policies, retained.policy_id)),
              StrictLocalResponseProfile::NoContent204);
 
     program.destroy();
@@ -1467,7 +1479,8 @@ TEST(serve_loader, nginx_exact_loopback_max_body_output_is_owned_and_reuses_clea
         CHECK_EQ(binding.method, kRouteMethodAny);
         CHECK_EQ(binding.path_view, ExactPathView::SlashNormalized);
         CHECK((Str{binding.path, binding.path_len}.eq(lit_str("/static"))));
-        const auto& policy = program.config.strict_local_response_policies[exact.policy_id - 1u];
+        const auto& policy =
+            fixture_policy_at(program.config.strict_local_response_policies, exact.policy_id);
         CHECK_EQ(strict_local_response_policy_profile(policy),
                  StrictLocalResponseProfile::Representation200);
         CHECK_EQ(policy.status_code, 200u);
@@ -1650,7 +1663,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_302_output_is_owned_and_reuses_cle
                      instruction++) {
                     const auto& inst = function.blocks[block].insts[instruction];
                     if (inst.op != rir::Opcode::RetRedirect) continue;
-                    redirect_returns++;
+                    test::add_test_count(redirect_returns);
                     REQUIRE_GT(inst.imm.i32_val, 0);
                     REQUIRE_LE(static_cast<u32>(inst.imm.i32_val),
                                program.rir.module.redirect_policy_count);
@@ -1855,7 +1868,7 @@ TEST(serve_loader, issue351_exact_5945_byte_redirect_output_is_owned_and_reuses_
                 const auto& inst = rir_function.blocks[block].insts[instruction];
                 if (inst.op != rir::Opcode::RetRedirect) continue;
                 REQUIRE_GT(inst.imm.i32_val, 0);
-                redirect_returns++;
+                test::add_test_count(redirect_returns);
                 redirect_id = static_cast<u16>(inst.imm.i32_val);
             }
         }
@@ -2068,7 +2081,8 @@ TEST(serve_loader,
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
             test::add_test_count(forward_count);
             REQUIRE_GT(instruction, 0u);
-            const auto& transform = rir_block.insts[instruction - 1u];
+            const auto& transform =
+                rir_block.insts[test::checked_test_difference<u32>(instruction, 1u)];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(transform.imm.i32_val, 0);
             REQUIRE_LE(static_cast<u32>(transform.imm.i32_val),
@@ -2252,14 +2266,6 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         CHECK(policy.target_path.eq(lit_str("/api/")));
         CHECK_EQ(policy.body.len.value(), 169u);
     };
-    const auto str_is_owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin < used &&
-               value.len.value() <= used - (address - begin);
-    };
     const auto check_forward_policies = [&](u16 request_policy_id, u16 bundle_id) {
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
@@ -2281,16 +2287,16 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
         CHECK(response.date == ResponsePolicyDate::Current);
         CHECK(response.head_mode == ResponsePolicyHeadMode::Reject);
         CHECK(response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(str_is_owned_by(response.server,
-                              program.config.response_policy_bytes,
-                              program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < response.hide_header_count; i++) {
             CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(str_is_owned_by(response.hide_headers[i],
-                                  program.config.response_policy_bytes,
-                                  program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
         for (u32 i = response.hide_header_count; i < kMaxResponsePolicyHideHeaders; i++) {
             CHECK(response.hide_headers[i].ptr == nullptr);
@@ -2313,9 +2319,9 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             "<hr><center>nginx/1.29.7</center>\r\n</body>\r\n</html>\r\n";
         CHECK(failure.body.eq({kFailureBody, sizeof(kFailureBody) - 1u}));
         for (Str value : {failure.reason, failure.content_type, failure.server, failure.body})
-            CHECK(str_is_owned_by(value,
-                                  program.config.failure_policy_bytes,
-                                  program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
     };
 
     REQUIRE(load_rut_program(path.c_str(), program, error));
@@ -2384,7 +2390,8 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             request_policy_id = static_cast<u16>(request_id);
             bundle_id = static_cast<u16>(actual_bundle_id);
             REQUIRE_GT(instruction, 0u);
-            const auto& transform = rir_block.insts[instruction - 1u];
+            const auto& transform =
+                rir_block.insts[test::checked_test_difference<u32>(instruction, 1u)];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(transform.imm.i32_val, 0);
             REQUIRE_LE(static_cast<u32>(transform.imm.i32_val),
@@ -2533,9 +2540,10 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
         const auto& rir_block = program.rir.module.functions[0].blocks[block];
         for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
             if (rir_block.insts[instruction].op != rir::Opcode::RetForwardBundle) continue;
-            forwards++;
+            test::add_test_count(forwards);
             REQUIRE_GT(instruction, 0u);
-            const auto& set_transform = rir_block.insts[instruction - 1u];
+            const auto& set_transform =
+                rir_block.insts[test::checked_test_difference<u32>(instruction, 1u)];
             REQUIRE(set_transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(set_transform.imm.i32_val, 0);
             transform_id = static_cast<u16>(set_transform.imm.i32_val);
@@ -2628,14 +2636,6 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
 
     LoadedProgram program;
     LoadError error;
-    const auto str_is_owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin < used &&
-               value.len.value() <= used - (address - begin);
-    };
     REQUIRE(load_rut_program(path.c_str(), program, error));
     const auto check_owned_response_policies = [&](u32 expected_count, u32 expected_bytes) {
         REQUIRE_EQ(program.config.response_policy_count, 2u);
@@ -2645,16 +2645,16 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
         for (u32 policy_id = 0u; policy_id < 2u; policy_id++) {
             const auto& policy = program.config.response_policies[policy_id];
             REQUIRE_EQ(policy.hide_header_count, expected_count);
-            CHECK(str_is_owned_by(policy.server,
-                                  program.config.response_policy_bytes,
-                                  program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(policy.server,
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
             static constexpr Str kHeaders[] = {
                 lit_str("Date"), lit_str("Server"), lit_str("X-Pad"), lit_str("X-Compat-Hidden")};
             for (u32 header = 0u; header < expected_count; header++) {
                 CHECK(policy.hide_headers[header].eq(kHeaders[header]));
-                CHECK(str_is_owned_by(policy.hide_headers[header],
-                                      program.config.response_policy_bytes,
-                                      program.config.response_policy_bytes_used));
+                CHECK(fixture_owns_nonempty_str(policy.hide_headers[header],
+                                                program.config.response_policy_bytes,
+                                                program.config.response_policy_bytes_used));
             }
             for (u32 header = expected_count; header < kMaxResponsePolicyHideHeaders; header++) {
                 CHECK(policy.hide_headers[header].ptr == nullptr);
@@ -2681,14 +2681,15 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
             if (rir_function.http_method == kRouteMethodAny) mapping = &methods[2];
             REQUIRE(mapping != nullptr);
             REQUIRE(rir_function.route_pattern.eq(lit_str("/")));
-            mapping->functions++;
+            test::add_test_count(mapping->functions);
             for (u32 block = 0u; block < rir_function.block_count; block++) {
                 const auto& rir_block = rir_function.blocks[block];
                 for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
                     const auto& inst = rir_block.insts[instruction];
                     if (inst.op != rir::Opcode::RetForwardBundle) continue;
                     REQUIRE_LT(mapping->forwards, 2u);
-                    const u32 forward_index = mapping->forwards++;
+                    const u32 forward_index = mapping->forwards;
+                    test::add_test_count(mapping->forwards);
                     REQUIRE_EQ(inst.operand_count, 3u);
                     for (u32 scan_block = 0u; scan_block < rir_function.block_count; scan_block++) {
                         const auto& constants = rir_function.blocks[scan_block];
@@ -2727,9 +2728,12 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
         CHECK_NE(methods[0].ids[0].bundle, methods[1].ids[0].bundle);
         CHECK_NE(methods[0].ids[0].bundle, methods[2].ids[0].bundle);
         CHECK_NE(methods[1].ids[0].bundle, methods[2].ids[0].bundle);
-        const auto& head_bundle = program.config.policy_bundles[methods[0].ids[0].bundle - 1];
-        const auto& get_bundle = program.config.policy_bundles[methods[1].ids[0].bundle - 1];
-        const auto& any_bundle = program.config.policy_bundles[methods[2].ids[0].bundle - 1];
+        const auto& head_bundle =
+            fixture_policy_at(program.config.policy_bundles, methods[0].ids[0].bundle);
+        const auto& get_bundle =
+            fixture_policy_at(program.config.policy_bundles, methods[1].ids[0].bundle);
+        const auto& any_bundle =
+            fixture_policy_at(program.config.policy_bundles, methods[2].ids[0].bundle);
         CHECK_NE(head_bundle.response_policy_id, get_bundle.response_policy_id);
         CHECK_EQ(get_bundle.response_policy_id, any_bundle.response_policy_id);
     };
@@ -2896,14 +2900,6 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK(policy.target_path.eq(lit_str("/api/")));
         CHECK_EQ(policy.body.len.value(), 169u);
     };
-    const auto str_is_owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin < used &&
-               value.len.value() <= used - (address - begin);
-    };
     const auto check_forward_policies = [&](u16 request_policy_id, u16 bundle_id) {
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
@@ -2925,16 +2921,16 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK(response.date == ResponsePolicyDate::Current);
         CHECK(response.head_mode == ResponsePolicyHeadMode::Reject);
         CHECK(response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(str_is_owned_by(response.server,
-                              program.config.response_policy_bytes,
-                              program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < response.hide_header_count; i++) {
             CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(str_is_owned_by(response.hide_headers[i],
-                                  program.config.response_policy_bytes,
-                                  program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
 
         const auto& failure =
@@ -2953,9 +2949,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             "<hr><center>nginx/1.29.7</center>\r\n</body>\r\n</html>\r\n";
         CHECK(failure.body.eq({kFailureBody, sizeof(kFailureBody) - 1u}));
         for (Str value : {failure.reason, failure.content_type, failure.server, failure.body})
-            CHECK(str_is_owned_by(value,
-                                  program.config.failure_policy_bytes,
-                                  program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
     };
     const auto check_inactive_forward_storage = [&](u32 expected_response_count,
                                                     u32 expected_failure_count,
@@ -3045,16 +3041,16 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK(response.head_mode == (suppress_body ? ResponsePolicyHeadMode::SuppressBody
                                                    : ResponsePolicyHeadMode::Reject));
         CHECK(response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(str_is_owned_by(response.server,
-                              program.config.response_policy_bytes,
-                              program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < response.hide_header_count; i++) {
             CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(str_is_owned_by(response.hide_headers[i],
-                                  program.config.response_policy_bytes,
-                                  program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
 
         static constexpr char kBadGatewayBody[] =
@@ -3074,9 +3070,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK(failure.server.eq(lit_str("nginx/1.29.7")));
         CHECK(failure.body.eq({kBadGatewayBody, sizeof(kBadGatewayBody) - 1u}));
         for (const Str value : {failure.reason, failure.content_type, failure.server, failure.body})
-            CHECK(str_is_owned_by(value,
-                                  program.config.failure_policy_bytes,
-                                  program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
 
         if (!buffered) {
             CHECK_EQ(bundle.timeout_failure_policy_id, 0u);
@@ -3100,9 +3096,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         CHECK(timeout.server.eq(lit_str("nginx/1.29.7")));
         CHECK(timeout.body.eq({kGatewayTimeoutBody, sizeof(kGatewayTimeoutBody) - 1u}));
         for (const Str value : {timeout.reason, timeout.content_type, timeout.server, timeout.body})
-            CHECK(str_is_owned_by(value,
-                                  program.config.failure_policy_bytes,
-                                  program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
     };
 
     REQUIRE(load_rut_program(path.c_str(), program, error));
@@ -3267,9 +3263,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
          function_index++) {
         const auto& function = program.rir.module.functions[function_index];
         CHECK(function.route_pattern.eq(lit_str("/")));
-        if (function.http_method == kRouteMethodHead) root_head_count++;
-        if (function.http_method == kRouteMethodGet) root_get_count++;
-        if (function.http_method == kRouteMethodAny) root_any_count++;
+        if (function.http_method == kRouteMethodHead) test::add_test_count(root_head_count);
+        if (function.http_method == kRouteMethodGet) test::add_test_count(root_get_count);
+        if (function.http_method == kRouteMethodAny) test::add_test_count(root_any_count);
         const auto find_root_const_i32 = [&](rir::ValueId value, i32& result) {
             for (u32 block = 0u; block < function.block_count; block++) {
                 const auto& candidate_block = function.blocks[block];
@@ -3291,8 +3287,8 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                 const auto& inst = rir_block.insts[instruction];
                 CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
                 if (inst.op != rir::Opcode::RetForwardBundle) continue;
-                function_forward_count++;
-                root_forward_count++;
+                test::add_test_count(function_forward_count);
+                test::add_test_count(root_forward_count);
                 REQUIRE_EQ(inst.operand_count, 3u);
                 i32 upstream_id = -1;
                 i32 request_id = -1;
@@ -3366,7 +3362,8 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     const std::string dir = "/tmp/rut_serve_loader_nginx_issue356_p63_no_uri";
     const std::string path = dir + "/app.rut";
     std::string prefix = "/" + std::string(61u, 'p') + "/";
-    const std::string route = prefix.substr(0u, prefix.size() - 1u);
+    const std::string route =
+        prefix.substr(0u, test::checked_test_difference<size_t>(prefix.size(), 1u));
     REQUIRE_EQ(prefix.size(), 63u);
     REQUIRE_EQ(route.size(), 62u);
     std::string generated;
@@ -3390,13 +3387,6 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
 
     LoadedProgram program;
     LoadError error;
-    const auto owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin <= used - value.len.value();
-    };
     REQUIRE(load_rut_program(path.c_str(), program, error));
     REQUIRE(program.has_listener);
     CHECK(program.listener.address == ListenerAddress::IPv4Exact);
@@ -3521,9 +3511,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                           redirect.content_type,
                           redirect.target_path,
                           redirect.body})
-            CHECK(owned_by(value,
-                           program.config.redirect_policy_bytes,
-                           program.config.redirect_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.redirect_policy_bytes,
+                                            program.config.redirect_policy_bytes_used));
 
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
@@ -3546,16 +3536,16 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK(response.date == ResponsePolicyDate::Current);
         CHECK(response.head_mode == ResponsePolicyHeadMode::Reject);
         CHECK(response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(owned_by(response.server,
-                       program.config.response_policy_bytes,
-                       program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < response.hide_header_count; i++) {
             CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(owned_by(response.hide_headers[i],
-                           program.config.response_policy_bytes,
-                           program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
 
         const auto& failure =
@@ -3574,9 +3564,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
             "<hr><center>nginx/1.29.7</center>\r\n</body>\r\n</html>\r\n";
         CHECK(failure.body.eq({kFailureBody, sizeof(kFailureBody) - 1u}));
         for (Str value : {failure.reason, failure.content_type, failure.server, failure.body})
-            CHECK(owned_by(value,
-                           program.config.failure_policy_bytes,
-                           program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
     };
     check_exact_owned_state();
 
@@ -3618,9 +3608,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
             CHECK_EQ(loaded_route.path[byte], '\0');
         CHECK(loaded_route.action == RouteAction::JitHandler);
         CHECK_FALSE(loaded_route.needs_req_body);
-        if (loaded_route.method == kRouteMethodHead) root_head_routes++;
-        if (loaded_route.method == kRouteMethodGet) root_get_routes++;
-        if (loaded_route.method == kRouteMethodAny) root_any_routes++;
+        if (loaded_route.method == kRouteMethodHead) test::add_test_count(root_head_routes);
+        if (loaded_route.method == kRouteMethodGet) test::add_test_count(root_get_routes);
+        if (loaded_route.method == kRouteMethodAny) test::add_test_count(root_any_routes);
     }
     CHECK_EQ(root_head_routes, 1u);
     CHECK_EQ(root_get_routes, 1u);
@@ -3673,9 +3663,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
          function_index++) {
         const auto& function = program.rir.module.functions[function_index];
         CHECK(function.route_pattern.eq(lit_str("/")));
-        if (function.http_method == kRouteMethodHead) root_head_functions++;
-        if (function.http_method == kRouteMethodGet) root_get_functions++;
-        if (function.http_method == kRouteMethodAny) root_any_functions++;
+        if (function.http_method == kRouteMethodHead) test::add_test_count(root_head_functions);
+        if (function.http_method == kRouteMethodGet) test::add_test_count(root_get_functions);
+        if (function.http_method == kRouteMethodAny) test::add_test_count(root_any_functions);
         const auto find_root_const = [&](rir::ValueId value, i32& result) {
             for (u32 block = 0u; block < function.block_count; block++) {
                 const auto& candidate_block = function.blocks[block];
@@ -3696,7 +3686,7 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                 const auto& inst = rir_block.insts[instruction];
                 CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
                 if (inst.op != rir::Opcode::RetForwardBundle) continue;
-                root_forward_count++;
+                test::add_test_count(root_forward_count);
                 REQUIRE_EQ(inst.operand_count, 3u);
                 i32 upstream = -1;
                 i32 request = -1;
@@ -3757,16 +3747,16 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK(root_response.head_mode == (suppress_body ? ResponsePolicyHeadMode::SuppressBody
                                                         : ResponsePolicyHeadMode::Reject));
         CHECK(root_response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(owned_by(root_response.server,
-                       program.config.response_policy_bytes,
-                       program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(root_response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(root_response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < root_response.hide_header_count; i++) {
             CHECK(root_response.hide_headers[i].eq(kHidden[i]));
-            CHECK(owned_by(root_response.hide_headers[i],
-                           program.config.response_policy_bytes,
-                           program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(root_response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
         const auto& root_failure =
             fixture_policy_at(program.config.failure_policies, root_bundle.failure_policy_id);
@@ -3783,9 +3773,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                           root_failure.content_type,
                           root_failure.server,
                           root_failure.body})
-            CHECK(owned_by(value,
-                           program.config.failure_policy_bytes,
-                           program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
         if (!buffered) {
             CHECK_EQ(root_bundle.timeout_failure_policy_id, 0u);
             return;
@@ -3803,9 +3793,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
         CHECK(timeout.content_type.eq(lit_str("text/html")));
         CHECK(timeout.server.eq(lit_str("nginx/1.29.7")));
         for (Str value : {timeout.reason, timeout.content_type, timeout.server, timeout.body})
-            CHECK(owned_by(value,
-                           program.config.failure_policy_bytes,
-                           program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
     };
     check_root_bundle(root_head_bundle, true, false);
     check_root_bundle(root_get_bundle, false, true);
@@ -3893,7 +3883,8 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     const std::string dir = "/tmp/rut_serve_loader_nginx_issue357_wildcard_p63_no_uri";
     const std::string path = dir + "/app.rut";
     const std::string prefix = "/" + std::string(61u, 'p') + "/";
-    const std::string route = prefix.substr(0u, prefix.size() - 1u);
+    const std::string route =
+        prefix.substr(0u, test::checked_test_difference<size_t>(prefix.size(), 1u));
     REQUIRE_EQ(prefix.size(), 63u);
     REQUIRE_EQ(route.size(), 62u);
     std::string generated;
@@ -3911,7 +3902,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         REQUIRE(lowered);
         REQUIRE_EQ(lowered.value().len, 3386u);
         CHECK_EQ(lowered.value().data[lowered.value().len], '\0');
-        CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, 9501u);
+        CHECK_EQ(
+            test::checked_test_difference<i64>(nginx::RutSource::kCapacity, lowered.value().len),
+            9501u);
         generated.assign(lowered.value().data, lowered.value().len);
         REQUIRE_EQ(generated.rfind("listen :65535\n", 0u), 0u);
         CHECK(generated.find("target_transform") == std::string::npos);
@@ -4004,13 +3997,6 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     REQUIRE_NE(request_policy_id, 0u);
     REQUIRE_NE(bundle_id, 0u);
 
-    const auto owned_by = [](Str value, const char* pool, u32 used) {
-        if (value.ptr == nullptr || value.len.value() == 0u || value.len.value() > used)
-            return false;
-        const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
-        const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin <= used - value.len.value();
-    };
     const auto check_owned = [&]() {
         REQUIRE(program.has_listener);
         CHECK(program.listener.address == ListenerAddress::IPv4Wildcard);
@@ -4059,9 +4045,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                           redirect.content_type,
                           redirect.target_path,
                           redirect.body})
-            CHECK(owned_by(value,
-                           program.config.redirect_policy_bytes,
-                           program.config.redirect_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.redirect_policy_bytes,
+                                            program.config.redirect_policy_bytes_used));
         CHECK_EQ(request_policy_id, static_cast<u16>(RequestPolicyId::Http11FixedStrip));
         CHECK(request_policy_is_supported(request_policy_id));
         REQUIRE(program.config.policy_bundle_id_is_valid(bundle_id));
@@ -4079,16 +4065,16 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(response.date == ResponsePolicyDate::Current);
         CHECK(response.head_mode == ResponsePolicyHeadMode::Reject);
         CHECK(response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(owned_by(response.server,
-                       program.config.response_policy_bytes,
-                       program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < response.hide_header_count; i++) {
             CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(owned_by(response.hide_headers[i],
-                           program.config.response_policy_bytes,
-                           program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
         const auto& failure =
             fixture_policy_at(program.config.failure_policies, bundle.failure_policy_id);
@@ -4101,9 +4087,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(failure.content_type.eq(lit_str("text/html")));
         CHECK(failure.server.eq(lit_str("nginx/1.29.7")));
         for (Str value : {failure.reason, failure.content_type, failure.server, failure.body})
-            CHECK(owned_by(value,
-                           program.config.failure_policy_bytes,
-                           program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
         CHECK_EQ(program.config.target_transform_count, 0u);
         CHECK_EQ(program.config.target_transform_bytes_used, 0u);
     };
@@ -4148,9 +4134,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
             CHECK_EQ(root_route.path[byte], '\0');
         CHECK(root_route.action == RouteAction::JitHandler);
         CHECK_FALSE(root_route.needs_req_body);
-        if (root_route.method == kRouteMethodHead) root_head_routes++;
-        if (root_route.method == kRouteMethodGet) root_get_routes++;
-        if (root_route.method == kRouteMethodAny) root_any_routes++;
+        if (root_route.method == kRouteMethodHead) test::add_test_count(root_head_routes);
+        if (root_route.method == kRouteMethodGet) test::add_test_count(root_get_routes);
+        if (root_route.method == kRouteMethodAny) test::add_test_count(root_any_routes);
     }
     CHECK_EQ(root_head_routes, 1u);
     CHECK_EQ(root_get_routes, 1u);
@@ -4210,9 +4196,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
          function_index++) {
         const auto& function = program.rir.module.functions[function_index];
         REQUIRE(function.route_pattern.eq(lit_str("/")));
-        if (function.http_method == kRouteMethodHead) root_head_functions++;
-        if (function.http_method == kRouteMethodGet) root_get_functions++;
-        if (function.http_method == kRouteMethodAny) root_any_functions++;
+        if (function.http_method == kRouteMethodHead) test::add_test_count(root_head_functions);
+        if (function.http_method == kRouteMethodGet) test::add_test_count(root_get_functions);
+        if (function.http_method == kRouteMethodAny) test::add_test_count(root_any_functions);
         const auto find_root_const = [&](rir::ValueId value, i32& result) {
             for (u32 block = 0u; block < function.block_count; block++) {
                 const auto& candidate_block = function.blocks[block];
@@ -4232,9 +4218,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
             for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
                 const auto& inst = rir_block.insts[instruction];
                 CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
-                if (inst.op == rir::Opcode::RetRedirect) root_redirect_count++;
+                if (inst.op == rir::Opcode::RetRedirect) test::add_test_count(root_redirect_count);
                 if (inst.op != rir::Opcode::RetForwardBundle) continue;
-                root_forward_count++;
+                test::add_test_count(root_forward_count);
                 REQUIRE_EQ(inst.operand_count, 3u);
                 i32 upstream = -1;
                 i32 request = -1;
@@ -4253,7 +4239,7 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                     REQUIRE_LT(root_get_forwards, 2u);
                     root_get_request_ids[root_get_forwards] = request;
                     root_get_bundle_ids[root_get_forwards] = root_bundle;
-                    root_get_forwards++;
+                    test::add_test_count(root_get_forwards);
                 } else if (function.http_method == kRouteMethodAny) {
                     CHECK_EQ(request, static_cast<i32>(RequestPolicyId::Http11FixedStrip));
                     REQUIRE_EQ(root_any_bundle, 0u);
@@ -4304,16 +4290,16 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(root_response.head_mode == (suppress_body ? ResponsePolicyHeadMode::SuppressBody
                                                         : ResponsePolicyHeadMode::Reject));
         CHECK(root_response.server.eq(lit_str("nginx/1.29.7")));
-        CHECK(owned_by(root_response.server,
-                       program.config.response_policy_bytes,
-                       program.config.response_policy_bytes_used));
+        CHECK(fixture_owns_nonempty_str(root_response.server,
+                                        program.config.response_policy_bytes,
+                                        program.config.response_policy_bytes_used));
         REQUIRE_EQ(root_response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
         for (u32 i = 0u; i < root_response.hide_header_count; i++) {
             CHECK(root_response.hide_headers[i].eq(kHidden[i]));
-            CHECK(owned_by(root_response.hide_headers[i],
-                           program.config.response_policy_bytes,
-                           program.config.response_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(root_response.hide_headers[i],
+                                            program.config.response_policy_bytes,
+                                            program.config.response_policy_bytes_used));
         }
         const auto& root_failure =
             fixture_policy_at(program.config.failure_policies, root_bundle.failure_policy_id);
@@ -4330,9 +4316,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                           root_failure.content_type,
                           root_failure.server,
                           root_failure.body})
-            CHECK(owned_by(value,
-                           program.config.failure_policy_bytes,
-                           program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
         if (!buffered) {
             CHECK_EQ(root_bundle.timeout_failure_policy_id, 0u);
             return;
@@ -4350,9 +4336,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
         CHECK(timeout.content_type.eq(lit_str("text/html")));
         CHECK(timeout.server.eq(lit_str("nginx/1.29.7")));
         for (Str value : {timeout.reason, timeout.content_type, timeout.server, timeout.body})
-            CHECK(owned_by(value,
-                           program.config.failure_policy_bytes,
-                           program.config.failure_policy_bytes_used));
+            CHECK(fixture_owns_nonempty_str(value,
+                                            program.config.failure_policy_bytes,
+                                            program.config.failure_policy_bytes_used));
     };
     check_root_bundle(root_head_bundle, true, false);
     check_root_bundle(root_get_bundle, false, true);
@@ -4868,7 +4854,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
         // Both Text and Binary inputs can be replaced by either output type.
-        const u8 input[] = {static_cast<u8>(i % 2 ? 0x82 : 0x81), 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {i % 2 ? u8{0x82} : u8{0x81}, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[32], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -4885,7 +4871,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, 2u + expected[i].len.value());
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
         CHECK_EQ(out[0], i == 1 || i == 2 ? 0x81u : 0x82u);
         if (expected[i].len.value())
             CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
@@ -4919,7 +4905,7 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -4935,7 +4921,7 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                            &produced,
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
-        REQUIRE_EQ(produced, 2u + expected[i].len.value());
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
         CHECK_EQ(out[0], 0x81u);
         CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
     }
@@ -5229,15 +5215,16 @@ TEST(serve_loader, websocket_direct_json_scalar_comparisons_preserve_optional_tr
         REQUIRE(load_rut_program(path.c_str(), program, err));
         const auto handler = program.config.routes[0].ws_frame_handler;
         REQUIRE(handler);
-        for (u32 i = 0; i < 15; ++i) {
+        for (const auto i : checked_index_range<15>::constant<15>()) {
             for (bool from_client : {false, true}) {
                 for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
                     CHECK(handler(nullptr,
                                   opcode,
-                                  reinterpret_cast<const u8*>(payloads[i]),
-                                  strlen(payloads[i]),
-                                  from_client) == ((c.accepted & (1u << i)) ? WsFrameAction::Forward
-                                                                            : WsFrameAction::Drop));
+                                  reinterpret_cast<const u8*>(i.at(payloads)),
+                                  strlen(i.at(payloads)),
+                                  from_client) == ((c.accepted & (1u << i.value()))
+                                                       ? WsFrameAction::Forward
+                                                       : WsFrameAction::Drop));
                 }
             }
         }
@@ -5391,17 +5378,19 @@ route GET "/ws" { return websocket(ws) { message in
         const auto& route = program.config.routes[0];
         CHECK(route.ws_forward_text.source_path.eq({"/a~1b/\0", 7}));
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-            const u32 len = static_cast<u32>(strlen(payloads[i]));
+            const u32 len = test::checked_test_integer<u32>(strlen(payloads[i]));
+            const u32 frame_len = test::checked_test_sum<u32>(len, 2u);
             u8 input[128]{}, output[128]{}, message[128]{};
             input[0] = 0x80 | static_cast<u8>(op);
-            input[1] = static_cast<u8>(len);
+            REQUIRE_LE(frame_len, sizeof(input));
+            input[1] = test::checked_test_integer<u8>(len);
             memcpy(input + 2, payloads[i], len);
             WsInspector inspector;
             inspector.forward_text = route.ws_forward_text;
             i64 used = 0, produced = 0;
             CHECK(ws_inspect(inspector,
                              input,
-                             len + 2,
+                             frame_len,
                              output,
                              sizeof(output),
                              message,
@@ -5414,8 +5403,8 @@ route GET "/ws" { return websocket(ws) { message in
                              0,
                              route.ws_close_policies,
                              route.ws_close_policy_count) == WsInspectStatus::Ok);
-            CHECK_EQ(used, len + 2);
-            REQUIRE_EQ(produced, expected[i].len.value() + 2);
+            CHECK_EQ(used, frame_len);
+            REQUIRE_EQ(produced, test::checked_test_sum<i64>(expected[i].len.value(), 2u));
             CHECK_EQ(output[0], 0x81u);
             CHECK_EQ(output[1], expected[i].len.value());
             CHECK(memcmp(output + 2, expected[i].ptr, expected[i].len.value()) == 0);
@@ -5492,12 +5481,15 @@ route GET "/ws" { return websocket(backend) { message in
                 frames[4] = 1;
                 frames[5] = 'p';
                 frames[6] = 0x80;
-                frames[7] = static_cast<u8>(size - 1);
-                memcpy(frames + 8, payload + 1, size - 1);
+                const u8 last_fragment = test::checked_test_difference<u8>(size, 1u);
+                const u32 frame_len = test::checked_test_sum<u32>(size, 7u);
+                REQUIRE_LE(frame_len, sizeof(frames));
+                frames[7] = last_fragment;
+                memcpy(frames + 8, payload + 1, last_fragment);
                 i64 consumed = 0, produced = 0;
                 const auto status = ws_inspect(st,
                                                frames,
-                                               size + 7,
+                                               frame_len,
                                                out,
                                                sizeof(out),
                                                message,
@@ -5510,11 +5502,11 @@ route GET "/ws" { return websocket(backend) { message in
                                                0,
                                                route.ws_close_policies,
                                                route.ws_close_policy_count);
-                CHECK_EQ(consumed, size + 7);
+                CHECK_EQ(consumed, frame_len);
                 CHECK(out[0] == 0x89 && out[2] == 'p');
                 if (size > 2) {
                     CHECK(status == WsInspectStatus::Ok);
-                    CHECK_EQ(produced, size + 5);
+                    CHECK_EQ(produced, test::checked_test_sum<i64>(size, 5u));
                     CHECK(memcmp(out + 5, payload, size) == 0);
                 } else {
                     CHECK(status == WsInspectStatus::Close);
@@ -5624,7 +5616,7 @@ route GET "/ws" { return websocket(backend) { message in
                          route.ws_close_policies,
                          route.ws_close_policy_count) == WsInspectStatus::Ok);
         CHECK_EQ(consumed, at);
-        CHECK_EQ(produced, size + 5);
+        CHECK_EQ(produced, test::checked_test_sum<i64>(size, 5u));
         CHECK(output[0] == 0x89 && output[2] == 'p');
         CHECK(output[3] == 0x81 && output[4] == size);
         CHECK(memcmp(output + 5, fragmented, size) == 0);
@@ -5989,7 +5981,7 @@ route GET "/ws" { return websocket(backend) { message in
                          program.config.routes[0].ws_close_policies,
                          program.config.routes[0].ws_close_policy_count) == WsInspectStatus::Ok);
         CHECK_EQ(consumed, at);
-        CHECK_EQ(produced, size + 5);
+        CHECK_EQ(produced, test::checked_test_sum<i64>(size, 5u));
         CHECK(output[0] == 0x89 && output[2] == 'p');
         CHECK(output[3] == 0x81 && output[4] == size);
         CHECK(memcmp(output + 5, fragmented, size) == 0);
@@ -7911,7 +7903,7 @@ TEST(serve_loader, websocket_close_reason_is_owned_and_validated) {
                        nullptr,
                        &used,
                        &produced) == WsInspectStatus::Close);
-    CHECK_EQ(produced, 4u + route.ws_close_reason.len.value());
+    CHECK_EQ(produced, test::checked_test_sum<i64>(4u, route.ws_close_reason.len.value()));
     CHECK(memcmp(out + 4, expected, sizeof(expected) - 1) == 0);
     RouteConfig cfg;
     const auto id = cfg.add_upstream("b", 0x7f000001, 9999);
@@ -7955,7 +7947,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
             st.from_client = from_client;
             st.close_code = route.ws_close_code;
             st.close_reason = route.ws_close_reason;
-            const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
+            const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
             u8 out[128], msg[32];
             i64 used = 0, produced = 0;
             REQUIRE(ws_inspect(st,
@@ -7976,7 +7968,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
             const u32 policy = from_client ? i : 4;
             CHECK_EQ(st.echo_close_code, codes[policy]);
             CHECK(st.echo_close_reason().eq(reasons[policy]));
-            CHECK_EQ(produced, 4u + reasons[policy].len.value());
+            CHECK_EQ(produced, test::checked_test_sum<i64>(4u, reasons[policy].len.value()));
             CHECK_EQ((static_cast<u16>(out[2]) << 8) | out[3], codes[policy]);
             if (!reasons[policy].empty())
                 CHECK(memcmp(out + 4, reasons[policy].ptr, reasons[policy].len.value()) == 0);
@@ -8577,7 +8569,8 @@ TEST(serve_loader, exact_strict_local_response_metadata_installs_atomically) {
     mod.strict_local_response_policy_count = 1;
     auto& binding = mod.exact_strict_local_response_bindings[0];
     const Str path{"/static", 7};
-    for (u32 i = 0; i < path.len.value(); i++) binding.path[i] = path.ptr[i];
+    REQUIRE_LE(path.len.to_u64(), sizeof(binding.path));
+    memcpy(binding.path, path.ptr, path.len.to_u64());
     REQUIRE(path.len.to(&binding.path_len));
     binding.method = kRouteMethodGet;
     binding.policy_id = 1;
@@ -9034,25 +9027,28 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         REQUIRE_EQ(conn->response_read_deadline_profile, expected_profile);
         if (body != nullptr && initial_body_len < sizeof(kBody)) {
             REQUIRE(conn->request_policy_body_pending);
-            REQUIRE_EQ(conn->req_body_remaining, sizeof(kBody) - initial_body_len);
+            REQUIRE_EQ(conn->req_body_remaining,
+                       test::checked_test_difference<u32>(sizeof(kBody), initial_body_len));
             REQUIRE(conn->recv_armed);
             REQUIRE_EQ(conn->pending_ops, 1u);
             REQUIRE_EQ(conn->upstream_fd, -1);
             REQUIRE_FALSE(conn->upstream_connect_armed);
             REQUIRE_FALSE(conn->upstream_send_armed);
             REQUIRE_EQ(conn->send_buf.len(), 0u);
-            REQUIRE_EQ(
-                conn->recv_buf.write(body + initial_body_len, sizeof(kBody) - initial_body_len),
-                sizeof(kBody) - initial_body_len);
+            REQUIRE_EQ(conn->recv_buf.write(
+                           body + initial_body_len,
+                           test::checked_test_difference<u32>(sizeof(kBody), initial_body_len)),
+                       test::checked_test_difference<u32>(sizeof(kBody), initial_body_len));
             restore_ring();
-            loop->dispatch(make_recv_target_event(*conn, sizeof(kBody) - initial_body_len));
+            loop->dispatch(make_recv_target_event(
+                *conn, test::checked_test_difference<u32>(sizeof(kBody), initial_body_len)));
         }
 
         REQUIRE_FALSE(conn->request_policy_body_pending);
         REQUIRE(conn->upstream_connect_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Validated);
         const u32 body_len = body == nullptr ? 0u : static_cast<u32>(sizeof(kBody));
-        REQUIRE_EQ(conn->recv_buf.len(), expected_head_len + body_len);
+        REQUIRE_EQ(conn->recv_buf.len(), test::checked_test_sum<u32>(expected_head_len, body_len));
         CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), expected_head, expected_head_len), 0);
         if (body != nullptr)
             CHECK_EQ(__builtin_memcmp(conn->recv_buf.data() + expected_head_len, body, body_len),
@@ -9063,12 +9059,13 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         loop->dispatch(make_connect_event(*conn, 0, episode, 0));
         REQUIRE(conn->upstream_send_armed);
         const auto& send = loop->backend.upstream_send_state[conn->id];
-        REQUIRE_EQ(send.remaining, expected_head_len + body_len);
+        REQUIRE_EQ(send.remaining, test::checked_test_sum<u32>(expected_head_len, body_len));
         CHECK_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
         loop->backend.upstream_send_state[conn->id].offset = send.remaining;
         loop->backend.upstream_send_state[conn->id].remaining = 0;
         restore_ring();
-        loop->dispatch(make_upstream_send_event(*conn, expected_head_len + body_len, episode, 0));
+        loop->dispatch(make_upstream_send_event(
+            *conn, test::checked_test_sum<u32>(expected_head_len, body_len), episode, 0));
         REQUIRE(conn->upstream_recv_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Armed);
 
@@ -9099,7 +9096,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
             loop->dispatch(cancel);
         }
         REQUIRE_EQ(loop->conns[conn_id].pending_ops, 0u);
-        REQUIRE_EQ(loop->free_top, free_top_before + 1u);
+        REQUIRE_EQ(loop->free_top, test::checked_test_sum<u32>(free_top_before, 1u));
         close(downstream[1]);
     };
 
@@ -9255,7 +9252,7 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
             loop->dispatch_batch(timer_events, 2);
         }
         REQUIRE_EQ(loop->conns[conn_id].pending_ops, 0u);
-        REQUIRE_EQ(loop->free_top, free_top_before + 1u);
+        REQUIRE_EQ(loop->free_top, test::checked_test_sum<u32>(free_top_before, 1u));
         close(downstream[1]);
     };
     run_runtime_case(
@@ -9475,7 +9472,8 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                 CHECK_EQ(recv(downstream[1], &byte, 1, MSG_DONTWAIT), -1);
                 CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
                 REQUIRE_EQ(conn->recv_buf.write(kBody + initial_body_len, 7u), 7u);
-                REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
+                REQUIRE_EQ(loop->backend.pending,
+                           test::checked_test_sum<u32>(backend_pending_before, 1u));
                 restore_ring();
                 loop->dispatch(make_recv_target_event(*conn, 7));
             }
@@ -9503,7 +9501,8 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                        static_cast<u16>(test.request_policy_id));
 
             const u32 episode = conn->upstream_episode;
-            REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
+            REQUIRE_EQ(loop->backend.pending,
+                       test::checked_test_sum<u32>(backend_pending_before, 1u));
             restore_ring();
             loop->dispatch(make_connect_event(*conn, 0, episode, 0));
             REQUIRE(conn->upstream_send_armed);
@@ -9516,7 +9515,8 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             CHECK_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
             loop->backend.upstream_send_state[conn->id].offset = send.remaining;
             loop->backend.upstream_send_state[conn->id].remaining = 0;
-            REQUIRE_EQ(loop->backend.pending, backend_pending_before + 1u);
+            REQUIRE_EQ(loop->backend.pending,
+                       test::checked_test_sum<u32>(backend_pending_before, 1u));
             restore_ring();
             loop->dispatch(
                 make_upstream_send_event(*conn, proof.expected_upload_length, episode, 0));
@@ -9527,7 +9527,8 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             REQUIRE_EQ(conn->response_read_deadline_upload.upload_episode, episode);
             REQUIRE_EQ(conn->pending_ops, 1u);
             REQUIRE_EQ(loop->backend.pending,
-                       backend_pending_before + (precise_fixed_upload ? 2u : 1u));
+                       test::checked_test_sum<u32>(backend_pending_before,
+                                                   precise_fixed_upload ? 2u : 1u));
             if (precise_fixed_upload) {
                 REQUIRE_EQ(conn->response_read_timer_phase, ResponseReadTimerPhase::Armed);
                 REQUIRE(conn->response_read_timer_target_owned);
@@ -9577,7 +9578,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             }
             REQUIRE(loop->conns[conn_id].response_read_timer_owner_is_neutral());
             REQUIRE_EQ(loop->pending_free_count, 0u);
-            REQUIRE_EQ(loop->free_top, free_top_before + 1u);
+            REQUIRE_EQ(loop->free_top, test::checked_test_sum<u32>(free_top_before, 1u));
             close(downstream[1]);
         }
 #endif
@@ -9612,7 +9613,7 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -9629,7 +9630,7 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, 2u + texts[i].len.value());
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, texts[i].len.value()));
         CHECK_EQ(out[0], 0x81u);
         if (texts[i].len.value()) CHECK(memcmp(out + 2, texts[i].ptr, texts[i].len.value()) == 0);
     }
