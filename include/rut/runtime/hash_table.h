@@ -214,10 +214,10 @@ struct HashTable {
         return h.bits() == 0 ? 1 : h.bits();
     }
 
-    template <u64 B>
-    [[nodiscard]] static constexpr u64 rotl64(u64 x) {
+    template <unsigned B>
+    [[nodiscard]] static constexpr ModularBits<u64> rotl64(ModularBits<u64> x) {
         static_assert(B > 0u && B < 64u);
-        return (x << B) | (x >> (64u - B));
+        return x.shift_left<B>() | x.shift_right<64u - B>();
     }
 
     static void sip_round(ModularBits<u64>& v0,
@@ -225,19 +225,19 @@ struct HashTable {
                           ModularBits<u64>& v2,
                           ModularBits<u64>& v3) {
         v0 += v1;
-        v1 = ModularBits<u64>{rotl64<13>(v1.bits())};
+        v1 = rotl64<13>(v1);
         v1 ^= v0;
-        v0 = ModularBits<u64>{rotl64<32>(v0.bits())};
+        v0 = rotl64<32>(v0);
         v2 += v3;
-        v3 = ModularBits<u64>{rotl64<16>(v3.bits())};
+        v3 = rotl64<16>(v3);
         v3 ^= v2;
         v0 += v3;
-        v3 = ModularBits<u64>{rotl64<21>(v3.bits())};
+        v3 = rotl64<21>(v3);
         v3 ^= v0;
         v2 += v1;
-        v1 = ModularBits<u64>{rotl64<17>(v1.bits())};
+        v1 = rotl64<17>(v1);
         v1 ^= v2;
-        v2 = ModularBits<u64>{rotl64<32>(v2.bits())};
+        v2 = rotl64<32>(v2);
     }
 
     // Keyed SipHash-2-4 for string keys (forced non-zero).
@@ -259,18 +259,17 @@ struct HashTable {
             v0 ^= word;
         }
 
-        u64 tail = (len.to_u64() & 0xffull) << 56u;
+        ModularBits<u64> tail = ModularBits<u64>{len.to_u64() & 0xffull}.shift_left<56>();
         const auto rem_start = full_blocks.scaled_by<8>();
         const auto rem = len - rem_start;
         for (range_int<0, 8> r; r < rem.value(); ++r) {
             const u64 b = range_int{byte_value(ptr[(rem_start + r).index()])}.to_u64();
-            tail |= b << r.scaled_by<8>().to_u64();
+            tail |= ModularBits<u64>{b}.shift_left(r.scaled_by<8>());
         }
-        const ModularBits<u64> last{tail};
-        v3 ^= last;
+        v3 ^= tail;
         sip_round(v0, v1, v2, v3);
         sip_round(v0, v1, v2, v3);
-        v0 ^= last;
+        v0 ^= tail;
 
         v2 ^= ModularBits<u64>{0xffull};
         sip_round(v0, v1, v2, v3);
