@@ -9487,7 +9487,7 @@ template <typename Predicate>
     // the shared subtrees once per incoming edge.
     if (visited != nullptr) {
         const u64 address = reinterpret_cast<u64>(&value);
-        const u64 mixed = (address >> 3) ^ (address >> 11) ^ (address >> 19);
+        const u64 mixed = (address >> 3u) ^ (address >> 11u) ^ (address >> 19u);
         range_int<1, kHirExpressionVisitCapacity + 1> capacity;
         if (!capacity.try_set(kHirExpressionVisitCapacity)) return true;
         range_int<0, kHirExpressionVisitCapacity> slot_index;
@@ -23474,8 +23474,10 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 // locals otherwise use expression substitution during MIR building.
                 for (u32 bi = 0; bi < body->locals.len; ++bi)
                     for (u32 li = 0; li < route->locals.len; ++li)
-                        if (route->locals[li].ref_index == body->locals[bi].ref_index)
+                        if (route->locals[li].ref_index == body->locals[bi].ref_index) {
+                            route->locals[li].is_control_metadata_only = false;
                             route->locals[li].is_runtime_synthetic = true;
+                        }
             }
             return result;
         }
